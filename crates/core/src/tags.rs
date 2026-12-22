@@ -34,7 +34,12 @@ pub struct Entry {
 // A note is the person's private text: it never goes into a log or a crash report through `{:?}`.
 impl fmt::Debug for Entry {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Entry").field("path", &self.path).field("tags", &self.tags).field("note_chars", &self.note.chars().count()).field("stamp", &self.stamp).finish()
+        f.debug_struct("Entry")
+            .field("path", &self.path)
+            .field("tags", &self.tags)
+            .field("note_chars", &self.note.chars().count())
+            .field("stamp", &self.stamp)
+            .finish()
     }
 }
 
@@ -43,7 +48,11 @@ impl fmt::Debug for Entry {
 #[derive(Clone, PartialEq, Eq)]
 pub enum Change {
     /// The item's tags and note become these; none of either forgets the item.
-    Set { path: String, tags: Vec<String>, note: String },
+    Set {
+        path: String,
+        tags: Vec<String>,
+        note: String,
+    },
     /// An item was renamed or moved: its entry, and those of everything below it, follow.
     Move { from: String, to: String },
 }
@@ -51,7 +60,11 @@ pub enum Change {
 impl fmt::Debug for Change {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Change::Set { path, tags, note } => write!(f, "Set({path:?}, {tags:?}, {} note chars)", note.chars().count()),
+            Change::Set { path, tags, note } => write!(
+                f,
+                "Set({path:?}, {tags:?}, {} note chars)",
+                note.chars().count()
+            ),
             Change::Move { from, to } => write!(f, "Move({from:?} -> {to:?})"),
         }
     }
@@ -71,7 +84,14 @@ impl fmt::Debug for Saved {
 impl Saved {
     /// The changes that put these items back.
     pub fn changes(&self) -> Vec<Change> {
-        self.0.iter().map(|(path, tags, note)| Change::Set { path: path.clone(), tags: tags.clone(), note: note.clone() }).collect()
+        self.0
+            .iter()
+            .map(|(path, tags, note)| Change::Set {
+                path: path.clone(),
+                tags: tags.clone(),
+                note: note.clone(),
+            })
+            .collect()
     }
 }
 
@@ -133,22 +153,38 @@ pub fn split_tags(text: &str) -> Result<Vec<String>, TagError> {
             out.push(t);
         }
     }
-    if out.len() > MAX_TAGS { Err(TagError::TooMany) } else { Ok(out) }
+    if out.len() > MAX_TAGS {
+        Err(TagError::TooMany)
+    } else {
+        Ok(out)
+    }
 }
 
 /// A note as typed: Windows' line breaks as `\n`, the other control characters but a tab gone, spaces at its ends trimmed.
 pub fn clean_note(text: &str) -> String {
-    text.replace("\r\n", "\n").replace('\r', "\n").chars().filter(|&c| c == '\n' || c == '\t' || !c.is_control()).collect::<String>().trim().to_string()
+    text.replace("\r\n", "\n")
+        .replace('\r', "\n")
+        .chars()
+        .filter(|&c| c == '\n' || c == '\t' || !c.is_control())
+        .collect::<String>()
+        .trim()
+        .to_string()
 }
 
 /// Whether a note may be kept: at most 2,000 characters, and no control character but a line break or a tab.
 pub fn note_ok(note: &str) -> bool {
-    note.chars().count() <= MAX_NOTE_CHARS && note.chars().all(|c| c == '\n' || c == '\t' || !c.is_control())
+    note.chars().count() <= MAX_NOTE_CHARS
+        && note.chars().all(|c| c == '\n' || c == '\t' || !c.is_control())
 }
 
 /// Whether tags may be kept: at most 16, each valid, no repeat.
 fn tags_ok(tags: &[String]) -> bool {
-    tags.len() <= MAX_TAGS && tags.iter().enumerate().all(|(i, t)| !t.is_empty() && tag(t).as_deref() == Ok(t.as_str()) && !tags[..i].iter().any(|o| o.to_lowercase() == t.to_lowercase()))
+    tags.len() <= MAX_TAGS
+        && tags.iter().enumerate().all(|(i, t)| {
+            !t.is_empty()
+                && tag(t).as_deref() == Ok(t.as_str())
+                && !tags[..i].iter().any(|o| o.to_lowercase() == t.to_lowercase())
+        })
 }
 
 /// A file system path rexplorer tags: a drive's (`C:\...`) or a share's (`\\server\share...`), no control character.
@@ -156,7 +192,9 @@ pub fn path_ok(path: &str) -> bool {
     let b = path.as_bytes();
     let drive = b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && b[2] == b'\\';
     let unc = b.len() > 2 && path.starts_with("\\\\") && !path.starts_with("\\\\?");
-    (drive || unc) && path.encode_utf16().count() <= MAX_PATH_CHARS && !path.chars().any(char::is_control)
+    (drive || unc)
+        && path.encode_utf16().count() <= MAX_PATH_CHARS
+        && !path.chars().any(char::is_control)
 }
 
 fn escape(note: &str) -> String {
@@ -193,7 +231,10 @@ fn unescape(text: &str) -> Option<String> {
 
 /// Whether `path` (lowercase) is `dir` (lowercase) or below it.
 fn at_or_below(path: &str, dir: &str) -> bool {
-    path == dir || path.strip_prefix(dir).is_some_and(|rest| rest.starts_with('\\') || dir.ends_with('\\'))
+    path == dir
+        || path
+            .strip_prefix(dir)
+            .is_some_and(|rest| rest.starts_with('\\') || dir.ends_with('\\'))
 }
 
 impl Tags {
@@ -217,7 +258,16 @@ impl Tags {
 
     /// What `paths` hold now, as `Saved` keeps it.
     pub fn saved(&self, paths: &[String]) -> Saved {
-        Saved(paths.iter().map(|p| self.get(p).map_or((p.clone(), Vec::new(), String::new()), |e| (p.clone(), e.tags.clone(), e.note.clone()))).collect())
+        Saved(
+            paths
+                .iter()
+                .map(|p| {
+                    self.get(p).map_or((p.clone(), Vec::new(), String::new()), |e| {
+                        (p.clone(), e.tags.clone(), e.note.clone())
+                    })
+                })
+                .collect(),
+        )
     }
 
     /// Every tag in use, each once (of several spellings the one that sorts first, so the answer does not depend on
@@ -238,7 +288,13 @@ impl Tags {
 
     /// The `tag:` search's view of the store.
     pub fn tagged(&self) -> Tagged {
-        Tagged(self.map.iter().filter(|(_, e)| !e.tags.is_empty()).map(|(k, e)| (k.clone(), e.tags.iter().map(|t| t.to_lowercase()).collect())).collect())
+        Tagged(
+            self.map
+                .iter()
+                .filter(|(_, e)| !e.tags.is_empty())
+                .map(|(k, e)| (k.clone(), e.tags.iter().map(|t| t.to_lowercase()).collect()))
+                .collect(),
+        )
     }
 
     /// Applies `c` at time `now`; whether anything changed. A change that breaks a limit changes nothing.
@@ -251,10 +307,22 @@ impl Tags {
                 let k = key(path);
                 if tags.is_empty() && note.is_empty() {
                     self.map.remove(&k).is_some()
-                } else if self.map.get(&k).is_some_and(|e| e.tags == *tags && e.note == *note && e.path == *path) {
+                } else if self
+                    .map
+                    .get(&k)
+                    .is_some_and(|e| e.tags == *tags && e.note == *note && e.path == *path)
+                {
                     false
                 } else {
-                    self.map.insert(k, Entry { path: path.clone(), tags: tags.clone(), note: note.clone(), stamp: now });
+                    self.map.insert(
+                        k,
+                        Entry {
+                            path: path.clone(),
+                            tags: tags.clone(),
+                            note: note.clone(),
+                            stamp: now,
+                        },
+                    );
                     true
                 }
             }
@@ -285,16 +353,31 @@ impl Tags {
         if at_or_below(&kt, &kf) {
             return false;
         }
-        let moving: Vec<String> = self.map.keys().filter(|k| at_or_below(k, &kf)).cloned().collect();
+        let moving: Vec<String> =
+            self.map.keys().filter(|k| at_or_below(k, &kf)).cloned().collect();
         let mut moved = Vec::new();
         for k in moving {
-            let Some(e) = self.map.remove(&k) else { continue };
+            let Some(e) = self.map.remove(&k) else {
+                continue;
+            };
             // What follows the folder's name in the entry's own spelling (the same length as `from`'s, unless the case
             // of a letter changes its length: then the key's).
-            let rest = e.path.get(from.len()..).filter(|_| e.path.get(..from.len()).is_some_and(|p| key(p) == kf)).unwrap_or(&k[kf.len()..]).to_string();
+            let rest = e
+                .path
+                .get(from.len()..)
+                .filter(|_| e.path.get(..from.len()).is_some_and(|p| key(p) == kf))
+                .unwrap_or(&k[kf.len()..])
+                .to_string();
             let path = format!("{to}{rest}");
             if path_ok(&path) {
-                moved.push((key(&path), Entry { path, stamp: now, ..e }));
+                moved.push((
+                    key(&path),
+                    Entry {
+                        path,
+                        stamp: now,
+                        ..e
+                    },
+                ));
             }
         }
         let any = !moved.is_empty();
@@ -307,7 +390,8 @@ impl Tags {
         if self.map.len() <= MAX_ITEMS {
             return;
         }
-        let mut by_age: Vec<(u64, String)> = self.map.iter().map(|(k, e)| (e.stamp, k.clone())).collect();
+        let mut by_age: Vec<(u64, String)> =
+            self.map.iter().map(|(k, e)| (e.stamp, k.clone())).collect();
         by_age.sort();
         for (_, k) in by_age.into_iter().take(self.map.len() - MAX_ITEMS) {
             self.map.remove(&k);
@@ -320,7 +404,13 @@ impl Tags {
         entries.sort_by(|a, b| b.stamp.cmp(&a.stamp).then_with(|| key(&a.path).cmp(&key(&b.path))));
         let mut out = format!("format={FORMAT}\n");
         for e in entries {
-            out.push_str(&format!("{}\t{}\t{}\t{}\n", e.stamp, e.tags.join(","), escape(&e.note), e.path));
+            out.push_str(&format!(
+                "{}\t{}\t{}\t{}\n",
+                e.stamp,
+                e.tags.join(","),
+                escape(&e.note),
+                e.path
+            ));
         }
         out
     }
@@ -333,25 +423,52 @@ impl Tags {
             if raw.len() > MAX_LINE {
                 continue;
             }
-            let Ok(line) = std::str::from_utf8(raw) else { continue };
+            let Ok(line) = std::str::from_utf8(raw) else {
+                continue;
+            };
             let line = line.strip_suffix('\r').unwrap_or(line);
             if let Some(v) = line.strip_prefix("format=") {
                 let v = v.trim();
                 // A number too large to read is a newer format too.
-                let f = v.parse::<u32>().unwrap_or(if !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit()) { u32::MAX } else { 0 });
+                let f = v.parse::<u32>().unwrap_or(
+                    if !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit()) {
+                        u32::MAX
+                    } else {
+                        0
+                    },
+                );
                 if f > FORMAT {
                     return Parsed::Newer(f);
                 }
                 continue;
             }
             let mut f = line.splitn(4, '\t');
-            let (Some(stamp), Some(tags), Some(note), Some(path)) = (f.next(), f.next(), f.next(), f.next()) else { continue };
-            let (Ok(stamp), Some(note)) = (stamp.parse::<u64>(), unescape(note)) else { continue };
-            let tags: Vec<String> = if tags.is_empty() { Vec::new() } else { tags.split(',').map(str::to_string).collect() };
-            if !path_ok(path) || !tags_ok(&tags) || !note_ok(&note) || tags.is_empty() && note.is_empty() {
+            let (Some(stamp), Some(tags), Some(note), Some(path)) =
+                (f.next(), f.next(), f.next(), f.next())
+            else {
+                continue;
+            };
+            let (Ok(stamp), Some(note)) = (stamp.parse::<u64>(), unescape(note)) else {
+                continue;
+            };
+            let tags: Vec<String> = if tags.is_empty() {
+                Vec::new()
+            } else {
+                tags.split(',').map(str::to_string).collect()
+            };
+            if !path_ok(path)
+                || !tags_ok(&tags)
+                || !note_ok(&note)
+                || tags.is_empty() && note.is_empty()
+            {
                 continue;
             }
-            let e = Entry { path: path.to_string(), tags, note, stamp };
+            let e = Entry {
+                path: path.to_string(),
+                tags,
+                note,
+                stamp,
+            };
             let k = key(path);
             if t.map.get(&k).is_none_or(|o| o.stamp < e.stamp) {
                 t.map.insert(k, e);
@@ -367,11 +484,18 @@ mod tests {
     use super::*;
 
     fn set(path: &str, tags: &[&str], note: &str) -> Change {
-        Change::Set { path: path.into(), tags: tags.iter().map(|t| t.to_string()).collect(), note: note.into() }
+        Change::Set {
+            path: path.into(),
+            tags: tags.iter().map(|t| t.to_string()).collect(),
+            note: note.into(),
+        }
     }
 
     fn mv(from: &str, to: &str) -> Change {
-        Change::Move { from: from.into(), to: to.into() }
+        Change::Move {
+            from: from.into(),
+            to: to.into(),
+        }
     }
 
     fn items(p: Parsed) -> Tags {
@@ -387,7 +511,10 @@ mod tests {
 
     #[test]
     fn tags_typed_are_trimmed_checked_and_kept_once() {
-        assert_eq!(split_tags(" work , Home,,work, WORK "), Ok(vec!["work".to_string(), "Home".to_string()]));
+        assert_eq!(
+            split_tags(" work , Home,,work, WORK "),
+            Ok(vec!["work".to_string(), "Home".to_string()])
+        );
         assert_eq!(split_tags(""), Ok(vec![]));
         assert_eq!(split_tags(&"x".repeat(32)), Ok(vec!["x".repeat(32)]));
         assert_eq!(split_tags(&"é".repeat(33)), Err(TagError::TooLong));
@@ -406,8 +533,18 @@ mod tests {
         assert!(!t.apply(&set("C:\\a", &["x"; 2], ""), 1), "a repeat");
         assert!(!t.apply(&set("C:\\a", &["a,b"], ""), 1), "a comma");
         assert!(!t.apply(&set("C:\\a", &[""], ""), 1), "an empty tag");
-        assert!(!t.apply(&set("C:\\a", &[], &"n".repeat(2001)), 1), "a long note");
-        assert!(!t.apply(&set("relative\\a", &["x"], ""), 1) && !t.apply(&set("ftp://h/a", &["x"], ""), 1) && !t.apply(&set("::{20D04FE0-3AEA-1069-A2D8-08002B30309D}", &["x"], ""), 1));
+        assert!(
+            !t.apply(&set("C:\\a", &[], &"n".repeat(2001)), 1),
+            "a long note"
+        );
+        assert!(
+            !t.apply(&set("relative\\a", &["x"], ""), 1)
+                && !t.apply(&set("ftp://h/a", &["x"], ""), 1)
+                && !t.apply(
+                    &set("::{20D04FE0-3AEA-1069-A2D8-08002B30309D}", &["x"], ""),
+                    1
+                )
+        );
         assert!(t.is_empty());
         let long_tag = format!("5\t{}\t\tC:\\long-tag", "x".repeat(33));
         let long_note = format!("5\t\t{}\tC:\\long-note", "n".repeat(2001));
@@ -427,30 +564,57 @@ mod tests {
         ];
         let t = items(Tags::parse(lines.join("\r\n").as_bytes()));
         assert_eq!(t.len(), 1);
-        assert_eq!(t.get("c:\\OK").map(|e| e.tags.clone()), Some(vec!["ok".to_string()]));
+        assert_eq!(
+            t.get("c:\\OK").map(|e| e.tags.clone()),
+            Some(vec!["ok".to_string()])
+        );
     }
 
     #[test]
     fn the_file_round_trips_the_largest_entry() {
         let mut t = Tags::default();
-        let tags: Vec<String> = (0..16).map(|i| format!("{i:x}{}", "\u{1F600}".repeat(31))).collect();
+        let tags: Vec<String> =
+            (0..16).map(|i| format!("{i:x}{}", "\u{1F600}".repeat(31))).collect();
         let note = "\\\n\t\\n".repeat(400);
         assert_eq!(note.chars().count(), 2000);
         let path = format!("C:\\{}", "\u{4E2D}".repeat(30_000));
-        assert!(t.apply(&Change::Set { path: path.clone(), tags: tags.clone(), note: note.clone() }, 7));
-        assert!(t.apply(&set("\\\\server\\share\\b.txt", &["two words"], "line 1\nline 2"), 9));
+        assert!(t.apply(
+            &Change::Set {
+                path: path.clone(),
+                tags: tags.clone(),
+                note: note.clone()
+            },
+            7
+        ));
+        assert!(t.apply(
+            &set("\\\\server\\share\\b.txt", &["two words"], "line 1\nline 2"),
+            9
+        ));
         let back = round(&t);
         assert_eq!(back, t);
-        assert_eq!(back.get(&path).map(|e| (e.tags.clone(), e.note.clone(), e.stamp)), Some((tags, note, 7)));
-        assert!(t.format().starts_with("format=1\n9\ttwo words\tline 1\\nline 2\t\\\\server\\share\\b.txt\n"), "newest first");
+        assert_eq!(
+            back.get(&path).map(|e| (e.tags.clone(), e.note.clone(), e.stamp)),
+            Some((tags, note, 7))
+        );
+        assert!(
+            t.format()
+                .starts_with("format=1\n9\ttwo words\tline 1\\nline 2\t\\\\server\\share\\b.txt\n"),
+            "newest first"
+        );
     }
 
     #[test]
     fn keys_ignore_case_and_an_empty_set_forgets() {
         let mut t = Tags::default();
         assert!(t.apply(&set("C:\\Dir\\A.txt", &["x"], ""), 1));
-        assert!(!t.apply(&set("C:\\Dir\\A.txt", &["x"], ""), 2), "the same again changes nothing");
-        assert_eq!(t.get("c:\\dir\\a.TXT").map(|e| e.path.as_str()), Some("C:\\Dir\\A.txt"));
+        assert!(
+            !t.apply(&set("C:\\Dir\\A.txt", &["x"], ""), 2),
+            "the same again changes nothing"
+        );
+        assert_eq!(
+            t.get("c:\\dir\\a.TXT").map(|e| e.path.as_str()),
+            Some("C:\\Dir\\A.txt")
+        );
         assert!(t.apply(&set("c:\\dir\\a.txt", &[], ""), 3));
         assert!(t.is_empty());
         assert!(!t.apply(&set("c:\\dir\\a.txt", &[], ""), 3));
@@ -459,27 +623,59 @@ mod tests {
     #[test]
     fn a_rename_moves_the_entry_and_everything_below_a_folder() {
         let mut t = Tags::default();
-        for p in ["C:\\A", "C:\\A\\x.txt", "C:\\A\\Sub\\y.txt", "C:\\AB\\z.txt", "C:\\B\\stale.txt"] {
+        for p in [
+            "C:\\A",
+            "C:\\A\\x.txt",
+            "C:\\A\\Sub\\y.txt",
+            "C:\\AB\\z.txt",
+            "C:\\B\\stale.txt",
+        ] {
             t.apply(&set(p, &["t"], ""), 1);
         }
         assert!(t.apply(&mv("C:\\a", "C:\\B"), 5));
         let mut paths: Vec<&str> = t.map.values().map(|e| e.path.as_str()).collect();
         paths.sort();
-        assert_eq!(paths, ["C:\\AB\\z.txt", "C:\\B", "C:\\B\\Sub\\y.txt", "C:\\B\\stale.txt", "C:\\B\\x.txt"], "C:\\AB is not below C:\\A");
+        assert_eq!(
+            paths,
+            [
+                "C:\\AB\\z.txt",
+                "C:\\B",
+                "C:\\B\\Sub\\y.txt",
+                "C:\\B\\stale.txt",
+                "C:\\B\\x.txt"
+            ],
+            "C:\\AB is not below C:\\A"
+        );
         assert!(t.get("C:\\B\\x.txt").is_some_and(|e| e.stamp == 5));
-        assert!(!t.apply(&mv("C:\\A", "C:\\B"), 6), "the same move again changes nothing");
+        assert!(
+            !t.apply(&mv("C:\\A", "C:\\B"), 6),
+            "the same move again changes nothing"
+        );
         // A file moved onto the name of an entry that is gone replaces it.
         t.apply(&set("C:\\B\\old.txt", &["old"], ""), 1);
         t.apply(&set("C:\\new.txt", &["new"], ""), 1);
         assert!(t.apply(&mv("C:\\new.txt", "C:\\B\\old.txt"), 7));
-        assert_eq!(t.get("C:\\B\\old.txt").map(|e| e.tags.clone()), Some(vec!["new".to_string()]));
+        assert_eq!(
+            t.get("C:\\B\\old.txt").map(|e| e.tags.clone()),
+            Some(vec!["new".to_string()])
+        );
         assert!(t.get("C:\\new.txt").is_none());
         // A change of case keeps the entry and its new spelling.
         assert!(t.apply(&mv("C:\\B\\x.txt", "C:\\B\\X.TXT"), 8));
-        assert_eq!(t.get("c:\\b\\x.txt").map(|e| e.path.as_str()), Some("C:\\B\\X.TXT"));
-        assert!(t.any_at_or_below("c:\\b") && t.any_at_or_below("C:\\B\\Sub") && !t.any_at_or_below("C:\\B\\S") && !t.any_at_or_below("C:\\none"));
+        assert_eq!(
+            t.get("c:\\b\\x.txt").map(|e| e.path.as_str()),
+            Some("C:\\B\\X.TXT")
+        );
+        assert!(
+            t.any_at_or_below("c:\\b")
+                && t.any_at_or_below("C:\\B\\Sub")
+                && !t.any_at_or_below("C:\\B\\S")
+                && !t.any_at_or_below("C:\\none")
+        );
         // Into itself: nothing; an item nobody tagged: nothing.
-        assert!(!t.apply(&mv("C:\\B", "C:\\B\\inner"), 9) && !t.apply(&mv("C:\\none", "C:\\other"), 9));
+        assert!(
+            !t.apply(&mv("C:\\B", "C:\\B\\inner"), 9) && !t.apply(&mv("C:\\none", "C:\\other"), 9)
+        );
         assert!(t.apply(&mv("C:\\AB", "D:\\AB"), 9) && t.get("D:\\AB\\z.txt").is_some());
     }
 
@@ -494,27 +690,56 @@ mod tests {
         for c in &pending {
             merged.apply(c, 2);
         }
-        assert_eq!(merged.get("C:\\x.txt").map(|e| e.tags.clone()), Some(vec!["from-b".to_string()]));
-        assert_eq!(merged.get("C:\\y.txt").map(|e| e.note.clone()), Some("note".to_string()));
-        assert!(merged.get("C:\\Renamed\\child.txt").is_some() && merged.get("C:\\A\\child.txt").is_none(), "the other window's child follows the rename");
+        assert_eq!(
+            merged.get("C:\\x.txt").map(|e| e.tags.clone()),
+            Some(vec!["from-b".to_string()])
+        );
+        assert_eq!(
+            merged.get("C:\\y.txt").map(|e| e.note.clone()),
+            Some("note".to_string())
+        );
+        assert!(
+            merged.get("C:\\Renamed\\child.txt").is_some()
+                && merged.get("C:\\A\\child.txt").is_none(),
+            "the other window's child follows the rename"
+        );
     }
 
     #[test]
     fn the_oldest_change_goes_past_the_cap() {
         let mut t = Tags::default();
         for i in 0..MAX_ITEMS + 3 {
-            t.map.insert(format!("c:\\f{i}"), Entry { path: format!("C:\\f{i}"), tags: vec!["t".into()], note: String::new(), stamp: i as u64 });
+            t.map.insert(
+                format!("c:\\f{i}"),
+                Entry {
+                    path: format!("C:\\f{i}"),
+                    tags: vec!["t".into()],
+                    note: String::new(),
+                    stamp: i as u64,
+                },
+            );
         }
         t.apply(&set("C:\\newest", &["n"], ""), u64::MAX);
         assert_eq!(t.len(), MAX_ITEMS);
-        assert!(t.get("C:\\f0").is_none() && t.get("C:\\f3").is_none() && t.get("C:\\f4").is_some() && t.get("C:\\newest").is_some());
+        assert!(
+            t.get("C:\\f0").is_none()
+                && t.get("C:\\f3").is_none()
+                && t.get("C:\\f4").is_some()
+                && t.get("C:\\newest").is_some()
+        );
         assert_eq!(round(&t).len(), MAX_ITEMS);
     }
 
     #[test]
     fn a_newer_format_is_not_read() {
-        assert_eq!(Tags::parse(b"format=2\n5\tok\t\tC:\\ok\n"), Parsed::Newer(2));
-        assert_eq!(Tags::parse(b"5\tok\t\tC:\\ok\nformat=99999999999999999999\n"), Parsed::Newer(u32::MAX));
+        assert_eq!(
+            Tags::parse(b"format=2\n5\tok\t\tC:\\ok\n"),
+            Parsed::Newer(2)
+        );
+        assert_eq!(
+            Tags::parse(b"5\tok\t\tC:\\ok\nformat=99999999999999999999\n"),
+            Parsed::Newer(u32::MAX)
+        );
         assert!(matches!(Tags::parse(b"format=1\nformat=x\n"), Parsed::Items(t) if t.is_empty()));
     }
 
@@ -526,14 +751,26 @@ mod tests {
         assert_eq!(items(Tags::parse(&b)).len(), 2);
         // Of two lines for one item, the newer.
         let t = items(Tags::parse(b"9\tnew\t\tC:\\a\n3\told\t\tc:\\A\n"));
-        assert_eq!(t.get("C:\\a").map(|e| e.tags.clone()), Some(vec!["new".to_string()]));
+        assert_eq!(
+            t.get("C:\\a").map(|e| e.tags.clone()),
+            Some(vec!["new".to_string()])
+        );
     }
 
     #[test]
     fn the_debug_text_leaves_notes_out() {
         let secret = "my private words";
-        let e = Entry { path: "C:\\a".into(), tags: vec![], note: secret.into(), stamp: 1 };
-        let s = format!("{e:?} {:?} {:?}", set("C:\\a", &[], secret), Saved(vec![("C:\\a".into(), vec![], secret.into())]));
+        let e = Entry {
+            path: "C:\\a".into(),
+            tags: vec![],
+            note: secret.into(),
+            stamp: 1,
+        };
+        let s = format!(
+            "{e:?} {:?} {:?}",
+            set("C:\\a", &[], secret),
+            Saved(vec![("C:\\a".into(), vec![], secret.into())])
+        );
         assert!(!s.contains(secret), "{s}");
     }
 
@@ -546,14 +783,43 @@ mod tests {
         assert_eq!(t.all_tags(), ["Work", "x"]);
         let v = t.tagged();
         assert_eq!(v.0.len(), 2);
-        assert_eq!(v.0.get("c:\\a"), Some(&vec!["work".to_string(), "x".to_string()]));
-        assert_eq!(t.saved(&["C:\\b".into(), "C:\\none".into()]).0, [("C:\\b".into(), vec!["work".into()], "note only".into()), ("C:\\none".into(), vec![], String::new())]);
+        assert_eq!(
+            v.0.get("c:\\a"),
+            Some(&vec!["work".to_string(), "x".to_string()])
+        );
+        assert_eq!(
+            t.saved(&["C:\\b".into(), "C:\\none".into()]).0,
+            [
+                ("C:\\b".into(), vec!["work".into()], "note only".into()),
+                ("C:\\none".into(), vec![], String::new())
+            ]
+        );
     }
 
     #[test]
     fn random_bytes_never_panic() {
         // A tiny xorshift, no dependency; pieces of real lines among the junk so the checks are reached.
-        const T: &[&[u8]] = &[b"format=", b"1", b"2", b"\t", b"\n", b"\r\n", b",", b"\\", b"\\n", b"\\t", b"\\q", b"C:\\", b"\\\\s\\h", b"x", b"99999999999999999999999", b"\xFF", b"\xC3\xA9", b"\x00", b"tag"];
+        const T: &[&[u8]] = &[
+            b"format=",
+            b"1",
+            b"2",
+            b"\t",
+            b"\n",
+            b"\r\n",
+            b",",
+            b"\\",
+            b"\\n",
+            b"\\t",
+            b"\\q",
+            b"C:\\",
+            b"\\\\s\\h",
+            b"x",
+            b"99999999999999999999999",
+            b"\xFF",
+            b"\xC3\xA9",
+            b"\x00",
+            b"tag",
+        ];
         let mut s = 0x9E37_79B9_7F4A_7C15u64;
         let mut next = move || {
             s ^= s << 13;
@@ -564,11 +830,20 @@ mod tests {
         let mut kept = 0;
         for seed in 0..3000u64 {
             let n = next() % 200;
-            let mut junk = |n: u64| -> Vec<u8> { (0..n).flat_map(|_| T[(next() % T.len() as u64) as usize].iter().copied()).collect() };
+            let mut junk = |n: u64| -> Vec<u8> {
+                (0..n)
+                    .flat_map(|_| T[(next() % T.len() as u64) as usize].iter().copied())
+                    .collect()
+            };
             let mut bytes = junk(n);
             // Valid lines with one field (or none) swapped for junk.
             for l in 0..6u64 {
-                let mut f: Vec<Vec<u8>> = vec![b"5".to_vec(), b"tag,t2".to_vec(), b"n\\nx".to_vec(), format!("C:\\p{}", (seed + l) % 4).into_bytes()];
+                let mut f: Vec<Vec<u8>> = vec![
+                    b"5".to_vec(),
+                    b"tag,t2".to_vec(),
+                    b"n\\nx".to_vec(),
+                    format!("C:\\p{}", (seed + l) % 4).into_bytes(),
+                ];
                 if let Some(x) = f.get_mut(((seed * 6 + l) % 5) as usize) {
                     *x = junk(3);
                 }
@@ -578,7 +853,12 @@ mod tests {
             if let Parsed::Items(t) = Tags::parse(&bytes) {
                 assert!(t.len() <= MAX_ITEMS);
                 for e in t.map.values() {
-                    assert!(path_ok(&e.path) && tags_ok(&e.tags) && note_ok(&e.note) && !(e.tags.is_empty() && e.note.is_empty()));
+                    assert!(
+                        path_ok(&e.path)
+                            && tags_ok(&e.tags)
+                            && note_ok(&e.note)
+                            && !(e.tags.is_empty() && e.note.is_empty())
+                    );
                 }
                 assert_eq!(round(&t), t, "{:?}", String::from_utf8_lossy(&bytes));
                 kept += t.len();

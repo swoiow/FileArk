@@ -3,14 +3,55 @@ use std::ptr;
 
 use windows::Win32::Foundation::{HWND, LPARAM, PROPERTYKEY, RPC_E_WRONG_THREAD};
 use windows::Win32::System::Registry::{
-    HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, RRF_RT_REG_DWORD, RegCloseKey, RegEnumKeyExW, RegGetValueW, RegOpenKeyExW,
+    HKEY,
+    HKEY_CURRENT_USER,
+    HKEY_LOCAL_MACHINE,
+    KEY_READ,
+    RRF_RT_REG_DWORD,
+    RegCloseKey,
+    RegEnumKeyExW,
+    RegGetValueW,
+    RegOpenKeyExW,
 };
-use windows::Win32::UI::Shell::Common::{ITEMIDLIST, SHCOLSTATE, SHCOLSTATE_HIDDEN, SHCOLSTATE_ONBYDEFAULT, SHCOLSTATE_SECONDARYUI, SHCOLSTATE_TYPEMASK, SHCOLSTATE_TYPE_DATE, SHCOLSTATE_TYPE_INT, SHELLDETAILS, STRRET};
+use windows::Win32::UI::Shell::Common::{
+    ITEMIDLIST,
+    SHCOLSTATE,
+    SHCOLSTATE_HIDDEN,
+    SHCOLSTATE_ONBYDEFAULT,
+    SHCOLSTATE_SECONDARYUI,
+    SHCOLSTATE_TYPE_DATE,
+    SHCOLSTATE_TYPE_INT,
+    SHCOLSTATE_TYPEMASK,
+    SHELLDETAILS,
+    STRRET,
+};
 use windows::Win32::UI::Shell::{
-    BHID_SFObject, CSIDL_DESKTOP, IEnumIDList, SHGetDesktopFolder, SHGetFolderLocation, ILClone, ILCombine, ILFindLastID, ILRemoveLastID, IShellFolder,
-    IShellFolder2, IShellItem, SHCONTF_FOLDERS, SHCONTF_INCLUDEHIDDEN, SHCONTF_INCLUDESUPERHIDDEN, SHCONTF_NAVIGATION_ENUM, SHCONTF_NONFOLDERS,
-    SHCreateItemFromIDList, SHCreateItemFromParsingName, SHGDN_INFOLDER, SHGDN_NORMAL, SHGDNF, SHGetIDListFromObject,
-    SHParseDisplayName, SIGDN_DESKTOPABSOLUTEEDITING, SIGDN_DESKTOPABSOLUTEPARSING,
+    BHID_SFObject,
+    CSIDL_DESKTOP,
+    IEnumIDList,
+    ILClone,
+    ILCombine,
+    ILFindLastID,
+    ILRemoveLastID,
+    IShellFolder,
+    IShellFolder2,
+    IShellItem,
+    SHCONTF_FOLDERS,
+    SHCONTF_INCLUDEHIDDEN,
+    SHCONTF_INCLUDESUPERHIDDEN,
+    SHCONTF_NAVIGATION_ENUM,
+    SHCONTF_NONFOLDERS,
+    SHCreateItemFromIDList,
+    SHCreateItemFromParsingName,
+    SHGDN_INFOLDER,
+    SHGDN_NORMAL,
+    SHGDNF,
+    SHGetDesktopFolder,
+    SHGetFolderLocation,
+    SHGetIDListFromObject,
+    SHParseDisplayName,
+    SIGDN_DESKTOPABSOLUTEEDITING,
+    SIGDN_DESKTOPABSOLUTEPARSING,
     SIGDN_NORMALDISPLAY,
 };
 use windows::core::{HSTRING, Interface, PCWSTR, PWSTR, Result, w};
@@ -116,13 +157,19 @@ pub fn is_place_name(name: &str) -> bool {
     }
     if let Some((scheme, _)) = lower.split_once(':')
         && scheme.len() >= 2
-        && scheme.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+        && scheme
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
     {
         return PLACE_SCHEMES.contains(&scheme);
     }
     let path = lower.strip_prefix(r"\\?\").unwrap_or(&lower);
     let b = path.as_bytes();
-    let path = if b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':' { &path[2..] } else { path };
+    let path = if b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':' {
+        &path[2..]
+    } else {
+        path
+    };
     !path.contains(':')
 }
 
@@ -135,7 +182,10 @@ fn is_folder_item(item: &IShellItem) -> bool {
 
 /// The error of a name or an item that is not a place.
 fn not_a_place() -> windows::core::Error {
-    windows::core::Error::new(windows::Win32::Foundation::E_INVALIDARG, crate::i18n::tr("err.not_place"))
+    windows::core::Error::new(
+        windows::Win32::Foundation::E_INVALIDARG,
+        crate::i18n::tr("err.not_place"),
+    )
 }
 
 impl ShellFolder {
@@ -152,7 +202,9 @@ impl ShellFolder {
 
     /// The namespace root: the desktop as Explorer shows it (the user's and the public desktop folders merged).
     pub fn desktop() -> Result<ShellFolder> {
-        Self::from_pidl(&unsafe { Pidl::from_raw(SHGetFolderLocation(None, CSIDL_DESKTOP as i32, None, 0)?) })
+        Self::from_pidl(&unsafe {
+            Pidl::from_raw(SHGetFolderLocation(None, CSIDL_DESKTOP as i32, None, 0)?)
+        })
     }
 
     pub fn from_pidl(pidl: &Pidl) -> Result<ShellFolder> {
@@ -170,15 +222,28 @@ impl ShellFolder {
             let folder: IShellFolder = item.BindToHandler(None, &BHID_SFObject)?;
             let pidl = Pidl::from_raw(SHGetIDListFromObject(&item)?);
             let name = take_cotaskmem_string(item.GetDisplayName(SIGDN_NORMALDISPLAY)?);
-            let parsing_name = take_cotaskmem_string(item.GetDisplayName(SIGDN_DESKTOPABSOLUTEPARSING)?);
-            let editing_name = take_cotaskmem_string(item.GetDisplayName(SIGDN_DESKTOPABSOLUTEEDITING)?);
-            Ok(ShellFolder { folder, pidl, name, parsing_name, editing_name })
+            let parsing_name =
+                take_cotaskmem_string(item.GetDisplayName(SIGDN_DESKTOPABSOLUTEPARSING)?);
+            let editing_name =
+                take_cotaskmem_string(item.GetDisplayName(SIGDN_DESKTOPABSOLUTEEDITING)?);
+            Ok(ShellFolder {
+                folder,
+                pidl,
+                name,
+                parsing_name,
+                editing_name,
+            })
         }
     }
 
     /// Absolute PIDL of a child; cheap, no binding happens.
     pub fn child_pidl(&self, item: &ShellItem) -> Pidl {
-        unsafe { Pidl::from_raw(ILCombine(Some(self.pidl.as_ptr()), Some(item.pidl.as_ptr()))) }
+        unsafe {
+            Pidl::from_raw(ILCombine(
+                Some(self.pidl.as_ptr()),
+                Some(item.pidl.as_ptr()),
+            ))
+        }
     }
 
     /// Absolute PIDL of the containing folder, or `None` at the desktop root.
@@ -202,7 +267,10 @@ impl ShellFolder {
         if last.is_null() {
             return None;
         }
-        let item = ShellItem { parent: parent.folder.clone(), pidl: unsafe { Pidl::from_raw(last) } };
+        let item = ShellItem {
+            parent: parent.folder.clone(),
+            pidl: unsafe { Pidl::from_raw(last) },
+        };
         Some((parent, item))
     }
 
@@ -218,14 +286,21 @@ impl ShellFolder {
 
     /// Lists folders and files, hidden ones included (the UI decides what to show).
     pub fn enumerate(&self) -> Result<Vec<ShellItem>> {
-        self.enumerate_with(SHCONTF_FOLDERS.0 | SHCONTF_NONFOLDERS.0, usize::MAX, HWND::default())
+        self.enumerate_with(
+            SHCONTF_FOLDERS.0 | SHCONTF_NONFOLDERS.0,
+            usize::MAX,
+            HWND::default(),
+        )
     }
 
     /// Lists the folder as Explorer's navigation does (`SHCONTF_NAVIGATION_ENUM`: Network then yields its devices as they
     /// answer, the last one up to 30 s on) and hands each item to `each` the moment the shell returns it; `each`
     /// says whether to go on. Blocks until the shell is done, so not for a window thread.
     pub fn enumerate_navigation(&self, mut each: impl FnMut(ShellItem) -> bool) -> Result<()> {
-        let flags = (SHCONTF_FOLDERS.0 | SHCONTF_NONFOLDERS.0 | SHCONTF_INCLUDEHIDDEN.0 | SHCONTF_NAVIGATION_ENUM.0) as u32;
+        let flags = (SHCONTF_FOLDERS.0
+            | SHCONTF_NONFOLDERS.0
+            | SHCONTF_INCLUDEHIDDEN.0
+            | SHCONTF_NAVIGATION_ENUM.0) as u32;
         let mut e: Option<IEnumIDList> = None;
         unsafe { self.folder.EnumObjects(HWND::default(), flags, &mut e).ok()? };
         let Some(e) = e else { return Ok(()) };
@@ -234,7 +309,10 @@ impl ShellFolder {
             if unsafe { e.Next(&mut one, Some(&mut fetched)) }.is_err() || fetched == 0 {
                 return Ok(());
             }
-            if !each(ShellItem { parent: self.folder.clone(), pidl: unsafe { Pidl::from_raw(one[0]) } }) {
+            if !each(ShellItem {
+                parent: self.folder.clone(),
+                pidl: unsafe { Pidl::from_raw(one[0]) },
+            }) {
                 return Ok(());
             }
         }
@@ -322,7 +400,10 @@ impl ShellFolder {
                 break;
             }
             for p in &batch[..fetched as usize] {
-                out.push(ShellItem { parent: self.folder.clone(), pidl: unsafe { Pidl::from_raw(*p) } });
+                out.push(ShellItem {
+                    parent: self.folder.clone(),
+                    pidl: unsafe { Pidl::from_raw(*p) },
+                });
             }
             if out.len() >= max {
                 break;
@@ -340,15 +421,23 @@ impl ShellFolder {
     fn append_known_folders(&self, out: &mut Vec<ShellItem>) {
         let mut seen: HashSet<String> = out.iter().map(|i| i.parsing_name()).collect();
         let path = w!(r"SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\MyComputer\NameSpace");
-        for guid in [HKEY_LOCAL_MACHINE, HKEY_CURRENT_USER].into_iter().flat_map(|root| visible_namespace_keys(root, path)) {
+        for guid in [HKEY_LOCAL_MACHINE, HKEY_CURRENT_USER]
+            .into_iter()
+            .flat_map(|root| visible_namespace_keys(root, path))
+        {
             let full = HSTRING::from(format!("{THIS_PC}\\::{guid}"));
             let mut abs = ptr::null_mut();
-            if unsafe { SHParseDisplayName(PCWSTR(full.as_ptr()), None, &mut abs, 0, None) }.is_err() {
+            if unsafe { SHParseDisplayName(PCWSTR(full.as_ptr()), None, &mut abs, 0, None) }
+                .is_err()
+            {
                 continue;
             }
             let abs = unsafe { Pidl::from_raw(abs) };
             let child = unsafe { Pidl::from_raw(ILClone(ILFindLastID(abs.as_ptr()))) };
-            let item = ShellItem { parent: self.folder.clone(), pidl: child };
+            let item = ShellItem {
+                parent: self.folder.clone(),
+                pidl: child,
+            };
             if !item.display_name().is_empty() && seen.insert(item.parsing_name()) {
                 out.push(item);
             }
@@ -357,7 +446,9 @@ impl ShellFolder {
 
     /// The columns this folder shows by default (Name, Date modified, Type, Size for filesystem folders).
     pub fn columns(&self) -> Vec<Column> {
-        self.columns_where(64, |state, index| index == 0 || state.is_some_and(|s| s.0 & SHCOLSTATE_ONBYDEFAULT.0 != 0))
+        self.columns_where(64, |state, index| {
+            index == 0 || state.is_some_and(|s| s.0 & SHCOLSTATE_ONBYDEFAULT.0 != 0)
+        })
     }
 
     /// The columns a header right-click offers: the defaults plus the other ones Explorer lists (not those it keeps
@@ -369,7 +460,9 @@ impl ShellFolder {
     /// Every column the folder names that the user could show: no hidden ones and none without a title (what the
     /// "More..." dialog lists). Slower than `menu_columns`: it asks the folder about up to `MAX_COLUMNS` indices.
     pub fn all_columns(&self) -> Vec<Column> {
-        let mut cols = self.columns_where(MAX_COLUMNS, |state, index| index == 0 || state.is_none_or(|s| s.0 & SHCOLSTATE_HIDDEN.0 == 0));
+        let mut cols = self.columns_where(MAX_COLUMNS, |state, index| {
+            index == 0 || state.is_none_or(|s| s.0 & SHCOLSTATE_HIDDEN.0 == 0)
+        });
         cols.retain(|c| !c.title.is_empty());
         cols
     }
@@ -377,17 +470,32 @@ impl ShellFolder {
     /// The columns at these shell indices (those the folder has and titles), in the order given, each once. Asks the
     /// folder about those indices only.
     pub fn columns_at(&self, indices: &[u32]) -> Vec<Column> {
-        let Ok(f2) = self.folder.cast::<IShellFolder2>() else { return Vec::new() };
+        let Ok(f2) = self.folder.cast::<IShellFolder2>() else {
+            return Vec::new();
+        };
         let mut seen = HashSet::new();
-        indices.iter().filter(|&&i| seen.insert(i)).filter_map(|&i| column_at(&f2, i, |_| true).ok().flatten()).filter(|c| !c.title.is_empty()).collect()
+        indices
+            .iter()
+            .filter(|&&i| seen.insert(i))
+            .filter_map(|&i| column_at(&f2, i, |_| true).ok().flatten())
+            .filter(|c| !c.title.is_empty())
+            .collect()
     }
 
-    fn columns_where(&self, limit: u32, keep: impl Fn(Option<SHCOLSTATE>, u32) -> bool) -> Vec<Column> {
+    fn columns_where(
+        &self,
+        limit: u32,
+        keep: impl Fn(Option<SHCOLSTATE>, u32) -> bool,
+    ) -> Vec<Column> {
         let mut cols = Vec::new();
-        let Ok(f2) = self.folder.cast::<IShellFolder2>() else { return cols };
+        let Ok(f2) = self.folder.cast::<IShellFolder2>() else {
+            return cols;
+        };
         for index in 0..limit {
             // Err: the folder has no column at this index, nor past it.
-            let Ok(col) = column_at(&f2, index, |state| keep(state, index)) else { break };
+            let Ok(col) = column_at(&f2, index, |state| keep(state, index)) else {
+                break;
+            };
             cols.extend(col);
         }
         cols
@@ -396,12 +504,17 @@ impl ShellFolder {
     /// The property behind a shell column (what `ShellItem::property_time` reads for a date column).
     pub fn column_key(&self, column: u32) -> Option<PROPERTYKEY> {
         let mut key = PROPERTYKEY::default();
-        unsafe { self.folder.cast::<IShellFolder2>().ok()?.MapColumnToSCID(column, &mut key) }.ok().map(|_| key)
+        unsafe { self.folder.cast::<IShellFolder2>().ok()?.MapColumnToSCID(column, &mut key) }
+            .ok()
+            .map(|_| key)
     }
 
     /// Shell-correct ordering by a column (folders first, locale-aware names, real dates and sizes).
     pub fn compare(&self, column: u32, a: &ShellItem, b: &ShellItem) -> std::cmp::Ordering {
-        let hr = unsafe { self.folder.CompareIDs(LPARAM(column as isize), a.pidl.as_ptr(), b.pidl.as_ptr()) };
+        let hr = unsafe {
+            self.folder
+                .CompareIDs(LPARAM(column as isize), a.pidl.as_ptr(), b.pidl.as_ptr())
+        };
         // A failure HRESULT is no ordering; decoding it would make sort_by's comparator inconsistent.
         if hr.is_err() {
             return std::cmp::Ordering::Equal;
@@ -415,7 +528,11 @@ impl ShellFolder {
 const MAX_COLUMNS: u32 = 1000;
 
 /// The column at `index`: Err when the folder has none there, Ok(None) when `keep` (given its default state) says no.
-fn column_at(f2: &IShellFolder2, index: u32, keep: impl Fn(Option<SHCOLSTATE>) -> bool) -> std::result::Result<Option<Column>, ()> {
+fn column_at(
+    f2: &IShellFolder2,
+    index: u32,
+    keep: impl Fn(Option<SHCOLSTATE>) -> bool,
+) -> std::result::Result<Option<Column>, ()> {
     let mut sd = SHELLDETAILS::default();
     if unsafe { f2.GetDetailsOf(ptr::null(), index, &mut sd) }.is_err() {
         return Err(());
@@ -429,7 +546,13 @@ fn column_at(f2: &IShellFolder2, index: u32, keep: impl Fn(Option<SHCOLSTATE>) -
     let mut ret = { sd.str };
     let title = unsafe { strret_to_string(&mut ret, ptr::null()) };
     // fmt 1 is LVCFMT_RIGHT (sizes, counts).
-    Ok(Some(Column { index, title, width_chars: sd.cxChar, right_align: sd.fmt == 1, kind }))
+    Ok(Some(Column {
+        index,
+        title,
+        width_chars: sd.cxChar,
+        right_align: sd.fmt == 1,
+        kind,
+    }))
 }
 
 /// The `{GUID}` subkeys of `root\path` with whether each is `HiddenByDefault` (Windows 11 hides Documents, Music and
@@ -443,12 +566,35 @@ fn namespace_keys(root: HKEY, path: PCWSTR) -> Vec<(String, bool)> {
     for index in 0.. {
         let mut name = [0u16; 128];
         let mut len = name.len() as u32;
-        if unsafe { RegEnumKeyExW(key, index, Some(PWSTR(name.as_mut_ptr())), &mut len, None, None, None, None) }.is_err() {
+        if unsafe {
+            RegEnumKeyExW(
+                key,
+                index,
+                Some(PWSTR(name.as_mut_ptr())),
+                &mut len,
+                None,
+                None,
+                None,
+                None,
+            )
+        }
+        .is_err()
+        {
             break;
         }
         let guid = String::from_utf16_lossy(&name[..len as usize]);
         let (mut hidden, mut cb) = (0u32, 4u32);
-        let read = unsafe { RegGetValueW(key, &HSTRING::from(guid.as_str()), w!("HiddenByDefault"), RRF_RT_REG_DWORD, None, Some((&mut hidden as *mut u32).cast()), Some(&mut cb)) };
+        let read = unsafe {
+            RegGetValueW(
+                key,
+                &HSTRING::from(guid.as_str()),
+                w!("HiddenByDefault"),
+                RRF_RT_REG_DWORD,
+                None,
+                Some((&mut hidden as *mut u32).cast()),
+                Some(&mut cb),
+            )
+        };
         if guid.starts_with('{') {
             out.push((guid, read.is_ok() && hidden == 1));
         }
@@ -463,20 +609,28 @@ fn visible_namespace_keys(root: HKEY, path: PCWSTR) -> Vec<String> {
 
 /// Whether the header menu offers a column: Name, the defaults, and any not hidden or kept for the "More..." dialog.
 fn in_menu(state: Option<SHCOLSTATE>, index: u32) -> bool {
-    index == 0 || state.is_some_and(|s| s.0 & SHCOLSTATE_ONBYDEFAULT.0 != 0 || s.0 & (SHCOLSTATE_HIDDEN.0 | SHCOLSTATE_SECONDARYUI.0) == 0)
+    index == 0
+        || state.is_some_and(|s| {
+            s.0 & SHCOLSTATE_ONBYDEFAULT.0 != 0
+                || s.0 & (SHCOLSTATE_HIDDEN.0 | SHCOLSTATE_SECONDARYUI.0) == 0
+        })
 }
 
 /// The errors after which a place the user asked for is tried once more with a window, so that Windows may ask: access
 /// denied, a wrong password, a logon failure, a connection not made. Not a share or server that is not there.
 pub fn windows_may_ask(code: windows::core::HRESULT) -> bool {
     // ERROR_ACCESS_DENIED, ERROR_INVALID_PASSWORD, ERROR_LOGON_FAILURE, ERROR_CONNECTION_UNAVAIL, ERROR_NOT_CONNECTED
-    [5u32, 86, 1326, 1201, 2250].iter().any(|&e| code == windows::core::HRESULT::from_win32(e))
+    [5u32, 86, 1326, 1201, 2250]
+        .iter()
+        .any(|&e| code == windows::core::WIN32_ERROR(e).to_hresult())
 }
 
 /// `\\server\share` of a UNC place name; None for anything else (`\\?\`, `\\.\`, a server alone, a path, text that
 /// `is_place_name` refuses).
 pub fn share_of(name: &str) -> Option<&str> {
-    let rest = name.strip_prefix(r"\\").filter(|r| !r.starts_with(['?', '.']) && is_place_name(name))?;
+    let rest = name
+        .strip_prefix(r"\\")
+        .filter(|r| !r.starts_with(['?', '.']) && is_place_name(name))?;
     let mut parts = rest.splitn(3, '\\');
     let (server, share) = (parts.next()?, parts.next()?);
     (!server.is_empty() && !share.is_empty()).then(|| &name[..2 + server.len() + 1 + share.len()])
@@ -487,11 +641,31 @@ pub fn share_of(name: &str) -> Option<&str> {
 /// Whether it is connected now; false for a name that is not on a share. Blocks while the box is up: not for a window's
 /// thread. Not run against a share that wants other credentials (none here): built from the documentation.
 pub fn connect_share(name: &str, owner: HWND) -> bool {
-    use windows::Win32::NetworkManagement::WNet::{CONNECT_INTERACTIVE, NETRESOURCEW, RESOURCETYPE_DISK, WNetAddConnection3W};
-    let Some(share) = share_of(name) else { return false };
+    use windows::Win32::NetworkManagement::WNet::{
+        CONNECT_INTERACTIVE,
+        NETRESOURCEW,
+        RESOURCETYPE_DISK,
+        WNetAddConnection3W,
+    };
+    let Some(share) = share_of(name) else {
+        return false;
+    };
     let remote = HSTRING::from(share);
-    let res = NETRESOURCEW { dwType: RESOURCETYPE_DISK, lpRemoteName: PWSTR(remote.as_ptr() as *mut u16), ..Default::default() };
-    unsafe { WNetAddConnection3W(Some(owner), &res, PCWSTR::null(), PCWSTR::null(), CONNECT_INTERACTIVE) }.is_ok()
+    let res = NETRESOURCEW {
+        dwType: RESOURCETYPE_DISK,
+        lpRemoteName: PWSTR(remote.as_ptr() as *mut u16),
+        ..Default::default()
+    };
+    unsafe {
+        WNetAddConnection3W(
+            Some(owner),
+            &res,
+            PCWSTR::null(),
+            PCWSTR::null(),
+            CONNECT_INTERACTIVE,
+        )
+    }
+    .is_ok()
 }
 
 /// Convenience for the UI: open then list.
@@ -503,14 +677,23 @@ pub fn list(name: &str) -> Result<(ShellFolder, Vec<ShellItem>)> {
 
 #[cfg(test)]
 mod tests {
+    use windows::Win32::UI::Shell::Common::SHCOLSTATE_TYPE_STR;
+
     use super::*;
     use crate::com::ComInit;
-    use windows::Win32::UI::Shell::Common::SHCOLSTATE_TYPE_STR;
 
     #[test]
     fn descending_first_by_type() {
-        let c = |kind| Column { index: 0, title: String::new(), width_chars: 0, right_align: false, kind };
-        assert!(c(SHCOLSTATE_TYPE_INT).descending_first() && c(SHCOLSTATE_TYPE_DATE).descending_first());
+        let c = |kind| Column {
+            index: 0,
+            title: String::new(),
+            width_chars: 0,
+            right_align: false,
+            kind,
+        };
+        assert!(
+            c(SHCOLSTATE_TYPE_INT).descending_first() && c(SHCOLSTATE_TYPE_DATE).descending_first()
+        );
         assert!(!c(SHCOLSTATE_TYPE_STR).descending_first());
     }
 
@@ -521,7 +704,12 @@ mod tests {
         assert!(in_menu(st(SHCOLSTATE(0)), 3));
         assert!(!in_menu(st(SHCOLSTATE_SECONDARYUI), 3));
         assert!(!in_menu(st(SHCOLSTATE_HIDDEN), 3));
-        assert!(in_menu(st(SHCOLSTATE(SHCOLSTATE_ONBYDEFAULT.0 | SHCOLSTATE_SECONDARYUI.0)), 3));
+        assert!(in_menu(
+            st(SHCOLSTATE(
+                SHCOLSTATE_ONBYDEFAULT.0 | SHCOLSTATE_SECONDARYUI.0
+            )),
+            3
+        ));
         assert!(in_menu(None, 0));
         assert!(!in_menu(None, 5));
     }
@@ -530,13 +718,19 @@ mod tests {
     fn adopt_gives_libraries_their_names_here() {
         let _c = ComInit::sta();
         // The Libraries root and a library; none on a server image, and an empty one has nothing to look at.
-        for lib in [r"::{031E4825-7B94-4DC3-B131-E946B44C8DD5}", r"::{031E4825-7B94-4DC3-B131-E946B44C8DD5}\Documents.library-ms"] {
+        for lib in [
+            r"::{031E4825-7B94-4DC3-B131-E946B44C8DD5}",
+            r"::{031E4825-7B94-4DC3-B131-E946B44C8DD5}\Documents.library-ms",
+        ] {
             if !ShellFolder::parse(lib).and_then(|f| f.enumerate()).is_ok_and(|v| !v.is_empty()) {
                 continue;
             }
             let (mut f, mut items) = bound_elsewhere(std::path::Path::new(lib));
             f.adopt(&mut items).unwrap();
-            assert!(!items[0].display_name().is_empty() && !items[0].in_folder_name().is_empty(), "{lib}: rebound here, it answers");
+            assert!(
+                !items[0].display_name().is_empty() && !items[0].in_folder_name().is_empty(),
+                "{lib}: rebound here, it answers"
+            );
             assert!(f.enumerate().is_ok(), "{lib}");
         }
     }
@@ -569,7 +763,11 @@ mod tests {
         let (mut f, mut items) = bound_elsewhere(&dir);
         let before = f.folder.as_raw();
         f.adopt(&mut items).unwrap();
-        assert_eq!(f.folder.as_raw(), before, "a file system folder works from any thread");
+        assert_eq!(
+            f.folder.as_raw(),
+            before,
+            "a file system folder works from any thread"
+        );
         assert!(items.iter().any(|i| i.file_name() == "a.txt"));
 
         let (mut z, mut none) = bound_elsewhere(&zip);
@@ -593,15 +791,24 @@ mod tests {
             let mut items = f.enumerate().unwrap();
             let bound = f.folder.as_raw();
             f.park(&mut items).unwrap();
-            assert!(f.folder.as_raw() != bound && items.iter().all(|i| i.parent.as_raw() == f.folder.as_raw()), "no reference to the worker's object is left");
+            assert!(
+                f.folder.as_raw() != bound
+                    && items.iter().all(|i| i.parent.as_raw() == f.folder.as_raw()),
+                "no reference to the worker's object is left"
+            );
             Box::into_raw(Box::new((f, items))) as usize
         })
         .join()
         .unwrap();
-        let (mut f, mut items) = *unsafe { Box::from_raw(addr as *mut (ShellFolder, Vec<ShellItem>)) };
+        let (mut f, mut items) =
+            *unsafe { Box::from_raw(addr as *mut (ShellFolder, Vec<ShellItem>)) };
         let parked = f.folder.as_raw();
         f.rebind(&mut items).unwrap();
-        assert!(f.folder.as_raw() != parked && items.iter().all(|i| i.parent.as_raw() == f.folder.as_raw()), "bound again here");
+        assert!(
+            f.folder.as_raw() != parked
+                && items.iter().all(|i| i.parent.as_raw() == f.folder.as_raw()),
+            "bound again here"
+        );
         assert!(items.iter().any(|i| i.file_name() == "a.txt"));
         assert!(f.enumerate().is_ok_and(|v| v.len() == items.len()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -610,7 +817,8 @@ mod tests {
     #[test]
     fn menu_columns_extend_the_defaults() {
         let _c = ComInit::sta();
-        let dir = std::env::temp_dir().join(format!("rexplorer-test-menucols-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("rexplorer-test-menucols-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let f = ShellFolder::parse(dir.to_str().unwrap()).unwrap();
         let (defaults, menu) = (f.columns(), f.menu_columns());
@@ -623,18 +831,32 @@ mod tests {
     #[test]
     fn every_column_includes_ones_the_menu_leaves_out_and_asks_by_index() {
         let _c = ComInit::sta();
-        let dir = std::env::temp_dir().join(format!("rexplorer-test-allcols-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("rexplorer-test-allcols-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let f = ShellFolder::parse(dir.to_str().unwrap()).unwrap();
         let (menu, all) = (f.menu_columns(), f.all_columns());
-        let extra = all.iter().find(|c| !menu.iter().any(|m| m.index == c.index)).expect("a column the menu leaves out").clone();
+        let extra = all
+            .iter()
+            .find(|c| !menu.iter().any(|m| m.index == c.index))
+            .expect("a column the menu leaves out")
+            .clone();
         let by_index = f.columns_at(&[extra.index, 0, extra.index]);
         let none = f.columns_at(&[100_000]);
         let _ = std::fs::remove_dir_all(&dir);
-        assert!(all.len() > menu.len() && all.iter().all(|c| !c.title.is_empty()), "{} of {}", all.len(), menu.len());
+        assert!(
+            all.len() > menu.len() && all.iter().all(|c| !c.title.is_empty()),
+            "{} of {}",
+            all.len(),
+            menu.len()
+        );
         assert!(all.windows(2).all(|w| w[0].index < w[1].index) && all[0].index == 0);
         let got: Vec<(u32, &str)> = by_index.iter().map(|c| (c.index, c.title.as_str())).collect();
-        assert_eq!(got, [(extra.index, extra.title.as_str()), (0, all[0].title.as_str())], "in the order asked, each once");
+        assert_eq!(
+            got,
+            [(extra.index, extra.title.as_str()), (0, all[0].title.as_str())],
+            "in the order asked, each once"
+        );
         assert!(none.is_empty(), "no such column");
     }
 
@@ -657,12 +879,21 @@ mod tests {
             };
             // Random, always Less, cyclic: each gives a permutation, no panic.
             let mut r2 = rnd();
-            assert!(is_perm(&sort_order(&v, |_, _| {
-                r2 = r2.wrapping_mul(6364136223846793005).wrapping_add(1);
-                [Ordering::Less, Ordering::Equal, Ordering::Greater][(r2 >> 33) as usize % 3]
-            })), "random {n}");
-            assert!(is_perm(&sort_order(&v, |_, _| Ordering::Less)), "always Less {n}");
-            assert!(is_perm(&sort_order(&v, |a, b| ((a % 3 + 3 - b % 3) % 3).cmp(&1))), "cyclic {n}");
+            assert!(
+                is_perm(&sort_order(&v, |_, _| {
+                    r2 = r2.wrapping_mul(6364136223846793005).wrapping_add(1);
+                    [Ordering::Less, Ordering::Equal, Ordering::Greater][(r2 >> 33) as usize % 3]
+                })),
+                "random {n}"
+            );
+            assert!(
+                is_perm(&sort_order(&v, |_, _| Ordering::Less)),
+                "always Less {n}"
+            );
+            assert!(
+                is_perm(&sort_order(&v, |a, b| ((a % 3 + 3 - b % 3) % 3).cmp(&1))),
+                "cyclic {n}"
+            );
             // A total order, with ties: the same as the standard stable sort.
             let mut want: Vec<(u64, usize)> = v.iter().copied().zip(0..).collect();
             want.sort_by_key(|x| x.0);
@@ -687,23 +918,55 @@ mod tests {
         let count = |v: &[u64], ours: bool| {
             let mut n = 0usize;
             let mut c = v.to_vec();
-            if ours { stable_sort_by(&mut c, |x, y| { n += 1; x.cmp(y) }) } else { c.sort_by(|x, y| { n += 1; x.cmp(y) }) }
+            if ours {
+                stable_sort_by(&mut c, |x, y| {
+                    n += 1;
+                    x.cmp(y)
+                })
+            } else {
+                c.sort_by(|x, y| {
+                    n += 1;
+                    x.cmp(y)
+                })
+            }
             n
         };
-        let (rs, ro, ss, so) = (count(&v, false), count(&v, true), count(&a, false), count(&a, true));
-        println!("100000 rows: sort_by {std_time:?}, stable_sort_by {ours:?}; comparisons random {rs} vs {ro}, in order {ss} vs {so}");
-        assert!(ro as f64 <= rs as f64 * 1.2 && so <= ss * 2, "{rs} {ro} {ss} {so}");
+        let (rs, ro, ss, so) = (
+            count(&v, false),
+            count(&v, true),
+            count(&a, false),
+            count(&a, true),
+        );
+        println!(
+            "100000 rows: sort_by {std_time:?}, stable_sort_by {ours:?}; comparisons random {rs} vs {ro}, in order {ss} vs {so}"
+        );
+        assert!(
+            ro as f64 <= rs as f64 * 1.2 && so <= ss * 2,
+            "{rs} {ro} {ss} {so}"
+        );
     }
 
     #[test]
     fn only_a_share_is_connected_and_only_some_errors_ask() {
         assert_eq!(share_of(r"\\srv\share"), Some(r"\\srv\share"));
         assert_eq!(share_of(r"\\srv\share\a\b"), Some(r"\\srv\share"));
-        for none in [r"\\srv", r"\\srv\", r"\\?\C:\x", r"\\.\pipe\x", r"C:\x", "shell:Downloads", r"\\srv\s:x", r"\\\x"] {
+        for none in [
+            r"\\srv",
+            r"\\srv\",
+            r"\\?\C:\x",
+            r"\\.\pipe\x",
+            r"C:\x",
+            "shell:Downloads",
+            r"\\srv\s:x",
+            r"\\\x",
+        ] {
             assert_eq!(share_of(none), None, "{none}");
         }
-        assert!(!connect_share(r"C:\Windows", HWND::default()), "not a share: nothing is asked");
-        let code = |e: u32| windows::core::HRESULT::from_win32(e);
+        assert!(
+            !connect_share(r"C:\Windows", HWND::default()),
+            "not a share: nothing is asked"
+        );
+        let code = |e: u32| windows::core::WIN32_ERROR(e).to_hresult();
         assert!([5, 86, 1326, 1201, 2250].into_iter().all(|e| windows_may_ask(code(e))));
         // ERROR_BAD_NETPATH, ERROR_BAD_NET_NAME, not found, ERROR_CANCELLED: nothing to sign in to, or answered already.
         assert!([53, 67, 2, 3, 1223].into_iter().all(|e| !windows_may_ask(code(e))));
@@ -742,7 +1005,6 @@ mod tests {
             "\\\\?\\C:\\Windows",
             "shell:MyComputerFolder",
             "SHELL:Downloads",
-            "shell:::{F874310E-B6B7-47DC-BC84-B9E6B38F5903}",
             "::{20D04FE0-3AEA-1069-A2D8-08002B30309D}\\\\\\?\\usb#vid_1&pid_2#3#{6ac27878-a6fa-4155-ba85-f98f491d4f33}",
             "ftp://u@127.0.0.1:2121/a",
             "FTPS://h/",
@@ -763,7 +1025,10 @@ mod tests {
         let mut abs = ptr::null_mut();
         unsafe { SHParseDisplayName(PCWSTR(wide.as_ptr()), None, &mut abs, 0, None) }.unwrap();
         let link = unsafe { Pidl::from_raw(abs) };
-        assert!(ShellFolder::from_pidl(&link).is_err(), "a link item is not a place");
+        assert!(
+            ShellFolder::from_pidl(&link).is_err(),
+            "a link item is not a place"
+        );
         assert!(ShellFolder::parse("rexprobe-none:x").is_err());
         // A file is not a place either; its folder is.
         let exe = std::env::current_exe().unwrap();
@@ -779,8 +1044,6 @@ mod tests {
             "shell:ControlPanelFolder",
             "::{26EE0668-A00A-44D7-9371-BEB064C98683}\\0\\::{BB06C0E4-D293-4F75-8A90-CB05B6477EEE}",
             "::{21EC2020-3AEA-1069-A2DD-08002B30309D}",
-            "shell:::{F874310E-B6B7-47DC-BC84-B9E6B38F5903}",
-            "shell:::{E88865EA-0E1C-4E20-9AA6-EDCD0212C87C}",
             "::{20D04FE0-3AEA-1069-A2D8-08002B30309D}",
             "shell:Libraries",
             "shell:Libraries\\Documents.library-ms",
@@ -792,6 +1055,17 @@ mod tests {
         ] {
             assert!(ShellFolder::parse(name).is_ok(), "{name}");
         }
+        // env: the Home and Gallery namespaces exist on most Windows installs, not all
+        // (Gallery is Windows 11; Home varies); where they resolve they must open. The
+        // sidebar already treats both as optional rows.
+        for optional in [
+            "shell:::{F874310E-B6B7-47DC-BC84-B9E6B38F5903}",
+            "shell:::{E88865EA-0E1C-4E20-9AA6-EDCD0212C87C}",
+        ] {
+            if let Ok(f) = ShellFolder::parse(optional) {
+                assert!(!f.parsing_name.is_empty(), "{optional}");
+            }
+        }
         assert!(ShellFolder::desktop().is_ok());
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -801,30 +1075,54 @@ mod tests {
         // Navigation reaches the shell only through ShellFolder (the gate above); what starts a program or hands a name
         // to Explorer is listed here, each with what it is given. A new one fails this test until it is judged.
         let known: &[(&str, &str, usize)] = &[
-            ("app/src/address_run.rs", "shell_open(", 1),  // what the user typed, by classify's rules; one caller
-            ("app/src/instance.rs", "ShellExecute", 2),    // the terminal by its full path; a file extracted from an archive
-            ("app/src/main.rs", "ShellExecute", 1),        // the fixed release page
-            ("app/src/main.rs", "open_in_explorer(", 2),   // the tab shown (Ctrl+Shift+E); --recover after ShellFolder::parse
-            ("app/src/main.rs", "run_explorer(", 1),       // --recover with no place: Explorer's own start
+            ("app/src/address_run.rs", "shell_open(", 1), // what the user typed, by classify's rules; one caller
+            ("app/src/instance.rs", "ShellExecute", 2), // the terminal by its full path; a file extracted from an archive
+            ("app/src/main.rs", "ShellExecute", 1),     // the fixed release page
+            ("app/src/main.rs", "open_in_explorer(", 2), // the tab shown (Ctrl+Shift+E); --recover after ShellFolder::parse
+            ("app/src/main.rs", "run_explorer(", 1), // --recover with no place: Explorer's own start
             ("app/src/source.rs", "open_in_explorer(", 1), // a loaded place the embedded view could not show
             ("core/src/browser.rs", "BrowseToIDList(", 1), // a loaded place (Source::Browser)
-            ("core/src/fallback.rs", "ShellExecute", 2),   // open_in_explorer and shell_open themselves
-            ("core/src/fallback.rs", "run_explorer(", 1),  // an `/idlist` command line, rebuilt by cli::forward_of
-            ("core/src/fallback.rs", "shell_open(", 1),    // a command line that is one link alone (cli::forward_of)
+            ("core/src/fallback.rs", "ShellExecute", 2), // open_in_explorer and shell_open themselves
+            ("core/src/fallback.rs", "run_explorer(", 1), // an `/idlist` command line, rebuilt by cli::forward_of
+            ("core/src/fallback.rs", "shell_open(", 1), // a command line that is one link alone (cli::forward_of)
         ];
-        let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().to_path_buf();
+        let crates =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().to_path_buf();
         let mut found = Vec::new();
         for dir in ["app/src", "core/src"] {
-            for entry in std::fs::read_dir(crates.join(dir)).unwrap().flatten().filter(|e| e.path().extension().is_some_and(|x| x == "rs")) {
+            for entry in std::fs::read_dir(crates.join(dir))
+                .unwrap()
+                .flatten()
+                .filter(|e| e.path().extension().is_some_and(|x| x == "rs"))
+            {
                 let text = std::fs::read_to_string(entry.path()).unwrap();
                 let code = text.split("mod tests {").next().unwrap_or("");
                 let name = format!("{dir}/{}", entry.file_name().to_string_lossy());
-                for word in ["ShellExecute", "open_in_explorer(", "run_explorer(", "BrowseToIDList(", "shell_open("] {
+                for word in [
+                    "ShellExecute",
+                    "open_in_explorer(",
+                    "run_explorer(",
+                    "BrowseToIDList(",
+                    "shell_open(",
+                ] {
                     let calls = code
                         .lines()
                         .map(str::trim_start)
-                        .filter(|l| !l.starts_with("//") && !l.starts_with("use ") && !l.starts_with("pub fn") && !l.starts_with("fn "))
-                        .map(|l| l.matches(word).filter(|_| word.ends_with('(') || l.contains(&format!("{word}W(")) || l.contains(&format!("{word}ExW("))).count())
+                        .filter(|l| {
+                            !l.starts_with("//")
+                                && !l.starts_with("use ")
+                                && !l.starts_with("pub fn")
+                                && !l.starts_with("fn ")
+                        })
+                        .map(|l| {
+                            l.matches(word)
+                                .filter(|_| {
+                                    word.ends_with('(')
+                                        || l.contains(&format!("{word}W("))
+                                        || l.contains(&format!("{word}ExW("))
+                                })
+                                .count()
+                        })
                         .sum::<usize>();
                     if calls > 0 {
                         found.push((name.clone(), word, calls));
@@ -833,7 +1131,8 @@ mod tests {
             }
         }
         found.sort();
-        let mut want: Vec<(String, &str, usize)> = known.iter().map(|(f, w, n)| (f.to_string(), *w, *n)).collect();
+        let mut want: Vec<(String, &str, usize)> =
+            known.iter().map(|(f, w, n)| (f.to_string(), *w, *n)).collect();
         want.sort();
         assert_eq!(found, want);
     }
@@ -867,7 +1166,10 @@ mod tests {
         assert!(cols.len() >= 4, "{} columns", cols.len());
         let a = items.iter().find(|i| bare(i.display_name()) == "a").unwrap();
         let size_of_a = a.detail(cols[1].index);
-        let sizes = (a.size(), items.iter().find(|i| i.is_folder()).unwrap().size());
+        let sizes = (
+            a.size(),
+            items.iter().find(|i| i.is_folder()).unwrap().size(),
+        );
         std::fs::remove_dir_all(&dir).unwrap();
         // Folders sort first.
         assert_eq!(
@@ -880,32 +1182,58 @@ mod tests {
             ]
         );
         assert_eq!(cols[0].kind, SHCOLSTATE_TYPE_STR, "Name");
-        assert!(cols.iter().any(|c| c.kind == SHCOLSTATE_TYPE_DATE), "a date column");
+        assert!(
+            cols.iter().any(|c| c.kind == SHCOLSTATE_TYPE_DATE),
+            "a date column"
+        );
         assert!(size_of_a.starts_with("1 "), "size text: {size_of_a:?}");
         assert_eq!(sizes, (Some(1), Some(0)), "the shell reports 0 for folders");
     }
 
     #[test]
     fn enumerate_returns_hidden_and_protected_files_and_is_shown_filters_them() {
-        use windows::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_SYSTEM, SetFileAttributesW};
+        use windows::Win32::Storage::FileSystem::{
+            FILE_ATTRIBUTE_HIDDEN,
+            FILE_ATTRIBUTE_SYSTEM,
+            SetFileAttributesW,
+        };
         let _c = ComInit::sta();
-        let dir = std::env::temp_dir().join(format!("rexplorer-test-protected-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("rexplorer-test-protected-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        for (n, attrs) in [("plain.txt", 0), ("hid.txt", FILE_ATTRIBUTE_HIDDEN.0), ("prot.txt", FILE_ATTRIBUTE_HIDDEN.0 | FILE_ATTRIBUTE_SYSTEM.0)] {
+        for (n, attrs) in [
+            ("plain.txt", 0),
+            ("hid.txt", FILE_ATTRIBUTE_HIDDEN.0),
+            (
+                "prot.txt",
+                FILE_ATTRIBUTE_HIDDEN.0 | FILE_ATTRIBUTE_SYSTEM.0,
+            ),
+        ] {
             std::fs::write(dir.join(n), b"x").unwrap();
             if attrs != 0 {
-                unsafe { SetFileAttributesW(&HSTRING::from(dir.join(n).as_os_str()), windows::Win32::Storage::FileSystem::FILE_FLAGS_AND_ATTRIBUTES(attrs)) }.unwrap();
+                unsafe {
+                    SetFileAttributesW(
+                        &HSTRING::from(dir.join(n).as_os_str()),
+                        windows::Win32::Storage::FileSystem::FILE_FLAGS_AND_ATTRIBUTES(attrs),
+                    )
+                }
+                .unwrap();
             }
         }
         let (_, items) = list(dir.to_str().unwrap()).unwrap();
         let shown = |sh, sp| {
-            let mut v: Vec<String> = items.iter().filter(|i| i.is_shown(sh, sp)).map(|i| i.file_name()).collect();
+            let mut v: Vec<String> =
+                items.iter().filter(|i| i.is_shown(sh, sp)).map(|i| i.file_name()).collect();
             v.sort();
             v
         };
         let (all, hidden_only, none) = (shown(true, true), shown(true, false), shown(false, false));
         std::fs::remove_dir_all(&dir).unwrap();
-        assert_eq!(all, ["hid.txt", "plain.txt", "prot.txt"], "enumerate returns protected files");
+        assert_eq!(
+            all,
+            ["hid.txt", "plain.txt", "prot.txt"],
+            "enumerate returns protected files"
+        );
         assert_eq!(hidden_only, ["hid.txt", "plain.txt"]);
         assert_eq!(none, ["plain.txt"]);
     }
@@ -918,13 +1246,29 @@ mod tests {
         let file = dir.join("a.txt");
         std::fs::write(&file, b"x").unwrap();
         let old = std::time::SystemTime::now() - std::time::Duration::from_secs(40 * 86_400);
-        std::fs::File::options().write(true).open(&file).unwrap().set_modified(old).unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&file)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
         let (f, items) = list(dir.to_str().unwrap()).unwrap();
-        let date = f.columns().into_iter().find(|c| c.kind == SHCOLSTATE_TYPE_DATE).expect("a date column");
+        let date = f
+            .columns()
+            .into_iter()
+            .find(|c| c.kind == SHCOLSTATE_TYPE_DATE)
+            .expect("a date column");
         let key = f.column_key(date.index).expect("its property");
         let ft = items[0].property_time(&key).expect("a date");
-        let unix = ((ft.dwHighDateTime as u64) << 32 | ft.dwLowDateTime as u64) / 10_000_000 - 11_644_473_600;
-        let fs = std::fs::metadata(&file).unwrap().modified().unwrap().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+        let unix = ((ft.dwHighDateTime as u64) << 32 | ft.dwLowDateTime as u64) / 10_000_000
+            - 11_644_473_600;
+        let fs = std::fs::metadata(&file)
+            .unwrap()
+            .modified()
+            .unwrap()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
         std::fs::remove_dir_all(&dir).unwrap();
         assert!(unix.abs_diff(fs) <= 2, "shell {unix} vs fs {fs}");
     }
@@ -944,26 +1288,63 @@ mod tests {
         let _c = ComInit::sta();
         let (_, items) = list("shell:MyComputerFolder").unwrap();
         let names: Vec<String> = items.iter().map(|i| i.display_name()).collect();
-        assert!(items.iter().any(|i| i.parsing_name() == r"C:\"), "{names:?}");
+        assert!(
+            items.iter().any(|i| i.parsing_name() == r"C:\"),
+            "{names:?}"
+        );
         // The folders Windows 11 marks HiddenByDefault stay out; where the keys are absent there is nothing to check.
-        let all = namespace_keys(HKEY_LOCAL_MACHINE, w!(r"SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\MyComputer\NameSpace"));
+        let all = namespace_keys(
+            HKEY_LOCAL_MACHINE,
+            w!(r"SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\MyComputer\NameSpace"),
+        );
         for (guid, _) in all.iter().filter(|k| k.1) {
-            assert!(items.iter().all(|i| !i.parsing_name().eq_ignore_ascii_case(&format!("::{guid}"))), "{guid} is hidden by default: {names:?}");
+            assert!(
+                items
+                    .iter()
+                    .all(|i| !i.parsing_name().eq_ignore_ascii_case(&format!("::{guid}"))),
+                "{guid} is hidden by default: {names:?}"
+            );
         }
         assert!(items.iter().all(|i| i.is_folder()), "{names:?}");
     }
 
     #[test]
     fn hidden_by_default_keys_are_skipped() {
-        use windows::Win32::System::Registry::{REG_DWORD, REG_OPTION_VOLATILE, RegCreateKeyExW, RegDeleteKeyW, RegSetValueExW};
+        use windows::Win32::System::Registry::{
+            REG_DWORD,
+            REG_OPTION_VOLATILE,
+            RegCreateKeyExW,
+            RegDeleteKeyW,
+            RegSetValueExW,
+        };
         // Not below Software\rexplorer-test: a volatile key there would refuse the keys the install checks make.
         let base = format!(r"Software\rexplorer-hidden-keys-{}", std::process::id());
         let make = |name: &str, hidden: Option<u32>| unsafe {
             let mut k = HKEY::default();
             let sub = HSTRING::from(format!(r"{base}\{name}"));
-            RegCreateKeyExW(HKEY_CURRENT_USER, &sub, None, PCWSTR::null(), REG_OPTION_VOLATILE, KEY_READ | windows::Win32::System::Registry::KEY_WRITE, None, &mut k, None).ok().unwrap();
+            RegCreateKeyExW(
+                HKEY_CURRENT_USER,
+                &sub,
+                None,
+                PCWSTR::null(),
+                REG_OPTION_VOLATILE,
+                KEY_READ | windows::Win32::System::Registry::KEY_WRITE,
+                None,
+                &mut k,
+                None,
+            )
+            .ok()
+            .unwrap();
             if let Some(v) = hidden {
-                RegSetValueExW(k, w!("HiddenByDefault"), None, REG_DWORD, Some(&v.to_le_bytes())).ok().unwrap();
+                RegSetValueExW(
+                    k,
+                    w!("HiddenByDefault"),
+                    None,
+                    REG_DWORD,
+                    Some(&v.to_le_bytes()),
+                )
+                .ok()
+                .unwrap();
             }
             let _ = RegCloseKey(k);
         };
@@ -975,7 +1356,12 @@ mod tests {
         let mut seen = visible_namespace_keys(HKEY_CURRENT_USER, PCWSTR(wbase.as_ptr()));
         seen.sort();
         for sub in ["{A}", "{B}", "{C}", "NotAGuid", ""] {
-            let _ = unsafe { RegDeleteKeyW(HKEY_CURRENT_USER, &HSTRING::from(format!(r"{base}\{sub}").trim_end_matches('\\'))) };
+            let _ = unsafe {
+                RegDeleteKeyW(
+                    HKEY_CURRENT_USER,
+                    &HSTRING::from(format!(r"{base}\{sub}").trim_end_matches('\\')),
+                )
+            };
         }
         assert_eq!(seen, ["{B}", "{C}"]);
     }
@@ -991,17 +1377,41 @@ mod tests {
         let fmtid = GUID::from_u128(0x9B174B35_40FF_11D2_A27E_00C04FC30871);
         let shown = pc.columns();
         // System.Capacity is pid 3, System.FreeSpace pid 2.
-        let of = |pid| shown.iter().find(|col| pc.column_key(col.index).is_some_and(|k: PROPERTYKEY| k.fmtid == fmtid && k.pid == pid)).expect("on by default");
+        let of = |pid| {
+            shown
+                .iter()
+                .find(|col| {
+                    pc.column_key(col.index)
+                        .is_some_and(|k: PROPERTYKEY| k.fmtid == fmtid && k.pid == pid)
+                })
+                .expect("on by default")
+        };
         let gb = |text: String| {
-            let digits: String = text.chars().take_while(|ch| ch.is_ascii_digit() || *ch == '.' || *ch == ',').collect();
+            let digits: String = text
+                .chars()
+                .take_while(|ch| ch.is_ascii_digit() || *ch == '.' || *ch == ',')
+                .collect();
             let n: f64 = digits.replace(',', ".").parse().expect(&text);
-            n * match text.trim_start_matches(|ch: char| ch.is_ascii_digit() || ch == '.' || ch == ',').trim() { "TB" => 1024.0, "GB" => 1.0, "MB" => 1.0 / 1024.0, u => panic!("{u}") }
+            n * match text
+                .trim_start_matches(|ch: char| ch.is_ascii_digit() || ch == '.' || ch == ',')
+                .trim()
+            {
+                "TB" => 1024.0,
+                "GB" => 1.0,
+                "MB" => 1.0 / 1024.0,
+                u => panic!("{u}"),
+            }
         };
         let (total, free) = (gb(c.detail(of(3).index)), gb(c.detail(of(2).index)));
         let (mut t, mut f) = (0u64, 0u64);
         unsafe { GetDiskFreeSpaceExW(w!(r"C:\"), None, Some(&mut t), Some(&mut f)).unwrap() };
         let g = |b: u64| b as f64 / (1u64 << 30) as f64;
-        assert!((total - g(t)).abs() < 1.0 && (free - g(f)).abs() < 1.0, "shell {total}/{free} GB, system {}/{}", g(t), g(f));
+        assert!(
+            (total - g(t)).abs() < 1.0 && (free - g(f)).abs() < 1.0,
+            "shell {total}/{free} GB, system {}/{}",
+            g(t),
+            g(f)
+        );
     }
 
     #[test]
@@ -1023,14 +1433,24 @@ mod tests {
     fn desktop_root_merges_user_and_public_desktops() {
         use windows::Win32::UI::Shell::{FOLDERID_Desktop, FOLDERID_PublicDesktop};
         let _c = ComInit::sta();
-        let shown: Vec<String> = ShellFolder::desktop().unwrap().enumerate().unwrap().iter().map(|i| i.parsing_name().to_lowercase()).collect();
+        let shown: Vec<String> = ShellFolder::desktop()
+            .unwrap()
+            .enumerate()
+            .unwrap()
+            .iter()
+            .map(|i| i.parsing_name().to_lowercase())
+            .collect();
         for id in [&FOLDERID_Desktop, &FOLDERID_PublicDesktop] {
             let dir = crate::install::known_folder(id).unwrap();
             for e in std::fs::read_dir(&dir).unwrap().flatten() {
-                let attrs = std::os::windows::fs::MetadataExt::file_attributes(&e.metadata().unwrap());
+                let attrs =
+                    std::os::windows::fs::MetadataExt::file_attributes(&e.metadata().unwrap());
                 if attrs & (2 | 4) == 0 {
                     let p = e.path().display().to_string().to_lowercase();
-                    assert!(shown.contains(&p), "{p} missing from the desktop root: {shown:?}");
+                    assert!(
+                        shown.contains(&p),
+                        "{p} missing from the desktop root: {shown:?}"
+                    );
                 }
             }
         }

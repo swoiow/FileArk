@@ -1,7 +1,12 @@
 use std::ptr;
 
+use windows::Win32::Foundation::HWND;
 use windows::Win32::System::Com::{
-    COINIT, COINIT_APARTMENTTHREADED, COINIT_MULTITHREADED, CoInitializeEx, CoTaskMemFree,
+    COINIT,
+    COINIT_APARTMENTTHREADED,
+    COINIT_MULTITHREADED,
+    CoInitializeEx,
+    CoTaskMemFree,
     CoUninitialize,
 };
 use windows::Win32::System::Ole::{OleInitialize, OleUninitialize};
@@ -45,7 +50,13 @@ impl Drop for ComInit {
         if !self.ok {
             return;
         }
-        unsafe { if self.ole { OleUninitialize() } else { CoUninitialize() } };
+        unsafe {
+            if self.ole {
+                OleUninitialize()
+            } else {
+                CoUninitialize()
+            }
+        };
     }
 }
 
@@ -120,14 +131,48 @@ impl Drop for Pidl {
 /// reached by an IP address or a dotted name is Internet. The file is not opened, so a Zone.Identifier stream is the
 /// caller's to read. None without COM on this thread, or when Windows cannot tell.
 pub fn path_zone(path: &std::path::Path) -> Option<u32> {
-    use windows::Win32::System::Com::Urlmon::{CoInternetCreateSecurityManager, MUTZ_NOSAVEDFILECHECK};
+    use windows::Win32::System::Com::Urlmon::{
+        CoInternetCreateSecurityManager,
+        MUTZ_NOSAVEDFILECHECK,
+    };
     unsafe {
         let mut manager = None;
         CoInternetCreateSecurityManager(None, &mut manager, 0).ok()?;
         let mut zone = 0u32;
-        manager?.MapUrlToZone(&windows::core::HSTRING::from(path.as_os_str()), &mut zone, MUTZ_NOSAVEDFILECHECK).ok()?;
+        manager?
+            .MapUrlToZone(
+                &windows::core::HSTRING::from(path.as_os_str()),
+                &mut zone,
+                MUTZ_NOSAVEDFILECHECK,
+            )
+            .ok()?;
         Some(zone)
     }
+}
+
+/// A window handle held as a plain integer. windows 0.101's `HWND` is neither `Send` nor `Sync` and a
+/// `#[implement]` object must be both, so implement structs store this and convert at the use site; the
+/// handle itself is just an identifier the window manager owns, safe to name from any thread (using it
+/// still has to respect the window's own thread rules, as before).
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+pub struct Hwnd(pub isize);
+
+impl Hwnd {
+    pub fn get(self) -> HWND {
+        HWND(self.0 as *mut std::ffi::c_void)
+    }
+}
+
+impl From<HWND> for Hwnd {
+    fn from(hwnd: HWND) -> Self {
+        Hwnd(hwnd.0 as isize)
+    }
+}
+
+/// Locks `m`, recovering the guard if a holder panicked: the state behind these mutexes is plain data a
+/// panic leaves consistent enough to keep using, and degrading beats taking the window down with it.
+pub fn lock<T>(m: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 // PIDLs are plain memory; the shell folder objects we pair them with are free-threaded in practice.

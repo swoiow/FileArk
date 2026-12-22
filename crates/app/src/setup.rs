@@ -9,11 +9,21 @@ use rexplorer_core::i18n::{tr, trf};
 use rexplorer_core::settings::{self, Settings, Theme};
 use rexplorer_core::{install, register};
 use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
-use windows::Win32::Graphics::Dwm::{DWMWA_BORDER_COLOR, DWMWA_CAPTION_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute};
+use windows::Win32::Graphics::Dwm::{
+    DWMWA_BORDER_COLOR,
+    DWMWA_CAPTION_COLOR,
+    DWMWA_USE_IMMERSIVE_DARK_MODE,
+    DwmSetWindowAttribute,
+};
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Controls::*;
-use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForSystem, GetDpiForWindow, SetProcessDpiAwarenessContext};
+use windows::Win32::UI::HiDpi::{
+    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+    GetDpiForSystem,
+    GetDpiForWindow,
+    SetProcessDpiAwarenessContext,
+};
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetFocus};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, PCWSTR, w};
@@ -23,7 +33,12 @@ use crate::theme;
 use crate::ui::{self, InstallOutcome};
 
 /// The check boxes, top to bottom; their control ids are `ID_OPTION` + the position (smoke.ps1 uses them).
-const OPTIONS: [&str; 4] = ["dlg.setup.default", "dlg.setup.import", "dlg.install.check_updates", "dlg.setup.launch"];
+const OPTIONS: [&str; 4] = [
+    "dlg.setup.default",
+    "dlg.setup.import",
+    "dlg.install.check_updates",
+    "dlg.setup.launch",
+];
 const DEFAULT: usize = 0;
 const IMPORT: usize = 1;
 const UPDATES: usize = 2;
@@ -31,7 +46,8 @@ const LAUNCH: usize = 3;
 const ID_OPTION: i32 = 600;
 const DM_GETDEFID: u32 = 0x0400; // WM_USER
 const DC_HASDEFID: isize = 0x534B;
-const STYLE: WINDOW_STYLE = WINDOW_STYLE(WS_OVERLAPPED.0 | WS_CAPTION.0 | WS_SYSMENU.0 | WS_MINIMIZEBOX.0);
+const STYLE: WINDOW_STYLE =
+    WINDOW_STYLE(WS_OVERLAPPED.0 | WS_CAPTION.0 | WS_SYSMENU.0 | WS_MINIMIZEBOX.0);
 /// Client size in 96-DPI pixels.
 const CLIENT: (i32, i32) = (500, 392);
 
@@ -83,7 +99,10 @@ fn dpi_of(h: HWND) -> i32 {
 }
 
 fn fonts(t: &Theme, frame_dpi: u32) -> (Fonts, HFONT) {
-    let fonts = Fonts { ui: theme::ui_font(t, frame_dpi), glyphs: theme::icon_font(theme::text_dpi(frame_dpi), 16) };
+    let fonts = Fonts {
+        ui: theme::ui_font(t, frame_dpi),
+        glyphs: theme::icon_font(theme::text_dpi(frame_dpi), 16),
+    };
     (fonts, theme::header_font(t, frame_dpi, 16))
 }
 
@@ -93,35 +112,75 @@ unsafe fn checked(h: HWND) -> bool {
 
 /// Whether the installed copy opens folders now, for the first box.
 fn is_default() -> bool {
-    install::registered_exe(&install::default_dir()).is_ok_and(|exe| register::is_registered(&install::classes(&install::reg_base()), &exe))
+    install::registered_exe(&install::default_dir())
+        .is_ok_and(|exe| register::is_registered(&install::classes(&install::reg_base()), &exe))
 }
 
 fn error_box(owner: HWND, text: &str) {
     let t = HSTRING::from(text);
-    unsafe { MessageBoxW(Some(owner), PCWSTR(t.as_ptr()), w!("rexplorer"), crate::rtl::message_box() | MB_OK | MB_ICONERROR) };
+    unsafe {
+        MessageBoxW(
+            Some(owner),
+            PCWSTR(t.as_ptr()),
+            w!("rexplorer"),
+            crate::rtl::message_box() | MB_OK | MB_ICONERROR,
+        )
+    };
 }
 
 /// Install: each chosen step in order, stopping at the first that fails (it has said why). Every step runs again on
 /// another try, whatever an earlier one left half done: `is_default` reads one key of several, so it decides nothing.
 unsafe fn apply(hwnd: HWND, on: [bool; 4]) -> bool {
     // Before the install, which starts a running desktop helper again: one just started could not be stopped yet.
-    if !on[DEFAULT] && !matches!(ui::register_flow(Some(hwnd), true, false, false), InstallOutcome::Done) {
+    if !on[DEFAULT]
+        && !matches!(
+            ui::register_flow(Some(hwnd), true, false, false),
+            InstallOutcome::Done
+        )
+    {
         return false;
     }
-    if !matches!(ui::install_flow(Some(hwnd), false, false, false, Some(on[UPDATES])), InstallOutcome::Done) {
+    if !matches!(
+        ui::install_flow(Some(hwnd), false, false, false, Some(on[UPDATES])),
+        InstallOutcome::Done
+    ) {
         return false;
     }
     if on[IMPORT] && !ui::import_explorer_flow(None, false, true) {
-        error_box(hwnd, &trf("dlg.import.failed", &[("path", &settings::dir().join("settings.ini").display())]));
+        error_box(
+            hwnd,
+            &trf(
+                "dlg.import.failed",
+                &[("path", &settings::dir().join("settings.ini").display())],
+            ),
+        );
         return false;
     }
-    if on[DEFAULT] && !matches!(ui::register_flow(Some(hwnd), false, false, false), InstallOutcome::Done) {
+    if on[DEFAULT]
+        && !matches!(
+            ui::register_flow(Some(hwnd), false, false, false),
+            InstallOutcome::Done
+        )
+    {
         return false;
     }
     let dir = install::default_dir();
-    if !on[LAUNCH] || std::process::Command::new(dir.join("rexplorer.exe")).current_dir(&dir).spawn().is_err() {
-        let t = HSTRING::from(trf("dlg.setup.done", &[("version", &env!("CARGO_PKG_VERSION"))]));
-        MessageBoxW(Some(hwnd), PCWSTR(t.as_ptr()), w!("rexplorer"), crate::rtl::message_box() | MB_OK | MB_ICONINFORMATION);
+    if !on[LAUNCH]
+        || std::process::Command::new(dir.join("rexplorer.exe"))
+            .current_dir(&dir)
+            .spawn()
+            .is_err()
+    {
+        let t = HSTRING::from(trf(
+            "dlg.setup.done",
+            &[("version", &env!("CARGO_PKG_VERSION"))],
+        ));
+        MessageBoxW(
+            Some(hwnd),
+            PCWSTR(t.as_ptr()),
+            w!("rexplorer"),
+            crate::rtl::message_box() | MB_OK | MB_ICONINFORMATION,
+        );
     }
     true
 }
@@ -144,21 +203,63 @@ unsafe fn create_children(hwnd: HWND, st: &mut State, on: [bool; 4], installed: 
             None,
         )
         .unwrap_or_default();
-        SendMessageW(h, WM_SETFONT, Some(WPARAM(font.0 as usize)), Some(LPARAM(1)));
+        SendMessageW(
+            h,
+            WM_SETFONT,
+            Some(WPARAM(font.0 as usize)),
+            Some(LPARAM(1)),
+        );
         h
     };
     const SS_NOPREFIX: u32 = 0x80;
-    st.title = mk(w!("STATIC"), &trf("dlg.setup.title", &[("version", &env!("CARGO_PKG_VERSION"))]), SS_NOPREFIX, -1, st.title_font);
-    let about = if installed { "dlg.setup.about_update" } else { "dlg.setup.about" };
-    st.about = mk(w!("STATIC"), &trf(about, &[("dir", &install::default_dir().display())]), SS_NOPREFIX, -1, st.fonts.ui);
+    st.title = mk(
+        w!("STATIC"),
+        &trf(
+            "dlg.setup.title",
+            &[("version", &env!("CARGO_PKG_VERSION"))],
+        ),
+        SS_NOPREFIX,
+        -1,
+        st.title_font,
+    );
+    let about = if installed {
+        "dlg.setup.about_update"
+    } else {
+        "dlg.setup.about"
+    };
+    st.about = mk(
+        w!("STATIC"),
+        &trf(about, &[("dir", &install::default_dir().display())]),
+        SS_NOPREFIX,
+        -1,
+        st.fonts.ui,
+    );
     for (i, key) in OPTIONS.into_iter().enumerate() {
-        let h = mk(w!("BUTTON"), tr(key), WS_TABSTOP.0 | BS_AUTOCHECKBOX as u32, ID_OPTION + i as i32, st.fonts.ui);
+        let h = mk(
+            w!("BUTTON"),
+            tr(key),
+            WS_TABSTOP.0 | BS_AUTOCHECKBOX as u32,
+            ID_OPTION + i as i32,
+            st.fonts.ui,
+        );
         SendMessageW(h, BM_SETCHECK, Some(WPARAM(on[i] as usize)), None);
         st.options.push(h);
     }
     // Pills drawn on WM_DRAWITEM; Enter still means Install through DM_GETDEFID.
-    st.ok = mk(w!("BUTTON"), tr("dlg.setup.install"), WS_TABSTOP.0 | BS_OWNERDRAW as u32, IDOK.0, st.fonts.ui);
-    st.cancel = mk(w!("BUTTON"), tr("conn.cancel"), WS_TABSTOP.0 | BS_OWNERDRAW as u32, IDCANCEL.0, st.fonts.ui);
+    st.ok = mk(
+        w!("BUTTON"),
+        tr("dlg.setup.install"),
+        WS_TABSTOP.0 | BS_OWNERDRAW as u32,
+        IDOK.0,
+        st.fonts.ui,
+    );
+    st.cancel = mk(
+        w!("BUTTON"),
+        tr("conn.cancel"),
+        WS_TABSTOP.0 | BS_OWNERDRAW as u32,
+        IDCANCEL.0,
+        st.fonts.ui,
+    );
 }
 
 fn content(hwnd: HWND) -> (i32, i32) {
@@ -187,7 +288,19 @@ unsafe fn paint_option(st: &State, lparam: LPARAM) -> Option<LRESULT> {
     }
     FillRect(cd.hdc, &cd.rc, st.bg);
     let focus = cd.uItemState.0 & CDIS_FOCUS.0 != 0;
-    draw_option(cd.hdc, &cd.rc, Kind::Check, checked(hdr.hwndFrom), true, focus, tr(OPTIONS[i]), &st.theme, &st.fonts, dpi_of(hdr.hwndFrom), st.theme.surface);
+    draw_option(
+        cd.hdc,
+        &cd.rc,
+        Kind::Check,
+        checked(hdr.hwndFrom),
+        true,
+        focus,
+        tr(OPTIONS[i]),
+        &st.theme,
+        &st.fonts,
+        dpi_of(hdr.hwndFrom),
+        st.theme.surface,
+    );
     Some(LRESULT(CDRF_SKIPDEFAULT as isize))
 }
 
@@ -208,7 +321,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         let old = SetCursor(LoadCursorW(None, IDC_WAIT).ok());
         let ok = apply(hwnd, on);
         SetCursor(Some(old));
-        (*p).outcome = if ok { InstallOutcome::Done } else { InstallOutcome::Failed };
+        (*p).outcome = if ok {
+            InstallOutcome::Done
+        } else {
+            InstallOutcome::Failed
+        };
         (*p).done = ok;
         return LRESULT(0);
     }
@@ -231,16 +348,39 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         WM_DPICHANGED => {
             let frame_dpi = (wparam.0 & 0xFFFF) as u32;
             let (new, title) = fonts(&st.theme, frame_dpi);
-            SendMessageW(st.title, WM_SETFONT, Some(WPARAM(title.0 as usize)), Some(LPARAM(1)));
+            SendMessageW(
+                st.title,
+                WM_SETFONT,
+                Some(WPARAM(title.0 as usize)),
+                Some(LPARAM(1)),
+            );
             for h in st.options.iter().copied().chain([st.about, st.ok, st.cancel]) {
-                SendMessageW(h, WM_SETFONT, Some(WPARAM(new.ui.0 as usize)), Some(LPARAM(1)));
+                SendMessageW(
+                    h,
+                    WM_SETFONT,
+                    Some(WPARAM(new.ui.0 as usize)),
+                    Some(LPARAM(1)),
+                );
             }
             let old = std::mem::replace(&mut st.fonts, new);
             for f in [old.ui, old.glyphs, std::mem::replace(&mut st.title_font, title)] {
                 let _ = DeleteObject(f.into());
             }
-            let r = crate::fit::window_rect(content(hwnd), STYLE, frame_dpi, &*(lparam.0 as *const RECT));
-            let _ = SetWindowPos(hwnd, None, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
+            let r = crate::fit::window_rect(
+                content(hwnd),
+                STYLE,
+                frame_dpi,
+                &*(lparam.0 as *const RECT),
+            );
+            let _ = SetWindowPos(
+                hwnd,
+                None,
+                r.left,
+                r.top,
+                r.right - r.left,
+                r.bottom - r.top,
+                SWP_NOZORDER | SWP_NOACTIVATE,
+            );
             let _ = InvalidateRect(Some(hwnd), None, true);
             LRESULT(0)
         }
@@ -253,18 +393,43 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         WM_CTLCOLORSTATIC => {
             let hdc = HDC(wparam.0 as *mut c_void);
             let title = lparam.0 == st.title.0 as isize;
-            SetTextColor(hdc, COLORREF(if title { st.theme.text } else { st.theme.secondary_text }));
+            SetTextColor(
+                hdc,
+                COLORREF(if title {
+                    st.theme.text
+                } else {
+                    st.theme.secondary_text
+                }),
+            );
             SetBkColor(hdc, COLORREF(st.theme.surface));
             LRESULT(st.bg.0 as isize)
         }
         WM_DRAWITEM => {
             let di = &*(lparam.0 as *const DRAWITEMSTRUCT);
-            crate::connect::draw_pill(&st.theme, st.fonts.ui, if di.CtlID as i32 == IDOK.0 { tr("dlg.setup.install") } else { tr("conn.cancel") }, di);
+            crate::connect::draw_pill(
+                &st.theme,
+                st.fonts.ui,
+                if di.CtlID as i32 == IDOK.0 {
+                    tr("dlg.setup.install")
+                } else {
+                    tr("conn.cancel")
+                },
+                di,
+            );
             LRESULT(1)
         }
-        WM_NOTIFY => paint_option(st, lparam).unwrap_or_else(|| DefWindowProcW(hwnd, msg, wparam, lparam)),
+        WM_NOTIFY => {
+            paint_option(st, lparam).unwrap_or_else(|| DefWindowProcW(hwnd, msg, wparam, lparam))
+        }
         // IsDialogMessage asks this which button Enter presses: an owner-drawn one does not say so itself.
-        DM_GETDEFID => LRESULT((DC_HASDEFID << 16) | if GetFocus() == st.cancel { IDCANCEL.0 } else { IDOK.0 } as isize),
+        DM_GETDEFID => LRESULT(
+            (DC_HASDEFID << 16)
+                | if GetFocus() == st.cancel {
+                    IDCANCEL.0
+                } else {
+                    IDOK.0
+                } as isize,
+        ),
         // Back from a message box or another window, the keyboard returns to the control it left.
         WM_ACTIVATE if wparam.0 & 0xFFFF == 0 => {
             st.focus = GetFocus();
@@ -296,7 +461,10 @@ pub(crate) unsafe fn run() -> InstallOutcome {
     let _com = rexplorer_core::com::ComInit::ole();
     let saved = Settings::load();
     let profile = saved.active_profile();
-    let base = saved.theme(settings::resolve_theme_name(&profile.theme, rexplorer_core::import_explorer::apps_use_dark()));
+    let base = saved.theme(settings::resolve_theme_name(
+        &profile.theme,
+        rexplorer_core::import_explorer::apps_use_dark(),
+    ));
     let t = theme::effective_theme(base, theme::high_contrast_on(), theme::sys_color);
     let installed = install::is_installed(&install::default_dir());
     let on = [is_default(), !installed, profile.check_updates, true];
@@ -330,8 +498,18 @@ pub(crate) unsafe fn run() -> InstallOutcome {
     let p: *mut State = &mut *st;
     let frame_dpi = GetDpiForSystem();
     let dpi = theme::text_dpi(frame_dpi) as i32;
-    let screen = RECT { left: 0, top: 0, right: GetSystemMetrics(SM_CXSCREEN), bottom: GetSystemMetrics(SM_CYSCREEN) };
-    let wr = crate::fit::window_rect((CLIENT.0 * dpi / 96, CLIENT.1 * dpi / 96), STYLE, frame_dpi, &screen);
+    let screen = RECT {
+        left: 0,
+        top: 0,
+        right: GetSystemMetrics(SM_CXSCREEN),
+        bottom: GetSystemMetrics(SM_CYSCREEN),
+    };
+    let wr = crate::fit::window_rect(
+        (CLIENT.0 * dpi / 96, CLIENT.1 * dpi / 96),
+        STYLE,
+        frame_dpi,
+        &screen,
+    );
     let created = CreateWindowExW(
         crate::rtl::layout(),
         w!("RexSetup"),
@@ -346,12 +524,19 @@ pub(crate) unsafe fn run() -> InstallOutcome {
         Some(hinst),
         Some(p as *const c_void),
     );
-    let Ok(hwnd) = created else { return InstallOutcome::Failed };
+    let Ok(hwnd) = created else {
+        return InstallOutcome::Failed;
+    };
     // A contrast theme keeps the system's caption and frame.
     if t.contrast.is_none() {
         theme::apply_control(hwnd, &t); // its scroll bars, when it has them
         let dark = t.dark as i32;
-        let _ = DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark as *const i32 as *const c_void, 4);
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_USE_IMMERSIVE_DARK_MODE,
+            &dark as *const i32 as *const c_void,
+            4,
+        );
         for attr in [DWMWA_CAPTION_COLOR, DWMWA_BORDER_COLOR] {
             let _ = DwmSetWindowAttribute(hwnd, attr, &t.surface as *const u32 as *const c_void, 4);
         }
@@ -388,10 +573,23 @@ mod tests {
         for dpi in [96, 144, 216, 432] {
             let l = layout(dpi);
             let bottom = |r: Rc4| r.1 + r.3;
-            assert!(l.about.1 >= bottom(l.title) && l.options[0].1 >= bottom(l.about), "{dpi}");
-            assert!(l.options.windows(2).all(|w| w[1].1 >= bottom(w[0])), "{dpi}");
-            assert!(l.ok.1 >= bottom(l.options[3]) && l.ok.0 + l.ok.2 <= l.cancel.0, "{dpi}");
-            assert!(bottom(l.ok) <= CLIENT.1 * dpi / 96 && l.cancel.0 + l.cancel.2 <= CLIENT.0 * dpi / 96, "{dpi}");
+            assert!(
+                l.about.1 >= bottom(l.title) && l.options[0].1 >= bottom(l.about),
+                "{dpi}"
+            );
+            assert!(
+                l.options.windows(2).all(|w| w[1].1 >= bottom(w[0])),
+                "{dpi}"
+            );
+            assert!(
+                l.ok.1 >= bottom(l.options[3]) && l.ok.0 + l.ok.2 <= l.cancel.0,
+                "{dpi}"
+            );
+            assert!(
+                bottom(l.ok) <= CLIENT.1 * dpi / 96
+                    && l.cancel.0 + l.cancel.2 <= CLIENT.0 * dpi / 96,
+                "{dpi}"
+            );
         }
     }
 }

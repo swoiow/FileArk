@@ -9,12 +9,30 @@ use std::sync::atomic::Ordering;
 use rexplorer_core::i18n::tr as loc;
 use rexplorer_core::settings::{HOME_START, Theme};
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, SIZE, WPARAM};
-use windows::Win32::Graphics::Dwm::{DWMWA_BORDER_COLOR, DWMWA_CAPTION_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute};
+use windows::Win32::Graphics::Dwm::{
+    DWMWA_BORDER_COLOR,
+    DWMWA_CAPTION_COLOR,
+    DWMWA_USE_IMMERSIVE_DARK_MODE,
+    DwmSetWindowAttribute,
+};
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Controls::{
-    CDDS_PREPAINT, CDIS_DISABLED, CDIS_FOCUS, CDRF_SKIPDEFAULT, DRAWITEMSTRUCT, NM_CUSTOMDRAW, NMCUSTOMDRAW, NMHDR, ODS_COMBOBOXEDIT, ODS_DISABLED, ODS_FOCUS,
-    ODS_SELECTED, ODT_COMBOBOX, SetScrollInfo, SetWindowTheme,
+    CDDS_PREPAINT,
+    CDIS_DISABLED,
+    CDIS_FOCUS,
+    CDRF_SKIPDEFAULT,
+    DRAWITEMSTRUCT,
+    NM_CUSTOMDRAW,
+    NMCUSTOMDRAW,
+    NMHDR,
+    ODS_COMBOBOXEDIT,
+    ODS_DISABLED,
+    ODS_FOCUS,
+    ODS_SELECTED,
+    ODT_COMBOBOX,
+    SetScrollInfo,
+    SetWindowTheme,
 };
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
@@ -67,7 +85,8 @@ const PAGES: [&str; 3] = ["fo.page_general", "fo.page_view", "fo.page_search"];
 const TAB: (i32, i32, i32, i32) = (12, 12, 72, 28);
 /// Client size and page rectangle (x, y, w, h) in 96-DPI pixels; the controls are placed relative to the page.
 const CLIENT: (i32, i32) = (520, 600);
-const STYLE: WINDOW_STYLE = WINDOW_STYLE(WS_POPUP.0 | WS_CAPTION.0 | WS_SYSMENU.0 | WS_CLIPCHILDREN.0);
+const STYLE: WINDOW_STYLE =
+    WINDOW_STYLE(WS_POPUP.0 | WS_CAPTION.0 | WS_SYSMENU.0 | WS_CLIPCHILDREN.0);
 const PAGE: (i32, i32, i32, i32) = (12, 40, 496, 510);
 const ROW: i32 = 24;
 const DROP_ROWS: i32 = 7;
@@ -95,8 +114,23 @@ struct Ctl {
 }
 
 #[allow(clippy::too_many_arguments)] // const constructor for the control table
-const fn c(page: usize, kind: Kind, id: i32, text: &'static str, x: i32, y: i32, w: i32, h: i32) -> Ctl {
-    Ctl { page, kind, id, text, r: (x, y, w, h) }
+const fn c(
+    page: usize,
+    kind: Kind,
+    id: i32,
+    text: &'static str,
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+) -> Ctl {
+    Ctl {
+        page,
+        kind,
+        id,
+        text,
+        r: (x, y, w, h),
+    }
 }
 
 const RESTORE: (i32, i32, i32, i32) = (324, 436, 160, 32);
@@ -105,25 +139,133 @@ const CTLS: [Ctl; 38] = [
     c(0, Kind::Label, -1, "fo.open_to", 12, 12, 180, 26),
     c(0, Kind::Combo, ID_START, "", 200, 12, 232, 26),
     c(0, Kind::Header, -1, "fo.click_items", 12, 52, 472, 20),
-    c(0, Kind::Radio(1), ID_SINGLE, "fo.single_click", 24, 76, 448, ROW),
-    c(0, Kind::Radio(2), ID_UL_ALWAYS, "fo.underline_always", 48, 100, 424, ROW),
-    c(0, Kind::Radio(2), ID_UL_HOVER, "fo.underline_hover", 48, 124, 424, ROW),
-    c(0, Kind::Radio(1), ID_DOUBLE, "fo.double_click", 24, 148, 448, ROW),
+    c(
+        0,
+        Kind::Radio(1),
+        ID_SINGLE,
+        "fo.single_click",
+        24,
+        76,
+        448,
+        ROW,
+    ),
+    c(
+        0,
+        Kind::Radio(2),
+        ID_UL_ALWAYS,
+        "fo.underline_always",
+        48,
+        100,
+        424,
+        ROW,
+    ),
+    c(
+        0,
+        Kind::Radio(2),
+        ID_UL_HOVER,
+        "fo.underline_hover",
+        48,
+        124,
+        424,
+        ROW,
+    ),
+    c(
+        0,
+        Kind::Radio(1),
+        ID_DOUBLE,
+        "fo.double_click",
+        24,
+        148,
+        448,
+        ROW,
+    ),
     c(0, Kind::Header, -1, "fo.privacy", 12, 188, 472, 20),
-    c(0, Kind::Check, ID_RECENT, "fo.show_recent", 24, 212, 448, ROW),
-    c(0, Kind::Check, ID_FREQ, "fo.show_frequent", 24, 236, 448, ROW),
+    c(
+        0,
+        Kind::Check,
+        ID_RECENT,
+        "fo.show_recent",
+        24,
+        212,
+        448,
+        ROW,
+    ),
+    c(
+        0,
+        Kind::Check,
+        ID_FREQ,
+        "fo.show_frequent",
+        24,
+        236,
+        448,
+        ROW,
+    ),
     c(0, Kind::Check, ID_CLOUD, "fo.show_cloud", 24, 260, 448, ROW),
     c(0, Kind::Label, -1, "fo.clear_recent", 24, 292, 300, 26),
     c(0, Kind::Push, ID_CLEAR, "fo.clear", 384, 292, 88, 26),
     c(0, Kind::Header, -1, "fo.startup", 12, 328, 472, 20),
-    c(0, Kind::Check, ID_RESTORE_TABS, "fo.restore_tabs", 24, 352, 296, ROW),
-    c(0, Kind::Check, ID_WIN_E_WINDOW, "fo.win_e_window", 24, 376, 296, ROW),
-    c(0, Kind::Check, ID_UPDATES, "fo.check_updates", 24, 400, 296, ROW),
-    c(0, Kind::Push, ID_RESTORE, "fo.restore_defaults", RESTORE.0, 436, RESTORE.2, RESTORE.3),
+    c(
+        0,
+        Kind::Check,
+        ID_RESTORE_TABS,
+        "fo.restore_tabs",
+        24,
+        352,
+        296,
+        ROW,
+    ),
+    c(
+        0,
+        Kind::Check,
+        ID_WIN_E_WINDOW,
+        "fo.win_e_window",
+        24,
+        376,
+        296,
+        ROW,
+    ),
+    c(
+        0,
+        Kind::Check,
+        ID_UPDATES,
+        "fo.check_updates",
+        24,
+        400,
+        296,
+        ROW,
+    ),
+    c(
+        0,
+        Kind::Push,
+        ID_RESTORE,
+        "fo.restore_defaults",
+        RESTORE.0,
+        436,
+        RESTORE.2,
+        RESTORE.3,
+    ),
     c(1, Kind::Header, -1, "fo.folder_views", 12, 12, 472, 20),
     c(1, Kind::Hint, -1, "fo.folder_views_hint", 24, 36, 448, 40),
-    c(1, Kind::Push, ID_APPLY_FOLDERS, "fo.apply_folders", 24, 80, 210, 26),
-    c(1, Kind::Push, ID_RESET_FOLDERS, "fo.reset_folders", 242, 80, 210, 26),
+    c(
+        1,
+        Kind::Push,
+        ID_APPLY_FOLDERS,
+        "fo.apply_folders",
+        24,
+        80,
+        210,
+        26,
+    ),
+    c(
+        1,
+        Kind::Push,
+        ID_RESET_FOLDERS,
+        "fo.reset_folders",
+        242,
+        80,
+        210,
+        26,
+    ),
     c(1, Kind::Header, -1, "fo.advanced", 12, 124, 472, 20),
     c(1, Kind::List, ID_LIST, "", 12, 148, 472, 200),
     c(1, Kind::Header, -1, "fo.timing", 12, 364, 472, 20),
@@ -133,13 +275,58 @@ const CTLS: [Ctl; 38] = [
     c(1, Kind::Label, -1, "fo.hover_delay", 24, 426, 200, 26),
     c(1, Kind::Edit, ID_HOVER_DELAY, "", 240, 426, 72, 26),
     c(1, Kind::Hint, -1, "fo.range_hover", 364, 426, 120, 26),
-    c(1, Kind::Push, ID_RESTORE + 1, "fo.restore_defaults", RESTORE.0, 464, RESTORE.2, RESTORE.3),
+    c(
+        1,
+        Kind::Push,
+        ID_RESTORE + 1,
+        "fo.restore_defaults",
+        RESTORE.0,
+        464,
+        RESTORE.2,
+        RESTORE.3,
+    ),
     c(2, Kind::Header, -1, "fo.when_searching", 12, 12, 472, 20),
-    c(2, Kind::Check, ID_SYSTEM, "fo.include_system", 24, 36, 448, ROW),
-    c(2, Kind::Check, ID_ARCHIVES, "fo.include_archives", 24, 60, 448, ROW),
+    c(
+        2,
+        Kind::Check,
+        ID_SYSTEM,
+        "fo.include_system",
+        24,
+        36,
+        448,
+        ROW,
+    ),
+    c(
+        2,
+        Kind::Check,
+        ID_ARCHIVES,
+        "fo.include_archives",
+        24,
+        60,
+        448,
+        ROW,
+    ),
     // Two rows: its label is longer than the page is wide.
-    c(2, Kind::Check, ID_CONTENTS, "fo.search_contents", 24, 84, 448, 2 * ROW),
-    c(2, Kind::Push, ID_RESTORE + 2, "fo.restore_defaults", RESTORE.0, 196, RESTORE.2, RESTORE.3),
+    c(
+        2,
+        Kind::Check,
+        ID_CONTENTS,
+        "fo.search_contents",
+        24,
+        84,
+        448,
+        2 * ROW,
+    ),
+    c(
+        2,
+        Kind::Push,
+        ID_RESTORE + 2,
+        "fo.restore_defaults",
+        RESTORE.0,
+        196,
+        RESTORE.2,
+        RESTORE.3,
+    ),
     c(2, Kind::Hint, -1, "fo.elevated_hint", 24, 144, 448, 40),
 ];
 
@@ -154,7 +341,12 @@ fn dpi_of(h: HWND) -> i32 {
 
 fn pos(r: (i32, i32, i32, i32), dpi: i32) -> RECT {
     let s = |v: i32| v * dpi / 96;
-    RECT { left: s(r.0), top: s(r.1), right: s(r.0 + r.2), bottom: s(r.1 + r.3) }
+    RECT {
+        left: s(r.0),
+        top: s(r.1),
+        right: s(r.0 + r.2),
+        bottom: s(r.1 + r.3),
+    }
 }
 
 fn solid(dc: HDC, r: &RECT, color: u32) {
@@ -168,7 +360,12 @@ fn solid(dc: HDC, r: &RECT, color: u32) {
 /// A 1 px frame with rounded corners: the border color, then the fill inside it.
 unsafe fn field(dc: HDC, r: &RECT, border: u32, fill: u32, radius: i32) {
     theme::fill_round(dc, r, border, radius);
-    let inner = RECT { left: r.left + 1, top: r.top + 1, right: r.right - 1, bottom: r.bottom - 1 };
+    let inner = RECT {
+        left: r.left + 1,
+        top: r.top + 1,
+        right: r.right - 1,
+        bottom: r.bottom - 1,
+    };
     theme::fill_round(dc, &inner, fill, (radius - 1).max(0));
 }
 
@@ -195,11 +392,22 @@ unsafe fn text_width(dc: HDC, font: HFONT, s: &str) -> i32 {
 
 /// Colors of a field and its frame on the page.
 fn field_colors(t: &Theme) -> (u32, u32) {
-    (if t.contrast.is_some() { t.text } else { theme::blend(t.surface, t.text, 0.3) }, t.background)
+    (
+        if t.contrast.is_some() {
+            t.text
+        } else {
+            theme::blend(t.surface, t.text, 0.3)
+        },
+        t.background,
+    )
 }
 
 fn line_color(t: &Theme) -> u32 {
-    if t.contrast.is_some() { t.text } else { theme::blend(t.surface, t.text, 0.14) }
+    if t.contrast.is_some() {
+        t.text
+    } else {
+        theme::blend(t.surface, t.text, 0.14)
+    }
 }
 
 pub(crate) struct Fonts {
@@ -209,7 +417,19 @@ pub(crate) struct Fonts {
 
 /// A check box or radio and its label inside `r`, on a `bg` backdrop.
 #[allow(clippy::too_many_arguments)] // a Win32 draw helper; a params struct would only be built at its two call sites
-pub(crate) unsafe fn draw_option(dc: HDC, r: &RECT, kind: Kind, on: bool, enabled: bool, focus: bool, label: &str, t: &Theme, f: &Fonts, dpi: i32, bg: u32) {
+pub(crate) unsafe fn draw_option(
+    dc: HDC,
+    r: &RECT,
+    kind: Kind,
+    on: bool,
+    enabled: bool,
+    focus: bool,
+    label: &str,
+    t: &Theme,
+    f: &Fonts,
+    dpi: i32,
+    bg: u32,
+) {
     let g = 16 * dpi / 96;
     let gy = r.top + (r.bottom - r.top - g) / 2;
     let fade = |c: u32| match t.contrast {
@@ -217,24 +437,53 @@ pub(crate) unsafe fn draw_option(dc: HDC, r: &RECT, kind: Kind, on: bool, enable
         Some(k) => k.gray,
         None => theme::blend(c, bg, 0.55),
     };
-    let b = RECT { left: r.left, top: gy, right: r.left + g, bottom: gy + g };
+    let b = RECT {
+        left: r.left,
+        top: gy,
+        right: r.left + g,
+        bottom: gy + g,
+    };
     if let Kind::Radio(_) = kind {
         let glyph = if on { "\u{ECCB}" } else { "\u{ECCA}" };
         let mut gr = b;
-        text(dc, f.glyphs, fade(if on { t.accent } else { t.secondary_text }), glyph, &mut gr, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        text(
+            dc,
+            f.glyphs,
+            fade(if on { t.accent } else { t.secondary_text }),
+            glyph,
+            &mut gr,
+            DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+        );
     } else if on {
         theme::fill_round(dc, &b, fade(t.accent), 4 * dpi / 96);
         let mut gr = b;
-        text(dc, f.glyphs, theme::on_accent(t), "\u{E73E}", &mut gr, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        text(
+            dc,
+            f.glyphs,
+            theme::on_accent(t),
+            "\u{E73E}",
+            &mut gr,
+            DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+        );
     } else {
         field(dc, &b, fade(t.secondary_text), bg, 4 * dpi / 96);
     }
-    let room = RECT { left: b.right + 8 * dpi / 96, top: r.top, right: r.right, bottom: r.bottom };
+    let room = RECT {
+        left: b.right + 8 * dpi / 96,
+        top: r.top,
+        right: r.right,
+        bottom: r.bottom,
+    };
     let (mut tr, width, flags) = label_layout(dc, f.ui, label, room, dpi);
     text(dc, f.ui, fade(t.text), label, &mut tr, flags);
     if focus {
         let pad = if flags.contains(DT_WORDBREAK) { -1 } else { 2 };
-        let fr = RECT { left: tr.left - 3 * dpi / 96, top: tr.top + pad, right: (tr.left + width + 3 * dpi / 96).min(r.right), bottom: tr.bottom - pad };
+        let fr = RECT {
+            left: tr.left - 3 * dpi / 96,
+            top: tr.top + pad,
+            right: (tr.left + width + 3 * dpi / 96).min(r.right),
+            bottom: tr.bottom - pad,
+        };
         SetTextColor(dc, COLORREF(t.text));
         SetBkColor(dc, COLORREF(bg));
         let _ = DrawFocusRect(dc, &fr);
@@ -243,18 +492,41 @@ pub(crate) unsafe fn draw_option(dc: HDC, r: &RECT, kind: Kind, on: bool, enable
 
 /// Where an option's label goes in `room` (right of its box), its width, and how it is drawn: one line centred, or in a
 /// box taller than a row, as many lines as it needs, centred as a block (as a tall hint wraps).
-unsafe fn label_layout(dc: HDC, font: HFONT, label: &str, room: RECT, dpi: i32) -> (RECT, i32, DRAW_TEXT_FORMAT) {
+unsafe fn label_layout(
+    dc: HDC,
+    font: HFONT,
+    label: &str,
+    room: RECT,
+    dpi: i32,
+) -> (RECT, i32, DRAW_TEXT_FORMAT) {
     let wrap = room.bottom - room.top > 30 * dpi / 96;
     let mut calc = room;
     let old = SelectObject(dc, font.into());
-    theme::draw_text(dc, label, &mut calc, DT_CALCRECT | DT_NOPREFIX | if wrap { DT_WORDBREAK } else { DT_SINGLELINE });
+    theme::draw_text(
+        dc,
+        label,
+        &mut calc,
+        DT_CALCRECT | DT_NOPREFIX | if wrap { DT_WORDBREAK } else { DT_SINGLELINE },
+    );
     SelectObject(dc, old);
     if !wrap {
-        return (room, calc.right - calc.left, DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+        return (
+            room,
+            calc.right - calc.left,
+            DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+        );
     }
     let h = calc.bottom - calc.top;
     let top = room.top + (room.bottom - room.top - h).max(0) / 2;
-    (RECT { top, bottom: top + h, ..room }, calc.right - calc.left, DT_WORDBREAK)
+    (
+        RECT {
+            top,
+            bottom: top + h,
+            ..room
+        },
+        calc.right - calc.left,
+        DT_WORDBREAK,
+    )
 }
 
 // ---- the advanced list ----------------------------------------------------------------------------------
@@ -268,7 +540,13 @@ struct Row {
 }
 
 const fn row(kind: Kind, level: i32, id: i32, text: &'static str) -> Row {
-    Row { kind, level, id, text, on: false }
+    Row {
+        kind,
+        level,
+        id,
+        text,
+        on: false,
+    }
 }
 
 struct ListState {
@@ -349,9 +627,19 @@ unsafe fn list_paint(h: HWND, ls: &ListState) {
         }
         let x = 8 * dpi / 96 + r.level * 18 * dpi / 96;
         let right = rc.right - 8 * dpi / 96;
-        let rr = RECT { left: x, top, right, bottom: top + rh };
+        let rr = RECT {
+            left: x,
+            top,
+            right,
+            bottom: top + rh,
+        };
         if focused && i == ls.focus && !matches!(r.kind, Kind::Header) {
-            let pill = RECT { left: 4 * dpi / 96, top: top + 1, right: rc.right - 4 * dpi / 96, bottom: top + rh - 1 };
+            let pill = RECT {
+                left: 4 * dpi / 96,
+                top: top + 1,
+                right: rc.right - 4 * dpi / 96,
+                bottom: top + rh - 1,
+            };
             if t.contrast.is_some() {
                 let _ = DrawFocusRect(dc, &pill);
             } else {
@@ -360,9 +648,32 @@ unsafe fn list_paint(h: HWND, ls: &ListState) {
         }
         if r.kind == Kind::Header {
             let mut tr = rr;
-            text(dc, ls.fonts.ui, if r.level == 0 { t.text } else { t.secondary_text }, loc(r.text), &mut tr, DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+            text(
+                dc,
+                ls.fonts.ui,
+                if r.level == 0 {
+                    t.text
+                } else {
+                    t.secondary_text
+                },
+                loc(r.text),
+                &mut tr,
+                DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+            );
         } else {
-            draw_option(dc, &rr, r.kind, r.on, true, false, loc(r.text), t, &ls.fonts, dpi, fill);
+            draw_option(
+                dc,
+                &rr,
+                r.kind,
+                r.on,
+                true,
+                false,
+                loc(r.text),
+                t,
+                &ls.fonts,
+                dpi,
+                fill,
+            );
         }
     }
     let _ = BitBlt(wdc, 0, 0, rc.right, rc.bottom, Some(dc), 0, 0, SRCCOPY);
@@ -385,7 +696,12 @@ unsafe fn list_set(h: HWND, ls: &mut ListState, i: usize) {
         _ => return,
     }
     let _ = InvalidateRect(Some(h), None, false);
-    SendMessageW(ls.parent, WM_COMMAND, Some(WPARAM(ID_LIST as usize)), Some(LPARAM(h.0 as isize)));
+    SendMessageW(
+        ls.parent,
+        WM_COMMAND,
+        Some(WPARAM(ID_LIST as usize)),
+        Some(LPARAM(h.0 as isize)),
+    );
 }
 
 unsafe fn list_focus(h: HWND, ls: &mut ListState, i: usize) {
@@ -442,7 +758,11 @@ unsafe extern "system" fn list_proc(h: HWND, msg: u32, wparam: WPARAM, lparam: L
             LRESULT(0)
         }
         WM_VSCROLL => {
-            let mut si = SCROLLINFO { cbSize: size_of::<SCROLLINFO>() as u32, fMask: SIF_ALL, ..Default::default() };
+            let mut si = SCROLLINFO {
+                cbSize: size_of::<SCROLLINFO>() as u32,
+                fMask: SIF_ALL,
+                ..Default::default()
+            };
             let _ = GetScrollInfo(h, SB_VERT, &mut si);
             let rh = row_h(dpi_of(h));
             ls.top = match SCROLLBAR_COMMAND((wparam.0 & 0xFFFF) as i32) {
@@ -461,7 +781,11 @@ unsafe extern "system" fn list_proc(h: HWND, msg: u32, wparam: WPARAM, lparam: L
             let vk = VIRTUAL_KEY(wparam.0 as u16);
             let n = ls.rows.len();
             let step = |from: usize, down: bool| -> Option<usize> {
-                let order: Vec<usize> = if down { (from + 1..n).collect() } else { (0..from).rev().collect() };
+                let order: Vec<usize> = if down {
+                    (from + 1..n).collect()
+                } else {
+                    (0..from).rev().collect()
+                };
                 order.into_iter().find(|&i| ls.rows[i].kind != Kind::Header)
             };
             let target = match vk {
@@ -529,7 +853,10 @@ unsafe fn page_origin(dpi: i32) -> (i32, i32) {
 unsafe fn extent(hwnd: HWND, dpi: i32) -> (i32, i32) {
     let mut rc = RECT::default();
     let _ = GetClientRect(hwnd, &mut rc);
-    ((CLIENT.0 * dpi / 96).max(rc.right), (CLIENT.1 * dpi / 96).max(rc.bottom))
+    (
+        (CLIENT.0 * dpi / 96).max(rc.right),
+        (CLIENT.1 * dpi / 96).max(rc.bottom),
+    )
 }
 
 struct Frame {
@@ -545,7 +872,8 @@ unsafe fn frame(hwnd: HWND, st: &State) -> Frame {
     let d = |n: i32| n * dpi as i32 / 96;
     let (pad, gap, h) = (d(12), d(8), theme::band(32, 10, dpi));
     let dc = GetDC(Some(hwnd));
-    let widths = ["fo.ok", "fo.cancel", "fo.apply"].map(|k| d(96).max(text_width(dc, st.fonts.ui, loc(k)) + d(24)));
+    let widths = ["fo.ok", "fo.cancel", "fo.apply"]
+        .map(|k| d(96).max(text_width(dc, st.fonts.ui, loc(k)) + d(24)));
     ReleaseDC(Some(hwnd), dc);
     let mut buttons = [(0, 0, 0, 0); 3];
     let (mut x, mut y) = (rc.right - pad, rc.bottom - pad - h);
@@ -561,18 +889,37 @@ unsafe fn frame(hwnd: HWND, st: &State) -> Frame {
     let top = page_origin(dpi_of(hwnd)).1;
     if y - pad < top + ROW * dpi_of(hwnd) / 96 {
         let shift = CLIENT.1 * dpi_of(hwnd) / 96 - rc.bottom - st.scroll.y;
-        for b in &mut buttons { b.1 += shift; }
-        return Frame { top: 0, bottom: 0, buttons };
+        for b in &mut buttons {
+            b.1 += shift;
+        }
+        return Frame {
+            top: 0,
+            bottom: 0,
+            buttons,
+        };
     }
-    Frame { top, bottom: rc.bottom - y + pad, buttons }
+    Frame {
+        top,
+        bottom: rc.bottom - y + pad,
+        buttons,
+    }
 }
 
 unsafe fn fit_page(hwnd: HWND, st: &mut State) {
     let dpi = dpi_of(hwnd);
     let f = frame(hwnd, st);
-    let end = CTLS.iter().filter(|c| c.page == st.page).map(|c| c.r.1 + c.r.3).max().unwrap_or(0);
+    let end = CTLS
+        .iter()
+        .filter(|c| c.page == st.page)
+        .map(|c| c.r.1 + c.r.3)
+        .max()
+        .unwrap_or(0);
     let height = if f.top == 0 { CLIENT.1 } else { end + 16 };
-    st.scroll.fit_page(hwnd, (CLIENT.0 * dpi / 96, height * dpi / 96), f.top + f.bottom);
+    st.scroll.fit_page(
+        hwnd,
+        (CLIENT.0 * dpi / 96, height * dpi / 96),
+        f.top + f.bottom,
+    );
 }
 
 unsafe fn place(hwnd: HWND, st: &State) {
@@ -605,7 +952,11 @@ unsafe fn place(hwnd: HWND, st: &State) {
         let height = r.bottom - r.top;
         let top = (f.top - y).clamp(0, height);
         let bottom = (client.bottom - f.bottom - y).clamp(top, height);
-        let region = if top == 0 && bottom == height { HRGN::default() } else { CreateRectRgn(0, top, r.right - r.left, bottom) };
+        let region = if top == 0 && bottom == height {
+            HRGN::default()
+        } else {
+            CreateRectRgn(0, top, r.right - r.left, bottom)
+        };
         if SetWindowRgn(h, Some(region), true) == 0 && !region.is_invalid() {
             let _ = DeleteObject(region.into());
         }
@@ -634,7 +985,12 @@ unsafe fn create_children(hwnd: HWND, st: &mut State) {
             if param.is_null() { None } else { Some(param) },
         )
         .unwrap_or_default();
-        SendMessageW(h, WM_SETFONT, Some(WPARAM(st.fonts.ui.0 as usize)), Some(LPARAM(1)));
+        SendMessageW(
+            h,
+            WM_SETFONT,
+            Some(WPARAM(st.fonts.ui.0 as usize)),
+            Some(LPARAM(1)),
+        );
         h
     };
     let tab = WS_TABSTOP.0;
@@ -642,17 +998,42 @@ unsafe fn create_children(hwnd: HWND, st: &mut State) {
         st.hw[i] = match ctl.kind {
             // Real check and radio buttons, so a screen reader hears what they are and whether they are on; they are
             // painted here all the same (NM_CUSTOMDRAW, `draw_check`). Not the auto kinds: WM_COMMAND keeps the state.
-            Kind::Check => mk(w!("BUTTON"), loc(ctl.text), tab | BS_CHECKBOX as u32, ctl.id, std::ptr::null()),
-            Kind::Radio(_) => mk(w!("BUTTON"), loc(ctl.text), tab | BS_RADIOBUTTON as u32, ctl.id, std::ptr::null()),
-            Kind::Push => mk(w!("BUTTON"), loc(ctl.text), tab | BS_OWNERDRAW as u32, ctl.id, std::ptr::null()),
+            Kind::Check => mk(
+                w!("BUTTON"),
+                loc(ctl.text),
+                tab | BS_CHECKBOX as u32,
+                ctl.id,
+                std::ptr::null(),
+            ),
+            Kind::Radio(_) => mk(
+                w!("BUTTON"),
+                loc(ctl.text),
+                tab | BS_RADIOBUTTON as u32,
+                ctl.id,
+                std::ptr::null(),
+            ),
+            Kind::Push => mk(
+                w!("BUTTON"),
+                loc(ctl.text),
+                tab | BS_OWNERDRAW as u32,
+                ctl.id,
+                std::ptr::null(),
+            ),
             Kind::Edit => {
-                let h = mk(w!("EDIT"), "", tab | ES_AUTOHSCROLL as u32 | ES_NUMBER as u32, ctl.id, std::ptr::null());
+                let h = mk(
+                    w!("EDIT"),
+                    "",
+                    tab | ES_AUTOHSCROLL as u32 | ES_NUMBER as u32,
+                    ctl.id,
+                    std::ptr::null(),
+                );
                 crate::edit::attach(h);
                 name_after_label(h, i);
                 h
             }
             Kind::Combo => {
-                let style = WS_VSCROLL.0 | (CBS_DROPDOWNLIST | CBS_OWNERDRAWFIXED | CBS_HASSTRINGS) as u32;
+                let style =
+                    WS_VSCROLL.0 | (CBS_DROPDOWNLIST | CBS_OWNERDRAWFIXED | CBS_HASSTRINGS) as u32;
                 let h = mk(w!("COMBOBOX"), "", tab | style, ctl.id, std::ptr::null());
                 if dark {
                     let _ = SetWindowTheme(h, w!("DarkMode_CFD"), w!("Combobox"));
@@ -663,7 +1044,10 @@ unsafe fn create_children(hwnd: HWND, st: &mut State) {
             Kind::List => {
                 let ls = Box::new(ListState {
                     theme: st.theme.clone(),
-                    fonts: Fonts { ui: st.fonts.ui, glyphs: st.fonts.glyphs },
+                    fonts: Fonts {
+                        ui: st.fonts.ui,
+                        glyphs: st.fonts.glyphs,
+                    },
                     rows: list_rows(),
                     top: 0,
                     focus: 2,
@@ -671,7 +1055,13 @@ unsafe fn create_children(hwnd: HWND, st: &mut State) {
                 });
                 let p = Box::into_raw(ls);
                 st.list = p;
-                let h = mk(w!("RexOptList"), "", tab | WS_VSCROLL.0, ctl.id, p as *const c_void);
+                let h = mk(
+                    w!("RexOptList"),
+                    "",
+                    tab | WS_VSCROLL.0,
+                    ctl.id,
+                    p as *const c_void,
+                );
                 if dark {
                     let _ = SetWindowTheme(h, w!("DarkMode_Explorer"), PCWSTR::null());
                 }
@@ -680,14 +1070,35 @@ unsafe fn create_children(hwnd: HWND, st: &mut State) {
             _ => HWND::default(),
         };
     }
-    st.ok = mk(w!("BUTTON"), loc("fo.ok"), tab | BS_OWNERDRAW as u32, IDOK.0, std::ptr::null());
-    st.cancel = mk(w!("BUTTON"), loc("fo.cancel"), tab | BS_OWNERDRAW as u32, IDCANCEL.0, std::ptr::null());
-    st.apply = mk(w!("BUTTON"), loc("fo.apply"), tab | BS_OWNERDRAW as u32 | WS_DISABLED.0, ID_APPLY, std::ptr::null());
+    st.ok = mk(
+        w!("BUTTON"),
+        loc("fo.ok"),
+        tab | BS_OWNERDRAW as u32,
+        IDOK.0,
+        std::ptr::null(),
+    );
+    st.cancel = mk(
+        w!("BUTTON"),
+        loc("fo.cancel"),
+        tab | BS_OWNERDRAW as u32,
+        IDCANCEL.0,
+        std::ptr::null(),
+    );
+    st.apply = mk(
+        w!("BUTTON"),
+        loc("fo.apply"),
+        tab | BS_OWNERDRAW as u32 | WS_DISABLED.0,
+        ID_APPLY,
+        std::ptr::null(),
+    );
     for h in [st.ok, st.cancel, st.apply] {
         let _ = ShowWindow(h, SW_SHOW);
     }
     // The views of a folder type come from the folder the dialog was opened on: Home, a search or an archive has none.
-    let _ = EnableWindow(st.hw[at(ID_APPLY_FOLDERS)], nav::view_kind(st.app).is_some());
+    let _ = EnableWindow(
+        st.hw[at(ID_APPLY_FOLDERS)],
+        nav::view_kind(st.app).is_some(),
+    );
 }
 
 /// Names a box for screen readers after the painted label before it in `CTLS` (the label is not a window).
@@ -702,7 +1113,11 @@ unsafe fn sync_check(st: &State, i: usize) {
     let h = st.hw[i];
     SendMessageW(h, BM_SETCHECK, Some(WPARAM(st.on[i] as usize)), None);
     // BM_SETCHECK takes the tab stop from a radio button that is off; every option here stays a tab stop.
-    SetWindowLongPtrW(h, GWL_STYLE, GetWindowLongPtrW(h, GWL_STYLE) | WS_TABSTOP.0 as isize);
+    SetWindowLongPtrW(
+        h,
+        GWL_STYLE,
+        GetWindowLongPtrW(h, GWL_STYLE) | WS_TABSTOP.0 as isize,
+    );
 }
 
 unsafe fn show_page(st: &mut State, page: usize) {
@@ -717,7 +1132,11 @@ unsafe fn show_page(st: &mut State, page: usize) {
     fit_page(parent, st);
     place(parent, st);
     let _ = InvalidateRect(Some(parent), None, true);
-    if let Some(i) = CTLS.iter().position(|c| c.page == page && !matches!(c.kind, Kind::Header | Kind::Label | Kind::Hint) && (c.kind != Kind::Push)) {
+    if let Some(i) = CTLS.iter().position(|c| {
+        c.page == page
+            && !matches!(c.kind, Kind::Header | Kind::Label | Kind::Hint)
+            && (c.kind != Kind::Push)
+    }) {
         let _ = SetFocus(Some(st.hw[i]));
     }
 }
@@ -755,7 +1174,12 @@ unsafe fn load(st: &mut State, p: &Profile, page: Option<usize>) {
             entries.push(o.clone());
         }
         for e in &entries {
-            SendMessageW(combo, CB_ADDSTRING, None, Some(LPARAM(HSTRING::from(e.as_str()).as_ptr() as isize)));
+            SendMessageW(
+                combo,
+                CB_ADDSTRING,
+                None,
+                Some(LPARAM(HSTRING::from(e.as_str()).as_ptr() as isize)),
+            );
         }
         let sel = if p.start.eq_ignore_ascii_case(HOME_START) {
             0
@@ -766,8 +1190,18 @@ unsafe fn load(st: &mut State, p: &Profile, page: Option<usize>) {
         };
         SendMessageW(combo, CB_SETCURSEL, Some(WPARAM(sel)), None);
         let dpi = dpi_of(combo) as isize;
-        SendMessageW(combo, CB_SETITEMHEIGHT, Some(WPARAM(usize::MAX)), Some(LPARAM(20 * dpi / 96)));
-        SendMessageW(combo, CB_SETITEMHEIGHT, Some(WPARAM(0)), Some(LPARAM(COMBO_ROW as isize * dpi / 96)));
+        SendMessageW(
+            combo,
+            CB_SETITEMHEIGHT,
+            Some(WPARAM(usize::MAX)),
+            Some(LPARAM(20 * dpi / 96)),
+        );
+        SendMessageW(
+            combo,
+            CB_SETITEMHEIGHT,
+            Some(WPARAM(0)),
+            Some(LPARAM(COMBO_ROW as isize * dpi / 96)),
+        );
         let always = p.underline_titles == "always";
         for (id, on) in [
             (ID_SINGLE, p.single_click),
@@ -803,10 +1237,15 @@ unsafe fn load(st: &mut State, p: &Profile, page: Option<usize>) {
             set_on(st, id, on);
         }
         if let Some(l) = st.list.as_mut() {
-            let checked = if p.show_hidden { ID_HIDDEN_SHOW } else { ID_HIDDEN_HIDE };
+            let checked = if p.show_hidden {
+                ID_HIDDEN_SHOW
+            } else {
+                ID_HIDDEN_HIDE
+            };
             l.focus = l.rows.iter().position(|r| r.id == checked).unwrap_or(l.focus);
         }
-        for (id, ms) in [(ID_SEARCH_DELAY, p.search_delay_ms), (ID_HOVER_DELAY, p.hover_preview_ms)] {
+        for (id, ms) in [(ID_SEARCH_DELAY, p.search_delay_ms), (ID_HOVER_DELAY, p.hover_preview_ms)]
+        {
             let _ = SetWindowTextW(st.hw[at(id)], &HSTRING::from(ms.to_string()));
         }
     }
@@ -833,7 +1272,12 @@ unsafe fn profile_of(st: &State, base: &Profile) -> Profile {
     Profile {
         start,
         single_click: get_on(st, ID_SINGLE),
-        underline_titles: if get_on(st, ID_UL_ALWAYS) { "always" } else { "hover" }.into(),
+        underline_titles: if get_on(st, ID_UL_ALWAYS) {
+            "always"
+        } else {
+            "hover"
+        }
+        .into(),
         show_recent: get_on(st, ID_RECENT),
         show_frequent: get_on(st, ID_FREQ),
         show_cloud_files: get_on(st, ID_CLOUD),
@@ -851,7 +1295,12 @@ unsafe fn profile_of(st: &State, base: &Profile) -> Profile {
         full_path_title: get_on(st, ID_FULL_PATH),
         item_tips: get_on(st, ID_TIPS),
         verify_copies: get_on(st, ID_VERIFY),
-        expand_to_folder: expand_choice(base.expand_to_folder, st.expand_restored, rexplorer_core::import_explorer::expand_to_open_folder(), get_on(st, ID_EXPAND)),
+        expand_to_folder: expand_choice(
+            base.expand_to_folder,
+            st.expand_restored,
+            rexplorer_core::import_explorer::expand_to_open_folder(),
+            get_on(st, ID_EXPAND),
+        ),
         search_delay_ms: delay(ID_SEARCH_DELAY, base.search_delay_ms, 50, 5000),
         hover_preview_ms: delay(ID_HOVER_DELAY, base.hover_preview_ms, 200, 10000),
         search_system: get_on(st, ID_SYSTEM),
@@ -863,13 +1312,18 @@ unsafe fn profile_of(st: &State, base: &Profile) -> Profile {
 
 /// Whether the folder tree expands to the open folder: the profile's choice, else Explorer's.
 fn expand_to_folder(p: &Profile) -> bool {
-    p.expand_to_folder.unwrap_or_else(rexplorer_core::import_explorer::expand_to_open_folder)
+    p.expand_to_folder
+        .unwrap_or_else(rexplorer_core::import_explorer::expand_to_open_folder)
 }
 
 /// The profile's `expand_to_folder` once the box reads `on`: unset follows Explorer's own setting (`explorer`), and
 /// stays unset while the box agrees with it. `restored`: Restore defaults was pressed, which unsets it.
 fn expand_choice(old: Option<bool>, restored: bool, explorer: bool, on: bool) -> Option<bool> {
-    if (old.is_none() || restored) && on == explorer { None } else { Some(on) }
+    if (old.is_none() || restored) && on == explorer {
+        None
+    } else {
+        Some(on)
+    }
 }
 
 /// The underline choices only matter while single click is on.
@@ -905,16 +1359,32 @@ unsafe fn draw_push(st: &State, di: &DRAWITEMSTRUCT) {
     let dpi = dpi_of(di.hwndItem);
     let primary = id == IDOK.0;
     let disabled = di.itemState.0 & ODS_DISABLED.0 != 0;
-    let outside = if CTLS[at(id)].id == id { t.surface } else { t.background };
+    let outside = if CTLS[at(id)].id == id {
+        t.surface
+    } else {
+        t.background
+    };
     let pressed = di.itemState.0 & ODS_SELECTED.0 != 0;
     // The keyboard focus shows once the keyboard is in use (ODS_NOFOCUSRECT clear).
-    let focus = di.itemState.0 & ODS_FOCUS.0 != 0 && di.itemState.0 & 0x0200 /* ODS_NOFOCUSRECT */ == 0;
+    let focus =
+        di.itemState.0 & ODS_FOCUS.0 != 0 && di.itemState.0 & 0x0200 /* ODS_NOFOCUSRECT */ == 0;
     let radius = 6 * dpi / 96;
     let (border, fill) = if primary && !disabled {
         let a = theme::primary_fill(t, false, pressed);
         (a, a)
     } else {
-        (if disabled { theme::disabled_ink(t) } else { theme::field_edge(t) }, if pressed { theme::pressed(t) } else { t.background })
+        (
+            if disabled {
+                theme::disabled_ink(t)
+            } else {
+                theme::field_edge(t)
+            },
+            if pressed {
+                theme::pressed(t)
+            } else {
+                t.background
+            },
+        )
     };
     let dc = di.hDC;
     solid(dc, &di.rcItem, outside);
@@ -923,20 +1393,55 @@ unsafe fn draw_push(st: &State, di: &DRAWITEMSTRUCT) {
     let label = String::from_utf16_lossy(&buf[..n]);
     let mut r = di.rcItem;
     // One pixel in: the outline includes its right and bottom edge.
-    let inner = RECT { right: r.right - 1, bottom: r.bottom - 1, ..r };
+    let inner = RECT {
+        right: r.right - 1,
+        bottom: r.bottom - 1,
+        ..r
+    };
     if let Some(c) = theme::contrast_button(dc, &inner, t, pressed, focus, disabled, radius) {
-        text(dc, st.fonts.ui, c, &label, &mut r, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        text(
+            dc,
+            st.fonts.ui,
+            c,
+            &label,
+            &mut r,
+            DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+        );
         return;
     }
     field(dc, &di.rcItem, border, fill, radius);
     if focus && primary && !disabled {
         let k = (2 * dpi / 96).max(1);
-        theme::outline_round(dc, &RECT { left: inner.left + k, top: inner.top + k, right: inner.right - k, bottom: inner.bottom - k }, theme::on_accent(t), (radius - k).max(0), k);
+        theme::outline_round(
+            dc,
+            &RECT {
+                left: inner.left + k,
+                top: inner.top + k,
+                right: inner.right - k,
+                bottom: inner.bottom - k,
+            },
+            theme::on_accent(t),
+            (radius - k).max(0),
+            k,
+        );
     } else if focus {
         theme::focus_ring(dc, &inner, t, fill, radius, dpi as u32);
     }
-    let color = if primary && !disabled { theme::on_accent(t) } else if disabled { theme::disabled_ink(t) } else { t.text };
-    text(dc, st.fonts.ui, color, &label, &mut r, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    let color = if primary && !disabled {
+        theme::on_accent(t)
+    } else if disabled {
+        theme::disabled_ink(t)
+    } else {
+        t.text
+    };
+    text(
+        dc,
+        st.fonts.ui,
+        color,
+        &label,
+        &mut r,
+        DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+    );
 }
 
 /// The start combo's field and its drop-down rows; a long custom path is shortened in the middle.
@@ -946,18 +1451,53 @@ unsafe fn draw_combo(st: &State, di: &DRAWITEMSTRUCT) {
     let row = di.itemState.0 & ODS_COMBOBOXEDIT.0 == 0;
     let hot = row && di.itemState.0 & ODS_SELECTED.0 != 0;
     let focused = !row && di.itemState.0 & ODS_FOCUS.0 != 0;
-    solid(di.hDC, &di.rcItem, if hot || focused { t.selection } else { t.background });
+    solid(
+        di.hDC,
+        &di.rcItem,
+        if hot || focused {
+            t.selection
+        } else {
+            t.background
+        },
+    );
     if di.itemID == u32::MAX {
         return;
     }
-    let n = SendMessageW(di.hwndItem, CB_GETLBTEXTLEN, Some(WPARAM(di.itemID as usize)), None).0.max(0) as usize;
+    let n = SendMessageW(
+        di.hwndItem,
+        CB_GETLBTEXTLEN,
+        Some(WPARAM(di.itemID as usize)),
+        None,
+    )
+    .0
+    .max(0) as usize;
     let mut buf = vec![0u16; n + 1];
-    SendMessageW(di.hwndItem, CB_GETLBTEXT, Some(WPARAM(di.itemID as usize)), Some(LPARAM(buf.as_mut_ptr() as isize)));
+    SendMessageW(
+        di.hwndItem,
+        CB_GETLBTEXT,
+        Some(WPARAM(di.itemID as usize)),
+        Some(LPARAM(buf.as_mut_ptr() as isize)),
+    );
     let label = String::from_utf16_lossy(&buf[..n]);
     let pad = if row { 10 } else { 4 } * dpi / 96;
-    let mut r = RECT { left: di.rcItem.left + pad, right: di.rcItem.right - 4 * dpi / 96, ..di.rcItem };
-    let ink = if hot || focused { theme::on_selection(t, t.text) } else { t.text };
-    text(di.hDC, st.fonts.ui, ink, &label, &mut r, DT_VCENTER | DT_SINGLELINE | DT_PATH_ELLIPSIS);
+    let mut r = RECT {
+        left: di.rcItem.left + pad,
+        right: di.rcItem.right - 4 * dpi / 96,
+        ..di.rcItem
+    };
+    let ink = if hot || focused {
+        theme::on_selection(t, t.text)
+    } else {
+        t.text
+    };
+    text(
+        di.hDC,
+        st.fonts.ui,
+        ink,
+        &label,
+        &mut r,
+        DT_VCENTER | DT_SINGLELINE | DT_PATH_ELLIPSIS,
+    );
 }
 
 unsafe fn draw_item(st: &State, di: &DRAWITEMSTRUCT) {
@@ -975,8 +1515,23 @@ unsafe fn draw_check(st: &State, i: usize, cd: &NMCUSTOMDRAW) {
     let mut buf = [0u16; 128];
     let n = GetWindowTextW(h, &mut buf) as usize;
     let label = String::from_utf16_lossy(&buf[..n]);
-    let (enabled, focus) = (cd.uItemState.0 & CDIS_DISABLED.0 == 0, cd.uItemState.0 & CDIS_FOCUS.0 != 0);
-    draw_option(cd.hdc, &cd.rc, CTLS[i].kind, st.on[i], enabled, focus, &label, &st.theme, &st.fonts, dpi_of(h), st.theme.surface);
+    let (enabled, focus) = (
+        cd.uItemState.0 & CDIS_DISABLED.0 == 0,
+        cd.uItemState.0 & CDIS_FOCUS.0 != 0,
+    );
+    draw_option(
+        cd.hdc,
+        &cd.rc,
+        CTLS[i].kind,
+        st.on[i],
+        enabled,
+        focus,
+        &label,
+        &st.theme,
+        &st.fonts,
+        dpi_of(h),
+        st.theme.surface,
+    );
 }
 
 fn tab_rect(i: usize, dpi: i32) -> RECT {
@@ -986,50 +1541,146 @@ fn tab_rect(i: usize, dpi: i32) -> RECT {
 unsafe fn paint_background(hwnd: HWND, dc: HDC, st: &State) {
     let (t, dpi) = (&st.theme, dpi_of(hwnd));
     let (cw, ch) = extent(hwnd, dpi);
-    let rc = RECT { left: 0, top: 0, right: cw, bottom: ch };
+    let rc = RECT {
+        left: 0,
+        top: 0,
+        right: cw,
+        bottom: ch,
+    };
     solid(dc, &rc, t.background);
     let line = line_color(t);
     let mut page = pos(PAGE, dpi);
     let f = frame(hwnd, st);
     let mut client = RECT::default();
     let _ = GetClientRect(hwnd, &mut client);
-    if f.top != 0 { page.bottom = client.bottom - f.bottom; }
+    if f.top != 0 {
+        page.bottom = client.bottom - f.bottom;
+    }
     solid(dc, &page, line);
-    solid(dc, &RECT { left: page.left + 1, top: page.top + 1, right: page.right - 1, bottom: page.bottom - 1 }, t.surface);
+    solid(
+        dc,
+        &RECT {
+            left: page.left + 1,
+            top: page.top + 1,
+            right: page.right - 1,
+            bottom: page.bottom - 1,
+        },
+        t.surface,
+    );
     for (i, name) in PAGES.iter().enumerate() {
         let r = tab_rect(i, dpi);
         let mut tr = r;
         if i == st.page {
-            let body = RECT { bottom: r.bottom + 1, ..r };
+            let body = RECT {
+                bottom: r.bottom + 1,
+                ..r
+            };
             solid(dc, &body, line);
-            solid(dc, &RECT { left: r.left + 1, top: r.top + 1, right: r.right - 1, bottom: r.bottom + 1 }, t.surface);
-            solid(dc, &RECT { left: r.left, top: r.top, right: r.right, bottom: r.top + 2 * dpi / 96 }, t.accent);
-            text(dc, st.fonts.ui, t.text, loc(name), &mut tr, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+            solid(
+                dc,
+                &RECT {
+                    left: r.left + 1,
+                    top: r.top + 1,
+                    right: r.right - 1,
+                    bottom: r.bottom + 1,
+                },
+                t.surface,
+            );
+            solid(
+                dc,
+                &RECT {
+                    left: r.left,
+                    top: r.top,
+                    right: r.right,
+                    bottom: r.top + 2 * dpi / 96,
+                },
+                t.accent,
+            );
+            text(
+                dc,
+                st.fonts.ui,
+                t.text,
+                loc(name),
+                &mut tr,
+                DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+            );
         } else {
-            text(dc, st.fonts.ui, t.secondary_text, loc(name), &mut tr, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+            text(
+                dc,
+                st.fonts.ui,
+                t.secondary_text,
+                loc(name),
+                &mut tr,
+                DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+            );
         }
     }
     let (ox, oy) = page_origin(dpi);
     let oy = oy - if f.top == 0 { 0 } else { st.scroll.y };
-    let _ = IntersectClipRect(dc, page.left + 1, page.top + 1, page.right - 1, page.bottom - 1);
+    let _ = IntersectClipRect(
+        dc,
+        page.left + 1,
+        page.top + 1,
+        page.right - 1,
+        page.bottom - 1,
+    );
     for ctl in CTLS.iter().filter(|c| c.page == st.page) {
         let mut r = pos(ctl.r, dpi);
-        r = RECT { left: r.left + ox, top: r.top + oy, right: r.right + ox, bottom: r.bottom + oy };
+        r = RECT {
+            left: r.left + ox,
+            top: r.top + oy,
+            right: r.right + ox,
+            bottom: r.bottom + oy,
+        };
         match ctl.kind {
             Kind::Header => {
                 let mut tr = r;
-                text(dc, st.fonts.ui, t.text, loc(ctl.text), &mut tr, DT_VCENTER | DT_SINGLELINE);
+                text(
+                    dc,
+                    st.fonts.ui,
+                    t.text,
+                    loc(ctl.text),
+                    &mut tr,
+                    DT_VCENTER | DT_SINGLELINE,
+                );
                 let x = r.left + text_width(dc, st.fonts.ui, loc(ctl.text)) + 8 * dpi / 96;
-                solid(dc, &RECT { left: x, top: (r.top + r.bottom) / 2, right: r.right, bottom: (r.top + r.bottom) / 2 + 1 }, line);
+                solid(
+                    dc,
+                    &RECT {
+                        left: x,
+                        top: (r.top + r.bottom) / 2,
+                        right: r.right,
+                        bottom: (r.top + r.bottom) / 2 + 1,
+                    },
+                    line,
+                );
             }
             Kind::Label => {
                 let mut tr = r;
-                text(dc, st.fonts.ui, t.text, loc(ctl.text), &mut tr, DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+                text(
+                    dc,
+                    st.fonts.ui,
+                    t.text,
+                    loc(ctl.text),
+                    &mut tr,
+                    DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+                );
             }
             Kind::Hint => {
                 let mut tr = r;
-                let flags = if r.bottom - r.top > 30 * dpi / 96 { DT_WORDBREAK } else { DT_VCENTER | DT_SINGLELINE };
-                text(dc, st.fonts.ui, t.secondary_text, loc(ctl.text), &mut tr, flags);
+                let flags = if r.bottom - r.top > 30 * dpi / 96 {
+                    DT_WORDBREAK
+                } else {
+                    DT_VCENTER | DT_SINGLELINE
+                };
+                text(
+                    dc,
+                    st.fonts.ui,
+                    t.secondary_text,
+                    loc(ctl.text),
+                    &mut tr,
+                    flags,
+                );
             }
             Kind::Edit => {
                 let (border, fill) = field_colors(t);
@@ -1071,8 +1722,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         WM_DPICHANGED => {
             // The fonts were sized for the previous monitor: make both again for this one.
             let dpi = (wparam.0 & 0xFFFF) as u32;
-            let (ui, glyphs) = (theme::ui_font(&st.theme, dpi), theme::icon_font(theme::text_dpi(dpi), 16));
-            for &h in st.hw.iter().chain([&st.ok, &st.cancel, &st.apply]).filter(|h| !h.0.is_null()) {
+            let (ui, glyphs) = (
+                theme::ui_font(&st.theme, dpi),
+                theme::icon_font(theme::text_dpi(dpi), 16),
+            );
+            for &h in st.hw.iter().chain([&st.ok, &st.cancel, &st.apply]).filter(|h| !h.0.is_null())
+            {
                 SendMessageW(h, WM_SETFONT, Some(WPARAM(ui.0 as usize)), Some(LPARAM(1)));
             }
             if !st.list.is_null() {
@@ -1083,8 +1738,21 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             }
             (st.own_ui, st.fonts) = (ui, Fonts { ui, glyphs });
             let text_dpi = theme::text_dpi(dpi) as i32;
-            let r = crate::fit::window_rect((CLIENT.0 * text_dpi / 96, CLIENT.1 * text_dpi / 96), STYLE, dpi, &*(lparam.0 as *const RECT));
-            let _ = SetWindowPos(hwnd, None, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
+            let r = crate::fit::window_rect(
+                (CLIENT.0 * text_dpi / 96, CLIENT.1 * text_dpi / 96),
+                STYLE,
+                dpi,
+                &*(lparam.0 as *const RECT),
+            );
+            let _ = SetWindowPos(
+                hwnd,
+                None,
+                r.left,
+                r.top,
+                r.right - r.left,
+                r.bottom - r.top,
+                SWP_NOZORDER | SWP_NOACTIVATE,
+            );
             let _ = InvalidateRect(Some(hwnd), None, true);
             LRESULT(0)
         }
@@ -1101,23 +1769,45 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             let old = SelectObject(mem, bmp.into());
             crate::rtl::match_dc(mem, dc);
             paint_background(hwnd, mem, st);
-            let sy = if frame(hwnd, st).top == 0 { st.scroll.y } else { 0 };
-            let _ = BitBlt(dc, 0, 0, rc.right, rc.bottom, Some(mem), st.scroll.x, sy, SRCCOPY);
+            let sy = if frame(hwnd, st).top == 0 {
+                st.scroll.y
+            } else {
+                0
+            };
+            let _ = BitBlt(
+                dc,
+                0,
+                0,
+                rc.right,
+                rc.bottom,
+                Some(mem),
+                st.scroll.x,
+                sy,
+                SRCCOPY,
+            );
             SelectObject(mem, old);
             let _ = DeleteObject(bmp.into());
             let _ = DeleteDC(mem);
             LRESULT(1)
         }
         WM_LBUTTONDOWN => {
-            let (x, y) = (lparam.0 as i16 as i32 + st.scroll.x, (lparam.0 >> 16) as i16 as i32 + if frame(hwnd, st).top == 0 { st.scroll.y } else { 0 });
+            let (x, y) = (
+                lparam.0 as i16 as i32 + st.scroll.x,
+                (lparam.0 >> 16) as i16 as i32
+                    + if frame(hwnd, st).top == 0 {
+                        st.scroll.y
+                    } else {
+                        0
+                    },
+            );
             let dpi = dpi_of(hwnd);
             if let Some(i) = (0..PAGES.len()).find(|&i| {
                 let r = tab_rect(i, dpi);
                 x >= r.left && x < r.right && y >= r.top && y < r.bottom
-            })
-                && i != st.page {
-                    show_page(st, i);
-                }
+            }) && i != st.page
+            {
+                show_page(st, i);
+            }
             LRESULT(0)
         }
         WM_CTLCOLOREDIT | WM_CTLCOLORLISTBOX | WM_CTLCOLORSTATIC => {
@@ -1132,7 +1822,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         }
         WM_NOTIFY => {
             let hdr = &*(lparam.0 as *const NMHDR);
-            let option = st.hw.iter().position(|&h| h == hdr.hwndFrom && !h.0.is_null()).filter(|&i| matches!(CTLS[i].kind, Kind::Check | Kind::Radio(_)));
+            let option = st
+                .hw
+                .iter()
+                .position(|&h| h == hdr.hwndFrom && !h.0.is_null())
+                .filter(|&i| matches!(CTLS[i].kind, Kind::Check | Kind::Radio(_)));
             if let Some(i) = option.filter(|_| hdr.code == NM_CUSTOMDRAW) {
                 let cd = &*(lparam.0 as *const NMCUSTOMDRAW);
                 if cd.dwDrawStage == CDDS_PREPAINT {
@@ -1145,7 +1839,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         // IsDialogMessageW asks this to find the Enter button; without it Enter does nothing in a plain window.
         DM_GETDEFID => LRESULT((DC_HASDEFID << 16) | IDOK.0 as isize),
         WM_COMMAND => {
-            let (id, code) = ((wparam.0 & 0xFFFF) as i32, ((wparam.0 >> 16) & 0xFFFF) as u32);
+            let (id, code) = (
+                (wparam.0 & 0xFFFF) as i32,
+                ((wparam.0 >> 16) & 0xFFFF) as u32,
+            );
             let i = at(id);
             match id {
                 x if x == IDOK.0 => {
@@ -1248,10 +1945,20 @@ fn register() {
         let hinst = GetModuleHandleW(None).map(Into::into).unwrap_or_default();
         let cursor = LoadCursorW(None, IDC_ARROW).unwrap_or_default();
         // The app icon (resource 1, as the main window's class) for the caption and Alt+Tab.
-        let icon = LoadIconW(Some(hinst), PCWSTR(std::ptr::without_provenance(1))).unwrap_or_default();
-        let class = |name: PCWSTR, proc: unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT| {
-            RegisterClassW(&WNDCLASSW { hInstance: hinst, hCursor: cursor, hIcon: icon, lpfnWndProc: Some(proc), lpszClassName: name, ..Default::default() });
-        };
+        let icon =
+            LoadIconW(Some(hinst), PCWSTR(std::ptr::without_provenance(1))).unwrap_or_default();
+        let class =
+            |name: PCWSTR,
+             proc: unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT| {
+                RegisterClassW(&WNDCLASSW {
+                    hInstance: hinst,
+                    hCursor: cursor,
+                    hIcon: icon,
+                    lpfnWndProc: Some(proc),
+                    lpszClassName: name,
+                    ..Default::default()
+                });
+            };
         class(w!("RexFolderOptions"), wndproc);
         class(w!("RexOptList"), list_proc);
     });
@@ -1269,25 +1976,47 @@ unsafe fn pre_translate(hwnd: HWND, st: &mut State, msg: &MSG) -> bool {
     let n = PAGES.len();
     if ctrl && matches!(vk, VK_TAB | VK_NEXT | VK_PRIOR) {
         let back = vk == VK_PRIOR || (vk == VK_TAB && shift);
-        show_page(st, if back { (st.page + n - 1) % n } else { (st.page + 1) % n });
+        show_page(
+            st,
+            if back {
+                (st.page + n - 1) % n
+            } else {
+                (st.page + 1) % n
+            },
+        );
         return true;
     }
     let focus = GetFocus();
-    let Some(i) = st.hw.iter().position(|&h| h == focus && !h.0.is_null()) else { return false };
+    let Some(i) = st.hw.iter().position(|&h| h == focus && !h.0.is_null()) else {
+        return false;
+    };
     match (CTLS[i].kind, vk) {
         (Kind::Radio(g), VK_UP | VK_DOWN | VK_LEFT | VK_RIGHT) => {
-            let group: Vec<usize> = (0..CTLS.len()).filter(|&j| CTLS[j].kind == Kind::Radio(g) && IsWindowEnabled(st.hw[j]).as_bool()).collect();
+            let group: Vec<usize> = (0..CTLS.len())
+                .filter(|&j| CTLS[j].kind == Kind::Radio(g) && IsWindowEnabled(st.hw[j]).as_bool())
+                .collect();
             let k = group.iter().position(|&j| j == i).unwrap_or(0);
-            let next = if matches!(vk, VK_UP | VK_LEFT) { group[(k + group.len() - 1) % group.len()] } else { group[(k + 1) % group.len()] };
+            let next = if matches!(vk, VK_UP | VK_LEFT) {
+                group[(k + group.len() - 1) % group.len()]
+            } else {
+                group[(k + 1) % group.len()]
+            };
             let _ = SetFocus(Some(st.hw[next]));
-            SendMessageW(hwnd, WM_COMMAND, Some(WPARAM(CTLS[next].id as usize)), Some(LPARAM(st.hw[next].0 as isize)));
+            SendMessageW(
+                hwnd,
+                WM_COMMAND,
+                Some(WPARAM(CTLS[next].id as usize)),
+                Some(LPARAM(st.hw[next].0 as isize)),
+            );
             true
         }
         (Kind::Push, VK_RETURN) => {
             SendMessageW(focus, BM_CLICK, None, None);
             true
         }
-        (Kind::Combo, VK_RETURN) if SendMessageW(focus, CB_GETDROPPEDSTATE, None, None).0 != 0 => false,
+        (Kind::Combo, VK_RETURN) if SendMessageW(focus, CB_GETDROPPEDSTATE, None, None).0 != 0 => {
+            false
+        }
         (_, VK_RETURN) => {
             SendMessageW(hwnd, WM_COMMAND, Some(WPARAM(IDOK.0 as usize)), None);
             true
@@ -1304,7 +2033,9 @@ unsafe fn dialog(app: *mut App) {
     // Its own font: the main window replaces (and deletes) its font on a text size change while this is open.
     let ui = theme::ui_font(t, GetDpiForWindow(parent));
     let glyphs = theme::icon_font(dpi as u32, 16);
-    let start_other = (!p.start.eq_ignore_ascii_case(HOME_START) && !p.start.eq_ignore_ascii_case(THIS_PC)).then(|| p.start.clone());
+    let start_other = (!p.start.eq_ignore_ascii_case(HOME_START)
+        && !p.start.eq_ignore_ascii_case(THIS_PC))
+    .then(|| p.start.clone());
     let mut st = Box::new(State {
         app,
         theme: t.clone(),
@@ -1329,7 +2060,12 @@ unsafe fn dialog(app: *mut App) {
     let mut pr = RECT::default();
     let _ = GetWindowRect(parent, &mut pr);
     // Over the main window, inside its monitor's work area; the frame itself follows the display scale only.
-    let wr = crate::fit::window_rect((CLIENT.0 * dpi / 96, CLIENT.1 * dpi / 96), STYLE, GetDpiForWindow(parent), &pr);
+    let wr = crate::fit::window_rect(
+        (CLIENT.0 * dpi / 96, CLIENT.1 * dpi / 96),
+        STYLE,
+        GetDpiForWindow(parent),
+        &pr,
+    );
     let hinst = GetModuleHandleW(None).map(Into::into).unwrap_or_default();
     let created = CreateWindowExW(
         crate::rtl::layout(),
@@ -1350,9 +2086,19 @@ unsafe fn dialog(app: *mut App) {
         if t.contrast.is_none() {
             theme::apply_control(hwnd, t); // its scroll bars, when it has them
             let dark = t.dark as i32;
-            let _ = DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark as *const i32 as *const c_void, 4);
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_USE_IMMERSIVE_DARK_MODE,
+                &dark as *const i32 as *const c_void,
+                4,
+            );
             for attr in [DWMWA_CAPTION_COLOR, DWMWA_BORDER_COLOR] {
-                let _ = DwmSetWindowAttribute(hwnd, attr, &t.background as *const u32 as *const c_void, 4);
+                let _ = DwmSetWindowAttribute(
+                    hwnd,
+                    attr,
+                    &t.background as *const u32 as *const c_void,
+                    4,
+                );
             }
         }
         create_children(hwnd, &mut st);
@@ -1375,7 +2121,10 @@ unsafe fn dialog(app: *mut App) {
             }
             // Tab can move the focus to a control scrolled out of view.
             let frame = frame(hwnd, &st);
-            if msg.message == WM_KEYDOWN && (frame.top == 0 || st.hw.contains(&GetFocus())) && st.scroll.reveal_page(hwnd, GetFocus(), frame.top, frame.bottom) {
+            if msg.message == WM_KEYDOWN
+                && (frame.top == 0 || st.hw.contains(&GetFocus()))
+                && st.scroll.reveal_page(hwnd, GetFocus(), frame.top, frame.bottom)
+            {
                 place(hwnd, &st);
                 let _ = InvalidateRect(Some(hwnd), None, true);
             }
@@ -1398,6 +2147,7 @@ pub(crate) fn sync(p: &Profile) {
     home::SHOW_CLOUD.store(p.show_cloud_files, Ordering::Relaxed);
     preview_pane::HANDLERS.store(p.preview_handlers, Ordering::Relaxed);
     views::COMPACT.store(p.compact_view, Ordering::Relaxed);
+    rexplorer_core::diag::set_enabled(p.diag_log);
 }
 
 /// Makes `new` the profile: saves the keys that changed to settings.ini and applies them live.
@@ -1407,30 +2157,82 @@ unsafe fn apply_profile(app: *mut App, new: Profile) {
     let keys = [
         ("start", old.start.clone(), new.start.clone()),
         ("show_hidden", b(old.show_hidden), b(new.show_hidden)),
-        ("show_extensions", b(old.show_extensions), b(new.show_extensions)),
+        (
+            "show_extensions",
+            b(old.show_extensions),
+            b(new.show_extensions),
+        ),
         ("single_click", b(old.single_click), b(new.single_click)),
-        ("underline_titles", old.underline_titles.clone(), new.underline_titles.clone()),
+        (
+            "underline_titles",
+            old.underline_titles.clone(),
+            new.underline_titles.clone(),
+        ),
         ("show_recent", b(old.show_recent), b(new.show_recent)),
         ("show_frequent", b(old.show_frequent), b(new.show_frequent)),
-        ("show_cloud_files", b(old.show_cloud_files), b(new.show_cloud_files)),
+        (
+            "show_cloud_files",
+            b(old.show_cloud_files),
+            b(new.show_cloud_files),
+        ),
         ("restore_tabs", b(old.restore_tabs), b(new.restore_tabs)),
         ("win_e_window", b(old.win_e_window), b(new.win_e_window)),
         ("check_updates", b(old.check_updates), b(new.check_updates)),
         ("show_status", b(old.show_status), b(new.show_status)),
-        ("preview_handlers", b(old.preview_handlers), b(new.preview_handlers)),
-        ("item_checkboxes", b(old.item_checkboxes), b(new.item_checkboxes)),
-        ("show_protected", b(old.show_protected), b(new.show_protected)),
+        (
+            "preview_handlers",
+            b(old.preview_handlers),
+            b(new.preview_handlers),
+        ),
+        (
+            "item_checkboxes",
+            b(old.item_checkboxes),
+            b(new.item_checkboxes),
+        ),
+        (
+            "show_protected",
+            b(old.show_protected),
+            b(new.show_protected),
+        ),
         ("compact_view", b(old.compact_view), b(new.compact_view)),
-        ("never_thumbnails", b(old.never_thumbnails), b(new.never_thumbnails)),
-        ("full_path_title", b(old.full_path_title), b(new.full_path_title)),
+        (
+            "never_thumbnails",
+            b(old.never_thumbnails),
+            b(new.never_thumbnails),
+        ),
+        (
+            "full_path_title",
+            b(old.full_path_title),
+            b(new.full_path_title),
+        ),
         ("item_tips", b(old.item_tips), b(new.item_tips)),
         ("verify_copies", b(old.verify_copies), b(new.verify_copies)),
-        ("expand_to_folder", old.expand_to_folder.map_or(String::new(), b), new.expand_to_folder.map_or(String::new(), b)),
+        (
+            "expand_to_folder",
+            old.expand_to_folder.map_or(String::new(), b),
+            new.expand_to_folder.map_or(String::new(), b),
+        ),
         ("search_system", b(old.search_system), b(new.search_system)),
-        ("search_archives", b(old.search_archives), b(new.search_archives)),
-        ("search_contents", b(old.search_contents), b(new.search_contents)),
-        ("search_delay_ms", old.search_delay_ms.to_string(), new.search_delay_ms.to_string()),
-        ("hover_preview_ms", old.hover_preview_ms.to_string(), new.hover_preview_ms.to_string()),
+        (
+            "search_archives",
+            b(old.search_archives),
+            b(new.search_archives),
+        ),
+        (
+            "search_contents",
+            b(old.search_contents),
+            b(new.search_contents),
+        ),
+        (
+            "search_delay_ms",
+            old.search_delay_ms.to_string(),
+            new.search_delay_ms.to_string(),
+        ),
+        (
+            "hover_preview_ms",
+            old.hover_preview_ms.to_string(),
+            new.hover_preview_ms.to_string(),
+        ),
     ];
     for (key, a, v) in keys {
         if a != v {
@@ -1446,9 +2248,10 @@ unsafe fn apply_profile(app: *mut App, new: Profile) {
         tab.dirty |= old.show_hidden != new.show_hidden || old.show_protected != new.show_protected;
         // Show file extensions changes the Name column's text; the listings cached it.
         if old.show_extensions != new.show_extensions
-            && let Some(Source::Shell(l)) = &mut tab.source {
-                l.cells.fill(Default::default());
-            }
+            && let Some(Source::Shell(l)) = &mut tab.source
+        {
+            l.cells.fill(Default::default());
+        }
     }
     ui::sync_list_style(app);
     if old.compact_view != new.compact_view {
@@ -1474,15 +2277,30 @@ pub(crate) unsafe fn flip(app: *mut App, change: impl FnOnce(&mut Profile)) {
 /// The active folder's type and its view, sort, grouping and columns: what "Apply to Folders" makes the default of
 /// that type. None where the button does not apply (`nav::view_kind`).
 unsafe fn folder_view(app: *mut App) -> Option<(nav::FolderKind, session::FolderView)> {
-    let (Some(kind), Some(Source::Shell(l))) = (nav::view_kind(app), nav::source(app)) else { return None };
-    Some((kind, session::FolderView { view: (*app).views.view.name().to_string(), sort: (l.sort_col, l.sort_desc), group: l.group, cols: l.layout.clone() }))
+    let (Some(kind), Some(Source::Shell(l))) = (nav::view_kind(app), nav::source(app)) else {
+        return None;
+    };
+    Some((
+        kind,
+        session::FolderView {
+            view: (*app).views.view.name().to_string(),
+            sort: (l.sort_col, l.sort_desc),
+            group: l.group,
+            cols: l.layout.clone(),
+        },
+    ))
 }
 
 /// "Apply to Folders": `fv`, read from the folder active when the button was pressed (`folder_view`), becomes the
 /// default of folders of type `kind` (pictures or general), and what the folders of that type remember is forgotten.
 unsafe fn apply_to_folders(app: *mut App, kind: nav::FolderKind, fv: session::FolderView) {
     let roots = nav::pictures_roots();
-    (*app).session.forget(|k| !k.starts_with('*') && !nav::is_downloads(k) && ui::is_fs_path(k) && nav::kind_of(k, &roots) == kind);
+    (*app).session.forget(|k| {
+        !k.starts_with('*')
+            && !nav::is_downloads(k)
+            && ui::is_fs_path(k)
+            && nav::kind_of(k, &roots) == kind
+    });
     (*app).session.remember(kind.key(), fv);
     nav::session_changed(app);
 }
@@ -1514,9 +2332,10 @@ pub(crate) unsafe fn run(app: *mut App) {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use rexplorer_core::i18n::{AR, ES, Table};
     use rexplorer_core::settings::Theme;
+
+    use super::*;
 
     /// Every text of the dialog shows whole at 100 % and 225 % text size, in English, Spanish and Arabic: each control inside the
     /// page, each label, option, button and hint in its box, and each row of the advanced list in the list's width.
@@ -1540,12 +2359,24 @@ mod tests {
                     let (page_w, page_h) = (PAGE.2 * dpi / 96, PAGE.3 * dpi / 96);
                     for ctl in &CTLS {
                         let r = pos(ctl.r, dpi);
-                        check(&format!("{} inside the page (right)", ctl.text), r.right, page_w);
-                        check(&format!("{} inside the page (bottom)", ctl.text), r.bottom, page_h);
+                        check(
+                            &format!("{} inside the page (right)", ctl.text),
+                            r.right,
+                            page_w,
+                        );
+                        check(
+                            &format!("{} inside the page (bottom)", ctl.text),
+                            r.bottom,
+                            page_h,
+                        );
                         let label = table.get(ctl.text).to_string();
                         let width = r.right - r.left;
                         match ctl.kind {
-                            Kind::Push => check(ctl.text, text_width(dc, font, &label) + 16 * dpi / 96, width),
+                            Kind::Push => check(
+                                ctl.text,
+                                text_width(dc, font, &label) + 16 * dpi / 96,
+                                width,
+                            ),
                             Kind::Label => check(ctl.text, text_width(dc, font, &label), width),
                             Kind::Hint if r.bottom - r.top > 30 * dpi / 96 => {
                                 let mut calc = RECT { bottom: 0, ..r };
@@ -1554,7 +2385,10 @@ mod tests {
                             }
                             Kind::Hint => check(ctl.text, text_width(dc, font, &label), width),
                             Kind::Check | Kind::Radio(_) => {
-                                let room = RECT { left: r.left + 24 * dpi / 96, ..r };
+                                let room = RECT {
+                                    left: r.left + 24 * dpi / 96,
+                                    ..r
+                                };
                                 let (_, w, _) = label_layout(dc, font, &label, room, dpi);
                                 check(ctl.text, w, room.right - room.left);
                             }
@@ -1564,9 +2398,17 @@ mod tests {
                     // The advanced list: its text starts after the row's indent and box, and ends before the scroll bar.
                     let list = pos(CTLS[at(ID_LIST)].r, dpi);
                     for row in list_rows().iter().filter(|r| r.kind != Kind::Header) {
-                        let room = (list.right - list.left) - scrollbar * raw as i32 / 96 - 16 * dpi / 96 - row.level * 18 * dpi / 96 - 24 * dpi / 96;
+                        let room = (list.right - list.left)
+                            - scrollbar * raw as i32 / 96
+                            - 16 * dpi / 96
+                            - row.level * 18 * dpi / 96
+                            - 24 * dpi / 96;
                         // A 4 % margin: the same text measures a little differently at each display scale.
-                        check(row.text, text_width(dc, font, table.get(row.text)) * 104 / 100, room);
+                        check(
+                            row.text,
+                            text_width(dc, font, table.get(row.text)) * 104 / 100,
+                            room,
+                        );
                     }
                 }
                 let _ = DeleteObject(font.into());
@@ -1589,12 +2431,20 @@ mod tests {
         assert_eq!(expand_choice(None, false, true, true), None);
         assert_eq!(expand_choice(None, false, false, true), Some(true));
         assert_eq!(expand_choice(None, false, true, false), Some(false));
-        assert_eq!(expand_choice(Some(true), false, true, true), Some(true), "once chosen, kept");
+        assert_eq!(
+            expand_choice(Some(true), false, true, true),
+            Some(true),
+            "once chosen, kept"
+        );
         assert_eq!(expand_choice(Some(true), false, false, false), Some(false));
         // Restore defaults: the box shows Explorer's setting, and the key goes, so it follows Explorer's again.
         assert_eq!(expand_choice(Some(true), true, false, false), None);
         assert_eq!(expand_choice(Some(false), true, true, true), None);
-        assert_eq!(expand_choice(Some(true), true, false, true), Some(true), "then ticked again: chosen");
+        assert_eq!(
+            expand_choice(Some(true), true, false, true),
+            Some(true),
+            "then ticked again: chosen"
+        );
     }
 
     #[test]
@@ -1608,7 +2458,10 @@ mod tests {
                 for lang in [None, Some(ES), Some(AR)] {
                     let label = Table::new(lang).get("fo.search_contents").to_string();
                     let r = pos(CTLS[at(ID_CONTENTS)].r, dpi);
-                    let room = RECT { left: r.left + 24 * dpi / 96, ..r };
+                    let room = RECT {
+                        left: r.left + 24 * dpi / 96,
+                        ..r
+                    };
                     let (tr, width, flags) = label_layout(dc, font, &label, room, dpi);
                     // What the label's drawing needs, in the place and with the flags it is drawn with.
                     let mut need = tr;
@@ -1616,8 +2469,15 @@ mod tests {
                     theme::draw_text(dc, &label, &mut need, flags | DT_CALCRECT | DT_NOPREFIX);
                     SelectObject(dc, old);
                     let at = format!("{lang:?} at {raw}: need {need:?} in {tr:?} of {r:?}");
-                    assert!(need.right - need.left <= tr.right - tr.left && need.bottom - need.top <= tr.bottom - tr.top, "cut: {at}");
-                    assert!(tr.top >= r.top && tr.bottom <= r.bottom && width <= room.right - room.left, "outside its box: {at}");
+                    assert!(
+                        need.right - need.left <= tr.right - tr.left
+                            && need.bottom - need.top <= tr.bottom - tr.top,
+                        "cut: {at}"
+                    );
+                    assert!(
+                        tr.top >= r.top && tr.bottom <= r.bottom && width <= room.right - room.left,
+                        "outside its box: {at}"
+                    );
                 }
                 let _ = DeleteObject(font.into());
             }

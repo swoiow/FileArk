@@ -55,7 +55,17 @@ pub struct Rules {
 
 impl Default for Rules {
     fn default() -> Self {
-        Rules { pattern: "{name}".into(), start: 1, step: 1, digits: 1, find: String::new(), replace: String::new(), match_case: false, regex: false, case: Case::Keep }
+        Rules {
+            pattern: "{name}".into(),
+            start: 1,
+            step: 1,
+            digits: 1,
+            find: String::new(),
+            replace: String::new(),
+            match_case: false,
+            regex: false,
+            case: Case::Keep,
+        }
     }
 }
 
@@ -97,7 +107,10 @@ pub struct Preview {
 impl Preview {
     /// Whether OK may rename: something changes, and nothing stops it.
     pub fn ok(&self) -> bool {
-        !self.slow && self.bad_regex.is_none() && self.rows.iter().any(|r| r.changed) && self.rows.iter().all(|r| r.problem.is_none())
+        !self.slow
+            && self.bad_regex.is_none()
+            && self.rows.iter().any(|r| r.changed)
+            && self.rows.iter().all(|r| r.problem.is_none())
     }
 }
 
@@ -124,7 +137,16 @@ fn expand(pattern: &str, stem: &str, ext: &str, n: &str, date: &str, parent: &st
     while let Some(i) = rest.find('{') {
         out.push_str(&rest[..i]);
         rest = &rest[i..];
-        match [("{name}", stem), ("{ext}", ext), ("{n}", n), ("{date}", date), ("{parent}", parent)].into_iter().find(|(t, _)| rest.starts_with(t)) {
+        match [
+            ("{name}", stem),
+            ("{ext}", ext),
+            ("{n}", n),
+            ("{date}", date),
+            ("{parent}", parent),
+        ]
+        .into_iter()
+        .find(|(t, _)| rest.starts_with(t))
+        {
             Some((t, v)) => {
                 out.push_str(v);
                 rest = &rest[t.len()..];
@@ -151,7 +173,10 @@ fn replace_plain(s: &str, find: &str, with: &str, match_case: bool) -> String {
     let want: Vec<char> = find.chars().flat_map(char::to_lowercase).collect();
     let chars: Vec<char> = s.chars().collect();
     // The name in lowercase, once: character i's form is `low[at[i]..at[i + 1]]`.
-    let (mut low, mut at) = (Vec::with_capacity(chars.len()), Vec::with_capacity(chars.len() + 1));
+    let (mut low, mut at) = (
+        Vec::with_capacity(chars.len()),
+        Vec::with_capacity(chars.len() + 1),
+    );
     for c in &chars {
         at.push(low.len());
         low.extend(c.to_lowercase());
@@ -184,7 +209,11 @@ fn change_case(s: &str, case: Case) -> String {
             let mut in_word = false;
             let mut out = String::with_capacity(s.len());
             for c in s.chars() {
-                if in_word { out.extend(c.to_lowercase()) } else { out.extend(c.to_uppercase()) }
+                if in_word {
+                    out.extend(c.to_lowercase())
+                } else {
+                    out.extend(c.to_uppercase())
+                }
                 in_word = c.is_alphanumeric();
             }
             out
@@ -244,7 +273,11 @@ pub fn preview(items: &[Item], rules: &Rules, taken: &HashMap<String, HashSet<St
             let (old, dir) = split_path(&it.path);
             slow = slow || started.elapsed() > BUDGET;
             if slow {
-                return Row { changed: false, new: old.to_string(), problem: None };
+                return Row {
+                    changed: false,
+                    new: old.to_string(),
+                    problem: None,
+                };
             }
             let (stem, ext) = split_ext(old, it.folder);
             let n = rules.start.saturating_add((i as i64).saturating_mul(rules.step));
@@ -265,7 +298,9 @@ pub fn preview(items: &[Item], rules: &Rules, taken: &HashMap<String, HashSet<St
                     })
                     .into_owned()
                 }
-                None if !rules.regex && new.len() <= MAX_ROW => replace_plain(&new, &rules.find, &rules.replace, rules.match_case),
+                None if !rules.regex && new.len() <= MAX_ROW => {
+                    replace_plain(&new, &rules.find, &rules.replace, rules.match_case)
+                }
                 _ => new,
             };
             new = change_case(&new, rules.case);
@@ -276,7 +311,11 @@ pub fn preview(items: &[Item], rules: &Rules, taken: &HashMap<String, HashSet<St
                 let cut = (0..=MAX_ROW).rev().find(|&n| new.is_char_boundary(n)).unwrap_or(0);
                 new = new[..cut].to_string();
             }
-            Row { changed: new != old, new, problem: None }
+            Row {
+                changed: new != old,
+                new,
+                problem: None,
+            }
         })
         .collect();
     // The names each folder loses to the items that change, and how many changed items take each new name.
@@ -292,16 +331,26 @@ pub fn preview(items: &[Item], rules: &Rules, taken: &HashMap<String, HashSet<St
     for (it, r) in items.iter().zip(rows.iter_mut()).filter(|(_, r)| r.changed) {
         let dir = split_path(&it.path).1;
         let key = (dir.to_lowercase(), r.new.to_lowercase());
-        let grows_past = units(dir) + 1 + units(&r.new) > MAX_PATH_LEN && units(&it.path) <= MAX_PATH_LEN;
+        let grows_past =
+            units(dir) + 1 + units(&r.new) > MAX_PATH_LEN && units(&it.path) <= MAX_PATH_LEN;
         let left = leaving.get(&key.0).unwrap_or(&empty);
         // Length first: a row cut at its bound says so, whatever character it was cut at.
         r.problem = (units(&r.new) > 255 || grows_past)
             .then_some(Problem::TooLong)
             .or_else(|| name_problem(&r.new))
-            .or_else(|| taken.get(&key.0).is_some_and(|t| t.contains(&key.1) && !left.contains(&key.1)).then_some(Problem::Exists))
+            .or_else(|| {
+                taken
+                    .get(&key.0)
+                    .is_some_and(|t| t.contains(&key.1) && !left.contains(&key.1))
+                    .then_some(Problem::Exists)
+            })
             .or_else(|| (count.get(&key).copied().unwrap_or(0) > 1).then_some(Problem::Duplicate));
     }
-    Preview { rows, bad_regex, slow }
+    Preview {
+        rows,
+        bad_regex,
+        slow,
+    }
 }
 
 /// How the temporary names of a swap or a chain start.
@@ -315,7 +364,10 @@ pub type Renames = Vec<(String, String)>;
 /// is taken); then those go to their own names. (first, then), `then` naming each item by its path before `first`.
 pub fn steps(plan: &[(String, String)], exists: impl Fn(&str) -> bool) -> (Renames, Renames) {
     let held: HashSet<String> = plan.iter().map(|(p, _)| p.to_lowercase()).collect();
-    let targets: HashSet<String> = plan.iter().map(|(p, n)| format!("{}\\{n}", split_path(p).1).to_lowercase()).collect();
+    let targets: HashSet<String> = plan
+        .iter()
+        .map(|(p, n)| format!("{}\\{n}", split_path(p).1).to_lowercase())
+        .collect();
     let (mut first, mut then) = (Vec::new(), Vec::new());
     let mut k = 0;
     for (p, n) in plan {
@@ -345,11 +397,21 @@ mod tests {
     use super::*;
 
     fn items(names: &[&str]) -> Vec<Item> {
-        names.iter().map(|n| Item { path: format!("C:\\d\\{n}"), folder: !n.contains('.'), date: "2026-12-21".into() }).collect()
+        names
+            .iter()
+            .map(|n| Item {
+                path: format!("C:\\d\\{n}"),
+                folder: !n.contains('.'),
+                date: "2026-12-21".into(),
+            })
+            .collect()
     }
 
     fn taken(names: &[&str]) -> HashMap<String, HashSet<String>> {
-        HashMap::from([("c:\\d".to_string(), names.iter().map(|n| n.to_lowercase()).collect())])
+        HashMap::from([(
+            "c:\\d".to_string(),
+            names.iter().map(|n| n.to_lowercase()).collect(),
+        )])
     }
 
     fn news(p: &Preview) -> Vec<&str> {
@@ -357,7 +419,10 @@ mod tests {
     }
 
     fn rules(pattern: &str) -> Rules {
-        Rules { pattern: pattern.into(), ..Default::default() }
+        Rules {
+            pattern: pattern.into(),
+            ..Default::default()
+        }
     }
 
     fn pairs(v: &[(&str, &str)]) -> Vec<(String, String)> {
@@ -367,20 +432,49 @@ mod tests {
     #[test]
     fn tokens_counter_and_padding() {
         let it = items(&["a.txt", "b.jpg", "sub", "c"]);
-        let r = Rules { pattern: "{parent}-{n}-{name}".into(), start: 8, step: 2, digits: 3, ..Default::default() };
+        let r = Rules {
+            pattern: "{parent}-{n}-{name}".into(),
+            start: 8,
+            step: 2,
+            digits: 3,
+            ..Default::default()
+        };
         let p = preview(&it, &r, &taken(&["a.txt", "b.jpg", "sub", "c"]));
-        assert_eq!(news(&p), ["d-008-a.txt", "d-010-b.jpg", "d-012-sub", "d-014-c"]);
+        assert_eq!(
+            news(&p),
+            ["d-008-a.txt", "d-010-b.jpg", "d-012-sub", "d-014-c"]
+        );
         assert!(p.ok());
         // Naming {ext} takes the extension in hand; a negative step counts down.
-        let r = Rules { pattern: "{n}.{ext}.{date}".into(), start: 1, step: -1, digits: 2, ..Default::default() };
-        assert_eq!(news(&preview(&items(&["a.txt", "b.jpg"]), &r, &HashMap::new())), ["01.txt.2026-12-21", "00.jpg.2026-12-21"]);
+        let r = Rules {
+            pattern: "{n}.{ext}.{date}".into(),
+            start: 1,
+            step: -1,
+            digits: 2,
+            ..Default::default()
+        };
+        assert_eq!(
+            news(&preview(&items(&["a.txt", "b.jpg"]), &r, &HashMap::new())),
+            ["01.txt.2026-12-21", "00.jpg.2026-12-21"]
+        );
         // Only tokens; an unknown token kept as typed; a name that starts with its only dot has no extension.
-        assert_eq!(news(&preview(&items(&[".gitignore", "x.tar.gz"]), &rules("{n}{name}{x}"), &HashMap::new())), ["1.gitignore{x}", "2x.tar{x}.gz"]);
+        assert_eq!(
+            news(&preview(
+                &items(&[".gitignore", "x.tar.gz"]),
+                &rules("{n}{name}{x}"),
+                &HashMap::new()
+            )),
+            ["1.gitignore{x}", "2x.tar{x}.gz"]
+        );
     }
 
     #[test]
     fn unchanged_rows_are_not_renamed_and_ok_needs_a_change() {
-        let p = preview(&items(&["a.txt", "b.txt"]), &Rules::default(), &taken(&["a.txt", "b.txt"]));
+        let p = preview(
+            &items(&["a.txt", "b.txt"]),
+            &Rules::default(),
+            &taken(&["a.txt", "b.txt"]),
+        );
         assert!(p.rows.iter().all(|r| !r.changed && r.problem.is_none()));
         assert!(!p.ok());
     }
@@ -389,34 +483,87 @@ mod tests {
     fn find_replace_plain_and_regex_with_case() {
         let it = items(&["Été photo.JPG", "été Photo.jpg"]);
         let t = taken(&["Été photo.JPG", "été Photo.jpg"]);
-        let mut r = Rules { find: "été".into(), replace: "summer".into(), ..Default::default() };
+        let mut r = Rules {
+            find: "été".into(),
+            replace: "summer".into(),
+            ..Default::default()
+        };
         // Plain text compares any script's letters without case; the kept extension is not searched.
-        assert_eq!(news(&preview(&it, &r, &t)), ["summer photo.JPG", "summer Photo.jpg"]);
+        assert_eq!(
+            news(&preview(&it, &r, &t)),
+            ["summer photo.JPG", "summer Photo.jpg"]
+        );
         r.match_case = true;
-        assert_eq!(news(&preview(&it, &r, &t)), ["Été photo.JPG", "summer Photo.jpg"]);
-        let r = Rules { find: r"(\w+) (\w+)".into(), replace: "${2}_$1".into(), regex: true, ..Default::default() };
-        assert_eq!(news(&preview(&items(&["ab cd.txt"]), &r, &HashMap::new())), ["cd_ab.txt"]);
-        let r = Rules { find: "AB".into(), replace: "x".into(), regex: true, ..Default::default() };
-        assert_eq!(news(&preview(&items(&["ab.txt"]), &r, &HashMap::new())), ["x.txt"]);
-        let r = Rules { case: Case::Title, ..rules("{name} again") };
-        assert_eq!(news(&preview(&items(&["élan vital-x.txt"]), &r, &HashMap::new())), ["Élan Vital-X Again.txt"]);
-        let r = Rules { case: Case::Upper, ..Default::default() };
-        assert_eq!(news(&preview(&items(&["straße.txt"]), &r, &HashMap::new())), ["STRASSE.txt"]);
-        let r = Rules { case: Case::Lower, ..Default::default() };
-        assert_eq!(news(&preview(&items(&["ÀB.TXT"]), &r, &HashMap::new())), ["àb.TXT"]);
+        assert_eq!(
+            news(&preview(&it, &r, &t)),
+            ["Été photo.JPG", "summer Photo.jpg"]
+        );
+        let r = Rules {
+            find: r"(\w+) (\w+)".into(),
+            replace: "${2}_$1".into(),
+            regex: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            news(&preview(&items(&["ab cd.txt"]), &r, &HashMap::new())),
+            ["cd_ab.txt"]
+        );
+        let r = Rules {
+            find: "AB".into(),
+            replace: "x".into(),
+            regex: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            news(&preview(&items(&["ab.txt"]), &r, &HashMap::new())),
+            ["x.txt"]
+        );
+        let r = Rules {
+            case: Case::Title,
+            ..rules("{name} again")
+        };
+        assert_eq!(
+            news(&preview(&items(&["élan vital-x.txt"]), &r, &HashMap::new())),
+            ["Élan Vital-X Again.txt"]
+        );
+        let r = Rules {
+            case: Case::Upper,
+            ..Default::default()
+        };
+        assert_eq!(
+            news(&preview(&items(&["straße.txt"]), &r, &HashMap::new())),
+            ["STRASSE.txt"]
+        );
+        let r = Rules {
+            case: Case::Lower,
+            ..Default::default()
+        };
+        assert_eq!(
+            news(&preview(&items(&["ÀB.TXT"]), &r, &HashMap::new())),
+            ["àb.TXT"]
+        );
     }
 
     #[test]
     fn a_bad_or_huge_regex_is_an_error_never_a_crash() {
         let it = items(&["a.txt"]);
         for find in ["(", "[z-a]", "(a{1000}){1000}", &"a".repeat(MAX_FIND + 1)] {
-            let r = Rules { find: find.into(), regex: true, ..rules("{name}x") };
+            let r = Rules {
+                find: find.into(),
+                regex: true,
+                ..rules("{name}x")
+            };
             let p = preview(&it, &r, &HashMap::new());
             assert!(p.bad_regex.is_some() && !p.ok(), "{find:.20}");
             assert_eq!(news(&p), ["ax.txt"]);
         }
         // A pattern that backtracks exponentially in other engines is linear here.
-        let r = Rules { find: "(a+)+$".into(), replace: "x".into(), regex: true, ..Default::default() };
+        let r = Rules {
+            find: "(a+)+$".into(),
+            replace: "x".into(),
+            regex: true,
+            ..Default::default()
+        };
         let long = format!("{}!.txt", "a".repeat(250));
         let t = std::time::Instant::now();
         let _ = preview(&items(&[&long]), &r, &HashMap::new());
@@ -428,7 +575,10 @@ mod tests {
         let it = items(&["a.txt", "b.txt"]);
         let t = taken(&["a.txt", "b.txt", "kept.txt"]);
         let one = |pattern: &str| preview(&it[..1], &rules(pattern), &t).rows[0].problem;
-        assert_eq!(preview(&items(&["sub"]), &rules(""), &HashMap::new()).rows[0].problem, Some(Problem::Empty));
+        assert_eq!(
+            preview(&items(&["sub"]), &rules(""), &HashMap::new()).rows[0].problem,
+            Some(Problem::Empty)
+        );
         for bad in ["a?b", "a\\b", "a/b", "a:b", "a\u{1}b", "a|b"] {
             assert_eq!(one(bad), Some(Problem::BadChar), "{bad}");
         }
@@ -437,20 +587,56 @@ mod tests {
         for d in ["CON", "nul", "com1", "LPT9", "aux.x"] {
             assert_eq!(one(d), Some(Problem::Device), "{d}");
         }
-        assert_eq!(one(&"n".repeat(252)), Some(Problem::TooLong), "256 units with its extension");
+        assert_eq!(
+            one(&"n".repeat(252)),
+            Some(Problem::TooLong),
+            "256 units with its extension"
+        );
         assert_eq!(one(&"n".repeat(250)), None, "C:\\d\\ and 254 units: 259");
         assert_eq!(one("kept"), Some(Problem::Exists));
         // Same name for two, whatever the case.
         let p = preview(&items(&["a.txt", "B.txt"]), &rules("x"), &t);
-        assert_eq!(p.rows.iter().map(|r| r.problem).collect::<Vec<_>>(), [Some(Problem::Duplicate); 2]);
+        assert_eq!(
+            p.rows.iter().map(|r| r.problem).collect::<Vec<_>>(),
+            [Some(Problem::Duplicate); 2]
+        );
         assert!(!p.ok());
         // A name another item keeps (b.txt is unchanged here) is taken.
-        let p = preview(&it, &Rules { find: "a".into(), replace: "b".into(), ..Default::default() }, &t);
+        let p = preview(
+            &it,
+            &Rules {
+                find: "a".into(),
+                replace: "b".into(),
+                ..Default::default()
+            },
+            &t,
+        );
         assert_eq!(p.rows[0].problem, Some(Problem::Exists));
         // A path growing past MAX_PATH; one already past it may stay there.
-        let deep = Item { path: format!("C:\\{}\\a.txt", "d".repeat(240)), ..Default::default() };
-        assert_eq!(preview(std::slice::from_ref(&deep), &rules("{name}{name}"), &HashMap::new()).rows[0].problem, None);
-        assert_eq!(preview(std::slice::from_ref(&deep), &rules(&"x".repeat(20)), &HashMap::new()).rows[0].problem, Some(Problem::TooLong));
+        let deep = Item {
+            path: format!("C:\\{}\\a.txt", "d".repeat(240)),
+            ..Default::default()
+        };
+        assert_eq!(
+            preview(
+                std::slice::from_ref(&deep),
+                &rules("{name}{name}"),
+                &HashMap::new()
+            )
+            .rows[0]
+                .problem,
+            None
+        );
+        assert_eq!(
+            preview(
+                std::slice::from_ref(&deep),
+                &rules(&"x".repeat(20)),
+                &HashMap::new()
+            )
+            .rows[0]
+                .problem,
+            Some(Problem::TooLong)
+        );
     }
 
     #[test]
@@ -460,7 +646,9 @@ mod tests {
         for pattern in ["", "a?", "..", ".", "con", "a.", &"n".repeat(300), "x\\y", "\u{7f}"] {
             let p = preview(&it, &rules(pattern), &HashMap::new());
             let n = &p.rows[0].new;
-            let fine = crate::item::is_file_name(n) && !crate::archive::is_device_name(n) && n.encode_utf16().count() <= 255;
+            let fine = crate::item::is_file_name(n)
+                && !crate::archive::is_device_name(n)
+                && n.encode_utf16().count() <= 255;
             assert!(fine || !p.ok(), "{pattern:.10} -> {n:.10}");
         }
     }
@@ -468,13 +656,20 @@ mod tests {
     #[test]
     fn a_swap_a_cycle_and_a_chain_go_through_temporary_names() {
         // Numbering 2.txt and 1.txt in that order swaps them: the preview allows it, as both names are left.
-        let p = preview(&items(&["2.txt", "1.txt"]), &rules("{n}"), &taken(&["1.txt", "2.txt"]));
+        let p = preview(
+            &items(&["2.txt", "1.txt"]),
+            &rules("{n}"),
+            &taken(&["1.txt", "2.txt"]),
+        );
         assert_eq!(news(&p), ["1.txt", "2.txt"]);
         assert!(p.ok());
         // A cycle of three: every item first to a free temporary name (rename-1 is taken on disk).
         let cycle = pairs(&[("a.txt", "b.txt"), ("b.txt", "c.txt"), ("c.txt", "a.txt")]);
         let (first, then) = steps(&cycle, |p| p.ends_with("rename-1.tmp"));
-        assert_eq!(first.iter().map(|(_, n)| n.as_str()).collect::<Vec<_>>(), ["~rexplorer-rename-2.tmp", "~rexplorer-rename-3.tmp", "~rexplorer-rename-4.tmp"]);
+        assert_eq!(
+            first.iter().map(|(_, n)| n.as_str()).collect::<Vec<_>>(),
+            ["~rexplorer-rename-2.tmp", "~rexplorer-rename-3.tmp", "~rexplorer-rename-4.tmp"]
+        );
         assert_eq!(then, cycle);
         let (first, then) = steps(&pairs(&[("a.txt", "B.TXT"), ("b.txt", "a.txt")]), |_| false);
         assert!(first.iter().all(|(_, n)| n.starts_with("~rexplorer-rename-")) && then.len() == 2);
@@ -491,12 +686,27 @@ mod tests {
     #[test]
     fn ten_thousand_items_in_well_under_a_second() {
         let names: Vec<String> = (0..10_000).map(|i| format!("photo {i}.jpg")).collect();
-        let it: Vec<Item> = names.iter().map(|n| Item { path: format!("C:\\d\\{n}"), folder: false, date: "2026-12-21".into() }).collect();
+        let it: Vec<Item> = names
+            .iter()
+            .map(|n| Item {
+                path: format!("C:\\d\\{n}"),
+                folder: false,
+                date: "2026-12-21".into(),
+            })
+            .collect();
         let t = taken(&names.iter().map(String::as_str).collect::<Vec<_>>());
-        let r = Rules { pattern: "{date} {n}".into(), digits: 5, find: "2026".into(), replace: "y".into(), case: Case::Title, ..Default::default() };
+        let r = Rules {
+            pattern: "{date} {n}".into(),
+            digits: 5,
+            find: "2026".into(),
+            replace: "y".into(),
+            case: Case::Title,
+            ..Default::default()
+        };
         let at = std::time::Instant::now();
         let p = preview(&it, &r, &t);
-        let plan: Vec<(String, String)> = it.iter().zip(&p.rows).map(|(i, r)| (i.path.clone(), r.new.clone())).collect();
+        let plan: Vec<(String, String)> =
+            it.iter().zip(&p.rows).map(|(i, r)| (i.path.clone(), r.new.clone())).collect();
         let _ = steps(&plan, |_| false);
         assert!(at.elapsed().as_millis() < 300, "{:?}", at.elapsed());
         assert!(p.ok());
@@ -509,10 +719,19 @@ mod tests {
     fn a_preview_row_is_bounded_whatever_is_typed() {
         let it = items(&[&format!("{}.txt", "a".repeat(200))]);
         // What a single-line edit box holds by default: 30,000 characters.
-        let r = Rules { find: "x*".into(), replace: "y".repeat(30_000), regex: true, ..Default::default() };
+        let r = Rules {
+            find: "x*".into(),
+            replace: "y".repeat(30_000),
+            regex: true,
+            ..Default::default()
+        };
         let p = preview(&it, &r, &HashMap::new());
         assert_eq!(p.rows[0].problem, Some(Problem::TooLong));
-        assert!(p.rows[0].new.len() <= 64 * 1024, "one row's new name is {} bytes", p.rows[0].new.len());
+        assert!(
+            p.rows[0].new.len() <= 64 * 1024,
+            "one row's new name is {} bytes",
+            p.rows[0].new.len()
+        );
     }
 
     /// The size limit refuses no expression a rename is written with (letters ignore case by default, which doubles
@@ -520,7 +739,8 @@ mod tests {
     #[test]
     fn ordinary_expressions_are_inside_the_size_limit() {
         let it = items(&["IMG_2026-12-21 (1).jpg"]);
-        let long = "The quick brown fox jumps over the lazy dog, twice over, in one long file name, 2026";
+        let long =
+            "The quick brown fox jumps over the lazy dog, twice over, in one long file name, 2026";
         for find in [
             r"^(\d{4})-(\d{2})-(\d{2})[ _-]+(.+?)(?:\s*\(\d+\))?$",
             r"^(?:IMG|DSC|PXL|VID)[_-]?(\d{4})-?(\d{2})-?(\d{2})[ _T-]*(\d{2})?[.:-]?(\d{2})?.{0,60}$",
@@ -528,7 +748,12 @@ mod tests {
             r"[A-Za-z0-9]{1,64}@[A-Za-z0-9.-]{1,64}",
             long,
         ] {
-            let r = Rules { find: find.into(), replace: "$1".into(), regex: true, ..Default::default() };
+            let r = Rules {
+                find: find.into(),
+                replace: "$1".into(),
+                regex: true,
+                ..Default::default()
+            };
             assert_eq!(preview(&it, &r, &HashMap::new()).bad_regex, None, "{find}");
         }
     }
@@ -542,14 +767,25 @@ mod tests {
         // The three that cost a second or more when 1 MiB was let through, then the same shape at every size: the
         // largest one still taken is the worst case.
         let sized: Vec<String> = (1..=18).map(|n| format!("(?:a?){{{}}}b", n * 50)).collect();
-        for find in ["(?:a{0,40}){0,40}b", "(?:a?){900}b", "(?:(?:a|b|c|d|e|f|g|h){0,30}){0,30}z"].into_iter().chain(sized.iter().map(String::as_str)) {
-            let r = Rules { find: find.into(), replace: "y".into(), regex: true, ..Default::default() };
+        for find in ["(?:a{0,40}){0,40}b", "(?:a?){900}b", "(?:(?:a|b|c|d|e|f|g|h){0,30}){0,30}z"]
+            .into_iter()
+            .chain(sized.iter().map(String::as_str))
+        {
+            let r = Rules {
+                find: find.into(),
+                replace: "y".into(),
+                regex: true,
+                ..Default::default()
+            };
             let at = std::time::Instant::now();
             let p = preview(&it, &r, &HashMap::new());
             let took = at.elapsed();
             // About 70 ms for the largest one taken on an idle machine; a debug build is several times slower.
             let budget = if cfg!(debug_assertions) { 5_000 } else { 1_000 };
-            assert!(p.bad_regex.is_some() || took.as_millis() < budget, "{find}: {took:?} for 200 names");
+            assert!(
+                p.bad_regex.is_some() || took.as_millis() < budget,
+                "{find}: {took:?} for 200 names"
+            );
         }
     }
 
@@ -559,12 +795,25 @@ mod tests {
     fn a_cut_row_keeps_no_more_memory_than_its_bound() {
         let it = items(&[&format!("{}.txt", "a".repeat(100))]);
         for r in [
-            Rules { pattern: "{name}".repeat(42), ..Default::default() },
-            Rules { find: "(.*)".into(), replace: "$1".repeat(127), regex: true, ..Default::default() },
+            Rules {
+                pattern: "{name}".repeat(42),
+                ..Default::default()
+            },
+            Rules {
+                find: "(.*)".into(),
+                replace: "$1".repeat(127),
+                regex: true,
+                ..Default::default()
+            },
         ] {
             let p = preview(&it, &r, &HashMap::new());
             assert_eq!(p.rows[0].problem, Some(Problem::TooLong));
-            assert!(p.rows[0].new.capacity() <= 2 * 1024, "a row of {} bytes keeps {} bytes", p.rows[0].new.len(), p.rows[0].new.capacity());
+            assert!(
+                p.rows[0].new.capacity() <= 2 * 1024,
+                "a row of {} bytes keeps {} bytes",
+                p.rows[0].new.len(),
+                p.rows[0].new.capacity()
+            );
         }
     }
 
@@ -579,8 +828,17 @@ mod tests {
         let names: Vec<String> = (0..100_000).map(|i| format!("Holiday in the mountains with the whole family, summer 2026, camera roll, picture number {i:06}.jpg")).collect();
         let it = items(&names.iter().map(String::as_str).collect::<Vec<_>>());
         for r in [
-            Rules { find: "holiday".into(), replace: "Trip".into(), ..Default::default() },
-            Rules { find: r"^(.+?), summer (\d{4}), .*?(\d+)$".into(), replace: "$2 $1 $3".into(), regex: true, ..Default::default() },
+            Rules {
+                find: "holiday".into(),
+                replace: "Trip".into(),
+                ..Default::default()
+            },
+            Rules {
+                find: r"^(.+?), summer (\d{4}), .*?(\d+)$".into(),
+                replace: "$2 $1 $3".into(),
+                regex: true,
+                ..Default::default()
+            },
         ] {
             let at = std::time::Instant::now();
             let p = preview(&it, &r, &HashMap::new());
@@ -594,14 +852,56 @@ mod tests {
     /// lets nothing be renamed. Without the budget the slowest of these took 59 s.
     #[test]
     fn a_keystroke_for_10000_names_is_bounded_and_a_preview_cut_short_renames_nothing() {
-        let biggest = (1..=40).rev().map(|n| format!("(?:a?){{{}}}b", n * 50)).find(|f| compile(&Rules { find: f.clone(), regex: true, ..Default::default() }).is_ok()).unwrap();
-        let ascii: Vec<String> = (0..10_000).map(|i| format!("{}{i:05}.txt", "a".repeat(245))).collect();
-        let cjk: Vec<String> = (0..10_000).map(|i| format!("{}{i:05}.txt", "\u{4e2d}".repeat(245))).collect();
+        let biggest = (1..=40)
+            .rev()
+            .map(|n| format!("(?:a?){{{}}}b", n * 50))
+            .find(|f| {
+                compile(&Rules {
+                    find: f.clone(),
+                    regex: true,
+                    ..Default::default()
+                })
+                .is_ok()
+            })
+            .unwrap();
+        let ascii: Vec<String> =
+            (0..10_000).map(|i| format!("{}{i:05}.txt", "a".repeat(245))).collect();
+        let cjk: Vec<String> =
+            (0..10_000).map(|i| format!("{}{i:05}.txt", "\u{4e2d}".repeat(245))).collect();
         let name4 = "{name}{name}{name}{name}".to_string();
         let cases: Vec<(&str, &Vec<String>, Rules)> = vec![
-            ("regex, biggest taken, rows of 1,000 characters", &ascii, Rules { find: biggest.clone(), replace: "y".into(), regex: true, pattern: name4.clone(), ..Default::default() }),
-            ("plain, ignore case, Find 999 a + b, rows of 1,000 characters", &ascii, Rules { find: format!("{}b", "a".repeat(999)), replace: "y".into(), pattern: name4.clone(), ..Default::default() }),
-            ("regex (.*) with Replace of 127 $1, title case, CJK names", &cjk, Rules { find: "(.*)".into(), replace: "$1".repeat(127), regex: true, case: Case::Title, ..Default::default() }),
+            (
+                "regex, biggest taken, rows of 1,000 characters",
+                &ascii,
+                Rules {
+                    find: biggest.clone(),
+                    replace: "y".into(),
+                    regex: true,
+                    pattern: name4.clone(),
+                    ..Default::default()
+                },
+            ),
+            (
+                "plain, ignore case, Find 999 a + b, rows of 1,000 characters",
+                &ascii,
+                Rules {
+                    find: format!("{}b", "a".repeat(999)),
+                    replace: "y".into(),
+                    pattern: name4.clone(),
+                    ..Default::default()
+                },
+            ),
+            (
+                "regex (.*) with Replace of 127 $1, title case, CJK names",
+                &cjk,
+                Rules {
+                    find: "(.*)".into(),
+                    replace: "$1".repeat(127),
+                    regex: true,
+                    case: Case::Title,
+                    ..Default::default()
+                },
+            ),
         ];
         let (mut worst, mut cut_short) = (0, 0);
         for (what, names, r) in cases {
@@ -613,9 +913,15 @@ mod tests {
             assert!(!p.slow || !p.ok(), "{what}");
             cut_short += usize::from(p.slow);
             worst = worst.max(took);
-            assert!(took < BUDGET.as_millis() + 1_500, "{what}: {took} ms for 10,000 names");
+            assert!(
+                took < BUDGET.as_millis() + 1_500,
+                "{what}: {took} ms for 10,000 names"
+            );
         }
         // A debug build is slow enough to cut every case short; a release build cuts the contrived ones.
-        assert!(cut_short >= 1, "the slowest keystroke took {worst} ms and none was cut short");
+        assert!(
+            cut_short >= 1,
+            "the slowest keystroke took {worst} ms and none was cut short"
+        );
     }
 }

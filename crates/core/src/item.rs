@@ -1,16 +1,53 @@
 use std::os::windows::ffi::OsStrExt;
 
-use windows::Win32::Foundation::{E_ABORT, ERROR_FILE_TOO_LARGE, ERROR_INVALID_NAME, HWND};
-use windows::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_SYSTEM, FILE_FLAGS_AND_ATTRIBUTES, FILE_SHARE_READ, MOVE_FILE_FLAGS, MoveFileExW};
-use windows::Win32::Foundation::{FILETIME, PROPERTYKEY};
+use windows::Win32::Foundation::{
+    E_ABORT,
+    ERROR_FILE_TOO_LARGE,
+    ERROR_INVALID_NAME,
+    FILETIME,
+    HWND,
+    PROPERTYKEY,
+};
+use windows::Win32::Storage::FileSystem::{
+    FILE_ATTRIBUTE_SYSTEM,
+    FILE_FLAGS_AND_ATTRIBUTES,
+    FILE_SHARE_READ,
+    MOVE_FILE_FLAGS,
+    MoveFileExW,
+};
 use windows::Win32::System::Com::IStream;
 use windows::Win32::System::Registry::{RRF_RT_ANY, RegCloseKey, RegGetValueW};
 use windows::Win32::System::SystemServices::{SFGAO_FOLDER, SFGAO_HIDDEN};
-use windows::Win32::System::Variant::{PSTF_UTC, VariantToBoolean, VariantToFileTime, VariantToStringAlloc, VariantToUInt32, VariantToUInt64};
+use windows::Win32::System::Variant::{
+    PSTF_UTC,
+    VariantToBoolean,
+    VariantToFileTime,
+    VariantToStringAlloc,
+    VariantToUInt32,
+    VariantToUInt64,
+};
 use windows::Win32::UI::Shell::Common::{ITEMIDLIST, SHELLDETAILS, STRRET};
 use windows::Win32::UI::Shell::{
-    ASSOCF_NONE, ASSOCKEY_CLASS, AssocQueryKeyW, BHID_Stream, ILCombine, IShellFolder, IShellFolder2, IShellIconOverlay, SHFILEINFOW, SHGDN_FORPARSING, SHGDN_INFOLDER,
-    SHBindToParent, SHGDN_NORMAL, SHGDNF, SHGFI_PIDL, SHGFI_SMALLICON, SHGFI_SYSICONINDEX, SHGetFileInfoW, IShellItem, SHCreateItemFromIDList,
+    ASSOCF_NONE,
+    ASSOCKEY_CLASS,
+    AssocQueryKeyW,
+    BHID_Stream,
+    ILCombine,
+    IShellFolder,
+    IShellFolder2,
+    IShellIconOverlay,
+    IShellItem,
+    SHBindToParent,
+    SHCreateItemFromIDList,
+    SHFILEINFOW,
+    SHGDN_FORPARSING,
+    SHGDN_INFOLDER,
+    SHGDN_NORMAL,
+    SHGDNF,
+    SHGFI_PIDL,
+    SHGFI_SMALLICON,
+    SHGFI_SYSICONINDEX,
+    SHGetFileInfoW,
 };
 use windows::core::{GUID, HSTRING, Interface, PCWSTR, PWSTR, Result, w};
 
@@ -49,7 +86,10 @@ pub const CLOUD_ONLINE: u32 = 1;
 pub const CLOUD_PINNED: u32 = 2;
 
 fn attributes(parent: &IShellFolder, child: *const ITEMIDLIST) -> Option<u32> {
-    const PKEY_FILE_ATTRIBUTES: PROPERTYKEY = PROPERTYKEY { fmtid: GUID::from_u128(0xB725F130_47EF_101A_A5F1_02608C9EEBAC), pid: 13 };
+    const PKEY_FILE_ATTRIBUTES: PROPERTYKEY = PROPERTYKEY {
+        fmtid: GUID::from_u128(0xB725F130_47EF_101A_A5F1_02608C9EEBAC),
+        pid: 13,
+    };
     let f2 = parent.cast::<IShellFolder2>().ok()?;
     unsafe { VariantToUInt32(&f2.GetDetailsEx(child, &PKEY_FILE_ATTRIBUTES).ok()?).ok() }
 }
@@ -58,7 +98,10 @@ fn attributes(parent: &IShellFolder, child: *const ITEMIDLIST) -> Option<u32> {
 /// cannot be read.
 pub fn cloud_state_at(abs: &Pidl) -> u32 {
     let mut child = std::ptr::null_mut();
-    let Ok(parent) = (unsafe { SHBindToParent::<IShellFolder>(abs.as_ptr(), Some(&mut child)) }) else { return 0 };
+    let Ok(parent) = (unsafe { SHBindToParent::<IShellFolder>(abs.as_ptr(), Some(&mut child)) })
+    else {
+        return 0;
+    };
     attributes(&parent, child).map_or(0, cloud_state)
 }
 
@@ -70,8 +113,13 @@ pub fn cloud_of(packed: i32) -> u32 {
 /// The shell's overlay slot (1-15; 0 none) for `child` of `parent`: shortcut arrow, sync state, shared.
 // shortcut: asks the overlay handlers synchronously on the calling thread; OI_ASYNC (cache only, E_PENDING on a miss) if a big OneDrive folder stutters.
 #[allow(clippy::not_unsafe_ptr_arg_deref)] // child comes from a live PIDL the caller owns; an unsafe fn would only move the unsafe block to every caller
-pub fn overlay_slot(parent: &IShellFolder, child: *const windows::Win32::UI::Shell::Common::ITEMIDLIST) -> u32 {
-    let Ok(o) = parent.cast::<IShellIconOverlay>() else { return 0 };
+pub fn overlay_slot(
+    parent: &IShellFolder,
+    child: *const windows::Win32::UI::Shell::Common::ITEMIDLIST,
+) -> u32 {
+    let Ok(o) = parent.cast::<IShellIconOverlay>() else {
+        return 0;
+    };
     let mut i = 0i32;
     match unsafe { o.GetOverlayIndex(child, &mut i) } {
         Ok(()) if (1..=15).contains(&i) => i as u32,
@@ -87,7 +135,10 @@ pub(crate) fn make_shortcut(target: &std::path::Path, lnk: &std::path::Path) {
     unsafe {
         let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).unwrap();
         link.SetPath(&HSTRING::from(target.as_os_str())).unwrap();
-        link.cast::<IPersistFile>().unwrap().Save(&HSTRING::from(lnk.as_os_str()), true).unwrap();
+        link.cast::<IPersistFile>()
+            .unwrap()
+            .Save(&HSTRING::from(lnk.as_os_str()), true)
+            .unwrap();
     }
 }
 
@@ -124,7 +175,9 @@ impl ShellItem {
 
     /// Text of one of the folder's detail columns, formatted by the shell ("12 KB", "Text Document").
     pub fn detail(&self, column: u32) -> String {
-        let Ok(f2) = self.parent.cast::<IShellFolder2>() else { return String::new() };
+        let Ok(f2) = self.parent.cast::<IShellFolder2>() else {
+            return String::new();
+        };
         unsafe {
             let mut sd = SHELLDETAILS::default();
             if f2.GetDetailsOf(self.pidl.as_ptr(), column, &mut sd).is_err() {
@@ -138,7 +191,10 @@ impl ShellItem {
 
     /// Size in bytes from PKEY_Size (0 for folders); None when the folder has no such property.
     pub fn size(&self) -> Option<u64> {
-        const PKEY_SIZE: PROPERTYKEY = PROPERTYKEY { fmtid: GUID::from_u128(0xB725F130_47EF_101A_A5F1_02608C9EEBAC), pid: 12 };
+        const PKEY_SIZE: PROPERTYKEY = PROPERTYKEY {
+            fmtid: GUID::from_u128(0xB725F130_47EF_101A_A5F1_02608C9EEBAC),
+            pid: 12,
+        };
         let f2 = self.parent.cast::<IShellFolder2>().ok()?;
         unsafe {
             let v = f2.GetDetailsEx(self.pidl.as_ptr(), &PKEY_SIZE).ok()?;
@@ -206,7 +262,12 @@ impl ShellItem {
             return true;
         }
         let hidden = self.is_hidden();
-        shows(hidden, hidden && show_hidden && !show_protected && self.is_protected(), show_hidden, show_protected)
+        shows(
+            hidden,
+            hidden && show_hidden && !show_protected && self.is_protected(),
+            show_hidden,
+            show_protected,
+        )
     }
 
     /// Index into the system small image list, the opening app's icon in place of the shell's blank page, with the
@@ -214,7 +275,10 @@ impl ShellItem {
     /// Returns the image list handle too (same for every call).
     pub fn icon_index(&self, folder_pidl: &Pidl) -> (usize, i32) {
         unsafe {
-            let abs = Pidl::from_raw(ILCombine(Some(folder_pidl.as_ptr()), Some(self.pidl.as_ptr())));
+            let abs = Pidl::from_raw(ILCombine(
+                Some(folder_pidl.as_ptr()),
+                Some(self.pidl.as_ptr()),
+            ));
             let mut info = SHFILEINFOW::default();
             let himl = SHGetFileInfoW(
                 PCWSTR(abs.as_ptr() as *const u16),
@@ -224,10 +288,16 @@ impl ShellItem {
                 SHGFI_PIDL | SHGFI_SYSICONINDEX | SHGFI_SMALLICON,
             );
             // The parsing name keeps the extension that "hide extensions" strips from the display name.
-            let icon = crate::icons::app_fallback(info.iIcon, || self.name(SHGDNF(SHGDN_INFOLDER.0 | SHGDN_FORPARSING.0)));
+            let icon = crate::icons::app_fallback(info.iIcon, || {
+                self.name(SHGDNF(SHGDN_INFOLDER.0 | SHGDN_FORPARSING.0))
+            });
             let overlay = overlay_slot(&self.parent, self.pidl.as_ptr());
             // No sync engine overlay (OneDrive not running, or its handlers out of the 15 slots): our own mark.
-            let cloud = if overlay == 0 { self.file_attributes().map_or(0, cloud_state) } else { 0 };
+            let cloud = if overlay == 0 {
+                self.file_attributes().map_or(0, cloud_state)
+            } else {
+                0
+            };
             (himl, icon | (overlay << 24) as i32 | (cloud << 28) as i32)
         }
     }
@@ -254,7 +324,11 @@ impl ShellItem {
                 Some(hwnd),
                 self.pidl.as_ptr(),
                 PCWSTR(wide.as_ptr()),
-                if literal { SHGDNF(SHGDN_INFOLDER.0 | SHGDN_FORPARSING.0) } else { SHGDN_INFOLDER },
+                if literal {
+                    SHGDNF(SHGDN_INFOLDER.0 | SHGDN_FORPARSING.0)
+                } else {
+                    SHGDN_INFOLDER
+                },
                 Some(&mut out),
             )?;
             if !out.is_null() {
@@ -283,9 +357,20 @@ impl ShellItem {
         }
         let to = old.with_file_name(&name);
         unsafe {
-            MoveFileExW(&HSTRING::from(verbatim(old)), &HSTRING::from(verbatim(&to)), MOVE_FILE_FLAGS(0))?;
+            MoveFileExW(
+                &HSTRING::from(verbatim(old)),
+                &HSTRING::from(verbatim(&to)),
+                MOVE_FILE_FLAGS(0),
+            )?;
             let mut child = std::ptr::null_mut();
-            self.parent.ParseDisplayName(HWND::default(), None, &HSTRING::from(name), None, &mut child, std::ptr::null_mut())?;
+            self.parent.ParseDisplayName(
+                HWND::default(),
+                None,
+                &HSTRING::from(name),
+                None,
+                &mut child,
+                std::ptr::null_mut(),
+            )?;
             self.pidl = Pidl::from_raw(child);
         }
         Ok(())
@@ -295,7 +380,8 @@ impl ShellItem {
 /// Whether `name` is one plain file name, never a path: not empty, `.` or `..`, and without a separator, drive or
 /// stream colon, wildcard, quote, angle bracket, pipe or control character.
 pub fn is_file_name(name: &str) -> bool {
-    !matches!(name, "" | "." | "..") && !name.contains(|c: char| c.is_control() || r#"\/:*?"<>|"#.contains(c))
+    !matches!(name, "" | "." | "..")
+        && !name.contains(|c: char| c.is_control() || r#"\/:*?"<>|"#.contains(c))
 }
 
 /// `\\?\C:\x` or `\\?\UNC\server\share\x`: the form Win32 file calls take past MAX_PATH.
@@ -311,8 +397,24 @@ fn verbatim(p: &std::path::Path) -> String {
 /// The file type of `ext` (".lnk") is marked NeverShowExt: Explorer hides that extension even with extensions shown.
 pub fn never_shows_ext(ext: &str) -> bool {
     unsafe {
-        let Ok(key) = AssocQueryKeyW(ASSOCF_NONE, ASSOCKEY_CLASS, &HSTRING::from(ext), PCWSTR::null()) else { return false };
-        let found = RegGetValueW(key, PCWSTR::null(), w!("NeverShowExt"), RRF_RT_ANY, None, None, None).is_ok();
+        let Ok(key) = AssocQueryKeyW(
+            ASSOCF_NONE,
+            ASSOCKEY_CLASS,
+            &HSTRING::from(ext),
+            PCWSTR::null(),
+        ) else {
+            return false;
+        };
+        let found = RegGetValueW(
+            key,
+            PCWSTR::null(),
+            w!("NeverShowExt"),
+            RRF_RT_ANY,
+            None,
+            None,
+            None,
+        )
+        .is_ok();
         let _ = RegCloseKey(key);
         found
     }
@@ -329,11 +431,22 @@ pub fn shows(hidden: bool, protected: bool, show_hidden: bool, show_protected: b
 /// not exist (nothing there is ever written over), and while it is written others may only read it. Ends with E_ABORT
 /// once `stop` says so, and with ERROR_FILE_TOO_LARGE for an item of more than `max` bytes (one that grew since it was
 /// listed): a part is no copy. Blocks on the network: never on the window's thread. Returns the bytes written.
-pub fn copy_stream(abs: &Pidl, max: u64, to: &std::path::Path, stop: &dyn Fn() -> bool) -> Result<u64> {
+pub fn copy_stream(
+    abs: &Pidl,
+    max: u64,
+    to: &std::path::Path,
+    stop: &dyn Fn() -> bool,
+) -> Result<u64> {
     use std::io::Write;
     use std::os::windows::fs::OpenOptionsExt;
-    let stream: IStream = unsafe { SHCreateItemFromIDList::<IShellItem>(abs.as_ptr())?.BindToHandler(None, &BHID_Stream)? };
-    let mut out = std::fs::OpenOptions::new().write(true).create_new(true).share_mode(FILE_SHARE_READ.0).open(to)?;
+    let stream: IStream = unsafe {
+        SHCreateItemFromIDList::<IShellItem>(abs.as_ptr())?.BindToHandler(None, &BHID_Stream)?
+    };
+    let mut out = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .share_mode(FILE_SHARE_READ.0)
+        .open(to)?;
     let mut buf = vec![0u8; 64 * 1024];
     let mut total = 0u64;
     while total < max {
@@ -364,8 +477,19 @@ pub fn copy_stream(abs: &Pidl, max: u64, to: &std::path::Path, stop: &dyn Fn() -
 /// several accounts share. Fails when `path` exists.
 pub fn private_dir(path: &std::path::Path) -> Result<()> {
     use windows::Win32::Foundation::{CloseHandle, HANDLE, HLOCAL, LocalFree};
-    use windows::Win32::Security::Authorization::{ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1};
-    use windows::Win32::Security::{GetTokenInformation, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER, TokenUser};
+    use windows::Win32::Security::Authorization::{
+        ConvertSidToStringSidW,
+        ConvertStringSecurityDescriptorToSecurityDescriptorW,
+        SDDL_REVISION_1,
+    };
+    use windows::Win32::Security::{
+        GetTokenInformation,
+        PSECURITY_DESCRIPTOR,
+        SECURITY_ATTRIBUTES,
+        TOKEN_QUERY,
+        TOKEN_USER,
+        TokenUser,
+    };
     use windows::Win32::Storage::FileSystem::CreateDirectoryW;
     use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
     unsafe {
@@ -374,7 +498,13 @@ pub fn private_dir(path: &std::path::Path) -> Result<()> {
         // TOKEN_USER and the SID after it; u64s keep it aligned.
         let mut buf = [0u64; 64];
         let mut n = 0u32;
-        let got = GetTokenInformation(token, TokenUser, Some(buf.as_mut_ptr().cast()), size_of_val(&buf) as u32, &mut n);
+        let got = GetTokenInformation(
+            token,
+            TokenUser,
+            Some(buf.as_mut_ptr().cast()),
+            size_of_val(&buf) as u32,
+            &mut n,
+        );
         let _ = CloseHandle(token);
         got?;
         let mut sid = PWSTR::null();
@@ -383,8 +513,17 @@ pub fn private_dir(path: &std::path::Path) -> Result<()> {
         let _ = LocalFree(Some(HLOCAL(sid.0.cast())));
         let sddl = HSTRING::from(format!("D:P(A;OICI;FA;;;{})(A;OICI;FA;;;SY)", user?));
         let mut sd = PSECURITY_DESCRIPTOR::default();
-        ConvertStringSecurityDescriptorToSecurityDescriptorW(&sddl, SDDL_REVISION_1, &mut sd, None)?;
-        let sa = SECURITY_ATTRIBUTES { nLength: size_of::<SECURITY_ATTRIBUTES>() as u32, lpSecurityDescriptor: sd.0, bInheritHandle: false.into() };
+        ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            &sddl,
+            SDDL_REVISION_1,
+            &mut sd,
+            None,
+        )?;
+        let sa = SECURITY_ATTRIBUTES {
+            nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
+            lpSecurityDescriptor: sd.0,
+            bInheritHandle: false.into(),
+        };
         let made = CreateDirectoryW(&HSTRING::from(path.as_os_str()), Some(&sa));
         let _ = LocalFree(Some(HLOCAL(sd.0)));
         made
@@ -400,7 +539,10 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("rexplorer-private-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         private_dir(&dir).unwrap();
-        assert!(private_dir(&dir).is_err(), "one that is there already is never taken");
+        assert!(
+            private_dir(&dir).is_err(),
+            "one that is there already is never taken"
+        );
         // Its list: the user and the system, nothing inherited (icacls marks a protected list with no (I) entries).
         let out = std::process::Command::new("icacls").arg(&dir).output().unwrap();
         let text = String::from_utf8_lossy(&out.stdout).to_string();
@@ -411,17 +553,40 @@ mod tests {
         let src = dir.with_extension("src.txt");
         std::fs::write(&src, "new").unwrap();
         let mut abs = std::ptr::null_mut();
-        unsafe { windows::Win32::UI::Shell::SHParseDisplayName(&HSTRING::from(src.as_os_str()), None, &mut abs, 0, None) }.unwrap();
+        unsafe {
+            windows::Win32::UI::Shell::SHParseDisplayName(
+                &HSTRING::from(src.as_os_str()),
+                None,
+                &mut abs,
+                0,
+                None,
+            )
+        }
+        .unwrap();
         let pidl = unsafe { Pidl::from_raw(abs) };
         let file = dir.join("1.txt");
         std::fs::write(&file, "planted").unwrap();
-        assert!(copy_stream(&pidl, 10, &file, &|| false).is_err(), "a file already there is not written over");
+        assert!(
+            copy_stream(&pidl, 10, &file, &|| false).is_err(),
+            "a file already there is not written over"
+        );
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "planted");
-        assert_eq!(copy_stream(&pidl, 10, &dir.join("2.txt"), &|| false).unwrap(), 3);
+        assert_eq!(
+            copy_stream(&pidl, 10, &dir.join("2.txt"), &|| false).unwrap(),
+            3
+        );
         assert_eq!(std::fs::read_to_string(dir.join("2.txt")).unwrap(), "new");
-        assert_eq!(copy_stream(&pidl, 3, &dir.join("3.txt"), &|| false).unwrap(), 3, "exactly the limit");
+        assert_eq!(
+            copy_stream(&pidl, 3, &dir.join("3.txt"), &|| false).unwrap(),
+            3,
+            "exactly the limit"
+        );
         let over = copy_stream(&pidl, 2, &dir.join("4.txt"), &|| false);
-        assert_eq!(over.map_err(|e| e.code()), Err(ERROR_FILE_TOO_LARGE.to_hresult()), "more than the limit is no copy");
+        assert_eq!(
+            over.map_err(|e| e.code()),
+            Err(ERROR_FILE_TOO_LARGE.to_hresult()),
+            "more than the limit is no copy"
+        );
         let _ = std::fs::remove_file(&src);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -442,7 +607,11 @@ mod tests {
             (false, false, false, true, true),
         ];
         for (h, p, sh, sp, want) in cases {
-            assert_eq!(shows(h, p, sh, sp), want, "hidden={h} protected={p} show_hidden={sh} show_protected={sp}");
+            assert_eq!(
+                shows(h, p, sh, sp),
+                want,
+                "hidden={h} protected={p} show_hidden={sh} show_protected={sp}"
+            );
         }
     }
 
@@ -450,7 +619,10 @@ mod tests {
     fn verbatim_paths_for_drives_and_shares() {
         use std::path::Path;
         assert_eq!(verbatim(Path::new(r"C:\a\b.txt")), r"\\?\C:\a\b.txt");
-        assert_eq!(verbatim(Path::new(r"\\srv\share\b.txt")), r"\\?\UNC\srv\share\b.txt");
+        assert_eq!(
+            verbatim(Path::new(r"\\srv\share\b.txt")),
+            r"\\?\UNC\srv\share\b.txt"
+        );
         assert_eq!(verbatim(Path::new(r"\\?\C:\a")), r"\\?\C:\a");
     }
 
@@ -459,7 +631,24 @@ mod tests {
         for ok in ["a.txt", "new (1).jpg", "..a", "a..", ".hidden", "a b", "ñ.md"] {
             assert!(is_file_name(ok), "{ok:?}");
         }
-        for bad in ["", ".", "..", r"..\x.jpg", r"sub\y.jpg", "a/b", "a:b", r"C:\x", "a*b", "a?b", "a\"b", "a<b", "a>b", "a|b", "a\tb", "a\0b"] {
+        for bad in [
+            "",
+            ".",
+            "..",
+            r"..\x.jpg",
+            r"sub\y.jpg",
+            "a/b",
+            "a:b",
+            r"C:\x",
+            "a*b",
+            "a?b",
+            "a\"b",
+            "a<b",
+            "a>b",
+            "a|b",
+            "a\tb",
+            "a\0b",
+        ] {
             assert!(!is_file_name(bad), "{bad:?}");
         }
     }
@@ -485,7 +674,10 @@ mod tests {
         assert_eq!(cloud_state(0x0010_0000), 0);
         // Bits 28-29 carry it next to the index and overlay; bit 31 stays clear.
         let packed = 0x00AB_CDEF | (3 << 24) | (CLOUD_PINNED << 28) as i32;
-        assert_eq!((split_icon(packed), cloud_of(packed)), ((0xAB_CDEF, 3), CLOUD_PINNED));
+        assert_eq!(
+            (split_icon(packed), cloud_of(packed)),
+            ((0xAB_CDEF, 3), CLOUD_PINNED)
+        );
         assert!(packed > 0 && cloud_of(5) == 0);
     }
 
@@ -499,10 +691,18 @@ mod tests {
         make_shortcut(&dir.join("t.txt"), &dir.join("t.lnk"));
         let f = ShellFolder::parse(dir.to_str().unwrap()).unwrap();
         let items = f.enumerate().unwrap();
-        let overlay = |name: &str| items.iter().find(|i| i.file_name() == name).map(|i| split_icon(i.icon_index(&f.pidl).1).1);
+        let overlay = |name: &str| {
+            items
+                .iter()
+                .find(|i| i.file_name() == name)
+                .map(|i| split_icon(i.icon_index(&f.pidl).1).1)
+        };
         let (lnk, txt) = (overlay("t.lnk"), overlay("t.txt"));
         let _ = std::fs::remove_dir_all(&dir);
-        assert!(lnk.unwrap() > 0, "the shortcut arrow overlay (absent if the Shell Icons 29 override removed it)");
+        assert!(
+            lnk.unwrap() > 0,
+            "the shortcut arrow overlay (absent if the Shell Icons 29 override removed it)"
+        );
         assert_eq!(txt, Some(0));
     }
 }

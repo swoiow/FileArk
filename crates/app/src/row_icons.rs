@@ -14,7 +14,14 @@ use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_DIRECTORY;
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::WindowsAndMessaging::{
-    DispatchMessageW, GetMessageW, MSG, PM_NOREMOVE, PeekMessageW, PostThreadMessageW, WM_APP, WM_NULL,
+    DispatchMessageW,
+    GetMessageW,
+    MSG,
+    PM_NOREMOVE,
+    PeekMessageW,
+    PostThreadMessageW,
+    WM_APP,
+    WM_NULL,
 };
 
 use crate::mailbox::Mailbox;
@@ -53,8 +60,12 @@ impl RowIcons {
     /// Spawns the worker; each icon it finds is queued in `FOUND` for `hwnd`, which gets WM_ROW_ICON.
     pub(crate) fn start(hwnd: HWND) -> RowIcons {
         let queue = Arc::new(Mutex::new(Vec::<Ask>::new()));
-        let (stop, thread) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicU32::new(0)));
-        let (q, stopped, tid, hwnd) = (queue.clone(), stop.clone(), thread.clone(), hwnd.0 as isize);
+        let (stop, thread) = (
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicU32::new(0)),
+        );
+        let (q, stopped, tid, hwnd) =
+            (queue.clone(), stop.clone(), thread.clone(), hwnd.0 as isize);
         std::thread::spawn(move || {
             let _com = ComInit::sta();
             // The queue exists before the id is published, so the first wake-up post cannot fail.
@@ -78,14 +89,29 @@ impl RowIcons {
                 }
                 // A folder that cannot be bound any more (deleted meanwhile): its rows keep their placeholders.
                 let Some(f) = &bound else { continue };
-                let item = ShellItem { parent: f.folder.clone(), pidl: a.child.clone() };
+                let item = ShellItem {
+                    parent: f.folder.clone(),
+                    pidl: a.child.clone(),
+                };
                 let icon = crate::source::shell_icon(&item, &a.folder);
-                let found = Found { folder: a.folder, child: a.child, row: a.row, icon };
+                let found = Found {
+                    folder: a.folder,
+                    child: a.child,
+                    row: a.row,
+                    icon,
+                };
                 // A window being destroyed (`stop`) takes nothing more: one queued after its last drain comes back.
-                let _ = FOUND.post_while(hwnd, WM_ROW_ICON, found, || !stopped.load(Ordering::SeqCst));
+                let _ =
+                    FOUND.post_while(hwnd, WM_ROW_ICON, found, || !stopped.load(Ordering::SeqCst));
             }
         });
-        RowIcons { queue, stop, thread, asked: HashMap::new(), seen: HashMap::new() }
+        RowIcons {
+            queue,
+            stop,
+            thread,
+            asked: HashMap::new(),
+            seen: HashMap::new(),
+        }
     }
 
     /// Row `row`'s icon for now, `item` of `folder` (a copy; `id` is the listing's own item's PIDL address): the one
@@ -96,13 +122,23 @@ impl RowIcons {
         {
             return shown;
         }
-        let shown = self.seen.get(crate::source::pidl_bytes(&item.pidl)).copied().unwrap_or_else(|| {
-            // An item with no file attributes (a drive, a library) is placed by whether the shell calls it a folder.
-            let dir = item.file_attributes().map_or_else(|| item.is_folder(), |a| a & FILE_ATTRIBUTE_DIRECTORY.0 != 0);
-            crate::source::type_icon(&item.file_name(), dir).1
-        });
+        let shown =
+            self.seen
+                .get(crate::source::pidl_bytes(&item.pidl))
+                .copied()
+                .unwrap_or_else(|| {
+                    // An item with no file attributes (a drive, a library) is placed by whether the shell calls it a folder.
+                    let dir = item
+                        .file_attributes()
+                        .map_or_else(|| item.is_folder(), |a| a & FILE_ATTRIBUTE_DIRECTORY.0 != 0);
+                    crate::source::type_icon(&item.file_name(), dir).1
+                });
         self.asked.insert(row, (id, shown));
-        let ask = Ask { folder: folder.clone(), child: item.pidl.clone(), row };
+        let ask = Ask {
+            folder: folder.clone(),
+            child: item.pidl.clone(),
+            row,
+        };
         self.queue.lock().unwrap_or_else(|e| e.into_inner()).push(ask);
         self.wake();
         shown
@@ -138,19 +174,27 @@ impl Drop for RowIcons {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use std::time::{Duration, Instant};
+
     use windows::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DestroyWindow, PM_REMOVE, WINDOW_EX_STYLE, WS_OVERLAPPEDWINDOW,
+        CreateWindowExW,
+        DestroyWindow,
+        PM_REMOVE,
+        WINDOW_EX_STYLE,
+        WS_OVERLAPPEDWINDOW,
     };
     use windows::core::{PCWSTR, w};
+
+    use super::*;
 
     /// The next icon found for `h`, waiting up to 10 s.
     fn found(h: HWND) -> Option<Found> {
         let start = Instant::now();
         let mut m = MSG::default();
         while start.elapsed() < Duration::from_secs(10) {
-            while unsafe { PeekMessageW(&mut m, Some(h), WM_ROW_ICON, WM_ROW_ICON, PM_REMOVE) }.as_bool() {
+            while unsafe { PeekMessageW(&mut m, Some(h), WM_ROW_ICON, WM_ROW_ICON, PM_REMOVE) }
+                .as_bool()
+            {
                 if let Some(f) = FOUND.take(h) {
                     return Some(f);
                 }
@@ -170,14 +214,34 @@ mod tests {
         let item = folder.enumerate().unwrap().remove(0);
         unsafe {
             let (ex, class, style) = (WINDOW_EX_STYLE(0), w!("STATIC"), WS_OVERLAPPEDWINDOW);
-            let h = CreateWindowExW(ex, class, PCWSTR::null(), style, 0, 0, 10, 10, None, None, None, None);
+            let h = CreateWindowExW(
+                ex,
+                class,
+                PCWSTR::null(),
+                style,
+                0,
+                0,
+                10,
+                10,
+                None,
+                None,
+                None,
+                None,
+            );
             let h = h.unwrap();
             let mut icons = RowIcons::start(h);
             let id = item.pidl.as_ptr() as usize;
             let shown = icons.ask(3, id, &item, &folder.pidl);
-            assert_eq!(icons.ask(3, id, &item, &folder.pidl), shown, "asked once: the placeholder again");
+            assert_eq!(
+                icons.ask(3, id, &item, &folder.pidl),
+                shown,
+                "asked once: the placeholder again"
+            );
             let f = found(h).expect("the worker posts the icon");
-            assert_eq!((f.row, f.icon), (3, crate::source::shell_icon(&item, &folder.pidl)));
+            assert_eq!(
+                (f.row, f.icon),
+                (3, crate::source::shell_icon(&item, &folder.pidl))
+            );
             assert!(crate::source::same_pidl(&f.child, &item.pidl));
             assert!(crate::source::same_pidl(&f.folder, &folder.pidl));
             assert_eq!(icons.answered(3), Some(shown));

@@ -11,7 +11,12 @@ use rexplorer_core::i18n::{tr, trf};
 use rexplorer_core::rename::{self, Case, Item, Preview, Problem, Rules};
 use rexplorer_core::settings::Theme;
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM};
-use windows::Win32::Graphics::Dwm::{DWMWA_BORDER_COLOR, DWMWA_CAPTION_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute};
+use windows::Win32::Graphics::Dwm::{
+    DWMWA_BORDER_COLOR,
+    DWMWA_CAPTION_COLOR,
+    DWMWA_USE_IMMERSIVE_DARK_MODE,
+    DwmSetWindowAttribute,
+};
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::Diagnostics::Debug::MessageBeep;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -30,14 +35,27 @@ const ID_CASE: i32 = 320; // keep, lower, upper, title
 const ID_LIST: i32 = 330;
 const DM_GETDEFID: u32 = 0x0400; // WM_USER
 const DC_HASDEFID: isize = 0x534B;
-const STYLE: WINDOW_STYLE = WINDOW_STYLE(WS_POPUP.0 | WS_CAPTION.0 | WS_SYSMENU.0 | WS_THICKFRAME.0);
+const STYLE: WINDOW_STYLE =
+    WINDOW_STYLE(WS_POPUP.0 | WS_CAPTION.0 | WS_SYSMENU.0 | WS_THICKFRAME.0);
 
 /// The fields, in tab order: pattern, number from, step, digits, find, replace with.
 const FIELDS: usize = 6;
 /// Each field's label (the step and digits labels sit between the number fields).
-const LABELS: [&str; FIELDS] = ["dlg.rename.pattern", "dlg.rename.start", "dlg.rename.step", "dlg.rename.digits", "dlg.rename.find", "dlg.rename.replace"];
+const LABELS: [&str; FIELDS] = [
+    "dlg.rename.pattern",
+    "dlg.rename.start",
+    "dlg.rename.step",
+    "dlg.rename.digits",
+    "dlg.rename.find",
+    "dlg.rename.replace",
+];
 const CHECKS: [&str; 2] = ["dlg.rename.match_case", "dlg.rename.regex"];
-const CASES: [&str; 4] = ["dlg.rename.case.keep", "dlg.rename.case.lower", "dlg.rename.case.upper", "dlg.rename.case.title"];
+const CASES: [&str; 4] = [
+    "dlg.rename.case.keep",
+    "dlg.rename.case.lower",
+    "dlg.rename.case.upper",
+    "dlg.rename.case.title",
+];
 const COLUMNS: [&str; 3] = ["dlg.rename.col.old", "dlg.rename.col.new", "dlg.rename.col.problem"];
 
 /// Client size, in 96-DPI pixels, the dialog asks for, and the height under which it scrolls.
@@ -73,8 +91,22 @@ fn layout(cw: i32, ch: i32, dpi: i32) -> Layout {
     let (l2, l3) = (x0 + nw + gap, x0 + 2 * (nw + gap) + sw);
     let cw4 = wide / 4;
     Layout {
-        labels: [(pad, y(0), lw, row), (pad, y(2), lw, row), (l2, y(2), sw, row), (l3, y(2), sw, row), (pad, y(3), lw, row), (pad, y(4), lw, row)],
-        fields: [line(0), (x0, y(2), nw, row), (l2 + sw, y(2), nw, row), (l3 + sw, y(2), nw, row), line(3), line(4)],
+        labels: [
+            (pad, y(0), lw, row),
+            (pad, y(2), lw, row),
+            (l2, y(2), sw, row),
+            (l3, y(2), sw, row),
+            (pad, y(3), lw, row),
+            (pad, y(4), lw, row),
+        ],
+        fields: [
+            line(0),
+            (x0, y(2), nw, row),
+            (l2 + sw, y(2), nw, row),
+            (l3 + sw, y(2), nw, row),
+            line(3),
+            line(4),
+        ],
         hint: line(1),
         checks: [(x0, y(5), wide / 2, row), (x0 + wide / 2, y(5), wide / 2, row)],
         case_label: (pad, y(6), lw, row),
@@ -121,7 +153,8 @@ fn register() {
         let wc = WNDCLASSW {
             hInstance: hinst,
             hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
-            hIcon: LoadIconW(Some(hinst), PCWSTR(std::ptr::without_provenance(1))).unwrap_or_default(),
+            hIcon: LoadIconW(Some(hinst), PCWSTR(std::ptr::without_provenance(1)))
+                .unwrap_or_default(),
             lpfnWndProc: Some(wndproc),
             lpszClassName: w!("RexRenameSeveral"),
             ..Default::default()
@@ -153,7 +186,11 @@ unsafe fn rules(st: &State) -> Rules {
         replace: t[5].clone(),
         match_case: checked(st.checks[0]),
         regex: checked(st.checks[1]),
-        case: [Case::Keep, Case::Lower, Case::Upper, Case::Title].into_iter().zip(&st.cases).find(|(_, h)| checked(**h)).map_or(Case::Keep, |(c, _)| c),
+        case: [Case::Keep, Case::Lower, Case::Upper, Case::Title]
+            .into_iter()
+            .zip(&st.cases)
+            .find(|(_, h)| checked(**h))
+            .map_or(Case::Keep, |(c, _)| c),
     }
 }
 
@@ -177,19 +214,33 @@ fn status_line(items: &[Item], p: &Preview) -> String {
     if p.slow {
         return tr("dlg.rename.status.slow").to_string();
     }
-    let bad: Vec<(usize, Problem)> = p.rows.iter().enumerate().filter_map(|(i, r)| r.problem.map(|x| (i, x))).collect();
+    let bad: Vec<(usize, Problem)> = p
+        .rows
+        .iter()
+        .enumerate()
+        .filter_map(|(i, r)| r.problem.map(|x| (i, x)))
+        .collect();
     if let Some(&(i, x)) = bad.first() {
         let name = rename::split_path(&items[i].path).0;
-        return trf("dlg.rename.status.problems", &[("count", &bad.len()), ("name", &name), ("problem", &problem_text(x))]);
+        return trf(
+            "dlg.rename.status.problems",
+            &[("count", &bad.len()), ("name", &name), ("problem", &problem_text(x))],
+        );
     }
     let changed = p.rows.iter().filter(|r| r.changed).count();
-    trf("dlg.rename.status.ok", &[("count", &changed), ("total", &items.len())])
+    trf(
+        "dlg.rename.status.ok",
+        &[("count", &changed), ("total", &items.len())],
+    )
 }
 
 /// Builds the names again from the fields: the list, the line under it and OK follow.
 unsafe fn refresh(st: &mut State) {
     st.preview = rename::preview(&st.items, &rules(st), &st.taken);
-    let _ = SetWindowTextW(st.status, &HSTRING::from(status_line(&st.items, &st.preview)));
+    let _ = SetWindowTextW(
+        st.status,
+        &HSTRING::from(status_line(&st.items, &st.preview)),
+    );
     let _ = EnableWindow(st.ok, st.preview.ok());
     let _ = InvalidateRect(Some(st.ok), None, false);
     let _ = InvalidateRect(Some(st.list), None, false);
@@ -214,68 +265,173 @@ unsafe fn create_children(hwnd: HWND, st: &mut State) {
             None,
         )
         .unwrap_or_default();
-        SendMessageW(h, WM_SETFONT, Some(WPARAM(font.0 as usize)), Some(LPARAM(1)));
+        SendMessageW(
+            h,
+            WM_SETFONT,
+            Some(WPARAM(font.0 as usize)),
+            Some(LPARAM(1)),
+        );
         h
     };
     let start = Rules::default();
-    let values = [start.pattern.clone(), start.start.to_string(), start.step.to_string(), start.digits.to_string(), String::new(), String::new()];
+    let values = [
+        start.pattern.clone(),
+        start.start.to_string(),
+        start.step.to_string(),
+        start.digits.to_string(),
+        String::new(),
+        String::new(),
+    ];
     // Each label just before its field: the label's `&` letter moves the focus to the field.
     for (i, key) in LABELS.iter().enumerate() {
-        st.labels.push(mk(w!("STATIC"), tr(key), 0x200 /* SS_CENTERIMAGE */, -1));
-        let e = mk(w!("EDIT"), &values[i], WS_TABSTOP.0 | ES_AUTOHSCROLL as u32, ID_PATTERN + i as i32);
+        st.labels.push(mk(
+            w!("STATIC"),
+            tr(key),
+            0x200, /* SS_CENTERIMAGE */
+            -1,
+        ));
+        let e = mk(
+            w!("EDIT"),
+            &values[i],
+            WS_TABSTOP.0 | ES_AUTOHSCROLL as u32,
+            ID_PATTERN + i as i32,
+        );
         crate::edit::attach(e);
         let _ = rexplorer_core::access::set_name(e, tr(key).replace('&', "").trim_end_matches(':'));
         st.edits.push(e);
     }
     // A little over the longest find a regular expression may be, so the refusal shows before typing stops.
-    SendMessageW(st.edits[4], EM_LIMITTEXT, Some(WPARAM(rename::MAX_FIND + 1)), None);
+    SendMessageW(
+        st.edits[4],
+        EM_LIMITTEXT,
+        Some(WPARAM(rename::MAX_FIND + 1)),
+        None,
+    );
     // Pattern and Replace: no longer than a file name may be (an edit box takes 30,000 characters otherwise).
     for i in [0, 5] {
-        SendMessageW(st.edits[i], EM_LIMITTEXT, Some(WPARAM(rename::MAX_TEXT)), None);
+        SendMessageW(
+            st.edits[i],
+            EM_LIMITTEXT,
+            Some(WPARAM(rename::MAX_TEXT)),
+            None,
+        );
     }
-    st.hint = mk(w!("STATIC"), tr("dlg.rename.hint"), 0x200 | 0x4000 /* SS_ENDELLIPSIS */, -1);
+    st.hint = mk(
+        w!("STATIC"),
+        tr("dlg.rename.hint"),
+        0x200 | 0x4000, /* SS_ENDELLIPSIS */
+        -1,
+    );
     for (i, key) in CHECKS.iter().enumerate() {
-        st.checks.push(mk(w!("BUTTON"), tr(key), WS_TABSTOP.0 | BS_AUTOCHECKBOX as u32, ID_CHECK + i as i32));
+        st.checks.push(mk(
+            w!("BUTTON"),
+            tr(key),
+            WS_TABSTOP.0 | BS_AUTOCHECKBOX as u32,
+            ID_CHECK + i as i32,
+        ));
     }
     st.case_label = mk(w!("STATIC"), tr("dlg.rename.case"), 0x200, -1);
     for (i, key) in CASES.iter().enumerate() {
         let group = if i == 0 { WS_GROUP.0 | WS_TABSTOP.0 } else { 0 };
-        st.cases.push(mk(w!("BUTTON"), tr(key), group | BS_AUTORADIOBUTTON as u32, ID_CASE + i as i32));
+        st.cases.push(mk(
+            w!("BUTTON"),
+            tr(key),
+            group | BS_AUTORADIOBUTTON as u32,
+            ID_CASE + i as i32,
+        ));
     }
     SendMessageW(st.cases[0], BM_SETCHECK, Some(WPARAM(1)), None);
     // A virtual list: its rows are read from the preview, so 10,000 items cost nothing per keystroke.
     st.list = mk(
         w!("SysListView32"),
         "",
-        WS_TABSTOP.0 | WS_GROUP.0 | WS_VSCROLL.0 | LVS_REPORT | LVS_OWNERDATA | LVS_SINGLESEL | LVS_SHOWSELALWAYS | LVS_NOSORTHEADER,
+        WS_TABSTOP.0
+            | WS_GROUP.0
+            | WS_VSCROLL.0
+            | LVS_REPORT
+            | LVS_OWNERDATA
+            | LVS_SINGLESEL
+            | LVS_SHOWSELALWAYS
+            | LVS_NOSORTHEADER,
         ID_LIST,
     );
     let t = &st.theme;
-    SendMessageW(st.list, LVM_SETEXTENDEDLISTVIEWSTYLE, Some(WPARAM(0)), Some(LPARAM((LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER) as isize)));
+    SendMessageW(
+        st.list,
+        LVM_SETEXTENDEDLISTVIEWSTYLE,
+        Some(WPARAM(0)),
+        Some(LPARAM(
+            (LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER) as isize,
+        )),
+    );
     // A contrast theme keeps the system's look.
     if t.contrast.is_none() {
         theme::apply_control(st.list, t);
         let header = HWND(SendMessageW(st.list, LVM_GETHEADER, None, None).0 as *mut c_void);
-        let _ = SetWindowTheme(header, if t.dark { w!("DarkMode_ItemsView") } else { w!("ItemsView") }, None);
+        let _ = SetWindowTheme(
+            header,
+            if t.dark {
+                w!("DarkMode_ItemsView")
+            } else {
+                w!("ItemsView")
+            },
+            None,
+        );
     }
-    for (msg, c) in [(LVM_SETBKCOLOR, t.background), (LVM_SETTEXTBKCOLOR, t.background), (LVM_SETTEXTCOLOR, t.text)] {
+    for (msg, c) in [
+        (LVM_SETBKCOLOR, t.background),
+        (LVM_SETTEXTBKCOLOR, t.background),
+        (LVM_SETTEXTCOLOR, t.text),
+    ] {
         SendMessageW(st.list, msg, Some(WPARAM(0)), Some(LPARAM(c as isize)));
     }
     let _ = rexplorer_core::access::set_name(st.list, tr("dlg.rename.list"));
     for (i, key) in COLUMNS.iter().enumerate() {
         let mut text: Vec<u16> = tr(key).encode_utf16().chain([0]).collect();
-        let col = LVCOLUMNW { mask: LVCF_WIDTH | LVCF_TEXT, cx: 100, pszText: PWSTR(text.as_mut_ptr()), ..Default::default() };
-        SendMessageW(st.list, LVM_INSERTCOLUMNW, Some(WPARAM(i)), Some(LPARAM(&col as *const _ as isize)));
+        let col = LVCOLUMNW {
+            mask: LVCF_WIDTH | LVCF_TEXT,
+            cx: 100,
+            pszText: PWSTR(text.as_mut_ptr()),
+            ..Default::default()
+        };
+        SendMessageW(
+            st.list,
+            LVM_INSERTCOLUMNW,
+            Some(WPARAM(i)),
+            Some(LPARAM(&col as *const _ as isize)),
+        );
     }
-    SendMessageW(st.list, LVM_SETITEMCOUNT, Some(WPARAM(st.items.len())), None);
+    SendMessageW(
+        st.list,
+        LVM_SETITEMCOUNT,
+        Some(WPARAM(st.items.len())),
+        None,
+    );
     st.status = mk(w!("STATIC"), "", 0x200 | 0x4000, -1);
     // Pills drawn on WM_DRAWITEM; Enter still means OK through DM_GETDEFID.
-    st.ok = mk(w!("BUTTON"), tr("dlg.rename.ok"), WS_TABSTOP.0 | BS_OWNERDRAW as u32, IDOK.0);
-    st.cancel = mk(w!("BUTTON"), tr("conn.cancel"), WS_TABSTOP.0 | BS_OWNERDRAW as u32, IDCANCEL.0);
+    st.ok = mk(
+        w!("BUTTON"),
+        tr("dlg.rename.ok"),
+        WS_TABSTOP.0 | BS_OWNERDRAW as u32,
+        IDOK.0,
+    );
+    st.cancel = mk(
+        w!("BUTTON"),
+        tr("conn.cancel"),
+        WS_TABSTOP.0 | BS_OWNERDRAW as u32,
+        IDCANCEL.0,
+    );
 }
 
 fn all(st: &State) -> Vec<HWND> {
-    let mut v: Vec<HWND> = st.labels.iter().chain(&st.edits).chain(&st.checks).chain(&st.cases).copied().collect();
+    let mut v: Vec<HWND> = st
+        .labels
+        .iter()
+        .chain(&st.edits)
+        .chain(&st.checks)
+        .chain(&st.cases)
+        .copied()
+        .collect();
     v.extend([st.hint, st.case_label, st.list, st.status, st.ok, st.cancel]);
     v
 }
@@ -293,13 +449,20 @@ unsafe fn layout_of(hwnd: HWND, st: &State) -> Layout {
     let (cw, ch) = content(hwnd);
     let mut l = layout(cw.max(rc.right), ch.max(rc.bottom), dpi_of(hwnd));
     let by = |r: &mut Rc4| (r.0, r.1) = (r.0 - st.scroll.x, r.1 - st.scroll.y);
-    [&mut l.hint, &mut l.case_label, &mut l.list, &mut l.status, &mut l.ok, &mut l.cancel]
-        .into_iter()
-        .chain(&mut l.labels)
-        .chain(&mut l.fields)
-        .chain(&mut l.checks)
-        .chain(&mut l.cases)
-        .for_each(by);
+    [
+        &mut l.hint,
+        &mut l.case_label,
+        &mut l.list,
+        &mut l.status,
+        &mut l.ok,
+        &mut l.cancel,
+    ]
+    .into_iter()
+    .chain(&mut l.labels)
+    .chain(&mut l.fields)
+    .chain(&mut l.checks)
+    .chain(&mut l.cases)
+    .for_each(by);
     l
 }
 
@@ -315,24 +478,41 @@ unsafe fn place(hwnd: HWND, st: &State) {
     for i in 0..FIELDS {
         mv(st.labels[i], l.labels[i]);
         let (x, y, w, h) = l.fields[i];
-        mv(st.edits[i], (x + inset, y + (h - eh) / 2, w - 2 * inset, eh));
+        mv(
+            st.edits[i],
+            (x + inset, y + (h - eh) / 2, w - 2 * inset, eh),
+        );
     }
     for (h, r) in st.checks.iter().zip(l.checks).chain(st.cases.iter().zip(l.cases)) {
         mv(*h, r);
     }
-    for (h, r) in [(st.hint, l.hint), (st.case_label, l.case_label), (st.list, l.list), (st.status, l.status), (st.ok, l.ok), (st.cancel, l.cancel)] {
+    for (h, r) in [
+        (st.hint, l.hint),
+        (st.case_label, l.case_label),
+        (st.list, l.list),
+        (st.status, l.status),
+        (st.ok, l.ok),
+        (st.cancel, l.cancel),
+    ] {
         mv(h, r);
     }
     // Old and new names share most of the width; the problem column takes the rest.
     let w = l.list.2 - GetSystemMetrics(SM_CXVSCROLL) - 4;
     for (i, part) in [(0, 35), (1, 35), (2, 30)] {
-        SendMessageW(st.list, LVM_SETCOLUMNWIDTH, Some(WPARAM(i)), Some(LPARAM((w * part / 100) as isize)));
+        SendMessageW(
+            st.list,
+            LVM_SETCOLUMNWIDTH,
+            Some(WPARAM(i)),
+            Some(LPARAM((w * part / 100) as isize)),
+        );
     }
 }
 
 /// Text of cell (`row`, `col`) of the preview.
 fn cell(st: &State, row: usize, col: i32) -> String {
-    let (Some(it), Some(r)) = (st.items.get(row), st.preview.rows.get(row)) else { return String::new() };
+    let (Some(it), Some(r)) = (st.items.get(row), st.preview.rows.get(row)) else {
+        return String::new();
+    };
     match col {
         0 => rename::split_path(&it.path).0.to_string(),
         1 => r.new.clone(),
@@ -346,9 +526,16 @@ unsafe fn on_notify(st: &mut State, lparam: LPARAM) -> Option<LRESULT> {
         return match hdr.code {
             LVN_GETDISPINFOW => {
                 let di = &mut *(lparam.0 as *mut NMLVDISPINFOW);
-                if di.item.mask.0 & LVIF_TEXT.0 != 0 && !di.item.pszText.is_null() && di.item.cchTextMax > 0 {
+                if di.item.mask.0 & LVIF_TEXT.0 != 0
+                    && !di.item.pszText.is_null()
+                    && di.item.cchTextMax > 0
+                {
                     let text = cell(st, di.item.iItem.max(0) as usize, di.item.iSubItem);
-                    let w: Vec<u16> = text.encode_utf16().take(di.item.cchTextMax as usize - 1).chain([0]).collect();
+                    let w: Vec<u16> = text
+                        .encode_utf16()
+                        .take(di.item.cchTextMax as usize - 1)
+                        .chain([0])
+                        .collect();
                     std::ptr::copy_nonoverlapping(w.as_ptr(), di.item.pszText.0, w.len());
                 }
                 Some(LRESULT(0))
@@ -359,8 +546,13 @@ unsafe fn on_notify(st: &mut State, lparam: LPARAM) -> Option<LRESULT> {
                     CDDS_PREPAINT => CDRF_NOTIFYITEMDRAW as isize,
                     // A row whose name stays is dimmed: it is not renamed.
                     CDDS_ITEMPREPAINT => {
-                        let same = st.preview.rows.get(cd.nmcd.dwItemSpec).is_some_and(|r| !r.changed);
-                        cd.clrText = COLORREF(if same { st.theme.secondary_text } else { st.theme.text });
+                        let same =
+                            st.preview.rows.get(cd.nmcd.dwItemSpec).is_some_and(|r| !r.changed);
+                        cd.clrText = COLORREF(if same {
+                            st.theme.secondary_text
+                        } else {
+                            st.theme.text
+                        });
                         CDRF_NEWFONT as isize
                     }
                     _ => CDRF_DODEFAULT as isize,
@@ -390,8 +582,23 @@ unsafe fn on_notify(st: &mut State, lparam: LPARAM) -> Option<LRESULT> {
     let _ = DeleteObject(b.into());
     // The window text keeps its `&` for the mnemonic; the drawing does not show it.
     let label = text_of(hdr.hwndFrom).replace('&', "");
-    let (enabled, focus) = (cd.uItemState.0 & CDIS_DISABLED.0 == 0, cd.uItemState.0 & CDIS_FOCUS.0 != 0);
-    draw_option(cd.hdc, &cd.rc, kind, checked(hdr.hwndFrom), enabled, focus, &label, &st.theme, &st.fonts, dpi_of(hdr.hwndFrom), st.theme.surface);
+    let (enabled, focus) = (
+        cd.uItemState.0 & CDIS_DISABLED.0 == 0,
+        cd.uItemState.0 & CDIS_FOCUS.0 != 0,
+    );
+    draw_option(
+        cd.hdc,
+        &cd.rc,
+        kind,
+        checked(hdr.hwndFrom),
+        enabled,
+        focus,
+        &label,
+        &st.theme,
+        &st.fonts,
+        dpi_of(hdr.hwndFrom),
+        st.theme.surface,
+    );
     Some(LRESULT(CDRF_SKIPDEFAULT as isize))
 }
 
@@ -424,16 +631,37 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         // Moved to a monitor of another scale: fonts for it, sized for it inside its work area (WM_SIZE lays out).
         WM_DPICHANGED => {
             let frame_dpi = (wparam.0 & 0xFFFF) as u32;
-            let fonts = Fonts { ui: theme::ui_font(&st.theme, frame_dpi), glyphs: theme::icon_font(theme::text_dpi(frame_dpi), 16) };
+            let fonts = Fonts {
+                ui: theme::ui_font(&st.theme, frame_dpi),
+                glyphs: theme::icon_font(theme::text_dpi(frame_dpi), 16),
+            };
             for h in all(st) {
-                SendMessageW(h, WM_SETFONT, Some(WPARAM(fonts.ui.0 as usize)), Some(LPARAM(1)));
+                SendMessageW(
+                    h,
+                    WM_SETFONT,
+                    Some(WPARAM(fonts.ui.0 as usize)),
+                    Some(LPARAM(1)),
+                );
             }
             let old = std::mem::replace(&mut st.fonts, fonts);
             let _ = DeleteObject(old.ui.into());
             let _ = DeleteObject(old.glyphs.into());
             let dpi = theme::text_dpi(frame_dpi) as i32;
-            let r = crate::fit::window_rect((CLIENT.0 * dpi / 96, CLIENT.1 * dpi / 96), STYLE, frame_dpi, &*(lparam.0 as *const RECT));
-            let _ = SetWindowPos(hwnd, None, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
+            let r = crate::fit::window_rect(
+                (CLIENT.0 * dpi / 96, CLIENT.1 * dpi / 96),
+                STYLE,
+                frame_dpi,
+                &*(lparam.0 as *const RECT),
+            );
+            let _ = SetWindowPos(
+                hwnd,
+                None,
+                r.left,
+                r.top,
+                r.right - r.left,
+                r.bottom - r.top,
+                SWP_NOZORDER | SWP_NOACTIVATE,
+            );
             let _ = InvalidateRect(Some(hwnd), None, true);
             LRESULT(0)
         }
@@ -444,9 +672,22 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             FillRect(dc, &rc, st.bg);
             let radius = 8 * dpi_of(hwnd) / 96;
             for (x, y, w, h) in layout_of(hwnd, st).fields {
-                let field = RECT { left: x, top: y, right: x + w, bottom: y + h };
+                let field = RECT {
+                    left: x,
+                    top: y,
+                    right: x + w,
+                    bottom: y + h,
+                };
                 theme::fill_round(dc, &field, st.theme.background, radius);
-                theme::field_outline(dc, hwnd, &field, &st.theme, st.theme.background, radius, GetDpiForWindow(hwnd));
+                theme::field_outline(
+                    dc,
+                    hwnd,
+                    &field,
+                    &st.theme,
+                    st.theme.background,
+                    radius,
+                    GetDpiForWindow(hwnd),
+                );
             }
             LRESULT(1)
         }
@@ -455,20 +696,48 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             let from = HWND(lparam.0 as *mut c_void);
             let in_field = st.edits.contains(&from);
             let strong = in_field || from == st.status;
-            SetTextColor(hdc, COLORREF(if strong { st.theme.text } else { st.theme.secondary_text }));
-            SetBkColor(hdc, COLORREF(if in_field { st.theme.background } else { st.theme.surface }));
+            SetTextColor(
+                hdc,
+                COLORREF(if strong {
+                    st.theme.text
+                } else {
+                    st.theme.secondary_text
+                }),
+            );
+            SetBkColor(
+                hdc,
+                COLORREF(if in_field {
+                    st.theme.background
+                } else {
+                    st.theme.surface
+                }),
+            );
             LRESULT(if in_field { st.field.0 } else { st.bg.0 } as isize)
         }
         WM_DRAWITEM => {
             let di = &*(lparam.0 as *const DRAWITEMSTRUCT);
-            crate::connect::draw_pill(&st.theme, st.fonts.ui, if di.CtlID as i32 == IDOK.0 { tr("dlg.rename.ok") } else { tr("conn.cancel") }, di);
+            crate::connect::draw_pill(
+                &st.theme,
+                st.fonts.ui,
+                if di.CtlID as i32 == IDOK.0 {
+                    tr("dlg.rename.ok")
+                } else {
+                    tr("conn.cancel")
+                },
+                di,
+            );
             LRESULT(1)
         }
-        WM_NOTIFY => on_notify(st, lparam).unwrap_or_else(|| DefWindowProcW(hwnd, msg, wparam, lparam)),
+        WM_NOTIFY => {
+            on_notify(st, lparam).unwrap_or_else(|| DefWindowProcW(hwnd, msg, wparam, lparam))
+        }
         // IsDialogMessage asks this to find the Enter button; without it Enter does nothing in a plain window.
         DM_GETDEFID => LRESULT((DC_HASDEFID << 16) | IDOK.0 as isize),
         WM_COMMAND => {
-            let (id, code) = ((wparam.0 & 0xFFFF) as i32, ((wparam.0 >> 16) & 0xFFFF) as u32);
+            let (id, code) = (
+                (wparam.0 & 0xFFFF) as i32,
+                ((wparam.0 >> 16) & 0xFFFF) as u32,
+            );
             // A field took or lost the focus: the fields' edges change.
             if code == EN_SETFOCUS || code == EN_KILLFOCUS {
                 let _ = InvalidateRect(Some(hwnd), None, true);
@@ -481,15 +750,26 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 x if x == IDOK.0 => {
                     // Enter reaches here while OK is off too.
                     if st.preview.ok() {
-                        st.result = Some(st.items.iter().zip(&st.preview.rows).filter(|(_, r)| r.changed).map(|(it, r)| (it.path.clone(), r.new.clone())).collect());
+                        st.result = Some(
+                            st.items
+                                .iter()
+                                .zip(&st.preview.rows)
+                                .filter(|(_, r)| r.changed)
+                                .map(|(it, r)| (it.path.clone(), r.new.clone()))
+                                .collect(),
+                        );
                         st.done = true;
                     } else {
                         let _ = MessageBeep(MB_OK);
                     }
                 }
                 x if x == IDCANCEL.0 => st.done = true,
-                x if (ID_PATTERN..ID_PATTERN + FIELDS as i32).contains(&x) && code == EN_CHANGE => refresh(st),
-                x if (ID_CHECK..ID_CASE + CASES.len() as i32).contains(&x) && code == BN_CLICKED => {
+                x if (ID_PATTERN..ID_PATTERN + FIELDS as i32).contains(&x) && code == EN_CHANGE => {
+                    refresh(st)
+                }
+                x if (ID_CHECK..ID_CASE + CASES.len() as i32).contains(&x)
+                    && code == BN_CLICKED =>
+                {
                     refresh(st);
                     for h in st.checks.iter().chain(&st.cases) {
                         let _ = InvalidateRect(Some(*h), None, false);
@@ -515,7 +795,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
 fn read(items: &[(String, bool)]) -> (Vec<Item>, HashMap<String, HashSet<String>>) {
     use rexplorer_core::query::{civil_from_days, filetime, local_day};
     let date = |p: &str| -> String {
-        let day = std::fs::metadata(p).and_then(|m| m.modified()).ok().and_then(|t| local_day(filetime(t)));
+        let day = std::fs::metadata(p)
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| local_day(filetime(t)));
         day.map(|d| {
             let (y, m, d) = civil_from_days(d);
             format!("{y:04}-{m:02}-{d:02}")
@@ -528,26 +811,47 @@ fn read(items: &[(String, bool)]) -> (Vec<Item>, HashMap<String, HashSet<String>
         .map(|(p, folder)| {
             let dir = rename::split_path(p).1;
             taken.entry(dir.to_lowercase()).or_insert_with(|| {
-                std::fs::read_dir(format!("{dir}\\")).map(|rd| rd.filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().to_lowercase()).collect()).unwrap_or_default()
+                std::fs::read_dir(format!("{dir}\\"))
+                    .map(|rd| {
+                        rd.filter_map(|e| e.ok())
+                            .map(|e| e.file_name().to_string_lossy().to_lowercase())
+                            .collect()
+                    })
+                    .unwrap_or_default()
             });
-            Item { path: p.clone(), folder: *folder, date: date(p) }
+            Item {
+                path: p.clone(),
+                folder: *folder,
+                date: date(p),
+            }
         })
         .collect();
     (list, taken)
 }
 
 /// Shows the dialog over `parent` for `items` (path, is a folder): the renames (path, new name) on OK, None on Cancel.
-pub(crate) fn run(parent: HWND, t: &Theme, items: &[(String, bool)]) -> Option<Vec<(String, String)>> {
+pub(crate) fn run(
+    parent: HWND,
+    t: &Theme,
+    items: &[(String, bool)],
+) -> Option<Vec<(String, String)>> {
     register();
     unsafe {
         let frame_dpi = GetDpiForWindow(parent).max(96);
         // Its own fonts: the main window replaces (and deletes) its font on a text size change while this is open.
         let ui = theme::ui_font(t, frame_dpi);
-        let ui = if ui.is_invalid() { HFONT(GetStockObject(DEFAULT_GUI_FONT).0) } else { ui };
+        let ui = if ui.is_invalid() {
+            HFONT(GetStockObject(DEFAULT_GUI_FONT).0)
+        } else {
+            ui
+        };
         let (items, taken) = read(items);
         let mut st = Box::new(State {
             theme: t.clone(),
-            fonts: Fonts { ui, glyphs: theme::icon_font(theme::text_dpi(frame_dpi), 16) },
+            fonts: Fonts {
+                ui,
+                glyphs: theme::icon_font(theme::text_dpi(frame_dpi), 16),
+            },
             bg: CreateSolidBrush(COLORREF(t.surface)),
             field: CreateSolidBrush(COLORREF(t.background)),
             labels: Vec::new(),
@@ -570,10 +874,20 @@ pub(crate) fn run(parent: HWND, t: &Theme, items: &[(String, bool)]) -> Option<V
         let dpi = theme::text_dpi(frame_dpi) as i32;
         let mut pr = RECT::default();
         if GetWindowRect(parent, &mut pr).is_err() {
-            pr = RECT { left: 0, top: 0, right: GetSystemMetrics(SM_CXSCREEN), bottom: GetSystemMetrics(SM_CYSCREEN) };
+            pr = RECT {
+                left: 0,
+                top: 0,
+                right: GetSystemMetrics(SM_CXSCREEN),
+                bottom: GetSystemMetrics(SM_CYSCREEN),
+            };
         }
         // Over the parent, inside its monitor's work area; the frame itself follows the display scale only.
-        let wr = crate::fit::window_rect((CLIENT.0 * dpi / 96, CLIENT.1 * dpi / 96), STYLE, frame_dpi, &pr);
+        let wr = crate::fit::window_rect(
+            (CLIENT.0 * dpi / 96, CLIENT.1 * dpi / 96),
+            STYLE,
+            frame_dpi,
+            &pr,
+        );
         let hinst = GetModuleHandleW(None).map(Into::into).unwrap_or_default();
         let created = CreateWindowExW(
             crate::rtl::layout(),
@@ -595,10 +909,20 @@ pub(crate) fn run(parent: HWND, t: &Theme, items: &[(String, bool)]) -> Option<V
                 if t.contrast.is_none() {
                     theme::apply_control(hwnd, t); // its scroll bars, when it has them
                     let dark = t.dark as i32;
-                    let _ = DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark as *const i32 as *const c_void, 4);
+                    let _ = DwmSetWindowAttribute(
+                        hwnd,
+                        DWMWA_USE_IMMERSIVE_DARK_MODE,
+                        &dark as *const i32 as *const c_void,
+                        4,
+                    );
                     // The title bar and frame merge into the card.
                     for attr in [DWMWA_CAPTION_COLOR, DWMWA_BORDER_COLOR] {
-                        let _ = DwmSetWindowAttribute(hwnd, attr, &t.surface as *const u32 as *const c_void, 4);
+                        let _ = DwmSetWindowAttribute(
+                            hwnd,
+                            attr,
+                            &t.surface as *const u32 as *const c_void,
+                            4,
+                        );
                     }
                 }
                 create_children(hwnd, &mut st);
@@ -611,7 +935,8 @@ pub(crate) fn run(parent: HWND, t: &Theme, items: &[(String, bool)]) -> Option<V
                 let _ = SetFocus(Some(st.edits[0]));
                 SendMessageW(st.edits[0], EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(-1)));
                 let mut msg = MSG::default();
-                #[allow(clippy::while_immutable_condition)] // st.done is set by the window procedure during GetMessageW
+                #[allow(clippy::while_immutable_condition)]
+                // st.done is set by the window procedure during GetMessageW
                 while !st.done {
                     if !GetMessageW(&mut msg, None, 0, 0).as_bool() {
                         PostQuitMessage(msg.wParam.0 as i32); // re-post WM_QUIT for the outer loop
@@ -653,9 +978,17 @@ mod tests {
             let right = |r: Rc4| r.0 + r.2;
             // The number row: field, label, field, label, field, left to right without overlap.
             let row = [l.fields[1], l.labels[2], l.fields[2], l.labels[3], l.fields[3]];
-            assert!(row.windows(2).all(|p| right(p[0]) <= p[1].0), "{dpi}: {row:?}");
+            assert!(
+                row.windows(2).all(|p| right(p[0]) <= p[1].0),
+                "{dpi}: {row:?}"
+            );
             assert!(right(l.fields[3]) <= CLIENT.0 * dpi / 96, "{dpi}");
-            assert!(l.list.1 >= bottom(l.cases[0]) && l.status.1 >= bottom(l.list) && l.ok.1 >= bottom(l.status), "{dpi}");
+            assert!(
+                l.list.1 >= bottom(l.cases[0])
+                    && l.status.1 >= bottom(l.list)
+                    && l.ok.1 >= bottom(l.status),
+                "{dpi}"
+            );
             assert!(right(l.ok) <= l.cancel.0, "OK left of Cancel");
         }
         // Too short a window: the list keeps a few rows (the window scrolls then).
@@ -664,10 +997,31 @@ mod tests {
 
     #[test]
     fn status_line_names_the_first_problem() {
-        let items: Vec<Item> = ["C:\\d\\a.txt", "C:\\d\\b.txt"].iter().map(|p| Item { path: p.to_string(), ..Default::default() }).collect();
-        let dup = rename::preview(&items, &Rules { pattern: "x".into(), ..Default::default() }, &HashMap::new());
+        let items: Vec<Item> = ["C:\\d\\a.txt", "C:\\d\\b.txt"]
+            .iter()
+            .map(|p| Item {
+                path: p.to_string(),
+                ..Default::default()
+            })
+            .collect();
+        let dup = rename::preview(
+            &items,
+            &Rules {
+                pattern: "x".into(),
+                ..Default::default()
+            },
+            &HashMap::new(),
+        );
         assert!(status_line(&items, &dup).contains("a.txt"));
-        let bad = rename::preview(&items, &Rules { find: "(".into(), regex: true, ..Default::default() }, &HashMap::new());
+        let bad = rename::preview(
+            &items,
+            &Rules {
+                find: "(".into(),
+                regex: true,
+                ..Default::default()
+            },
+            &HashMap::new(),
+        );
         assert!(bad.bad_regex.is_some() && !status_line(&items, &bad).is_empty());
     }
 }

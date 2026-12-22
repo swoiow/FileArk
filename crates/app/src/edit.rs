@@ -51,20 +51,42 @@ fn next_boundary(t: &[u16], pos: usize) -> usize {
 /// Deletes the selection, or the span from the caret to the boundary `find` picks.
 unsafe fn delete_word(edit: HWND, find: fn(&[u16], usize) -> usize) {
     let (mut a, mut b) = (0u32, 0u32);
-    SendMessageW(edit, EM_GETSEL, Some(WPARAM(&mut a as *mut u32 as usize)), Some(LPARAM(&mut b as *mut u32 as isize)));
+    SendMessageW(
+        edit,
+        EM_GETSEL,
+        Some(WPARAM(&mut a as *mut u32 as usize)),
+        Some(LPARAM(&mut b as *mut u32 as isize)),
+    );
     if a == b {
         let n = GetWindowTextLengthW(edit).max(0) as usize;
         let mut buf = vec![0u16; n + 1];
         let got = GetWindowTextW(edit, &mut buf).max(0) as usize;
         let to = find(&buf[..got], a as usize) as u32;
         (a, b) = (a.min(to), a.max(to));
-        SendMessageW(edit, EM_SETSEL, Some(WPARAM(a as usize)), Some(LPARAM(b as isize)));
+        SendMessageW(
+            edit,
+            EM_SETSEL,
+            Some(WPARAM(a as usize)),
+            Some(LPARAM(b as isize)),
+        );
     }
     // EM_REPLACESEL with wparam 1 keeps the deletion undoable.
-    SendMessageW(edit, EM_REPLACESEL, Some(WPARAM(1)), Some(LPARAM(w!("").as_ptr() as isize)));
+    SendMessageW(
+        edit,
+        EM_REPLACESEL,
+        Some(WPARAM(1)),
+        Some(LPARAM(w!("").as_ptr() as isize)),
+    );
 }
 
-unsafe extern "system" fn subclass(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM, _id: usize, _data: usize) -> LRESULT {
+unsafe extern "system" fn subclass(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    _id: usize,
+    _data: usize,
+) -> LRESULT {
     match msg {
         WM_CHAR if wparam.0 == 0x7F => {
             delete_word(hwnd, prev_boundary);
@@ -89,15 +111,49 @@ mod tests {
     #[test]
     fn ctrl_backspace_deletes_a_word_in_a_real_edit() {
         unsafe {
-            let parent = CreateWindowExW(WINDOW_EX_STYLE(0), w!("STATIC"), PCWSTR::null(), WS_OVERLAPPEDWINDOW, 0, 0, 200, 100, None, None, None, None).unwrap();
-            let edit = CreateWindowExW(WINDOW_EX_STYLE(0), WC_EDITW, PCWSTR::null(), WS_CHILD, 0, 0, 100, 20, Some(parent), None, None, None).unwrap();
+            let parent = CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                w!("STATIC"),
+                PCWSTR::null(),
+                WS_OVERLAPPEDWINDOW,
+                0,
+                0,
+                200,
+                100,
+                None,
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+            let edit = CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                WC_EDITW,
+                PCWSTR::null(),
+                WS_CHILD,
+                0,
+                0,
+                100,
+                20,
+                Some(parent),
+                None,
+                None,
+                None,
+            )
+            .unwrap();
             attach(edit);
             let text = HSTRING::from(r"C:\x y");
             SendMessageW(edit, WM_SETTEXT, None, Some(LPARAM(text.as_ptr() as isize)));
             SendMessageW(edit, EM_SETSEL, Some(WPARAM(6)), Some(LPARAM(6)));
             SendMessageW(edit, WM_CHAR, Some(WPARAM(0x7F)), None);
             let mut buf = [0u16; 32];
-            let n = SendMessageW(edit, WM_GETTEXT, Some(WPARAM(buf.len())), Some(LPARAM(buf.as_mut_ptr() as isize))).0 as usize;
+            let n = SendMessageW(
+                edit,
+                WM_GETTEXT,
+                Some(WPARAM(buf.len())),
+                Some(LPARAM(buf.as_mut_ptr() as isize)),
+            )
+            .0 as usize;
             assert_eq!(String::from_utf16_lossy(&buf[..n]), r"C:\x ");
             let _ = DestroyWindow(parent);
         }

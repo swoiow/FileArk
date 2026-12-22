@@ -13,13 +13,14 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use rexplorer_core::compare::{self, Direction, Entry, Outcome, Plan, Rules, State};
+use rexplorer_core::i18n::{tr, trf};
+
 use super::*;
 use crate::dual::{self, Side};
 use crate::mailbox::Mailbox;
 use crate::own_cols::Own;
 use crate::views::View;
-use rexplorer_core::compare::{self, Direction, Entry, Outcome, Plan, Rules, State};
-use rexplorer_core::i18n::{tr, trf};
 
 /// A compare's result is in `DONE`.
 pub(crate) const WM_COMPARE_DONE: u32 = WM_APP + 25;
@@ -39,7 +40,14 @@ pub(crate) enum Mark {
 }
 
 impl Mark {
-    const ALL: [Mark; 6] = [Mark::OnlyHere, Mark::NewerHere, Mark::OlderHere, Mark::Different, Mark::Same, Mark::Clash];
+    const ALL: [Mark; 6] = [
+        Mark::OnlyHere,
+        Mark::NewerHere,
+        Mark::OlderHere,
+        Mark::Different,
+        Mark::Same,
+        Mark::Clash,
+    ];
 
     fn key(self) -> &'static str {
         match self {
@@ -57,8 +65,12 @@ impl Mark {
         Some(match (state, side) {
             (State::OnlyFirst, Side::First) | (State::OnlySecond, Side::Second) => Mark::OnlyHere,
             (State::OnlyFirst, Side::Second) | (State::OnlySecond, Side::First) => return None,
-            (State::NewerFirst, Side::First) | (State::NewerSecond, Side::Second) => Mark::NewerHere,
-            (State::NewerFirst, Side::Second) | (State::NewerSecond, Side::First) => Mark::OlderHere,
+            (State::NewerFirst, Side::First) | (State::NewerSecond, Side::Second) => {
+                Mark::NewerHere
+            }
+            (State::NewerFirst, Side::Second) | (State::NewerSecond, Side::First) => {
+                Mark::OlderHere
+            }
             (State::Different, _) => Mark::Different,
             (State::Same, _) => Mark::Same,
             (State::Clash, _) => Mark::Clash,
@@ -81,17 +93,27 @@ pub(crate) struct Found {
 impl Found {
     fn new(outcome: Outcome, first: &std::path::Path, second: &std::path::Path) -> Found {
         let marks = marks_of(&outcome);
-        let plans = [Direction::FirstToSecond, Direction::SecondToFirst, Direction::Both].map(|d| compare::plan(&outcome, first, second, d));
+        let plans = [Direction::FirstToSecond, Direction::SecondToFirst, Direction::Both]
+            .map(|d| compare::plan(&outcome, first, second, d));
         let same = [Side::First, Side::Second].map(|side| {
-            let names = marks[side as usize].iter().filter(|(_, i)| outcome.pairs.get(**i).is_some_and(|p| p.state == State::Same));
+            let names = marks[side as usize]
+                .iter()
+                .filter(|(_, i)| outcome.pairs.get(**i).is_some_and(|p| p.state == State::Same));
             Arc::new(names.map(|(n, _)| n.clone()).collect::<HashSet<String>>())
         });
-        Found { outcome, marks, plans, same }
+        Found {
+            outcome,
+            marks,
+            plans,
+            same,
+        }
     }
 
     /// The pair of `side`'s entry named `name` (any case) at the compared level.
     fn pair(&self, side: Side, name: &str) -> Option<&compare::Pair> {
-        self.marks[side as usize].get(&name.to_lowercase()).and_then(|&i| self.outcome.pairs.get(i))
+        self.marks[side as usize]
+            .get(&name.to_lowercase())
+            .and_then(|&i| self.outcome.pairs.get(i))
     }
 
     fn mark(&self, side: Side, name: &str) -> Option<Mark> {
@@ -141,7 +163,11 @@ pub(crate) struct Shown {
 /// The tab the pane on `side` shows.
 unsafe fn tab_on(app: *mut App, side: Side) -> Option<usize> {
     let d = dual::on(app)?;
-    Some(if side == d.focused { (*app).active } else { d.other })
+    Some(if side == d.focused {
+        (*app).active
+    } else {
+        d.other
+    })
 }
 
 /// The file system folder pane `side` shows, with its listing's id.
@@ -162,7 +188,10 @@ pub(crate) unsafe fn showing(app: *mut App) -> bool {
 
 /// Two folders that can be compared and synced: neither is the other or inside it.
 fn apart(a: &str, b: &str) -> bool {
-    let (a, b) = (a.trim_end_matches('\\').to_lowercase(), b.trim_end_matches('\\').to_lowercase());
+    let (a, b) = (
+        a.trim_end_matches('\\').to_lowercase(),
+        b.trim_end_matches('\\').to_lowercase(),
+    );
     a != b && !a.starts_with(&format!("{b}\\")) && !b.starts_with(&format!("{a}\\"))
 }
 
@@ -190,17 +219,33 @@ pub(crate) unsafe fn begin(app: *mut App) -> std::result::Result<(), &'static st
     if dual::syncing() {
         return Err("sync.busy");
     }
-    let (Some((a, ida)), Some((b, idb))) = (folder_on(app, Side::First), folder_on(app, Side::Second)) else { return Err("compare.not_folders") };
+    let (Some((a, ida)), Some((b, idb))) =
+        (folder_on(app, Side::First), folder_on(app, Side::Second))
+    else {
+        return Err("compare.not_folders");
+    };
     if !apart(&a, &b) {
         return Err("compare.same_folder");
     }
-    let rules = Rules { by_content: (*app).session.compare_content, ..Rules::default() };
-    let Some(d) = dual::on(app) else { return Err("compare.not_folders") };
+    let rules = Rules {
+        by_content: (*app).session.compare_content,
+        ..Rules::default()
+    };
+    let Some(d) = dual::on(app) else {
+        return Err("compare.not_folders");
+    };
     if let Some(previous) = d.compare.take() {
         previous.generation.fetch_add(1, Ordering::SeqCst);
     }
     d.compare_left = false;
-    d.compare = Some(Box::new(Shown { generation: Arc::default(), rules, roots: [a, b], ids: [ida, idb], found: None, running: false }));
+    d.compare = Some(Box::new(Shown {
+        generation: Arc::default(),
+        rules,
+        roots: [a, b],
+        ids: [ida, idb],
+        found: None,
+        running: false,
+    }));
     each_pane(app, add_column);
     run(app);
     Ok(())
@@ -223,9 +268,20 @@ unsafe fn run(app: *mut App) {
         ui::background_priority();
         let stop = || generation.load(Ordering::SeqCst) != mine;
         let (a, b) = (std::path::PathBuf::from(a), std::path::PathBuf::from(b));
-        let Some(outcome) = compare::compare(&a, &b, &rules, &stop) else { return };
+        let Some(outcome) = compare::compare(&a, &b, &rules, &stop) else {
+            return;
+        };
         let found = Found::new(outcome, &a, &b);
-        let _ = DONE.post_while(hwnd, WM_COMPARE_DONE, Box::new(Done { owner: generation.clone(), generation: mine, found }), || !stop());
+        let _ = DONE.post_while(
+            hwnd,
+            WM_COMPARE_DONE,
+            Box::new(Done {
+                owner: generation.clone(),
+                generation: mine,
+                found,
+            }),
+            || !stop(),
+        );
     });
     ui::update_status(app);
 }
@@ -233,7 +289,12 @@ unsafe fn run(app: *mut App) {
 /// WM_COMPARE_DONE: the marks show in both panes.
 #[allow(clippy::boxed_local)] // the Box is the posted message payload
 pub(crate) unsafe fn on_done(app: *mut App, done: Box<Done>) {
-    let Some(s) = shown(app).filter(|s| Arc::ptr_eq(&s.generation, &done.owner) && s.generation.load(Ordering::SeqCst) == done.generation) else { return };
+    let Some(s) = shown(app).filter(|s| {
+        Arc::ptr_eq(&s.generation, &done.owner)
+            && s.generation.load(Ordering::SeqCst) == done.generation
+    }) else {
+        return;
+    };
     s.running = false;
     s.found = Some(done.found);
     hide_same(app);
@@ -296,7 +357,10 @@ unsafe fn remove_column(app: *mut App) {
         crate::list::refilter(app, |l| l.hide = Default::default());
     }
     if let Some(l) = nav::listing(app).filter(|l| !nav::is_home(l)) {
-        views::show_view(app, l.view.unwrap_or_else(|| View::parse(&(*app).session.view)));
+        views::show_view(
+            app,
+            l.view.unwrap_or_else(|| View::parse(&(*app).session.view)),
+        );
     }
     columns_again(app);
 }
@@ -324,7 +388,9 @@ pub(crate) unsafe fn clear(app: *mut App) {
 /// Ends the compare: in both panes now (`both`), or one pane per message (`on_check` 2), as at 100,000 rows with
 /// Differences only on, giving a pane its rows back takes the UI thread about 80 ms.
 unsafe fn end(app: *mut App, both: bool) {
-    let Some(d) = (*app).dual.as_deref_mut() else { return remove_column(app) };
+    let Some(d) = (*app).dual.as_deref_mut() else {
+        return remove_column(app);
+    };
     let shown = d.compare.take();
     if let Some(s) = &shown {
         s.generation.fetch_add(1, Ordering::SeqCst);
@@ -372,7 +438,11 @@ pub(crate) unsafe fn on_check(app: *mut App, what: usize) {
             return;
         }
         2 => {
-            let Some(d) = (*app).dual.as_deref_mut().filter(|d| d.compare_left && d.compare.is_none()) else { return };
+            let Some(d) =
+                (*app).dual.as_deref_mut().filter(|d| d.compare_left && d.compare.is_none())
+            else {
+                return;
+            };
             if has_column(app) {
                 remove_column(app);
                 let _ = PostMessageW(Some((*app).hwnd), WM_COMPARE_CHECK, WPARAM(2), LPARAM(0));
@@ -386,7 +456,10 @@ pub(crate) unsafe fn on_check(app: *mut App, what: usize) {
     }
     let Some(s) = shown(app) else { return };
     let now = [folder_on(app, Side::First), folder_on(app, Side::Second)];
-    let same = now.iter().zip(&s.roots).all(|(n, r)| n.as_ref().is_some_and(|(f, _)| f.eq_ignore_ascii_case(r)));
+    let same = now
+        .iter()
+        .zip(&s.roots)
+        .all(|(n, r)| n.as_ref().is_some_and(|(f, _)| f.eq_ignore_ascii_case(r)));
     if !same {
         return clear(app);
     }
@@ -431,7 +504,9 @@ unsafe fn hide_here(app: *mut App) {
         (Some(side), Some(f)) if on => f.same(side),
         _ => Default::default(),
     };
-    if nav::listing(app).is_some_and(|l| !Arc::ptr_eq(&l.hide, &want) && !(l.hide.is_empty() && want.is_empty())) {
+    if nav::listing(app)
+        .is_some_and(|l| !Arc::ptr_eq(&l.hide, &want) && !(l.hide.is_empty() && want.is_empty()))
+    {
         crate::list::refilter(app, |l| l.hide = want);
     }
 }
@@ -450,11 +525,19 @@ pub(crate) unsafe fn toggle_content(app: *mut App) -> bool {
 }
 
 /// The Compare cell of row `item` in pane `p`: its mark's short word, or nothing.
-pub(crate) unsafe fn text(app: *mut App, p: &dual::PaneRef, item: &rexplorer_core::item::ShellItem) -> String {
+pub(crate) unsafe fn text(
+    app: *mut App,
+    p: &dual::PaneRef,
+    item: &rexplorer_core::item::ShellItem,
+) -> String {
     mark_of(app, p, item).map_or_else(String::new, |m| tr(m.key()).to_string())
 }
 
-unsafe fn mark_of(app: *mut App, p: &dual::PaneRef, item: &rexplorer_core::item::ShellItem) -> Option<Mark> {
+unsafe fn mark_of(
+    app: *mut App,
+    p: &dual::PaneRef,
+    item: &rexplorer_core::item::ShellItem,
+) -> Option<Mark> {
     let side = dual::side_of(app, p.list)?;
     shown(app)?.found.as_ref()?.mark(side, &item.file_name())
 }
@@ -482,33 +565,53 @@ pub(crate) unsafe fn tip(app: *mut App, p: &dual::PaneRef, i: usize) -> Option<S
     let name = item.file_name();
     let pair = found.pair(side, &name)?;
     let mark = Mark::of(pair.state, side)?;
-    let (here, there) = if side == Side::First { (&pair.first, &pair.second) } else { (&pair.second, &pair.first) };
+    let (here, there) = if side == Side::First {
+        (&pair.first, &pair.second)
+    } else {
+        (&pair.second, &pair.first)
+    };
     let what = |e: &Option<Entry>| match e {
         None => tr("compare.tip_none").to_string(),
         Some(e) if e.dir => trf("compare.tip_folder", &[("time", &when(e.modified))]),
-        Some(e) => trf("compare.tip_file", &[("size", &statusbar::format_size(e.size)), ("time", &when(e.modified))]),
+        Some(e) => trf(
+            "compare.tip_file",
+            &[("size", &statusbar::format_size(e.size)), ("time", &when(e.modified))],
+        ),
     };
-    Some(trf("compare.tip", &[("mark", &tr(mark.key())), ("here", &what(here)), ("there", &what(there))]))
+    Some(trf(
+        "compare.tip",
+        &[("mark", &tr(mark.key())), ("here", &what(here)), ("there", &what(there))],
+    ))
 }
 
 /// A FILETIME (100-ns ticks since 1601, UTC) as local `yyyy-mm-dd hh:mm:ss`.
 fn when(ticks: u64) -> String {
     use windows::Win32::Foundation::{FILETIME, SYSTEMTIME};
     use windows::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime};
-    let ft = FILETIME { dwLowDateTime: ticks as u32, dwHighDateTime: (ticks >> 32) as u32 };
+    let ft = FILETIME {
+        dwLowDateTime: ticks as u32,
+        dwHighDateTime: (ticks >> 32) as u32,
+    };
     let (mut utc, mut local) = (SYSTEMTIME::default(), SYSTEMTIME::default());
     unsafe {
-        if FileTimeToSystemTime(&ft, &mut utc).is_err() || SystemTimeToTzSpecificLocalTime(None, &utc, &mut local).is_err() {
+        if FileTimeToSystemTime(&ft, &mut utc).is_err()
+            || SystemTimeToTzSpecificLocalTime(None, &utc, &mut local).is_err()
+        {
             return String::new();
         }
     }
-    format!("{:04}-{:02}-{:02} {:02}:{:02}:{:02}", local.wYear, local.wMonth, local.wDay, local.wHour, local.wMinute, local.wSecond)
+    format!(
+        "{:04}-{:02}-{:02} {:02}:{:02}:{:02}",
+        local.wYear, local.wMonth, local.wDay, local.wHour, local.wMinute, local.wSecond
+    )
 }
 
 /// The status bar's compare part for the focused pane: running, or how many rows are in each state.
 pub(crate) unsafe fn status(app: *mut App) -> Option<String> {
     let s = shown(app)?;
-    let Some(found) = s.found.as_ref().filter(|_| !s.running) else { return Some(tr("compare.running").to_string()) };
+    let Some(found) = s.found.as_ref().filter(|_| !s.running) else {
+        return Some(tr("compare.running").to_string());
+    };
     let side = side(app)?;
     let mut n = [0usize; 6];
     for &i in found.marks[side as usize].values() {
@@ -516,17 +619,28 @@ pub(crate) unsafe fn status(app: *mut App) -> Option<String> {
             n[Mark::ALL.iter().position(|x| *x == m).unwrap_or(0)] += 1;
         }
     }
-    let parts: Vec<String> = Mark::ALL.iter().zip(n).filter(|(_, k)| *k > 0).map(|(m, k)| format!("{} {k}", tr(m.key()))).collect();
+    let parts: Vec<String> = Mark::ALL
+        .iter()
+        .zip(n)
+        .filter(|(_, k)| *k > 0)
+        .map(|(m, k)| format!("{} {k}", tr(m.key())))
+        .collect();
     let mut text = trf("compare.summary", &[("counts", &parts.join(", "))]);
     if !found.outcome.unread.is_empty() {
         text.push_str("  \u{b7}  ");
-        text.push_str(&trf("compare.unread", &[("n", &found.outcome.unread.len().to_string())]));
+        text.push_str(&trf(
+            "compare.unread",
+            &[("n", &found.outcome.unread.len().to_string())],
+        ));
     }
     Some(text)
 }
 
 /// The compared folders (first, second) and the plan for `direction`, once a result is in.
-pub(crate) unsafe fn plan<'a>(app: *mut App, direction: Direction) -> Option<(&'a [String; 2], &'a Plan)> {
+pub(crate) unsafe fn plan<'a>(
+    app: *mut App,
+    direction: Direction,
+) -> Option<(&'a [String; 2], &'a Plan)> {
     let s = shown(app)?;
     let f = s.found.as_ref().filter(|_| !s.running)?;
     Some((&s.roots, &f.plans[direction as usize]))
@@ -537,27 +651,67 @@ mod tests {
     use super::*;
 
     fn file(name: &str, secs: u64) -> Option<Entry> {
-        Some(Entry { name: name.into(), dir: false, size: 1, modified: secs * compare::TICKS_PER_SECOND })
+        Some(Entry {
+            name: name.into(),
+            dir: false,
+            size: 1,
+            modified: secs * compare::TICKS_PER_SECOND,
+        })
     }
 
     #[test]
     fn marks_found_by_name_after_resort() {
-        let pair = |rel: &str, a, b, state| compare::Pair { rel: rel.into(), first: a, second: b, state };
+        let pair = |rel: &str, a, b, state| compare::Pair {
+            rel: rel.into(),
+            first: a,
+            second: b,
+            state,
+        };
         let outcome = Outcome {
             pairs: vec![
                 pair("a.txt", file("a.txt", 1), None, State::OnlyFirst),
-                pair("B.txt", file("B.txt", 1), file("b.TXT", 9), State::NewerSecond),
+                pair(
+                    "B.txt",
+                    file("B.txt", 1),
+                    file("b.TXT", 9),
+                    State::NewerSecond,
+                ),
                 pair("c.txt", file("c.txt", 1), file("c.txt", 1), State::Same),
                 pair("d.txt", None, file("d.txt", 1), State::OnlySecond),
-                pair("sub", Some(Entry { name: "sub".into(), dir: true, size: 0, modified: 0 }), None, State::OnlyFirst),
+                pair(
+                    "sub",
+                    Some(Entry {
+                        name: "sub".into(),
+                        dir: true,
+                        size: 0,
+                        modified: 0,
+                    }),
+                    None,
+                    State::OnlyFirst,
+                ),
                 // Below the compared level: never a row of either pane.
                 pair("deep\\c.txt", file("c.txt", 1), None, State::OnlyFirst),
             ],
             ..Outcome::default()
         };
-        let f = Found::new(outcome, std::path::Path::new("C:\\one"), std::path::Path::new("C:\\two"));
-        let first = [("a.txt", Some(Mark::OnlyHere)), ("B.txt", Some(Mark::OlderHere)), ("c.txt", Some(Mark::Same)), ("sub", Some(Mark::OnlyHere)), ("zzz", None)];
-        let second = [("b.TXT", Some(Mark::NewerHere)), ("c.txt", Some(Mark::Same)), ("d.txt", Some(Mark::OnlyHere)), ("a.txt", None)];
+        let f = Found::new(
+            outcome,
+            std::path::Path::new("C:\\one"),
+            std::path::Path::new("C:\\two"),
+        );
+        let first = [
+            ("a.txt", Some(Mark::OnlyHere)),
+            ("B.txt", Some(Mark::OlderHere)),
+            ("c.txt", Some(Mark::Same)),
+            ("sub", Some(Mark::OnlyHere)),
+            ("zzz", None),
+        ];
+        let second = [
+            ("b.TXT", Some(Mark::NewerHere)),
+            ("c.txt", Some(Mark::Same)),
+            ("d.txt", Some(Mark::OnlyHere)),
+            ("a.txt", None),
+        ];
         // Whatever order the rows are in (a sort by size, a reverse sort, a reload), each finds its own mark by name.
         for order in [vec![0, 1, 2, 3, 4], vec![4, 3, 2, 1, 0], vec![2, 4, 0, 3, 1]] {
             for &i in &order {
@@ -576,6 +730,10 @@ mod tests {
     #[test]
     fn folders_apart() {
         assert!(apart("C:\\a", "C:\\b") && apart("C:\\ab", "C:\\a"));
-        assert!(!apart("C:\\a", "c:\\A\\") && !apart("C:\\a", "C:\\a\\b") && !apart("C:\\a\\b", "C:\\A"));
+        assert!(
+            !apart("C:\\a", "c:\\A\\")
+                && !apart("C:\\a", "C:\\a\\b")
+                && !apart("C:\\a\\b", "C:\\A")
+        );
     }
 }

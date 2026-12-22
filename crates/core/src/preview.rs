@@ -4,13 +4,22 @@ use std::path::Path;
 use windows::Win32::Foundation::{E_FAIL, HWND, RECT};
 use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_NORMAL;
 use windows::Win32::System::Com::{
-    CLSCTX_LOCAL_SERVER, CLSIDFromString, CoCreateInstance, STGM_READ,
+    CLSCTX_LOCAL_SERVER,
+    CLSIDFromString,
+    CoCreateInstance,
+    STGM_READ,
     STGM_SHARE_DENY_NONE,
 };
 use windows::Win32::UI::Shell::PropertiesSystem::{IInitializeWithFile, IInitializeWithStream};
 use windows::Win32::UI::Shell::{
-    ASSOCF, ASSOCSTR_SHELLEXTENSION, AssocQueryStringW, IInitializeWithItem, IPreviewHandler,
-    IShellItem, SHCreateItemFromParsingName, SHCreateStreamOnFileEx,
+    ASSOCF,
+    ASSOCSTR_SHELLEXTENSION,
+    AssocQueryStringW,
+    IInitializeWithItem,
+    IPreviewHandler,
+    IShellItem,
+    SHCreateItemFromParsingName,
+    SHCreateStreamOnFileEx,
 };
 use windows::core::{Error, GUID, HSTRING, Interface, PCWSTR, PWSTR, Result, w};
 
@@ -23,11 +32,62 @@ pub enum Kind {
 }
 
 const TEXT_EXTS: &[&str] = &[
-    "txt", "md", "markdown", "csv", "tsv", "json", "toml", "yaml", "yml", "ini", "cfg", "conf",
-    "log", "xml", "html", "htm", "css", "scss", "js", "mjs", "ts", "tsx", "jsx", "rs", "py", "rb",
-    "php", "go", "java", "kt", "c", "h", "cc", "cpp", "hpp", "cs", "swift", "lua", "sh", "bash",
-    "zsh", "ps1", "psm1", "bat", "cmd", "sql", "r", "m", "mm", "pl", "gradle", "dockerfile",
-    "makefile", "gitignore", "editorconfig", "env",
+    "txt",
+    "md",
+    "markdown",
+    "csv",
+    "tsv",
+    "json",
+    "toml",
+    "yaml",
+    "yml",
+    "ini",
+    "cfg",
+    "conf",
+    "log",
+    "xml",
+    "html",
+    "htm",
+    "css",
+    "scss",
+    "js",
+    "mjs",
+    "ts",
+    "tsx",
+    "jsx",
+    "rs",
+    "py",
+    "rb",
+    "php",
+    "go",
+    "java",
+    "kt",
+    "c",
+    "h",
+    "cc",
+    "cpp",
+    "hpp",
+    "cs",
+    "swift",
+    "lua",
+    "sh",
+    "bash",
+    "zsh",
+    "ps1",
+    "psm1",
+    "bat",
+    "cmd",
+    "sql",
+    "r",
+    "m",
+    "mm",
+    "pl",
+    "gradle",
+    "dockerfile",
+    "makefile",
+    "gitignore",
+    "editorconfig",
+    "env",
 ];
 const IMAGE_EXTS: &[&str] = &[
     "png", "jpg", "jpeg", "gif", "bmp", "webp", "ico", "tif", "tiff", "heic", "heif", "avif", "jxl",
@@ -41,7 +101,11 @@ pub fn is_image(ext: &str) -> bool {
 /// Whether the hover prefetch may load `ext`: text and light images only, by extension (no registry access).
 pub fn prefetchable(ext: &str) -> bool {
     let e = ext.trim_start_matches('.').to_ascii_lowercase();
-    TEXT_EXTS.contains(&e.as_str()) || matches!(e.as_str(), "png" | "jpg" | "jpeg" | "gif" | "bmp" | "webp" | "ico")
+    TEXT_EXTS.contains(&e.as_str())
+        || matches!(
+            e.as_str(),
+            "png" | "jpg" | "jpeg" | "gif" | "bmp" | "webp" | "ico"
+        )
 }
 
 /// Classifies `ext` ("rs" or ".rs", any case); the Handler arm queries the registry.
@@ -124,7 +188,10 @@ pub fn open(path: &Path, host: HWND, rect: RECT) -> Result<Preview> {
             let item: IShellItem = SHCreateItemFromParsingName(&wide, None)?;
             init.Initialize(&item, mode)?;
         } else {
-            return Err(Error::new(E_FAIL, "handler has no IInitializeWith* interface"));
+            return Err(Error::new(
+                E_FAIL,
+                "handler has no IInitializeWith* interface",
+            ));
         }
         handler.SetWindow(host, &rect)?;
         // Preview owns the handler from here so Drop unloads it even if DoPreview fails.
@@ -152,12 +219,19 @@ impl Drop for Preview {
 
 #[cfg(test)]
 mod tests {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW,
+        DestroyWindow,
+        DispatchMessageW,
+        MSG,
+        PM_REMOVE,
+        PeekMessageW,
+        WINDOW_EX_STYLE,
+        WS_OVERLAPPEDWINDOW,
+    };
+
     use super::*;
     use crate::com::ComInit;
-    use windows::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DestroyWindow, DispatchMessageW, MSG, PM_REMOVE, PeekMessageW,
-        WINDOW_EX_STYLE, WS_OVERLAPPEDWINDOW,
-    };
 
     #[test]
     fn kind_classifies() {
@@ -186,17 +260,25 @@ mod tests {
 
     #[test]
     fn internet_zone_files_get_no_handler() {
-        let dir = std::env::temp_dir().join(format!("rexplorer-preview-motw-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("rexplorer-preview-motw-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let (local, downloaded) = (dir.join("l.txt"), dir.join("d.txt"));
         std::fs::write(&local, "x").unwrap();
         std::fs::write(&downloaded, "x").unwrap();
-        std::fs::write(format!("{}:Zone.Identifier", downloaded.display()), "[ZoneTransfer]\r\nZoneId=3\r\n").unwrap();
+        std::fs::write(
+            format!("{}:Zone.Identifier", downloaded.display()),
+            "[ZoneTransfer]\r\nZoneId=3\r\n",
+        )
+        .unwrap();
         let (l, d) = (internet_zone(&local), internet_zone(&downloaded));
         let err = open(&downloaded, HWND::default(), RECT::default()).err().map(|e| e.message());
         let _ = std::fs::remove_dir_all(&dir);
         assert!(!l && d);
-        assert!(err.as_deref().is_some_and(|m| m.contains("internet zone")), "{err:?}");
+        assert!(
+            err.as_deref().is_some_and(|m| m.contains("internet zone")),
+            "{err:?}"
+        );
     }
 
     #[test]
@@ -214,11 +296,26 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("a.txt");
         std::fs::write(&file, "hello preview").unwrap();
-        let rect = RECT { left: 0, top: 0, right: 400, bottom: 300 };
+        let rect = RECT {
+            left: 0,
+            top: 0,
+            right: 400,
+            bottom: 300,
+        };
         unsafe {
             let host = CreateWindowExW(
-                WINDOW_EX_STYLE(0), w!("STATIC"), w!("host"), WS_OVERLAPPEDWINDOW,
-                0, 0, 400, 300, None, None, None, None,
+                WINDOW_EX_STYLE(0),
+                w!("STATIC"),
+                w!("host"),
+                WS_OVERLAPPEDWINDOW,
+                0,
+                0,
+                400,
+                300,
+                None,
+                None,
+                None,
+                None,
             )
             .unwrap();
             match open(&file, host, rect) {

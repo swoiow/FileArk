@@ -1,6 +1,11 @@
 name: CI
 
+concurrency:
+  group: release-ci-${{ github.ref }}
+  cancel-in-progress: true
+
 on:
+  workflow_dispatch:
   push:
     branches: [master]
   pull_request:
@@ -9,6 +14,9 @@ on:
 
 permissions:
   contents: read
+
+env:
+  RUST_TOOLCHAIN: 1.100.1
 
 jobs:
   build-test:
@@ -19,8 +27,25 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - name: Set up Rust toolchain
+        id: setup_rust
+        uses: pylab-me/esg-action-rust/setup@v1
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+      - name: Restore Cargo caches
+        id: cargo_cache
+        uses: pylab-me/esg-action-rust@v1
+        env:
+          RUSTUP_TOOLCHAIN: ${{ steps.setup_rust.outputs.toolchain }}
+        with:
+          key-prefix: rexplorer-ci
+          profile-name: ci
+          toolchain: ${{ steps.setup_rust.outputs.toolchain }}
+          target-triple: ${{ steps.setup_rust.outputs.target }}
+          runner-os: ${{ runner.os }}
+          runner-arch: ${{ runner.arch }}
+          manifests: Cargo.toml
+          lockfiles: Cargo.lock
       - run: cargo build --release --locked
         env:
           RUSTFLAGS: -D warnings -C target-feature=+crt-static
@@ -50,6 +75,15 @@ jobs:
       - name: Performance budgets (hosted values)
         run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts\budgets.ps1 -StartMs 2000 -ListMs 2000 -IdlePct 3 -ChurnPerSec 1 -UiMs 1000
 
+      - name: Save Cargo caches
+        if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch) || startsWith(github.ref, 'refs/tags/v')
+        uses: pylab-me/esg-action-rust/save@v1
+        with:
+          registry-key: ${{ steps.cargo_cache.outputs.registry-key }}
+          target-key: ${{ steps.cargo_cache.outputs.target-key }}
+          registry-paths: ${{ steps.cargo_cache.outputs.registry-paths }}
+          manifests: Cargo.toml
+
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
         with:
@@ -74,7 +108,8 @@ jobs:
           rustup toolchain install $v --profile minimal
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           rustup default $v
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+          # rust-toolchain.toml pins the development toolchain; the MSRV build must not follow it.
+          "RUSTUP_TOOLCHAIN=$v" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
       - run: cargo build --locked --all-targets
 
   clippy:
@@ -84,11 +119,27 @@ jobs:
         with:
           persist-credentials: false
       # The release toolchain (release.yml), so a new Rust release cannot add lints and turn CI red on its own.
-      - uses: dtolnay/rust-toolchain@d124f86f28ff42855784ff3319f48ac182c248f8 # 1.99.1
+      - name: Set up Rust toolchain
+        id: setup_rust
+        uses: pylab-me/esg-action-rust/setup@v1
         with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
           components: clippy
-          targets: aarch64-pc-windows-msvc
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+          target: aarch64-pc-windows-msvc
+      - name: Restore Cargo caches
+        id: cargo_cache
+        uses: pylab-me/esg-action-rust@v1
+        env:
+          RUSTUP_TOOLCHAIN: ${{ steps.setup_rust.outputs.toolchain }}
+        with:
+          key-prefix: rexplorer-clippy
+          profile-name: ci
+          toolchain: ${{ steps.setup_rust.outputs.toolchain }}
+          target-triple: ${{ steps.setup_rust.outputs.target }}
+          runner-os: ${{ runner.os }}
+          runner-arch: ${{ runner.arch }}
+          manifests: Cargo.toml
+          lockfiles: Cargo.lock
       - run: cargo clippy --locked --all-targets -- -D warnings
       # Releases also ship an arm64 exe (cross-compiled); this catches arm64-only errors before a tag.
       - run: cargo clippy --locked --target aarch64-pc-windows-msvc -- -D warnings
@@ -99,13 +150,26 @@ jobs:
         env:
           RUSTFLAGS: --cfg fuzzing
 
+      - name: Save Cargo caches
+        if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch) || startsWith(github.ref, 'refs/tags/v')
+        uses: pylab-me/esg-action-rust/save@v1
+        with:
+          registry-key: ${{ steps.cargo_cache.outputs.registry-key }}
+          target-key: ${{ steps.cargo_cache.outputs.target-key }}
+          registry-paths: ${{ steps.cargo_cache.outputs.registry-paths }}
+          manifests: Cargo.toml
+
   notices:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@d124f86f28ff42855784ff3319f48ac182c248f8 # 1.99.1
+      - name: Set up Rust toolchain
+        id: setup_rust
+        uses: pylab-me/esg-action-rust/setup@v1
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
       - name: THIRD-PARTY-NOTICES.md lists exactly the crates in the exe
         run: |
           diff <(cargo tree --color never --locked -e normal,no-proc-macro --prefix none --format '{p}' \

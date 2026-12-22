@@ -4,11 +4,30 @@
 #![allow(dead_code)]
 
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
-use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize, IDispatch};
+use windows::Win32::System::Com::{
+    COINIT_MULTITHREADED,
+    CoInitializeEx,
+    CoUninitialize,
+    IDispatch,
+};
 use windows::Win32::System::Variant::VARIANT;
-use windows::Win32::UI::Accessibility::{AccessibleChildren, AccessibleObjectFromWindow, IAccessible, ROLE_SYSTEM_PUSHBUTTON};
+use windows::Win32::UI::Accessibility::{
+    AccessibleChildren,
+    AccessibleObjectFromWindow,
+    IAccessible,
+    ROLE_SYSTEM_PUSHBUTTON,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
-    DispatchMessageW, EnumWindows, GetClassNameW, GetWindowThreadProcessId, IsWindowVisible, MSG, OBJID_CLIENT, PM_REMOVE, PeekMessageW, PostMessageW,
+    DispatchMessageW,
+    EnumWindows,
+    GetClassNameW,
+    GetWindowThreadProcessId,
+    IsWindowVisible,
+    MSG,
+    OBJID_CLIENT,
+    PM_REMOVE,
+    PeekMessageW,
+    PostMessageW,
     WM_CLOSE,
 };
 use windows::core::{BOOL, Interface};
@@ -30,9 +49,12 @@ fn buttons(acc: &IAccessible, with_action: bool, depth: usize, out: &mut Vec<Vec
     let me = VARIANT::from(0i32);
     let mut mine = Vec::new();
     for k in kids.iter().take(got.max(0) as usize) {
-        let Ok(sub) = IDispatch::try_from(k).and_then(|d| d.cast::<IAccessible>()) else { continue };
+        let Ok(sub) = IDispatch::try_from(k).and_then(|d| d.cast::<IAccessible>()) else {
+            continue;
+        };
         let role = unsafe { sub.get_accRole(&me) }.ok().and_then(|v| i32::try_from(&v).ok());
-        let action = unsafe { sub.get_accDefaultAction(&me) }.map(|b| !b.is_empty()).unwrap_or(false);
+        let action =
+            unsafe { sub.get_accDefaultAction(&me) }.map(|b| !b.is_empty()).unwrap_or(false);
         if role == Some(ROLE_SYSTEM_PUSHBUTTON as i32) && action == with_action {
             mine.push(sub.clone());
         }
@@ -68,7 +90,13 @@ pub fn status_windows() -> Vec<(isize, bool, bool)> {
         } as usize;
         let class = String::from_utf16_lossy(&class[..n]);
         if pid == std::process::id() && (class == "OperationStatusWindow" || class == "#32770") {
-            unsafe { (*(found.0 as *mut Vec<(isize, bool, bool)>)).push((h.0 as isize, IsWindowVisible(h).as_bool(), class == "#32770")) };
+            unsafe {
+                (*(found.0 as *mut Vec<(isize, bool, bool)>)).push((
+                    h.0 as isize,
+                    IsWindowVisible(h).as_bool(),
+                    class == "#32770",
+                ))
+            };
         }
         BOOL(1)
     }
@@ -110,9 +138,18 @@ pub fn answer_conflict_after(pick: usize, before: impl FnOnce() + Send + 'static
 
 /// `answer_conflict_after`, giving up (and cancelling such a window) after `tries` tenths of a second. Call it before
 /// the test starts its operation: it acts only on windows that appear after the call, never on another test's.
-pub fn answer_conflict_within(tries: usize, pick: usize, before: impl FnOnce() + Send + 'static) -> Answer {
+pub fn answer_conflict_within(
+    tries: usize,
+    pick: usize,
+    before: impl FnOnce() + Send + 'static,
+) -> Answer {
     let older: Vec<isize> = status_windows().into_iter().map(|w| w.0).collect();
-    let new_windows = move || status_windows().into_iter().filter(|w| !older.contains(&w.0)).collect::<Vec<_>>();
+    let new_windows = move || {
+        status_windows()
+            .into_iter()
+            .filter(|w| !older.contains(&w.0))
+            .collect::<Vec<_>>()
+    };
     Answer(std::thread::spawn(move || {
         let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
         let r = (|| {
@@ -120,26 +157,52 @@ pub fn answer_conflict_within(tries: usize, pick: usize, before: impl FnOnce() +
             let mut last = String::from("no visible OperationStatusWindow");
             for _ in 0..tries {
                 std::thread::sleep(std::time::Duration::from_millis(100));
-                let Some(&(found, _, old)) = new_windows().iter().find(|w| w.1) else { continue };
+                let Some(&(found, _, old)) = new_windows().iter().find(|w| w.1) else {
+                    continue;
+                };
                 let mut p = std::ptr::null_mut();
-                if unsafe { AccessibleObjectFromWindow(HWND(found as *mut _), OBJID_CLIENT.0 as u32, &IAccessible::IID, &mut p) }.is_err() || p.is_null() {
+                if unsafe {
+                    AccessibleObjectFromWindow(
+                        HWND(found as *mut _),
+                        OBJID_CLIENT.0 as u32,
+                        &IAccessible::IID,
+                        &mut p,
+                    )
+                }
+                .is_err()
+                    || p.is_null()
+                {
                     continue;
                 }
                 let acc = unsafe { IAccessible::from_raw(p) };
                 let mut groups = Vec::new();
                 buttons(&acc, !old, 0, &mut groups);
-                let names: Vec<Vec<String>> = groups.iter().map(|g| g.iter().map(|b| unsafe { b.get_accName(&me) }.map(|n| n.to_string()).unwrap_or_default()).collect()).collect();
+                let names: Vec<Vec<String>> = groups
+                    .iter()
+                    .map(|g| {
+                        g.iter()
+                            .map(|b| {
+                                unsafe { b.get_accName(&me) }
+                                    .map(|n| n.display().to_string())
+                                    .unwrap_or_default()
+                            })
+                            .collect()
+                    })
+                    .collect();
                 last = format!("answer buttons by parent: {names:?}");
                 // The progress panel may show first; the answers once the conflict is asked.
                 if let Some(answers) = conflict_answers(groups) {
                     before();
-                    return unsafe { answers[pick].accDoDefaultAction(&me) }.map_err(|e| format!("{e} pressing in {last}"));
+                    return unsafe { answers[pick].accDoDefaultAction(&me) }
+                        .map_err(|e| format!("{e} pressing in {last}"));
                 }
             }
             // Never answered: closing every such window this operation opened, shown or not, cancels it, so the test
             // fails instead of waiting for a person.
             for (h, ..) in new_windows() {
-                let _ = unsafe { PostMessageW(Some(HWND(h as *mut _)), WM_CLOSE, WPARAM(0), LPARAM(0)) };
+                let _ = unsafe {
+                    PostMessageW(Some(HWND(h as *mut _)), WM_CLOSE, WPARAM(0), LPARAM(0))
+                };
             }
             Err(format!("no conflict panel within {} s; {last}", tries / 10))
         })();

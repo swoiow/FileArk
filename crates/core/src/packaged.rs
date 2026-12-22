@@ -9,18 +9,44 @@ use std::sync::{Mutex, Once, OnceLock};
 use std::time::{Duration, Instant};
 
 use windows::Win32::Graphics::Gdi::{
-    BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS, DeleteDC, DeleteObject, HBITMAP,
+    BI_RGB,
+    BITMAPINFO,
+    BITMAPINFOHEADER,
+    CreateCompatibleDC,
+    CreateDIBSection,
+    DIB_RGB_COLORS,
+    DeleteDC,
+    DeleteObject,
+    HBITMAP,
     SelectObject,
 };
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CLSCTX_LOCAL_SERVER, CoCreateInstance};
 use windows::Win32::System::Registry::{
-    HKEY, HKEY_CURRENT_USER, KEY_READ, RRF_RT_REG_SZ, RegCloseKey, RegEnumKeyExW, RegGetValueW, RegOpenKeyExW,
+    HKEY,
+    HKEY_CURRENT_USER,
+    KEY_READ,
+    RRF_RT_REG_SZ,
+    RegCloseKey,
+    RegEnumKeyExW,
+    RegGetValueW,
+    RegOpenKeyExW,
 };
 use windows::Win32::UI::Shell::Common::ITEMIDLIST;
 use windows::Win32::UI::Shell::{
-    ExtractIconExW, IExplorerCommand, IShellItemArray, SHCreateShellItemArrayFromIDLists, SHParseDisplayName,
+    ExtractIconExW,
+    IExplorerCommand,
+    IShellItemArray,
+    SHCreateShellItemArrayFromIDLists,
+    SHParseDisplayName,
 };
-use windows::Win32::UI::WindowsAndMessaging::{DI_NORMAL, DestroyIcon, DrawIconEx, GetSystemMetrics, HICON, SM_CXSMICON};
+use windows::Win32::UI::WindowsAndMessaging::{
+    DI_NORMAL,
+    DestroyIcon,
+    DrawIconEx,
+    GetSystemMetrics,
+    HICON,
+    SM_CXSMICON,
+};
 use windows::core::{GUID, HSTRING, PWSTR, Result};
 
 use crate::com::{ComInit, take_cotaskmem_string};
@@ -75,7 +101,9 @@ fn attr<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
         if !tag[..at].ends_with(|c: char| c.is_ascii_whitespace()) {
             continue;
         }
-        let Some(rest) = tag[from..].trim_start().strip_prefix('=') else { continue };
+        let Some(rest) = tag[from..].trim_start().strip_prefix('=') else {
+            continue;
+        };
         let rest = rest.trim_start();
         let q = rest.chars().next().filter(|c| *c == '"' || *c == '\'')?;
         let val = &rest[1..];
@@ -92,7 +120,11 @@ pub fn parse_manifest(xml: &str, out: &mut Vec<Registration>) {
     for tag in xml.split('<').skip(1) {
         let tag = tag.split('>').next().unwrap_or("");
         let closing = tag.starts_with('/');
-        let name = tag.trim_start_matches('/').split(|c: char| c.is_ascii_whitespace() || c == '/').next().unwrap_or("");
+        let name = tag
+            .trim_start_matches('/')
+            .split(|c: char| c.is_ascii_whitespace() || c == '/')
+            .next()
+            .unwrap_or("");
         let local = name.rsplit(':').next().unwrap_or("").to_ascii_lowercase();
         match local.as_str() {
             "itemtype" if !closing => {
@@ -104,11 +136,18 @@ pub fn parse_manifest(xml: &str, out: &mut Vec<Registration>) {
             "itemtype" => ty = None,
             "verb" if !closing => {
                 let Some(ty) = &ty else { continue };
-                let Some(Ok(clsid)) = attr(tag, "Clsid").map(|c| GUID::try_from(c.trim_matches(|c| c == '{' || c == '}'))) else { continue };
+                let Some(Ok(clsid)) = attr(tag, "Clsid")
+                    .map(|c| GUID::try_from(c.trim_matches(|c| c == '{' || c == '}')))
+                else {
+                    continue;
+                };
                 match out.iter_mut().find(|r| r.clsid == clsid) {
                     Some(r) if r.types.contains(ty) => {}
                     Some(r) => r.types.push(ty.clone()),
-                    None => out.push(Registration { clsid, types: vec![ty.clone()] }),
+                    None => out.push(Registration {
+                        clsid,
+                        types: vec![ty.clone()],
+                    }),
                 }
             }
             _ => {}
@@ -119,10 +158,36 @@ pub fn parse_manifest(xml: &str, out: &mut Vec<Registration>) {
 pub(crate) fn reg_string(key: &str, value: &str) -> Option<String> {
     let (k, v) = (HSTRING::from(key), HSTRING::from(value));
     let mut cb = 0u32;
-    unsafe { RegGetValueW(HKEY_CURRENT_USER, &k, &v, RRF_RT_REG_SZ, None, None, Some(&mut cb)) }.ok().ok()?;
+    unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            &k,
+            &v,
+            RRF_RT_REG_SZ,
+            None,
+            None,
+            Some(&mut cb),
+        )
+    }
+    .ok()
+    .ok()?;
     let mut buf = vec![0u16; cb as usize / 2 + 1];
-    unsafe { RegGetValueW(HKEY_CURRENT_USER, &k, &v, RRF_RT_REG_SZ, None, Some(buf.as_mut_ptr().cast()), Some(&mut cb)) }.ok().ok()?;
-    Some(String::from_utf16_lossy(&buf[..buf.iter().position(|&c| c == 0).unwrap_or(buf.len())]))
+    unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            &k,
+            &v,
+            RRF_RT_REG_SZ,
+            None,
+            Some(buf.as_mut_ptr().cast()),
+            Some(&mut cb),
+        )
+    }
+    .ok()
+    .ok()?;
+    Some(String::from_utf16_lossy(
+        &buf[..buf.iter().position(|&c| c == 0).unwrap_or(buf.len())],
+    ))
 }
 
 static REGISTRATIONS: OnceLock<Vec<Registration>> = OnceLock::new();
@@ -201,12 +266,17 @@ fn create(clsid: &GUID) -> Result<IExplorerCommand> {
 /// index is a resource id). The caller deletes it. Menu icons use the small size at the system DPI.
 fn icon_bitmap(spec: &str) -> Option<HBITMAP> {
     let spec = spec.trim().trim_matches('"');
-    let (path, index) = match spec.rsplit_once(',').and_then(|(p, i)| Some((p, i.trim().parse::<i32>().ok()?))) {
+    let (path, index) = match spec
+        .rsplit_once(',')
+        .and_then(|(p, i)| Some((p, i.trim().parse::<i32>().ok()?)))
+    {
         Some(pi) => pi,
         None => (spec, 0),
     };
     let mut icon = HICON::default();
-    if unsafe { ExtractIconExW(&HSTRING::from(path), index, None, Some(&mut icon), 1) } == 0 || icon.is_invalid() {
+    if unsafe { ExtractIconExW(&HSTRING::from(path), index, None, Some(&mut icon), 1) } == 0
+        || icon.is_invalid()
+    {
         return None;
     }
     let size = unsafe { GetSystemMetrics(SM_CXSMICON) }.max(16);
@@ -276,14 +346,27 @@ fn ask(clsid: GUID, paths: &[String]) -> Option<Raw> {
     if title.is_empty() {
         return None;
     }
-    let icon = unsafe { cmd.GetIcon(&array).map(|p| take_cotaskmem_string(p)) }.ok().and_then(|s| icon_bitmap(&s));
-    Some((clsid, title, Bmp(icon.map_or(0, |b| b.0 as isize)), t0.elapsed()))
+    let icon = unsafe { cmd.GetIcon(&array).map(|p| take_cotaskmem_string(p)) }
+        .ok()
+        .and_then(|s| icon_bitmap(&s));
+    Some((
+        clsid,
+        title,
+        Bmp(icon.map_or(0, |b| b.0 as isize)),
+        t0.elapsed(),
+    ))
 }
 
 /// The registrations the shell has not already put in the menu: its items' verbs are the handler CLSIDs in
 /// `{GUID}` form (compared case-insensitively).
 pub fn to_query<'a>(regs: &'a [Registration], shell_verbs: &[String]) -> Vec<&'a Registration> {
-    regs.iter().filter(|r| !shell_verbs.iter().any(|v| v.eq_ignore_ascii_case(&format!("{{{:?}}}", r.clsid)))).collect()
+    regs.iter()
+        .filter(|r| {
+            !shell_verbs
+                .iter()
+                .any(|v| v.eq_ignore_ascii_case(&format!("{{{:?}}}", r.clsid)))
+        })
+        .collect()
 }
 
 /// Handlers still being asked by an earlier menu: a hung one must not pile up a thread per menu.
@@ -323,7 +406,15 @@ pub fn query(regs: &[&Registration], targets: &[Target], paths: &[String]) -> Ve
     let mut got = Vec::new();
     while got.len() < pending {
         match rx.recv_timeout(end.saturating_duration_since(Instant::now())) {
-            Ok((i, Some((clsid, title, mut bmp, took)))) => got.push((i, Command { clsid, title, icon: bmp.release(), took })),
+            Ok((i, Some((clsid, title, mut bmp, took)))) => got.push((
+                i,
+                Command {
+                    clsid,
+                    title,
+                    icon: bmp.release(),
+                    took,
+                },
+            )),
             Ok((_, None)) => pending -= 1,
             Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected) => break,
         }
@@ -356,7 +447,9 @@ fn compress_subs(paths: &[String]) -> Option<(String, Vec<(String, IExplorerComm
     let parent = create(&COMPRESS_TO).ok()?;
     let array = array_of(&paths[..paths.len().min(COMPRESS_ASKED)]).ok()?;
     // 0 = ECS_ENABLED; hidden (2) and disabled (1) both leave it out.
-    if unsafe { parent.GetState(&array, true) }.ok()? != 0 || unsafe { parent.GetFlags() }.ok()? & 1 == 0 {
+    if unsafe { parent.GetState(&array, true) }.ok()? != 0
+        || unsafe { parent.GetFlags() }.ok()? & 1 == 0
+    {
         return None;
     }
     let title = unsafe { take_cotaskmem_string(parent.GetTitle(&array).ok()?) };
@@ -369,7 +462,10 @@ fn compress_subs(paths: &[String]) -> Option<(String, Vec<(String, IExplorerComm
         }
         let Some(cmd) = one[0].take() else { break };
         let enabled = unsafe { cmd.GetState(&array, true) }.is_ok_and(|s| s == 0);
-        let sub = unsafe { cmd.GetTitle(&array) }.ok().map(|p| unsafe { take_cotaskmem_string(p) }).filter(|t| !t.is_empty());
+        let sub = unsafe { cmd.GetTitle(&array) }
+            .ok()
+            .map(|p| unsafe { take_cotaskmem_string(p) })
+            .filter(|t| !t.is_empty());
         if let (true, Some(sub)) = (enabled, sub) {
             subs.push((sub, cmd));
         }
@@ -387,7 +483,10 @@ pub fn compress_to(paths: &[String]) -> Option<(String, Vec<String>)> {
     let paths = paths.to_vec();
     std::thread::spawn(move || {
         let _com = ComInit::mta();
-        let _ = tx.send(compress_subs(&paths).map(|(t, subs)| (t, subs.into_iter().map(|s| s.0).collect::<Vec<_>>())));
+        let _ = tx.send(
+            compress_subs(&paths)
+                .map(|(t, subs)| (t, subs.into_iter().map(|s| s.0).collect::<Vec<_>>())),
+        );
     });
     rx.recv_timeout(DEADLINE).ok().flatten()
 }
@@ -399,8 +498,11 @@ pub fn compress_invoke(paths: &[String], index: usize) -> Result<()> {
 
 /// `compress_invoke` on `items`, the same selection as `paths` already made an item array.
 pub fn compress_invoke_on(paths: &[String], items: &IShellItemArray, index: usize) -> Result<()> {
-    let (_, subs) = compress_subs(paths).ok_or_else(|| windows::core::Error::from(windows::Win32::Foundation::E_FAIL))?;
-    let (_, cmd) = subs.get(index).ok_or_else(|| windows::core::Error::from(windows::Win32::Foundation::E_INVALIDARG))?;
+    let (_, subs) = compress_subs(paths)
+        .ok_or_else(|| windows::core::Error::from(windows::Win32::Foundation::E_FAIL))?;
+    let (_, cmd) = subs
+        .get(index)
+        .ok_or_else(|| windows::core::Error::from(windows::Win32::Foundation::E_INVALIDARG))?;
     unsafe { cmd.Invoke(items, None) }
 }
 
@@ -430,7 +532,10 @@ mod tests {
     fn mixed_namespaces_dedupe_by_clsid() {
         let v = parse(NOTEPAD);
         assert_eq!(v.len(), 1);
-        assert_eq!(v[0].clsid, GUID::try_from("CA6CC9F1-867A-481E-951E-A28C5E4F01EA").unwrap());
+        assert_eq!(
+            v[0].clsid,
+            GUID::try_from("CA6CC9F1-867A-481E-951E-A28C5E4F01EA").unwrap()
+        );
         assert_eq!(v[0].types, ["*", "directory"]);
     }
 
@@ -448,19 +553,33 @@ mod tests {
 
     #[test]
     fn manifest_without_context_menus_is_empty() {
-        assert!(parse(r#"<Package><Applications><Application Id="x"/></Applications></Package>"#).is_empty());
+        assert!(
+            parse(r#"<Package><Applications><Application Id="x"/></Applications></Package>"#)
+                .is_empty()
+        );
     }
 
     #[test]
     fn targets_match_their_types() {
-        let reg = |t: &[&str]| Registration { clsid: GUID::zeroed(), types: t.iter().map(|s| s.to_string()).collect() };
+        let reg = |t: &[&str]| Registration {
+            clsid: GUID::zeroed(),
+            types: t.iter().map(|s| s.to_string()).collect(),
+        };
         let star = reg(&["*"]);
-        assert!(star.matches(&Target::File(".md".into())) && star.matches(&Target::File(String::new())));
+        assert!(
+            star.matches(&Target::File(".md".into())) && star.matches(&Target::File(String::new()))
+        );
         assert!(!star.matches(&Target::Folder) && !star.matches(&Target::Background));
         let dir = reg(&["directory", "directory\\background"]);
-        assert!(dir.matches(&Target::Folder) && dir.matches(&Target::Background) && !dir.matches(&Target::File(".md".into())));
+        assert!(
+            dir.matches(&Target::Folder)
+                && dir.matches(&Target::Background)
+                && !dir.matches(&Target::File(".md".into()))
+        );
         let py = reg(&[".py"]);
-        assert!(py.matches(&Target::File(".py".into())) && !py.matches(&Target::File(".pyw".into())));
+        assert!(
+            py.matches(&Target::File(".py".into())) && !py.matches(&Target::File(".pyw".into()))
+        );
         assert!(!reg(&["directory"]).matches(&Target::Background));
     }
 
@@ -475,11 +594,29 @@ mod tests {
 
     #[test]
     fn shell_listed_handlers_are_not_asked_again() {
-        let reg = |c: &str| Registration { clsid: GUID::try_from(c).unwrap(), types: vec!["directory".into()] };
-        let regs = [reg("9F156763-7844-4DC4-B2B1-901F640F5155"), reg("D28D30E7-17F3-41D9-93F0-9BAE6DC4884B")];
-        let left = to_query(&regs, &["open".into(), "{9f156763-7844-4dc4-b2b1-901f640f5155}".into()]);
+        let reg = |c: &str| Registration {
+            clsid: GUID::try_from(c).unwrap(),
+            types: vec!["directory".into()],
+        };
+        let regs = [
+            reg("9F156763-7844-4DC4-B2B1-901F640F5155"),
+            reg("D28D30E7-17F3-41D9-93F0-9BAE6DC4884B"),
+        ];
+        let left = to_query(
+            &regs,
+            &["open".into(), "{9f156763-7844-4dc4-b2b1-901f640f5155}".into()],
+        );
         assert_eq!(left.len(), 1);
         assert_eq!(left[0].clsid, regs[1].clsid);
-        assert!(to_query(&regs, &["{9F156763-7844-4DC4-B2B1-901F640F5155}".into(), "{D28D30E7-17F3-41D9-93F0-9BAE6DC4884B}".into()]).is_empty());
+        assert!(
+            to_query(
+                &regs,
+                &[
+                    "{9F156763-7844-4DC4-B2B1-901F640F5155}".into(),
+                    "{D28D30E7-17F3-41D9-93F0-9BAE6DC4884B}".into()
+                ]
+            )
+            .is_empty()
+        );
     }
 }

@@ -8,12 +8,19 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use windows::Win32::Foundation::{CloseHandle, ERROR_HANDLE_EOF, HANDLE};
 use windows::Win32::Storage::FileSystem::{
-    CreateFileW, FILE_FLAGS_AND_ATTRIBUTES, FILE_GENERIC_READ, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    CreateFileW,
+    FILE_FLAGS_AND_ATTRIBUTES,
+    FILE_GENERIC_READ,
+    FILE_SHARE_READ,
+    FILE_SHARE_WRITE,
     OPEN_EXISTING,
 };
 use windows::Win32::System::IO::DeviceIoControl;
 use windows::Win32::System::Ioctl::{
-    FSCTL_ENUM_USN_DATA, FSCTL_QUERY_USN_JOURNAL, MFT_ENUM_DATA_V0, USN_JOURNAL_DATA_V0,
+    FSCTL_ENUM_USN_DATA,
+    FSCTL_QUERY_USN_JOURNAL,
+    MFT_ENUM_DATA_V0,
+    USN_JOURNAL_DATA_V0,
 };
 use windows::core::{HSTRING, Result};
 
@@ -99,7 +106,9 @@ fn enumerate(h: HANDLE, drive: char) -> Result<VolumeIndex> {
         if n < 8 {
             break;
         }
-        let Ok(cursor) = <[u8; 8]>::try_from(&buf[..8]) else { break };
+        let Ok(cursor) = <[u8; 8]>::try_from(&buf[..8]) else {
+            break;
+        };
         med.StartFileReferenceNumber = u64::from_le_bytes(cursor);
         parse_records(&buf[8..n], &mut entries);
     }
@@ -128,7 +137,10 @@ fn parse_records(buf: &[u8], into: &mut HashMap<u64, Entry>) {
                 .collect();
             into.insert(
                 rd(8) & FRN_MASK,
-                Entry { parent: rd(16) & FRN_MASK, name: String::from_utf16_lossy(&name) },
+                Entry {
+                    parent: rd(16) & FRN_MASK,
+                    name: String::from_utf16_lossy(&name),
+                },
             );
         }
         off += len;
@@ -209,7 +221,10 @@ mod tests {
 
     #[test]
     fn path_of_resolves_chain() {
-        let e = |parent, name: &str| Entry { parent, name: name.into() };
+        let e = |parent, name: &str| Entry {
+            parent,
+            name: name.into(),
+        };
         let entries = HashMap::from([
             (5, e(5, "")),
             (10, e(5, "Users")),
@@ -217,7 +232,10 @@ mod tests {
             (20, e(21, "a")),
             (21, e(20, "b")),
         ]);
-        let idx = VolumeIndex { drive: 'C', entries };
+        let idx = VolumeIndex {
+            drive: 'C',
+            entries,
+        };
         assert_eq!(idx.path_of(11), Some(PathBuf::from("C:\\Users\\user")));
         assert_eq!(idx.path_of(20), None);
     }
@@ -235,25 +253,56 @@ mod tests {
 
     #[test]
     fn search_stops_when_cancelled() {
-        let entries = HashMap::from([(5, Entry { parent: 5, name: String::new() }), (10, Entry { parent: 5, name: "a".into() })]);
-        let idx = VolumeIndex { drive: 'C', entries };
+        let entries = HashMap::from([
+            (
+                5,
+                Entry {
+                    parent: 5,
+                    name: String::new(),
+                },
+            ),
+            (
+                10,
+                Entry {
+                    parent: 5,
+                    name: "a".into(),
+                },
+            ),
+        ]);
+        let idx = VolumeIndex {
+            drive: 'C',
+            entries,
+        };
         let a = Query::parse("A");
-        assert_eq!(idx.search(&a, 5, &AtomicBool::new(false)), vec![PathBuf::from("C:\\a")]);
+        assert_eq!(
+            idx.search(&a, 5, &AtomicBool::new(false)),
+            vec![PathBuf::from("C:\\a")]
+        );
         assert!(idx.search(&a, 5, &AtomicBool::new(true)).is_empty());
     }
 
     #[test]
     fn search_takes_wildcards_and_operators() {
-        let e = |name: &str| Entry { parent: 5, name: name.into() };
-        let entries = HashMap::from([(5, e("")), (10, e("a.txt")), (11, e("b.pdf")), (12, e("c.txt.bak"))]);
-        let idx = VolumeIndex { drive: 'C', entries };
+        let e = |name: &str| Entry {
+            parent: 5,
+            name: name.into(),
+        };
+        let entries =
+            HashMap::from([(5, e("")), (10, e("a.txt")), (11, e("b.pdf")), (12, e("c.txt.bak"))]);
+        let idx = VolumeIndex {
+            drive: 'C',
+            entries,
+        };
         let found = |q: &str| {
             let mut v = idx.search(&Query::parse(q), 9, &AtomicBool::new(false));
             v.sort();
             v
         };
         assert_eq!(found("*.txt"), [PathBuf::from("C:\\a.txt")]);
-        assert_eq!(found("*.txt OR *.pdf"), [PathBuf::from("C:\\a.txt"), PathBuf::from("C:\\b.pdf")]);
+        assert_eq!(
+            found("*.txt OR *.pdf"),
+            [PathBuf::from("C:\\a.txt"), PathBuf::from("C:\\b.pdf")]
+        );
         assert_eq!(found("txt -bak"), [PathBuf::from("C:\\a.txt")]);
     }
 }

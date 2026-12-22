@@ -1,0 +1,64 @@
+# rustfmt.toml — Production profile (reviewed 2026-11-15)
+# Rust 2024 syntax + Style Edition 2024.
+# Nightly is required for imports_granularity and group_imports.
+# Pin a tested nightly toolchain in rust-toolchain.toml for editor/CI parity.
+
+# Parser and formatting style editions are separate settings.
+edition = "2024"
+style_edition = "2024"
+unstable_features = true
+
+# Rust Style Guide baseline: 100 columns, four spaces, no hard tabs.
+# Force LF across platforms to avoid line-ending-only diffs.
+max_width = 100
+tab_spaces = 4
+hard_tabs = false
+newline_style = "Unix"
+
+# Keep the official default ratios, except arrays and method chains.
+# Their 80-column thresholds remain bounded by max_width = 100.
+use_small_heuristics = "Default"
+array_width = 80
+chain_width = 80
+
+# Import grouping: preserve Module granularity.
+# HorizontalVertical: short groups stay inline; overflowing groups get
+# one import per line, producing more stable review diffs.
+reorder_imports = true
+reorder_modules = true
+imports_granularity = "Module"
+imports_layout = "HorizontalVertical" # nightly
+
+group_imports = "StdExternalCrate"
+
+# Explicit source-syntax normalization choices from the original profile.
+# These may rewrite syntax (try! -> ?, field: field -> field), not just spaces.
+merge_derives = true
+use_try_shorthand = true
+use_field_init_shorthand = true
+
+# Format macro_rules! matchers consistently; body formatting stays
+# at the official default (format_macro_bodies = true).
+format_macro_matchers = true # nightly
+
+# Format Rust code fences inside /// and //! documentation comments.
+# Check doc-tests after enabling, especially hidden lines and examples.
+format_code_in_doc_comments = true # nightly
+
+# Generated Rust with a leading @generated comment should remain under
+# the generator's control. By default the first five lines are checked.
+format_generated_files = false # nightly
+
+# Keep API signatures readable and C ABI spelling explicit.
+fn_params_layout = "Tall"
+force_explicit_abi = true
+
+# Intentionally rely on the documented default values of:
+# fn_call_width=60, attr_fn_like_width=70,
+# single_line_if_else_max_width=50, single_line_let_else_max_width=50,
+# struct_lit_width=18, struct_variant_width=35,
+# short_array_element_width_threshold=10,
+# remove_nested_parens=true, blank_lines_upper_bound=1,
+# blank_lines_lower_bound=0, match_arm_leading_pipes="Never",
+# match_block_trailing_comma=false.
+# Do not opt into experimental 2027 style rules for a 2024 project.

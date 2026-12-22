@@ -8,7 +8,8 @@
 
 use std::ffi::c_void;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicIsize, AtomicU64, AtomicUsize, Ordering::Relaxed};
+use std::sync::atomic::Ordering::Relaxed;
+use std::sync::atomic::{AtomicIsize, AtomicU64, AtomicUsize};
 use std::time::{Duration, Instant};
 
 use rexplorer_core::crash;
@@ -50,7 +51,10 @@ pub(crate) struct Op(&'static str);
 
 pub(crate) fn op(label: &'static str) -> Op {
     *LAST_OP.lock().unwrap_or_else(|e| e.into_inner()) = label;
-    Op(std::mem::replace(&mut *OP.lock().unwrap_or_else(|e| e.into_inner()), label))
+    Op(std::mem::replace(
+        &mut *OP.lock().unwrap_or_else(|e| e.into_inner()),
+        label,
+    ))
 }
 
 impl Drop for Op {
@@ -66,7 +70,10 @@ impl Drop for Op {
 /// (`modal`). A loop nobody reported (a menu a child control owns) is timed as one message for as long as it runs:
 /// read such a line with its operation label.
 pub(crate) fn timed<R>(msg: &MSG, f: impl FnOnce() -> R) -> R {
-    MSG.store(((msg.message as u64) << 32) | (msg.wParam.0 as u64 & 0xFFFF_FFFF), Relaxed);
+    MSG.store(
+        ((msg.message as u64) << 32) | (msg.wParam.0 as u64 & 0xFFFF_FFFF),
+        Relaxed,
+    );
     *LAST_OP.lock().unwrap_or_else(|e| e.into_inner()) = "";
     // Read before the handler runs: WM_CLOSE and friends destroy the window.
     #[cfg(debug_assertions)]
@@ -113,8 +120,21 @@ pub(crate) fn spawn(hwnd: HWND) {
             }
             let now = Instant::now();
             match stall.check(BEATS.load(Relaxed), now - last, HANG_AFTER) {
-                Some(Hang::Started(d)) => crash::log(&format!("hang: UI thread blocked {} s in {}", d.as_secs(), doing())),
-                Some(Hang::Ended(d)) => crash::log(&format!("hang: UI thread answered again after {} s", d.as_secs())),
+                Some(Hang::Started(d)) => {
+                    crash::log(&format!(
+                        "hang: UI thread blocked {} s in {}",
+                        d.as_secs(),
+                        doing()
+                    ));
+                    // The sequence before the hang is the evidence: carry the diag tail with the report.
+                    for line in rexplorer_core::diag::tail(32) {
+                        crash::log(&format!("diag {line}"));
+                    }
+                }
+                Some(Hang::Ended(d)) => crash::log(&format!(
+                    "hang: UI thread answered again after {} s",
+                    d.as_secs()
+                )),
                 None => {}
             }
             last = now;
@@ -126,7 +146,11 @@ pub(crate) fn spawn(hwnd: HWND) {
 fn doing() -> String {
     let op = *OP.lock().unwrap_or_else(|e| e.into_inner());
     let m = MSG.load(Relaxed);
-    let msg = if m == 0 { "no message".to_string() } else { label((m >> 32) as u32, (m & 0xFFFF_FFFF) as usize) };
+    let msg = if m == 0 {
+        "no message".to_string()
+    } else {
+        label((m >> 32) as u32, (m & 0xFFFF_FFFF) as usize)
+    };
     format!("{} ({msg})", if op.is_empty() { "-" } else { op })
 }
 
@@ -222,14 +246,24 @@ fn main_app_message(message: u32) -> Option<&'static str> {
 
 /// "slow: <message and wParam> [= <main window's name for it>] to <window class> took <n> ms [in <operation>]".
 #[cfg(debug_assertions)]
-fn slow_line(message: u32, wparam: usize, took: Duration, class: impl FnOnce() -> String, op: &str) -> Option<String> {
+fn slow_line(
+    message: u32,
+    wparam: usize,
+    took: Duration,
+    class: impl FnOnce() -> String,
+    op: &str,
+) -> Option<String> {
     (took > SLOW).then(|| {
         let class = class();
         let mut msg = label(message, wparam);
         if let Some(name) = main_app_message(message).filter(|_| class == "RexplorerMain") {
             msg = format!("{msg} = {name}");
         }
-        let op = if op.is_empty() { String::new() } else { format!(" in {op}") };
+        let op = if op.is_empty() {
+            String::new()
+        } else {
+            format!(" in {op}")
+        };
         format!("slow: {msg} to {class} took {} ms{op}", took.as_millis())
     })
 }
@@ -238,7 +272,11 @@ fn slow_line(message: u32, wparam: usize, took: Duration, class: impl FnOnce() -
 fn class_of(hwnd: HWND) -> String {
     let mut buf = [0u16; 64];
     let n = unsafe { GetClassNameW(hwnd, &mut buf) }.max(0) as usize;
-    if n == 0 { "(no window)".into() } else { String::from_utf16_lossy(&buf[..n]) }
+    if n == 0 {
+        "(no window)".into()
+    } else {
+        String::from_utf16_lossy(&buf[..n])
+    }
 }
 
 #[cfg(test)]
@@ -250,26 +288,52 @@ mod tests {
         let mut s = Stall::default();
         assert_eq!(s.check(1, TICK, HANG_AFTER), None, "answered");
         for _ in 0..4 {
-            assert_eq!(s.check(1, TICK, HANG_AFTER), None, "blocked under the threshold");
+            assert_eq!(
+                s.check(1, TICK, HANG_AFTER),
+                None,
+                "blocked under the threshold"
+            );
         }
-        assert_eq!(s.check(1, TICK, HANG_AFTER), Some(Hang::Started(HANG_AFTER)));
+        assert_eq!(
+            s.check(1, TICK, HANG_AFTER),
+            Some(Hang::Started(HANG_AFTER))
+        );
         assert_eq!(s.check(1, TICK, HANG_AFTER), None, "reported once");
-        assert_eq!(s.check(9, TICK, HANG_AFTER), Some(Hang::Ended(HANG_AFTER + TICK)));
+        assert_eq!(
+            s.check(9, TICK, HANG_AFTER),
+            Some(Hang::Ended(HANG_AFTER + TICK))
+        );
         assert_eq!(s.check(10, TICK, HANG_AFTER), None);
     }
 
     #[test]
     fn a_short_stall_or_a_system_sleep_is_no_hang() {
         let mut s = Stall::default();
-        assert_eq!(s.check(0, Duration::from_secs(3600), HANG_AFTER), None, "one long step counts as two ticks");
-        assert_eq!(s.check(1, TICK, HANG_AFTER), None, "answered again: nothing to report");
+        assert_eq!(
+            s.check(0, Duration::from_secs(3600), HANG_AFTER),
+            None,
+            "one long step counts as two ticks"
+        );
+        assert_eq!(
+            s.check(1, TICK, HANG_AFTER),
+            None,
+            "answered again: nothing to report"
+        );
         assert_eq!(s.blocked, Duration::ZERO);
     }
 
     #[test]
     fn labels_name_known_and_app_messages() {
-        assert_eq!(label(WM_COMMAND, 7), "WM_COMMAND id 7", "the id as CMD_ENTER is written");
-        assert_eq!(label(WM_COMMAND, 0x0300_0064), "WM_COMMAND id 100 code 0x300", "EN_CHANGE from ID_ADDR");
+        assert_eq!(
+            label(WM_COMMAND, 7),
+            "WM_COMMAND id 7",
+            "the id as CMD_ENTER is written"
+        );
+        assert_eq!(
+            label(WM_COMMAND, 0x0300_0064),
+            "WM_COMMAND id 100 code 0x300",
+            "EN_CHANGE from ID_ADDR"
+        );
         assert_eq!(label(WM_APP + 2, 0), "WM_APP+2 0x0");
         assert_eq!(label(0x1113, 1), "0x1113 0x1");
     }
@@ -286,21 +350,49 @@ mod tests {
     #[cfg(debug_assertions)]
     #[test]
     fn only_messages_over_the_budget_are_logged() {
-        assert_eq!(slow_line(WM_TIMER, 1, SLOW, || unreachable!(), ""), None, "50 ms is within the budget");
-        let line = slow_line(WM_TIMER, 1, SLOW + Duration::from_millis(1), || "RexplorerMain".into(), "");
-        assert_eq!(line.as_deref(), Some("slow: WM_TIMER 0x1 to RexplorerMain took 51 ms"));
+        assert_eq!(
+            slow_line(WM_TIMER, 1, SLOW, || unreachable!(), ""),
+            None,
+            "50 ms is within the budget"
+        );
+        let line = slow_line(
+            WM_TIMER,
+            1,
+            SLOW + Duration::from_millis(1),
+            || "RexplorerMain".into(),
+            "",
+        );
+        assert_eq!(
+            line.as_deref(),
+            Some("slow: WM_TIMER 0x1 to RexplorerMain took 51 ms")
+        );
     }
 
     #[cfg(debug_assertions)]
     #[test]
     fn a_slow_line_names_the_main_windows_messages_and_the_operation() {
         let took = Duration::from_millis(230);
-        let line = slow_line(crate::WM_ENUM_DONE, 3, took, || "RexplorerMain".into(), "navigate");
-        assert_eq!(line.as_deref(), Some("slow: WM_APP+1 0x3 = WM_ENUM_DONE to RexplorerMain took 230 ms in navigate"));
+        let line = slow_line(
+            crate::WM_ENUM_DONE,
+            3,
+            took,
+            || "RexplorerMain".into(),
+            "navigate",
+        );
+        assert_eq!(
+            line.as_deref(),
+            Some("slow: WM_APP+1 0x3 = WM_ENUM_DONE to RexplorerMain took 230 ms in navigate")
+        );
         // The palette's WM_APP+1 is its own message, not the main window's.
         let line = slow_line(WM_APP + 1, 0, took, || "RexplorerPalette".into(), "");
-        assert_eq!(line.as_deref(), Some("slow: WM_APP+1 0x0 to RexplorerPalette took 230 ms"));
+        assert_eq!(
+            line.as_deref(),
+            Some("slow: WM_APP+1 0x0 to RexplorerPalette took 230 ms")
+        );
         let line = slow_line(WM_COMMAND, 4, took, || "RexplorerMain".into(), "");
-        assert_eq!(line.as_deref(), Some("slow: WM_COMMAND id 4 to RexplorerMain took 230 ms"));
+        assert_eq!(
+            line.as_deref(),
+            Some("slow: WM_COMMAND id 4 to RexplorerMain took 230 ms")
+        );
     }
 }

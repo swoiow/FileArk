@@ -9,7 +9,11 @@ use std::mem::size_of;
 use windows::Win32::Foundation::SIZE;
 use windows::Win32::Graphics::Gdi::{BITMAP, DeleteObject, GetObjectW, HBITMAP};
 use windows::Win32::UI::Shell::{
-    IShellItemImageFactory, SHCreateItemFromIDList, SIIGBF, SIIGBF_BIGGERSIZEOK, SIIGBF_ICONONLY,
+    IShellItemImageFactory,
+    SHCreateItemFromIDList,
+    SIIGBF,
+    SIIGBF_BIGGERSIZEOK,
+    SIIGBF_ICONONLY,
     SIIGBF_RESIZETOFIT,
 };
 use windows::core::Result;
@@ -43,7 +47,13 @@ pub fn icon(abs: &Pidl, size: i32) -> Result<HBITMAP> {
 /// Straight-alpha edge pixels would otherwise add their full color and halo the image.
 pub fn premultiply(bmp: HBITMAP) {
     let mut bm = BITMAP::default();
-    let n = unsafe { GetObjectW(bmp.into(), size_of::<BITMAP>() as i32, Some(&mut bm as *mut _ as *mut c_void)) };
+    let n = unsafe {
+        GetObjectW(
+            bmp.into(),
+            size_of::<BITMAP>() as i32,
+            Some(&mut bm as *mut _ as *mut c_void),
+        )
+    };
     if n == 0 || bm.bmBitsPixel != 32 || bm.bmBits.is_null() {
         return;
     }
@@ -68,7 +78,11 @@ pub struct ImageCache {
 
 impl ImageCache {
     pub fn new(capacity: usize) -> Self {
-        ImageCache { capacity, tick: 0, map: HashMap::new() }
+        ImageCache {
+            capacity,
+            tick: 0,
+            map: HashMap::new(),
+        }
     }
 
     /// Returns the cached bitmap (still owned by the cache) and marks it recently used.
@@ -136,16 +150,20 @@ fn delete(bmp: HBITMAP) {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::com::ComInit;
     use std::mem::size_of;
+
     use windows::Win32::Graphics::Gdi::{BITMAP, CreateBitmap, GetObjectW};
     use windows::Win32::UI::Shell::SHParseDisplayName;
     use windows::core::HSTRING;
 
+    use super::*;
+    use crate::com::ComInit;
+
     fn parse(path: &std::path::Path) -> Pidl {
         let mut p = std::ptr::null_mut();
-        unsafe { SHParseDisplayName(&HSTRING::from(path.as_os_str()), None, &mut p, 0, None).unwrap() };
+        unsafe {
+            SHParseDisplayName(&HSTRING::from(path.as_os_str()), None, &mut p, 0, None).unwrap()
+        };
         unsafe { Pidl::from_raw(p) }
     }
 
@@ -153,7 +171,11 @@ mod tests {
         assert!(!bmp.is_invalid());
         let mut b = BITMAP::default();
         let n = unsafe {
-            GetObjectW(bmp.into(), size_of::<BITMAP>() as i32, Some(&mut b as *mut _ as *mut _))
+            GetObjectW(
+                bmp.into(),
+                size_of::<BITMAP>() as i32,
+                Some(&mut b as *mut _ as *mut _),
+            )
         };
         assert!(n > 0);
         assert!(b.bmWidth > 0 && b.bmHeight > 0);
@@ -180,7 +202,13 @@ mod tests {
 
     #[test]
     fn premultiply_scales_color_by_alpha() {
-        use windows::Win32::Graphics::Gdi::{BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateDIBSection, DIB_RGB_COLORS};
+        use windows::Win32::Graphics::Gdi::{
+            BI_RGB,
+            BITMAPINFO,
+            BITMAPINFOHEADER,
+            CreateDIBSection,
+            DIB_RGB_COLORS,
+        };
         let info = BITMAPINFO {
             bmiHeader: BITMAPINFOHEADER {
                 biSize: size_of::<BITMAPINFOHEADER>() as u32,
@@ -194,12 +222,17 @@ mod tests {
             ..Default::default()
         };
         let mut bits = std::ptr::null_mut();
-        let bmp = unsafe { CreateDIBSection(None, &info, DIB_RGB_COLORS, &mut bits, None, 0).unwrap() };
+        let bmp =
+            unsafe { CreateDIBSection(None, &info, DIB_RGB_COLORS, &mut bits, None, 0).unwrap() };
         let px = unsafe { std::slice::from_raw_parts_mut(bits as *mut [u8; 4], 2) };
         px[0] = [0, 102, 102, 10];
         px[1] = [10, 20, 30, 255];
         premultiply(bmp);
-        assert_eq!(px[0], [0, 4, 4, 10], "straight edge pixel scaled by its alpha");
+        assert_eq!(
+            px[0],
+            [0, 4, 4, 10],
+            "straight edge pixel scaled by its alpha"
+        );
         assert_eq!(px[1], [10, 20, 30, 255], "opaque pixels untouched");
         delete(bmp);
     }
@@ -210,9 +243,23 @@ mod tests {
         let bmp = icon(&parse(&std::env::temp_dir()), 48).unwrap();
         premultiply(bmp);
         let mut b = BITMAP::default();
-        unsafe { GetObjectW(bmp.into(), size_of::<BITMAP>() as i32, Some(&mut b as *mut _ as *mut c_void)) };
-        let px = unsafe { std::slice::from_raw_parts(b.bmBits as *const [u8; 4], (b.bmWidthBytes / 4 * b.bmHeight.abs()) as usize) };
-        assert!(px.iter().all(|p| p[0] <= p[3] && p[1] <= p[3] && p[2] <= p[3]), "no channel above alpha");
+        unsafe {
+            GetObjectW(
+                bmp.into(),
+                size_of::<BITMAP>() as i32,
+                Some(&mut b as *mut _ as *mut c_void),
+            )
+        };
+        let px = unsafe {
+            std::slice::from_raw_parts(
+                b.bmBits as *const [u8; 4],
+                (b.bmWidthBytes / 4 * b.bmHeight.abs()) as usize,
+            )
+        };
+        assert!(
+            px.iter().all(|p| p[0] <= p[3] && p[1] <= p[3] && p[2] <= p[3]),
+            "no channel above alpha"
+        );
         delete(bmp);
     }
 

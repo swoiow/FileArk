@@ -8,7 +8,12 @@
 //! the `ShellState` binary there (double-click vs single-click). A value Windows has not written is absent: it
 //! maps to no change.
 
-use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_BINARY, RRF_RT_REG_DWORD, RegGetValueW};
+use windows::Win32::System::Registry::{
+    HKEY_CURRENT_USER,
+    RRF_RT_REG_BINARY,
+    RRF_RT_REG_DWORD,
+    RegGetValueW,
+};
 use windows::core::HSTRING;
 
 use crate::settings::{HOME_START, Profile};
@@ -42,7 +47,15 @@ pub fn dword(key: &str, name: &str) -> Option<u32> {
     let mut v = 0u32;
     let mut cb = 4u32;
     unsafe {
-        RegGetValueW(HKEY_CURRENT_USER, &HSTRING::from(key), &HSTRING::from(name), RRF_RT_REG_DWORD, None, Some((&mut v as *mut u32).cast()), Some(&mut cb))
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            &HSTRING::from(key),
+            &HSTRING::from(name),
+            RRF_RT_REG_DWORD,
+            None,
+            Some((&mut v as *mut u32).cast()),
+            Some(&mut cb),
+        )
     }
     .ok()
     .ok()?;
@@ -52,16 +65,43 @@ pub fn dword(key: &str, name: &str) -> Option<u32> {
 fn binary(key: &str, name: &str) -> Option<Vec<u8>> {
     let (k, n) = (HSTRING::from(key), HSTRING::from(name));
     let mut cb = 0u32;
-    unsafe { RegGetValueW(HKEY_CURRENT_USER, &k, &n, RRF_RT_REG_BINARY, None, None, Some(&mut cb)) }.ok().ok()?;
+    unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            &k,
+            &n,
+            RRF_RT_REG_BINARY,
+            None,
+            None,
+            Some(&mut cb),
+        )
+    }
+    .ok()
+    .ok()?;
     let mut buf = vec![0u8; cb as usize];
-    unsafe { RegGetValueW(HKEY_CURRENT_USER, &k, &n, RRF_RT_REG_BINARY, None, Some(buf.as_mut_ptr().cast()), Some(&mut cb)) }.ok().ok()?;
+    unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            &k,
+            &n,
+            RRF_RT_REG_BINARY,
+            None,
+            Some(buf.as_mut_ptr().cast()),
+            Some(&mut cb),
+        )
+    }
+    .ok()
+    .ok()?;
     buf.truncate(cb as usize);
     Some(buf)
 }
 
 /// Whether Windows' "app mode" is dark (Settings > Personalization > Colors), which Explorer's menus follow.
 pub fn apps_use_dark() -> bool {
-    dword(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", "AppsUseLightTheme") == Some(0)
+    dword(
+        r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize",
+        "AppsUseLightTheme",
+    ) == Some(0)
 }
 
 /// Explorer's "Expand to open folder" (navigation pane), off unless Windows wrote 1. Read only.
@@ -110,7 +150,14 @@ fn single_click(state: &[u8]) -> Option<bool> {
 pub fn map(r: &Raw) -> Vec<(&'static str, String)> {
     let mut out = Vec::new();
     let mut put = |k, v: Option<String>| out.extend(v.map(|v| (k, v)));
-    put("show_hidden", match r.hidden { Some(1) => Some("true".into()), Some(2) => Some("false".into()), _ => None });
+    put(
+        "show_hidden",
+        match r.hidden {
+            Some(1) => Some("true".into()),
+            Some(2) => Some("false".into()),
+            _ => None,
+        },
+    );
     put("show_extensions", flag(r.hide_file_ext, true));
     put("show_status", flag(r.show_status_bar, false));
     put("preview_handlers", flag(r.show_preview_handlers, false));
@@ -132,7 +179,10 @@ pub fn map(r: &Raw) -> Vec<(&'static str, String)> {
     put("show_recent", flag(r.show_recent, false));
     put("show_frequent", flag(r.show_frequent, false));
     put("show_cloud_files", flag(r.show_cloud_files, false));
-    put("single_click", r.shell_state.as_deref().and_then(single_click).map(|b| b.to_string()));
+    put(
+        "single_click",
+        r.shell_state.as_deref().and_then(single_click).map(|b| b.to_string()),
+    );
     out
 }
 
@@ -160,7 +210,14 @@ fn current(p: &Profile, key: &str) -> String {
 /// Splits the mapped values into those to write and those to skip with the reason (an i18n key). A key is written when the
 /// profile still has the default value for it (or `overwrite`) and the value would change it.
 #[allow(clippy::type_complexity)] // a pair of (key, value) and (key, reason) lists; a named type adds nothing
-pub fn decide(p: &Profile, mapped: Vec<(&'static str, String)>, overwrite: bool) -> (Vec<(&'static str, String)>, Vec<(&'static str, &'static str)>) {
+pub fn decide(
+    p: &Profile,
+    mapped: Vec<(&'static str, String)>,
+    overwrite: bool,
+) -> (
+    Vec<(&'static str, String)>,
+    Vec<(&'static str, &'static str)>,
+) {
     let default = Profile::default_profile();
     let (mut write, mut skip) = (Vec::new(), Vec::new());
     for (k, v) in mapped {
@@ -186,16 +243,42 @@ mod tests {
 
     #[test]
     fn hidden_and_extensions() {
-        let m = map(&Raw { hidden: Some(1), hide_file_ext: Some(0), ..Default::default() });
-        assert_eq!((get(&m, "show_hidden"), get(&m, "show_extensions")), (Some("true"), Some("true")));
-        let m = map(&Raw { hidden: Some(2), hide_file_ext: Some(1), ..Default::default() });
-        assert_eq!((get(&m, "show_hidden"), get(&m, "show_extensions")), (Some("false"), Some("false")));
-        assert_eq!(map(&Raw { hidden: Some(7), hide_file_ext: Some(9), ..Default::default() }), []);
+        let m = map(&Raw {
+            hidden: Some(1),
+            hide_file_ext: Some(0),
+            ..Default::default()
+        });
+        assert_eq!(
+            (get(&m, "show_hidden"), get(&m, "show_extensions")),
+            (Some("true"), Some("true"))
+        );
+        let m = map(&Raw {
+            hidden: Some(2),
+            hide_file_ext: Some(1),
+            ..Default::default()
+        });
+        assert_eq!(
+            (get(&m, "show_hidden"), get(&m, "show_extensions")),
+            (Some("false"), Some("false"))
+        );
+        assert_eq!(
+            map(&Raw {
+                hidden: Some(7),
+                hide_file_ext: Some(9),
+                ..Default::default()
+            }),
+            []
+        );
     }
 
     #[test]
     fn launch_to() {
-        let s = |v| map(&Raw { launch_to: Some(v), ..Default::default() });
+        let s = |v| {
+            map(&Raw {
+                launch_to: Some(v),
+                ..Default::default()
+            })
+        };
         assert_eq!(get(&s(1), "start"), Some("shell:MyComputerFolder"));
         assert_eq!(get(&s(2), "start"), Some(HOME_START));
         assert_eq!(get(&s(3), "start"), Some("shell:Downloads"));
@@ -205,13 +288,33 @@ mod tests {
     #[test]
     fn toggles_and_missing() {
         assert_eq!(map(&Raw::default()), []);
-        let m = map(&Raw { show_status_bar: Some(0), show_preview_handlers: Some(1), auto_check_select: Some(1), show_recent: Some(0), show_frequent: Some(1), show_cloud_files: Some(0), ..Default::default() });
+        let m = map(&Raw {
+            show_status_bar: Some(0),
+            show_preview_handlers: Some(1),
+            auto_check_select: Some(1),
+            show_recent: Some(0),
+            show_frequent: Some(1),
+            show_cloud_files: Some(0),
+            ..Default::default()
+        });
         assert_eq!(get(&m, "show_status"), Some("false"));
         assert_eq!(get(&m, "preview_handlers"), Some("true"));
         assert_eq!(get(&m, "item_checkboxes"), Some("true"));
-        assert_eq!((get(&m, "show_recent"), get(&m, "show_frequent")), (Some("false"), Some("true")));
+        assert_eq!(
+            (get(&m, "show_recent"), get(&m, "show_frequent")),
+            (Some("false"), Some("true"))
+        );
         assert_eq!(get(&m, "show_cloud_files"), Some("false"));
-        assert_eq!(get(&map(&Raw { show_cloud_files: Some(1), ..Default::default() }), "show_cloud_files"), Some("true"));
+        assert_eq!(
+            get(
+                &map(&Raw {
+                    show_cloud_files: Some(1),
+                    ..Default::default()
+                }),
+                "show_cloud_files"
+            ),
+            Some("true")
+        );
     }
 
     #[test]
@@ -224,19 +327,56 @@ mod tests {
             full_path: Some(1),
             ..Default::default()
         });
-        let keys = ["show_protected", "compact_view", "never_thumbnails", "item_tips", "full_path_title"];
-        assert_eq!(keys.map(|k| get(&m, k)), [Some("true"), Some("true"), Some("false"), Some("false"), Some("true")]);
+        let keys = [
+            "show_protected",
+            "compact_view",
+            "never_thumbnails",
+            "item_tips",
+            "full_path_title",
+        ];
+        assert_eq!(
+            keys.map(|k| get(&m, k)),
+            [Some("true"), Some("true"), Some("false"), Some("false"), Some("true")]
+        );
     }
 
     #[test]
     fn shell_state_click_mode() {
         let mut st = vec![0x24, 0, 0, 0, 0x37, 0x28, 0, 0];
         st.resize(36, 0);
-        assert_eq!(get(&map(&Raw { shell_state: Some(st.clone()), ..Default::default() }), "single_click"), Some("false"));
+        assert_eq!(
+            get(
+                &map(&Raw {
+                    shell_state: Some(st.clone()),
+                    ..Default::default()
+                }),
+                "single_click"
+            ),
+            Some("false")
+        );
         st[4] &= !0x20;
-        assert_eq!(get(&map(&Raw { shell_state: Some(st), ..Default::default() }), "single_click"), Some("true"));
-        for bad in [vec![], vec![1, 2, 3], vec![0x24, 0, 0, 0, 0x37], vec![4, 0, 0, 0, 0, 0, 0, 0]] {
-            assert_eq!(get(&map(&Raw { shell_state: Some(bad), ..Default::default() }), "single_click"), None);
+        assert_eq!(
+            get(
+                &map(&Raw {
+                    shell_state: Some(st),
+                    ..Default::default()
+                }),
+                "single_click"
+            ),
+            Some("true")
+        );
+        for bad in [vec![], vec![1, 2, 3], vec![0x24, 0, 0, 0, 0x37], vec![4, 0, 0, 0, 0, 0, 0, 0]]
+        {
+            assert_eq!(
+                get(
+                    &map(&Raw {
+                        shell_state: Some(bad),
+                        ..Default::default()
+                    }),
+                    "single_click"
+                ),
+                None
+            );
         }
     }
 
@@ -244,11 +384,21 @@ mod tests {
     fn decide_keeps_changed_keys_unless_overwrite() {
         let mut p = Profile::default_profile();
         p.show_status = false; // hand-changed
-        let m = vec![("show_hidden", "true".to_string()), ("show_status", "true".to_string()), ("show_extensions", "true".to_string())];
+        let m = vec![
+            ("show_hidden", "true".to_string()),
+            ("show_status", "true".to_string()),
+            ("show_extensions", "true".to_string()),
+        ];
         let (w, s) = decide(&p, m.clone(), false);
         assert_eq!(w, [("show_hidden", "true".to_string())]);
-        assert_eq!(s.iter().map(|x| x.0).collect::<Vec<_>>(), ["show_status", "show_extensions"]);
+        assert_eq!(
+            s.iter().map(|x| x.0).collect::<Vec<_>>(),
+            ["show_status", "show_extensions"]
+        );
         let (w, _) = decide(&p, m, true);
-        assert_eq!(w.iter().map(|x| x.0).collect::<Vec<_>>(), ["show_hidden", "show_status"]);
+        assert_eq!(
+            w.iter().map(|x| x.0).collect::<Vec<_>>(),
+            ["show_hidden", "show_status"]
+        );
     }
 }

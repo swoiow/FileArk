@@ -15,7 +15,11 @@ use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Accessibility::{ROLE_SYSTEM_LIST, ROLE_SYSTEM_LISTITEM};
 use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
-use windows::Win32::UI::WindowsAndMessaging::{PostThreadMessageW, STATE_SYSTEM_SELECTABLE, STATE_SYSTEM_SELECTED};
+use windows::Win32::UI::WindowsAndMessaging::{
+    PostThreadMessageW,
+    STATE_SYSTEM_SELECTABLE,
+    STATE_SYSTEM_SELECTED,
+};
 
 use super::*;
 use crate::mailbox::Mailbox;
@@ -199,7 +203,11 @@ pub(crate) unsafe fn pre_translate(app: *mut App, msg: &MSG) -> bool {
     }
     // With Ctrl, Alt or Shift the key is a shortcut or a selection, never the list's (Ctrl+Enter opens a tab).
     let plain = ![VK_CONTROL, VK_MENU, VK_SHIFT].iter().any(|k| GetKeyState(k.0 as i32) < 0);
-    let Some(key) = key_of(VIRTUAL_KEY(msg.wParam.0 as u16)).filter(|_| msg.message == WM_KEYDOWN && plain) else { return false };
+    let Some(key) =
+        key_of(VIRTUAL_KEY(msg.wParam.0 as u16)).filter(|_| msg.message == WM_KEYDOWN && plain)
+    else {
+        return false;
+    };
     let empty = GetWindowTextLengthW(edit) == 0;
     match (*app).suggest.list.key(key, open, empty) {
         Action::Pass => false,
@@ -243,8 +251,15 @@ unsafe fn put(edit: HWND, t: &str) {
 /// bar's from the worker.
 unsafe fn offer(app: *mut App, edit: HWND, text: &str) {
     if edit == (*app).search {
-        let past = (*app).searches.items().iter().map(|t| Row { text: t.clone(), origin: Origin::Search });
-        let rows = if (*app).profile.show_recent { model::matching(&past.collect::<Vec<_>>(), text) } else { Vec::new() };
+        let past = (*app).searches.items().iter().map(|t| Row {
+            text: t.clone(),
+            origin: Origin::Search,
+        });
+        let rows = if (*app).profile.show_recent {
+            model::matching(&past.collect::<Vec<_>>(), text)
+        } else {
+            Vec::new()
+        };
         show(app, edit, rows, false);
         return;
     }
@@ -261,7 +276,9 @@ unsafe fn ask(app: *mut App, text: &str) {
     let Some(popup) = popup(app) else { return };
     let s = &mut (*app).suggest;
     s.asked += 1;
-    s.worker.get_or_insert_with(|| Worker::start(popup.0 as isize)).send((s.asked, text.to_string()));
+    s.worker
+        .get_or_insert_with(|| Worker::start(popup.0 as isize))
+        .send((s.asked, text.to_string()));
 }
 
 /// The popup, made the first time a list opens.
@@ -282,7 +299,21 @@ unsafe fn popup(app: *mut App) -> Option<HWND> {
         RegisterClassW(&wc);
     });
     let ex = WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | crate::rtl::layout();
-    let h = CreateWindowExW(ex, w!("RexSuggest"), PCWSTR::null(), WS_POPUP, 0, 0, 0, 0, Some((*app).hwnd), None, Some(hinst), Some(app as *const c_void)).ok()?;
+    let h = CreateWindowExW(
+        ex,
+        w!("RexSuggest"),
+        PCWSTR::null(),
+        WS_POPUP,
+        0,
+        0,
+        0,
+        0,
+        Some((*app).hwnd),
+        None,
+        Some(hinst),
+        Some(app as *const c_void),
+    )
+    .ok()?;
     (*app).suggest.popup = h;
     Some(h)
 }
@@ -303,7 +334,9 @@ unsafe fn row_height(popup: HWND, font: HFONT, dpi: u32) -> i32 {
 /// stays highlighted; after typing nothing is.
 unsafe fn show(app: *mut App, edit: HWND, mut rows: Vec<Row>, keep: bool) {
     rows.retain(|r| may_offer(&r.text));
-    let Some(popup) = popup(app).filter(|_| !rows.is_empty() && GetFocus() == edit) else { return close(app) };
+    let Some(popup) = popup(app).filter(|_| !rows.is_empty() && GetFocus() == edit) else {
+        return close(app);
+    };
     let mut er = RECT::default();
     let _ = GetWindowRect(edit, &mut er);
     let dpi = theme::text_dpi(match GetDpiForWindow((*app).hwnd) {
@@ -313,13 +346,22 @@ unsafe fn show(app: *mut App, edit: HWND, mut rows: Vec<Row>, keep: bool) {
     let row_h = row_height(popup, (*app).font, dpi);
     let work = crate::fit::work_area(&er);
     let fits = |room: i32| ((room - 2) / row_h).max(0) as usize;
-    let (want, below, above) = (rows.len().min(PAGE), fits(work.bottom - er.bottom), fits(er.top - work.top));
+    let (want, below, above) = (
+        rows.len().min(PAGE),
+        fits(work.bottom - er.bottom),
+        fits(er.top - work.top),
+    );
     let down = below >= want || below >= above;
     let n = want.min(if down { below } else { above }).max(1);
     let h = n as i32 * row_h + 2;
     let w = (er.right - er.left).max(sc(240, dpi)).min(work.right - work.left);
     // Right to left the list lines up with the box's right edge.
-    let x = if crate::rtl::layout().0 != 0 { er.right - w } else { er.left }.clamp(work.left, work.right - w);
+    let x = if crate::rtl::layout().0 != 0 {
+        er.right - w
+    } else {
+        er.left
+    }
+    .clamp(work.left, work.right - w);
     let y = if down { er.bottom } else { er.top - h };
     let tab = tab_id(app);
     let text = window_text(edit);
@@ -328,8 +370,20 @@ unsafe fn show(app: *mut App, edit: HWND, mut rows: Vec<Row>, keep: bool) {
     s.version += 1;
     // A list that opens under a resting pointer highlights nothing until it moves.
     let _ = GetCursorPos(&mut s.pointer);
-    if keep { s.list.refill(rows, n) } else { s.list.set(rows, n) }
-    let _ = SetWindowPos(popup, Some(HWND_TOP), x, y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    if keep {
+        s.list.refill(rows, n)
+    } else {
+        s.list.set(rows, n)
+    }
+    let _ = SetWindowPos(
+        popup,
+        Some(HWND_TOP),
+        x,
+        y,
+        w,
+        h,
+        SWP_NOACTIVATE | SWP_SHOWWINDOW,
+    );
     let _ = InvalidateRect(Some(popup), None, false);
     access::event(EVENT_OBJECT_REORDER, popup, None);
 }
@@ -372,7 +426,11 @@ unsafe fn typed(app: *mut App, edit: HWND) {
         access::event(EVENT_OBJECT_FOCUS, edit, None);
     }
     let text = window_text(edit);
-    if text.is_empty() { close(app) } else { offer(app, edit, &text) }
+    if text.is_empty() {
+        close(app)
+    } else {
+        offer(app, edit, &text)
+    }
 }
 
 /// Row `i` taken with the mouse or a screen reader's default action.
@@ -388,7 +446,10 @@ unsafe fn take_row(app: *mut App, i: usize) {
 unsafe fn take(app: *mut App, row: Row) {
     let s = &(*app).suggest;
     let edit = s.edit;
-    let same = !edit.is_invalid() && GetFocus() == edit && s.tab == tab_id(app) && window_text(edit) == s.text;
+    let same = !edit.is_invalid()
+        && GetFocus() == edit
+        && s.tab == tab_id(app)
+        && window_text(edit) == s.text;
     close(app);
     if !same {
         return;
@@ -401,7 +462,14 @@ unsafe fn take(app: *mut App, row: Row) {
     }
 }
 
-unsafe extern "system" fn subclass(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM, _id: usize, data: usize) -> LRESULT {
+unsafe extern "system" fn subclass(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    _id: usize,
+    data: usize,
+) -> LRESULT {
     let app = data as *mut App;
     match msg {
         WM_KILLFOCUS if (*app).suggest.edit == hwnd => close(app),
@@ -425,7 +493,12 @@ unsafe extern "system" fn subclass(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
 /// Row `k` of those in view, in client coordinates (inside the one-pixel edge).
 fn row_rect(k: usize, cw: i32, row_h: i32) -> RECT {
     let top = 1 + k as i32 * row_h;
-    RECT { left: 1, top, right: cw - 1, bottom: top + row_h }
+    RECT {
+        left: 1,
+        top,
+        right: cw - 1,
+        bottom: top + row_h,
+    }
 }
 
 /// The row under the mouse position packed in `lparam`, if any.
@@ -450,9 +523,16 @@ unsafe fn acc_tree(app: *mut App, hwnd: HWND, t: &mut access::Tree) {
     for (i, row) in s.list.rows().iter().enumerate() {
         let (rect, off) = match shown.contains(&i) {
             true => (row_rect(i - shown.start, rc.right, s.row_h), 0),
-            false => (RECT::default(), windows::Win32::UI::Controls::STATE_SYSTEM_OFFSCREEN.0),
+            false => (
+                RECT::default(),
+                windows::Win32::UI::Controls::STATE_SYSTEM_OFFSCREEN.0,
+            ),
         };
-        let selected = if s.list.selected() == Some(i) { STATE_SYSTEM_SELECTED } else { 0 };
+        let selected = if s.list.selected() == Some(i) {
+            STATE_SYSTEM_SELECTED
+        } else {
+            0
+        };
         t.items.push(access::Item {
             name: row.text.clone(),
             role: ROLE_SYSTEM_LISTITEM,
@@ -485,7 +565,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             let mut at = POINT::default();
             let at = GetCursorPos(&mut at).is_ok().then_some(at);
             if hover(&mut (*app).suggest, at, row_at(app, lparam)) {
-                let mut tme = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: hwnd, dwHoverTime: 0 };
+                let mut tme = TRACKMOUSEEVENT {
+                    cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                    dwFlags: TME_LEAVE,
+                    hwndTrack: hwnd,
+                    dwHoverTime: 0,
+                };
                 let _ = TrackMouseEvent(&mut tme);
                 let _ = InvalidateRect(Some(hwnd), None, false);
             }
@@ -517,7 +602,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             }
             return LRESULT(0);
         }
-        WM_GETOBJECT if access::is_client(lparam) => return (*app).suggest.acc.get_or_insert_with(|| access::Server::new(hwnd)).answer(wparam),
+        WM_GETOBJECT if access::is_client(lparam) => {
+            return (*app)
+                .suggest
+                .acc
+                .get_or_insert_with(|| access::Server::new(hwnd))
+                .answer(wparam);
+        }
         access::WM_ACC_ITEMS if access::own_send(hwnd, msg, lparam) => {
             acc_tree(app, hwnd, &mut *(lparam.0 as *mut access::Tree));
             return LRESULT(1);
@@ -558,28 +649,69 @@ unsafe fn paint(app: *mut App, hwnd: HWND) {
     for i in shown.clone() {
         let row = row_rect(i - shown.start, cw, s.row_h);
         let selected = s.list.selected() == Some(i);
-        let inner = RECT { left: row.left + 2, right: row.right - 2, ..row };
+        let inner = RECT {
+            left: row.left + 2,
+            right: row.right - 2,
+            ..row
+        };
         if selected {
             theme::fill_round(mem, &inner, t.selection, sc(6, s.dpi));
             theme::selection_mark(mem, inner.left + 1, inner.top, inner.bottom, t, s.dpi);
         } else if s.hot == Some(i) {
             if t.contrast.is_none() {
-                theme::fill_round(mem, &inner, theme::blend(t.surface, t.text, 0.08), sc(6, s.dpi));
+                theme::fill_round(
+                    mem,
+                    &inner,
+                    theme::blend(t.surface, t.text, 0.08),
+                    sc(6, s.dpi),
+                );
             }
             theme::hot_outline(mem, &inner, t, sc(6, s.dpi), s.dpi);
         }
-        SetTextColor(mem, COLORREF(if selected { theme::on_selection(t, t.text) } else { t.text }));
-        let mut r = RECT { left: pad, right: cw - pad, ..row };
-        theme::draw_text(mem, &s.list.rows()[i].text, &mut r, DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_PATH_ELLIPSIS);
+        SetTextColor(
+            mem,
+            COLORREF(if selected {
+                theme::on_selection(t, t.text)
+            } else {
+                t.text
+            }),
+        );
+        let mut r = RECT {
+            left: pad,
+            right: cw - pad,
+            ..row
+        };
+        theme::draw_text(
+            mem,
+            &s.list.rows()[i].text,
+            &mut r,
+            DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_PATH_ELLIPSIS,
+        );
     }
     let all = s.list.rows().len() as i32;
     if all > shown.len() as i32 {
         // Where the rows in view sit among them all.
-        let (top, bottom) = (1 + (ch - 2) * shown.start as i32 / all, 1 + (ch - 2) * shown.end as i32 / all);
-        fill(mem, &RECT { left: cw - 1 - sc(3, s.dpi), top, right: cw - 1, bottom }, t.secondary_text);
+        let (top, bottom) = (
+            1 + (ch - 2) * shown.start as i32 / all,
+            1 + (ch - 2) * shown.end as i32 / all,
+        );
+        fill(
+            mem,
+            &RECT {
+                left: cw - 1 - sc(3, s.dpi),
+                top,
+                right: cw - 1,
+                bottom,
+            },
+            t.secondary_text,
+        );
     }
     // The edge: in a contrast theme the popup and the window share a color, so it takes the text's.
-    let b = CreateSolidBrush(COLORREF(if t.contrast.is_some() { t.text } else { t.border }));
+    let b = CreateSolidBrush(COLORREF(if t.contrast.is_some() {
+        t.text
+    } else {
+        t.border
+    }));
     FrameRect(mem, &rc, b);
     let _ = DeleteObject(b.into());
     let _ = BitBlt(hdc, 0, 0, cw, ch, Some(mem), 0, 0, SRCCOPY);
@@ -592,17 +724,52 @@ unsafe fn paint(app: *mut App, hwnd: HWND) {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use super::*;
     use std::time::{Duration, Instant};
+
+    use super::*;
 
     /// A message-only window of the calling thread, titled with its id: the worker of a test build has one.
     pub(super) fn message_window() -> HWND {
-        let title = HSTRING::from(format!("rexplorer-suggest-pump-{}", unsafe { GetCurrentThreadId() }));
-        unsafe { CreateWindowExW(WINDOW_EX_STYLE(0), w!("STATIC"), &title, WINDOW_STYLE(0), 0, 0, 0, 0, Some(HWND_MESSAGE), None, None, None) }.unwrap()
+        let title = HSTRING::from(format!("rexplorer-suggest-pump-{}", unsafe {
+            GetCurrentThreadId()
+        }));
+        unsafe {
+            CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                w!("STATIC"),
+                &title,
+                WINDOW_STYLE(0),
+                0,
+                0,
+                0,
+                0,
+                Some(HWND_MESSAGE),
+                None,
+                None,
+                None,
+            )
+        }
+        .unwrap()
     }
 
     fn window() -> HWND {
-        unsafe { CreateWindowExW(WINDOW_EX_STYLE(0), w!("STATIC"), PCWSTR::null(), WS_OVERLAPPEDWINDOW, 0, 0, 80, 60, None, None, None, None) }.unwrap()
+        unsafe {
+            CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                w!("STATIC"),
+                PCWSTR::null(),
+                WS_OVERLAPPEDWINDOW,
+                0,
+                0,
+                80,
+                60,
+                None,
+                None,
+                None,
+                None,
+            )
+        }
+        .unwrap()
     }
 
     /// Waits up to 5 s for the worker's rows for `to`.
@@ -629,19 +796,37 @@ pub(crate) mod tests {
         assert!(n == 1 && rows.iter().any(|r| r.text.eq_ignore_ascii_case(r"C:\Windows") && r.origin == Origin::Path), "{rows:?}");
         let tid = w.thread.load(Ordering::SeqCst);
         let title = HSTRING::from(format!("rexplorer-suggest-pump-{tid}"));
-        let own = unsafe { FindWindowExW(Some(HWND_MESSAGE), None, w!("STATIC"), &title) }.expect("the worker's own window");
+        let own = unsafe { FindWindowExW(Some(HWND_MESSAGE), None, w!("STATIC"), &title) }
+            .expect("the worker's own window");
         std::thread::sleep(Duration::from_millis(200));
         let mut out = 0usize;
-        let answered = unsafe { SendMessageTimeoutW(own, WM_NULL, WPARAM(0), LPARAM(0), SMTO_ABORTIFHUNG, 2000, Some(&mut out)) };
+        let answered = unsafe {
+            SendMessageTimeoutW(
+                own,
+                WM_NULL,
+                WPARAM(0),
+                LPARAM(0),
+                SMTO_ABORTIFHUNG,
+                2000,
+                Some(&mut out),
+            )
+        };
         assert_ne!(answered.0, 0, "the idle worker answers a sent message");
         // Torn down with rows still queued: the worker ends and the queue is empty.
         let handle = w.handle.take().unwrap();
         w.send((2, r"C:\Win".into()));
         std::thread::sleep(Duration::from_millis(300));
-        let mut s = Suggest { worker: Some(w), acc: Some(access::Server::new(popup)), ..Default::default() };
+        let mut s = Suggest {
+            worker: Some(w),
+            acc: Some(access::Server::new(popup)),
+            ..Default::default()
+        };
         teardown(&mut s, popup);
         assert!(s.worker.is_none() && s.acc.is_none());
-        assert!(ROWS.take(popup).is_none(), "nothing left queued for the popup");
+        assert!(
+            ROWS.take(popup).is_none(),
+            "nothing left queued for the popup"
+        );
         let end = Instant::now() + Duration::from_secs(5);
         while !handle.is_finished() && Instant::now() < end {
             std::thread::sleep(Duration::from_millis(10));
@@ -652,24 +837,42 @@ pub(crate) mod tests {
 
     #[test]
     fn the_pointer_marks_a_row_that_enter_never_takes() {
-        let row = |t: &str| Row { text: t.into(), origin: Origin::Path };
+        let row = |t: &str| Row {
+            text: t.into(),
+            origin: Origin::Path,
+        };
         let mut s = Suggest::default();
         s.list.set(vec![row("ab"), row("abc")], 10);
         // Opened under the pointer at (5, 5): a move that is no move marks nothing.
         s.pointer = POINT { x: 5, y: 5 };
         assert!(!hover(&mut s, Some(POINT { x: 5, y: 5 }), Some(1)) && s.hot.is_none());
-        assert!(!hover(&mut s, None, Some(1)) && s.hot.is_none(), "where the pointer is cannot be read");
+        assert!(
+            !hover(&mut s, None, Some(1)) && s.hot.is_none(),
+            "where the pointer is cannot be read"
+        );
         assert!(hover(&mut s, Some(POINT { x: 9, y: 30 }), Some(1)) && s.hot == Some(1));
-        assert_eq!(s.list.selected(), None, "the keys' highlight stays where it was");
-        assert_eq!(s.list.key(Key::Enter, true, false), Action::Take(None), "Enter goes on with the text typed");
+        assert_eq!(
+            s.list.selected(),
+            None,
+            "the keys' highlight stays where it was"
+        );
+        assert_eq!(
+            s.list.key(Key::Enter, true, false),
+            Action::Take(None),
+            "Enter goes on with the text typed"
+        );
         assert_eq!(s.list.key(Key::Tab, true, false), Action::Pass);
     }
 
     #[test]
     fn a_row_holding_a_password_is_never_offered() {
-        assert!(may_offer(r"C:\Users") && may_offer("ftp://bob@host/docs/") && may_offer("report 2024"));
+        assert!(
+            may_offer(r"C:\Users") && may_offer("ftp://bob@host/docs/") && may_offer("report 2024")
+        );
         assert!(!may_offer("ftp://bob:s3cret@host/docs/"));
-        assert!(may_offer("sftp://bob@host:2222/home/bob") && !may_offer("sftp://bob:s3cret@host/x"));
+        assert!(
+            may_offer("sftp://bob@host:2222/home/bob") && !may_offer("sftp://bob:s3cret@host/x")
+        );
         assert!(!may_offer("find ftp://bob:s3cret@host/ here"));
     }
 }

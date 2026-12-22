@@ -4,8 +4,18 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use windows::Win32::Foundation::PROPERTYKEY;
-use windows::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_OFFLINE, FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS, FILE_ATTRIBUTE_RECALL_ON_OPEN, FILE_FLAG_OPEN_NO_RECALL};
-use windows::Win32::System::SystemServices::{SFGAO_FOLDER, SFGAO_HIDDEN, SFGAO_LINK, SFGAO_STREAM};
+use windows::Win32::Storage::FileSystem::{
+    FILE_ATTRIBUTE_OFFLINE,
+    FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS,
+    FILE_ATTRIBUTE_RECALL_ON_OPEN,
+    FILE_FLAG_OPEN_NO_RECALL,
+};
+use windows::Win32::System::SystemServices::{
+    SFGAO_FOLDER,
+    SFGAO_HIDDEN,
+    SFGAO_LINK,
+    SFGAO_STREAM,
+};
 use windows::core::{GUID, Result};
 
 use crate::com::Pidl;
@@ -37,7 +47,13 @@ pub struct Scope {
 
 impl Default for Scope {
     fn default() -> Scope {
-        Scope { system: true, archives: false, recursive: true, hidden: false, protected: false }
+        Scope {
+            system: true,
+            archives: false,
+            recursive: true,
+            hidden: false,
+            protected: false,
+        }
     }
 }
 
@@ -47,7 +63,10 @@ pub fn listed(item: &ShellItem, scope: Scope) -> bool {
     item.is_shown(true, scope.hidden && scope.protected)
 }
 
-const PKEY_DATE_MODIFIED: PROPERTYKEY = PROPERTYKEY { fmtid: GUID::from_u128(0xB725F130_47EF_101A_A5F1_02608C9EEBAC), pid: 14 };
+const PKEY_DATE_MODIFIED: PROPERTYKEY = PROPERTYKEY {
+    fmtid: GUID::from_u128(0xB725F130_47EF_101A_A5F1_02608C9EEBAC),
+    pid: 14,
+};
 
 /// Files over this are never read for a contents search.
 const READ_LIMIT: u64 = 16 << 20;
@@ -65,23 +84,51 @@ fn read_text_with(path: &Path, between: &dyn Fn()) -> Option<String> {
     use std::io::Read;
     use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
     use std::os::windows::io::AsRawHandle;
-    use windows::Win32::Storage::FileSystem::{BY_HANDLE_FILE_INFORMATION, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES, GetFileInformationByHandle};
-    const SKIP: u32 = FILE_ATTRIBUTE_OFFLINE.0 | FILE_ATTRIBUTE_RECALL_ON_OPEN.0 | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS.0;
+
+    use windows::Win32::Storage::FileSystem::{
+        BY_HANDLE_FILE_INFORMATION,
+        FILE_FLAG_OPEN_REPARSE_POINT,
+        FILE_READ_ATTRIBUTES,
+        GetFileInformationByHandle,
+    };
+    const SKIP: u32 = FILE_ATTRIBUTE_OFFLINE.0
+        | FILE_ATTRIBUTE_RECALL_ON_OPEN.0
+        | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS.0;
     // `is_file` is false for a link: one can lead to another computer or to a pipe that never ends.
-    let readable = |m: &std::fs::Metadata| m.is_file() && m.file_attributes() & SKIP == 0 && m.len() <= READ_LIMIT;
+    let readable = |m: &std::fs::Metadata| {
+        m.is_file() && m.file_attributes() & SKIP == 0 && m.len() <= READ_LIMIT
+    };
     let id = |f: &std::fs::File| {
         let mut info = BY_HANDLE_FILE_INFORMATION::default();
-        unsafe { GetFileInformationByHandle(windows::Win32::Foundation::HANDLE(f.as_raw_handle()), &mut info) }.ok()?;
-        Some((info.dwVolumeSerialNumber, info.nFileIndexHigh, info.nFileIndexLow))
+        unsafe {
+            GetFileInformationByHandle(
+                windows::Win32::Foundation::HANDLE(f.as_raw_handle()),
+                &mut info,
+            )
+        }
+        .ok()?;
+        Some((
+            info.dwVolumeSerialNumber,
+            info.nFileIndexHigh,
+            info.nFileIndexLow,
+        ))
     };
     // The name itself, a link at it not followed: refused when it is one.
-    let named = std::fs::OpenOptions::new().access_mode(FILE_READ_ATTRIBUTES.0).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0 | FILE_FLAG_OPEN_NO_RECALL.0).open(path).ok()?;
+    let named = std::fs::OpenOptions::new()
+        .access_mode(FILE_READ_ATTRIBUTES.0)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0 | FILE_FLAG_OPEN_NO_RECALL.0)
+        .open(path)
+        .ok()?;
     named.metadata().ok().filter(readable)?;
     let want = id(&named)?;
     between();
     // Opened again to read (a cloud file's data comes through its filter): a link or another file put at the name
     // meanwhile has another file id and is not read. The file can still grow.
-    let file = std::fs::OpenOptions::new().read(true).custom_flags(FILE_FLAG_OPEN_NO_RECALL.0).open(path).ok()?;
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(FILE_FLAG_OPEN_NO_RECALL.0)
+        .open(path)
+        .ok()?;
     file.metadata().ok().filter(readable)?;
     (id(&file)? == want).then_some(())?;
     let mut bytes = Vec::new();
@@ -96,13 +143,18 @@ fn read_text_with(path: &Path, between: &dyn Fn()) -> Option<String> {
 /// else the system's ANSI code page (a Windows-1252 file on a Western system). None when it looks binary: a NUL in the
 /// first 8 KB without a UTF-16 mark.
 fn decode(bytes: &[u8]) -> Option<String> {
-    let utf16 = |rest: &[u8], word: fn([u8; 2]) -> u16| String::from_utf16_lossy(&rest.as_chunks::<2>().0.iter().map(|&c| word(c)).collect::<Vec<u16>>());
+    let utf16 = |rest: &[u8], word: fn([u8; 2]) -> u16| {
+        String::from_utf16_lossy(
+            &rest.as_chunks::<2>().0.iter().map(|&c| word(c)).collect::<Vec<u16>>(),
+        )
+    };
     Some(match bytes {
         [0xFF, 0xFE, rest @ ..] => utf16(rest, u16::from_le_bytes),
         [0xFE, 0xFF, rest @ ..] => utf16(rest, u16::from_be_bytes),
         all if all[..all.len().min(8192)].contains(&0) => return None,
         [0xEF, 0xBB, 0xBF, rest @ ..] => String::from_utf8_lossy(rest).into_owned(),
-        all => std::str::from_utf8(all).map_or_else(|_| crate::dragdrop::ansi_to_string(all), str::to_owned),
+        all => std::str::from_utf8(all)
+            .map_or_else(|_| crate::dragdrop::ansi_to_string(all), str::to_owned),
     })
 }
 
@@ -160,7 +212,10 @@ pub fn walk(
             }
             let mask = SFGAO_FOLDER.0 | SFGAO_STREAM.0 | SFGAO_LINK.0 | SFGAO_HIDDEN.0;
             let attrs = item.attributes(mask);
-            if !scope.system && attrs & SFGAO_HIDDEN.0 != 0 && item.parsing_name().starts_with(r"C:\$") {
+            if !scope.system
+                && attrs & SFGAO_HIDDEN.0 != 0
+                && item.parsing_name().starts_with(r"C:\$")
+            {
                 continue;
             }
             if attrs & SFGAO_HIDDEN.0 != 0 && !listed(&item, scope) {
@@ -169,11 +224,19 @@ pub fn walk(
             let skip = SFGAO_LINK.0 | if scope.archives { 0 } else { SFGAO_STREAM.0 };
             // Junction loops reach the same folder again under a new path; the visited set ends them. Keyed by the
             // exact name: two folders that differ only in case are two folders in a case-sensitive directory.
-            if scope.recursive && attrs & SFGAO_FOLDER.0 != 0 && attrs & skip == 0 && seen.insert(item.parsing_name()) {
+            if scope.recursive
+                && attrs & SFGAO_FOLDER.0 != 0
+                && attrs & skip == 0
+                && seen.insert(item.parsing_name())
+            {
                 queue.push_back(folder.child_pidl(&item));
             }
             if hit(&item, attrs, query) {
-                hits.push(Hit { item, folder: folder.editing_name.clone(), pidl: folder.pidl.clone() });
+                hits.push(Hit {
+                    item,
+                    folder: folder.editing_name.clone(),
+                    pidl: folder.pidl.clone(),
+                });
             }
         }
         if !hits.is_empty() {
@@ -204,7 +267,13 @@ mod tests {
         let want = ShellFolder::parse(dir.join("a").join("b").to_str().unwrap()).unwrap().pidl;
         let mut hits = Vec::new();
         let res = root.and_then(|r| {
-            walk(&r, &Query::parse("needle"), Scope::default(), &AtomicBool::new(false), &mut |h| hits.extend(h))
+            walk(
+                &r,
+                &Query::parse("needle"),
+                Scope::default(),
+                &AtomicBool::new(false),
+                &mut |h| hits.extend(h),
+            )
         });
         std::fs::remove_dir_all(&dir).unwrap();
         res.unwrap();
@@ -215,7 +284,11 @@ mod tests {
         assert_eq!(names, ["needle-x", "needle-y"]);
         let x = hits.iter().find(|h| bare(h.item.display_name()) == "needle-x").unwrap();
         assert!(x.folder.ends_with('b'), "{}", x.folder);
-        assert!(unsafe { windows::Win32::UI::Shell::ILIsEqual(want.as_ptr(), x.pidl.as_ptr()) }.as_bool(), "the hit carries its folder's PIDL");
+        assert!(
+            unsafe { windows::Win32::UI::Shell::ILIsEqual(want.as_ptr(), x.pidl.as_ptr()) }
+                .as_bool(),
+            "the hit carries its folder's PIDL"
+        );
     }
 
     #[test]
@@ -229,8 +302,18 @@ mod tests {
         let root = ShellFolder::parse(dir.to_str().unwrap()).unwrap().pidl;
         let names = |recursive| {
             let mut out = Vec::new();
-            let scope = Scope { recursive, ..Scope::default() };
-            walk(&root, &Query::parse("needle"), scope, &AtomicBool::new(false), &mut |h| out.extend(h.iter().map(|h| h.item.file_name()))).unwrap();
+            let scope = Scope {
+                recursive,
+                ..Scope::default()
+            };
+            walk(
+                &root,
+                &Query::parse("needle"),
+                scope,
+                &AtomicBool::new(false),
+                &mut |h| out.extend(h.iter().map(|h| h.item.file_name())),
+            )
+            .unwrap();
             out.sort();
             out
         };
@@ -247,28 +330,54 @@ mod tests {
         std::fs::write(dir.join("a.txt"), "magic").unwrap();
         std::fs::write(dir.join("b.txt"), "other").unwrap();
         let plain = read_text_with(&dir.join("a.txt"), &|| {});
-        let swapped = read_text_with(&dir.join("a.txt"), &|| std::fs::rename(dir.join("b.txt"), dir.join("a.txt")).unwrap());
+        let swapped = read_text_with(&dir.join("a.txt"), &|| {
+            std::fs::rename(dir.join("b.txt"), dir.join("a.txt")).unwrap()
+        });
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(plain.as_deref(), Some("magic"));
-        assert_eq!(swapped, None, "another file at the name is not what was checked");
+        assert_eq!(
+            swapped, None,
+            "another file at the name is not what was checked"
+        );
     }
 
     #[test]
     fn a_walk_lists_protected_files_only_when_both_settings_show_them() {
-        use windows::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_SYSTEM, SetFileAttributesW};
+        use windows::Win32::Storage::FileSystem::{
+            FILE_ATTRIBUTE_HIDDEN,
+            FILE_ATTRIBUTE_SYSTEM,
+            SetFileAttributesW,
+        };
         let _c = ComInit::mta();
         let dir = temp_root("protected");
         std::fs::create_dir_all(&dir).unwrap();
         for n in ["needle.txt", "needle-h.txt", "needle-p.txt"] {
             std::fs::write(dir.join(n), b"x").unwrap();
         }
-        let set = |n: &str, a| unsafe { SetFileAttributesW(&windows::core::HSTRING::from(dir.join(n).as_os_str()), a) }.unwrap();
+        let set = |n: &str, a| {
+            unsafe { SetFileAttributesW(&windows::core::HSTRING::from(dir.join(n).as_os_str()), a) }
+                .unwrap()
+        };
         set("needle-h.txt", FILE_ATTRIBUTE_HIDDEN);
-        set("needle-p.txt", FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM);
+        set(
+            "needle-p.txt",
+            FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM,
+        );
         let root = ShellFolder::parse(dir.to_str().unwrap()).unwrap().pidl;
         let names = |hidden, protected| {
             let mut out = Vec::new();
-            walk(&root, &Query::parse("needle"), Scope { hidden, protected, ..Scope::default() }, &AtomicBool::new(false), &mut |h| out.extend(h.iter().map(|h| h.item.file_name()))).unwrap();
+            walk(
+                &root,
+                &Query::parse("needle"),
+                Scope {
+                    hidden,
+                    protected,
+                    ..Scope::default()
+                },
+                &AtomicBool::new(false),
+                &mut |h| out.extend(h.iter().map(|h| h.item.file_name())),
+            )
+            .unwrap();
             out.sort();
             out
         };
@@ -286,19 +395,38 @@ mod tests {
         let _c = ComInit::mta();
         let dir = temp_root("case");
         std::fs::create_dir_all(&dir).unwrap();
-        let on = std::process::Command::new("fsutil.exe").args(["file", "setCaseSensitiveInfo"]).arg(&dir).arg("enable").output().is_ok_and(|o| o.status.success());
+        let on = std::process::Command::new("fsutil.exe")
+            .args(["file", "setCaseSensitiveInfo"])
+            .arg(&dir)
+            .arg("enable")
+            .output()
+            .is_ok_and(|o| o.status.success());
         if !on {
             let _ = std::fs::remove_dir_all(&dir);
             eprintln!("skipped: this volume has no case-sensitive folders");
             return;
         }
-        for d in ["Sub", "sub"] {
-            std::fs::create_dir_all(dir.join(d)).unwrap();
-            std::fs::write(dir.join(d).join("needle.txt"), b"x").unwrap();
+        // env: fsutil can report success on volumes that still fold case (redirected
+        // TEMP, non-NTFS); verify the twins are really two folders before asserting.
+        let made = ["Sub", "sub"].iter().all(|d| {
+            std::fs::create_dir_all(dir.join(d)).is_ok()
+                && std::fs::write(dir.join(d).join("needle.txt"), b"x").is_ok()
+        }) && std::fs::read_dir(&dir).is_ok_and(|mut e| e.by_ref().count() == 2);
+        if !made {
+            let _ = std::fs::remove_dir_all(&dir);
+            eprintln!("skipped: this volume folds folder case despite fsutil");
+            return;
         }
         let root = ShellFolder::parse(dir.to_str().unwrap()).unwrap().pidl;
         let mut folders = Vec::new();
-        walk(&root, &Query::parse("needle"), Scope::default(), &AtomicBool::new(false), &mut |h| folders.extend(h.into_iter().map(|h| h.folder))).unwrap();
+        walk(
+            &root,
+            &Query::parse("needle"),
+            Scope::default(),
+            &AtomicBool::new(false),
+            &mut |h| folders.extend(h.into_iter().map(|h| h.folder)),
+        )
+        .unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
         folders.sort();
         // By name: %TEMP% may be spelled with 8.3 names (hosted runners).
@@ -314,7 +442,13 @@ mod tests {
         std::fs::write(dir.join("needle.txt"), b"x").unwrap();
         let root = ShellFolder::parse(dir.to_str().unwrap()).unwrap().pidl;
         let mut calls = 0;
-        let res = walk(&root, &Query::parse("needle"), Scope::default(), &AtomicBool::new(true), &mut |_| calls += 1);
+        let res = walk(
+            &root,
+            &Query::parse("needle"),
+            Scope::default(),
+            &AtomicBool::new(true),
+            &mut |_| calls += 1,
+        );
         std::fs::remove_dir_all(&dir).unwrap();
         assert!(res.is_ok());
         assert_eq!(calls, 0);
@@ -331,11 +465,25 @@ mod tests {
         let root = ShellFolder::parse(dir.to_str().unwrap()).unwrap().pidl;
         let names = |q: &str| {
             let mut out = Vec::new();
-            walk(&root, &Query::parse(q), Scope::default(), &AtomicBool::new(false), &mut |h| out.extend(h.iter().map(|h| h.item.file_name()))).unwrap();
+            walk(
+                &root,
+                &Query::parse(q),
+                Scope::default(),
+                &AtomicBool::new(false),
+                &mut |h| out.extend(h.iter().map(|h| h.item.file_name())),
+            )
+            .unwrap();
             out.sort();
             out
         };
-        let got = [names("trip"), names("kind:picture"), names("kind:folder"), names("trip size:>2kb"), names("maÑ size:empty"), names("ext:txt date:today")];
+        let got = [
+            names("trip"),
+            names("kind:picture"),
+            names("kind:folder"),
+            names("trip size:>2kb"),
+            names("maÑ size:empty"),
+            names("ext:txt date:today"),
+        ];
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(got[0], ["trip.jpg", "trip.txt"]);
         assert_eq!(got[1], ["trip.jpg"]);
@@ -353,7 +501,11 @@ mod tests {
         if unsafe { GetACP() } == 1252 {
             assert_eq!(decode(cp1252).unwrap(), "Café crème naïve");
         }
-        assert_eq!(decode("Café".as_bytes()).unwrap(), "Café", "valid UTF-8 stays UTF-8");
+        assert_eq!(
+            decode("Café".as_bytes()).unwrap(),
+            "Café",
+            "valid UTF-8 stays UTF-8"
+        );
         assert_eq!(decode(b"\xEF\xBB\xBFCaf\xC3\xA9").unwrap(), "Café");
         assert_eq!(decode(b"\xFF\xFEC\0a\0f\0\xE9\0").unwrap(), "Café");
         assert_eq!(decode(b"Caf\xE9\0"), None, "binary");
@@ -366,7 +518,11 @@ mod tests {
         let dir = temp_root("contents");
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("utf8.txt"), "The Magic WORD here").unwrap();
-        let utf16: Vec<u8> = [0xFEFFu16].into_iter().chain("the magic word again".encode_utf16()).flat_map(u16::to_le_bytes).collect();
+        let utf16: Vec<u8> = [0xFEFFu16]
+            .into_iter()
+            .chain("the magic word again".encode_utf16())
+            .flat_map(u16::to_le_bytes)
+            .collect();
         std::fs::write(dir.join("utf16.txt"), utf16).unwrap();
         std::fs::write(dir.join("binary.bin"), b"magic word\0\0\x01").unwrap();
         let mut big = b"magic word ".to_vec();
@@ -377,18 +533,36 @@ mod tests {
         let root = ShellFolder::parse(dir.to_str().unwrap()).unwrap().pidl;
         let names = |q: &Query| {
             let mut out = Vec::new();
-            walk(&root, q, Scope::default(), &AtomicBool::new(false), &mut |h| out.extend(h.iter().map(|h| h.item.file_name()))).unwrap();
+            walk(
+                &root,
+                q,
+                Scope::default(),
+                &AtomicBool::new(false),
+                &mut |h| out.extend(h.iter().map(|h| h.item.file_name())),
+            )
+            .unwrap();
             out.sort();
             out
         };
-        let got = [names(&Query::parse("content:magic")), names(&Query::parse("content:\"magic word\" -name:utf16*")), names(&Query::parse("magic")), names(&Query::parse("magic").with_deep(true)), names(&Query::parse("content:café"))];
+        let got = [
+            names(&Query::parse("content:magic")),
+            names(&Query::parse("content:\"magic word\" -name:utf16*")),
+            names(&Query::parse("magic")),
+            names(&Query::parse("magic").with_deep(true)),
+            names(&Query::parse("content:café")),
+        ];
         let over = read_text(&dir.join("big.txt"));
         // Making a link needs a privilege or developer mode: without it there is nothing to check.
-        let linked = std::os::windows::fs::symlink_file(dir.join("utf8.txt"), dir.join("link.txt")).is_ok() && read_text(&dir.join("link.txt")).is_some();
+        let linked = std::os::windows::fs::symlink_file(dir.join("utf8.txt"), dir.join("link.txt"))
+            .is_ok()
+            && read_text(&dir.join("link.txt")).is_some();
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(got[0], ["utf16.txt", "utf8.txt"]);
         assert_eq!(got[1], ["utf8.txt"]);
-        assert!(got[2].is_empty(), "plain words are names unless the option is on");
+        assert!(
+            got[2].is_empty(),
+            "plain words are names unless the option is on"
+        );
         assert_eq!(got[3], got[0]);
         assert!(over.is_none(), "over the limit");
         assert!(!linked, "a link is not followed");

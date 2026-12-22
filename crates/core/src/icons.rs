@@ -12,31 +12,69 @@ use std::sync::{Mutex, OnceLock};
 
 use windows::Win32::Foundation::{E_FAIL, GENERIC_READ, GENERIC_WRITE};
 use windows::Win32::Graphics::Gdi::{
-    BI_RGB, BITMAP, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS, DeleteDC,
-    DeleteObject, GetObjectW, HBITMAP, SelectObject,
+    BI_RGB,
+    BITMAP,
+    BITMAPINFO,
+    BITMAPINFOHEADER,
+    CreateCompatibleDC,
+    CreateDIBSection,
+    DIB_RGB_COLORS,
+    DeleteDC,
+    DeleteObject,
+    GetObjectW,
+    HBITMAP,
+    SelectObject,
 };
-use windows::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_NORMAL, FILE_FLAGS_AND_ATTRIBUTES, SearchPathW};
-use windows::Win32::System::Registry::{HKEY_CLASSES_ROOT, RegEnumKeyExW};
-use windows::Win32::UI::Controls::{
-    HIMAGELIST, IImageList, ILD_PRESERVEALPHA, ILD_TRANSPARENT, ImageList_Draw, ImageList_GetIconSize,
-};
-use windows::Win32::UI::Shell::{
-    ASSOCF_INIT_IGNOREUNKNOWN, ASSOCSTR_COMMAND, AssocQueryStringW, IShellFolder, SHBindToParent, SHFILEINFOW, SHGFI_FLAGS, SHGFI_PIDL, SHGFI_SMALLICON, SHGFI_SYSICONINDEX,
-    SHGFI_USEFILEATTRIBUTES, SHGetFileInfoW, SHGetImageList, SHGetNameFromIDList, SHIL_EXTRALARGE, SHIL_JUMBO,
-    SIGDN_PARENTRELATIVEPARSING,
-};
-use windows::core::{PWSTR, w};
-
-use crate::com::{Pidl, take_cotaskmem_string};
 use windows::Win32::Graphics::Imaging::{
-    CLSID_WICImagingFactory, GUID_ContainerFormatPng, GUID_WICPixelFormat32bppBGRA,
-    GUID_WICPixelFormat32bppPBGRA, IWICImagingFactory, WICBitmapDitherTypeNone,
-    WICBitmapEncoderNoCache, WICBitmapInterpolationModeHighQualityCubic,
-    WICBitmapPaletteTypeCustom, WICDecodeMetadataCacheOnDemand,
+    CLSID_WICImagingFactory,
+    GUID_ContainerFormatPng,
+    GUID_WICPixelFormat32bppBGRA,
+    GUID_WICPixelFormat32bppPBGRA,
+    IWICImagingFactory,
+    WICBitmapDitherTypeNone,
+    WICBitmapEncoderNoCache,
+    WICBitmapInterpolationModeHighQualityCubic,
+    WICBitmapPaletteTypeCustom,
+    WICDecodeMetadataCacheOnDemand,
+};
+use windows::Win32::Storage::FileSystem::{
+    FILE_ATTRIBUTE_NORMAL,
+    FILE_FLAGS_AND_ATTRIBUTES,
+    SearchPathW,
 };
 use windows::Win32::System::Com::StructuredStorage::IPropertyBag2;
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, IStream};
-use windows::core::{Error, HSTRING, Interface, PCWSTR, Result};
+use windows::Win32::System::Registry::{HKEY_CLASSES_ROOT, RegEnumKeyExW};
+use windows::Win32::UI::Controls::{
+    HIMAGELIST,
+    IImageList,
+    ILD_PRESERVEALPHA,
+    ILD_TRANSPARENT,
+    ImageList_Draw,
+    ImageList_GetIconSize,
+};
+use windows::Win32::UI::Shell::{
+    ASSOCF_INIT_IGNOREUNKNOWN,
+    ASSOCSTR_COMMAND,
+    AssocQueryStringW,
+    IShellFolder,
+    SHBindToParent,
+    SHFILEINFOW,
+    SHGFI_FLAGS,
+    SHGFI_PIDL,
+    SHGFI_SMALLICON,
+    SHGFI_SYSICONINDEX,
+    SHGFI_USEFILEATTRIBUTES,
+    SHGetFileInfoW,
+    SHGetImageList,
+    SHGetNameFromIDList,
+    SHIL_EXTRALARGE,
+    SHIL_JUMBO,
+    SIGDN_PARENTRELATIVEPARSING,
+};
+use windows::core::{Error, HSTRING, Interface, PCWSTR, PWSTR, Result, w};
+
+use crate::com::{Pidl, take_cotaskmem_string};
 
 fn factory() -> Result<IWICImagingFactory> {
     unsafe { CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER) }
@@ -100,7 +138,10 @@ pub fn load_png(path: &Path, size: i32) -> Result<HBITMAP> {
 /// Writes tightly packed straight-alpha BGRA pixels as a PNG.
 pub fn save_png(bits_bgra: &[u8], width: u32, height: u32, path: &Path) -> Result<()> {
     if bits_bgra.len() != width as usize * height as usize * 4 {
-        return Err(Error::new(E_FAIL, "pixel buffer does not match width x height"));
+        return Err(Error::new(
+            E_FAIL,
+            "pixel buffer does not match width x height",
+        ));
     }
     unsafe {
         let f = factory()?;
@@ -131,7 +172,18 @@ pub fn registered_extensions() -> Vec<String> {
     for index in 0.. {
         let mut name = [0u16; 256];
         let mut len = name.len() as u32;
-        let hr = unsafe { RegEnumKeyExW(HKEY_CLASSES_ROOT, index, Some(PWSTR(name.as_mut_ptr())), &mut len, None, None, None, None) };
+        let hr = unsafe {
+            RegEnumKeyExW(
+                HKEY_CLASSES_ROOT,
+                index,
+                Some(PWSTR(name.as_mut_ptr())),
+                &mut len,
+                None,
+                None,
+                None,
+                None,
+            )
+        };
         if hr.is_err() {
             break;
         }
@@ -153,7 +205,15 @@ fn sys_index(path: &str, extra: SHGFI_FLAGS) -> Option<i32> {
     let name = HSTRING::from(path);
     let mut fi = SHFILEINFOW::default();
     let flags = SHGFI_SYSICONINDEX | SHGFI_SMALLICON | extra;
-    let get = |fi: &mut SHFILEINFOW| unsafe { SHGetFileInfoW(PCWSTR(name.as_ptr()), FILE_ATTRIBUTE_NORMAL, Some(fi), size_of::<SHFILEINFOW>() as u32, flags) };
+    let get = |fi: &mut SHFILEINFOW| unsafe {
+        SHGetFileInfoW(
+            PCWSTR(name.as_ptr()),
+            FILE_ATTRIBUTE_NORMAL,
+            Some(fi),
+            size_of::<SHFILEINFOW>() as u32,
+            flags,
+        )
+    };
     // The image list's first use racing another thread's comes back empty once.
     let himl = match get(&mut fi) {
         0 => get(&mut fi),
@@ -179,7 +239,18 @@ fn opener_exe(ext: &str) -> Option<String> {
     let mut buf = [0u16; 1024];
     let mut len = buf.len() as u32;
     // IGNOREUNKNOWN: an unregistered extension has no opener, not the "Open with" dialog.
-    unsafe { AssocQueryStringW(ASSOCF_INIT_IGNOREUNKNOWN, ASSOCSTR_COMMAND, PCWSTR(assoc.as_ptr()), w!("open"), Some(PWSTR(buf.as_mut_ptr())), &mut len) }.ok().ok()?;
+    unsafe {
+        AssocQueryStringW(
+            ASSOCF_INIT_IGNOREUNKNOWN,
+            ASSOCSTR_COMMAND,
+            PCWSTR(assoc.as_ptr()),
+            w!("open"),
+            Some(PWSTR(buf.as_mut_ptr())),
+            &mut len,
+        )
+    }
+    .ok()
+    .ok()?;
     let cmd = String::from_utf16_lossy(&buf[..(len as usize).saturating_sub(1)]);
     // shortcut: an unquoted path with spaces is cut at the first space; quote-less commands are rare
     let exe = match cmd.strip_prefix('"') {
@@ -191,7 +262,15 @@ fn opener_exe(ext: &str) -> Option<String> {
     }
     let file = HSTRING::from(Path::new(exe).file_name()?);
     let mut found = [0u16; 1024];
-    let n = unsafe { SearchPathW(PCWSTR::null(), PCWSTR(file.as_ptr()), PCWSTR::null(), Some(&mut found), None) } as usize;
+    let n = unsafe {
+        SearchPathW(
+            PCWSTR::null(),
+            PCWSTR(file.as_ptr()),
+            PCWSTR::null(),
+            Some(&mut found),
+            None,
+        )
+    } as usize;
     (0 < n && n < found.len()).then(|| String::from_utf16_lossy(&found[..n]))
 }
 
@@ -204,7 +283,9 @@ pub fn app_icon_index(ext: &str) -> Option<i32> {
     if let Some(i) = cache.lock().unwrap_or_else(|e| e.into_inner()).get(&ext) {
         return *i;
     }
-    let index = opener_exe(&ext).and_then(|exe| sys_index(&exe, SHGFI_FLAGS(0))).filter(|i| Some(*i) != generic_index());
+    let index = opener_exe(&ext)
+        .and_then(|exe| sys_index(&exe, SHGFI_FLAGS(0)))
+        .filter(|i| Some(*i) != generic_index());
     cache.lock().unwrap_or_else(|e| e.into_inner()).insert(ext, index);
     index
 }
@@ -215,7 +296,11 @@ pub fn app_fallback(index: i32, name: impl FnOnce() -> String) -> i32 {
     if Some(index) != generic_index() {
         return index;
     }
-    Path::new(&name()).extension().and_then(|e| e.to_str()).and_then(app_icon_index).unwrap_or(index)
+    Path::new(&name())
+        .extension()
+        .and_then(|e| e.to_str())
+        .and_then(app_icon_index)
+        .unwrap_or(index)
 }
 
 /// System icon `index` drawn from shell image list `shil` into a top-down 32-bit DIB (premultiplied, as the
@@ -242,7 +327,8 @@ fn draw_system_icon(shil: u32, index: i32) -> Option<HBITMAP> {
         let hbm = CreateDIBSection(None, &bmi, DIB_RGB_COLORS, &mut bits, None, 0).ok()?;
         let dc = CreateCompatibleDC(None);
         let old = SelectObject(dc, hbm.into());
-        let drawn = ImageList_Draw(himl, index, dc, 0, 0, ILD_TRANSPARENT | ILD_PRESERVEALPHA).as_bool();
+        let drawn =
+            ImageList_Draw(himl, index, dc, 0, 0, ILD_TRANSPARENT | ILD_PRESERVEALPHA).as_bool();
         SelectObject(dc, old);
         let _ = DeleteDC(dc);
         if !drawn {
@@ -256,18 +342,30 @@ fn draw_system_icon(shil: u32, index: i32) -> Option<HBITMAP> {
 /// The pixels of a 32-bit DIB section (top-down BGRA rows) and its width and height.
 fn dib_pixels<'a>(bmp: HBITMAP) -> Option<(&'a mut [u8], u32, u32)> {
     let mut bm = BITMAP::default();
-    let n = unsafe { GetObjectW(bmp.into(), size_of::<BITMAP>() as i32, Some(&mut bm as *mut _ as *mut _)) };
+    let n = unsafe {
+        GetObjectW(
+            bmp.into(),
+            size_of::<BITMAP>() as i32,
+            Some(&mut bm as *mut _ as *mut _),
+        )
+    };
     if n == 0 || bm.bmBitsPixel != 32 || bm.bmBits.is_null() {
         return None;
     }
     let len = (bm.bmWidthBytes * bm.bmHeight.abs()) as usize;
-    Some((unsafe { std::slice::from_raw_parts_mut(bm.bmBits as *mut u8, len) }, bm.bmWidth as u32, bm.bmHeight.unsigned_abs()))
+    Some((
+        unsafe { std::slice::from_raw_parts_mut(bm.bmBits as *mut u8, len) },
+        bm.bmWidth as u32,
+        bm.bmHeight.unsigned_abs(),
+    ))
 }
 
 /// Premultiplied to straight alpha in place: the inverse of `images::premultiply`, so a list-drawn icon
 /// keeps the contract of the shell's own images.
 fn straighten(bmp: HBITMAP) {
-    let Some((px, _, _)) = dib_pixels(bmp) else { return };
+    let Some((px, _, _)) = dib_pixels(bmp) else {
+        return;
+    };
     for p in px.as_chunks_mut::<4>().0 {
         let a = p[3] as u32;
         if 0 < a && a < 255 {
@@ -281,8 +379,14 @@ fn straighten(bmp: HBITMAP) {
 /// Whether every visible pixel of `bmp` lies inside its top-left `edge` x `edge` corner: the jumbo list
 /// draws an icon that has no 256 px image unscaled there.
 fn confined_to_corner(bmp: HBITMAP, edge: u32) -> bool {
-    let Some((px, w, _)) = dib_pixels(bmp) else { return false };
-    px.as_chunks::<4>().0.iter().enumerate().all(|(i, p)| p[3] == 0 || (i as u32 % w < edge && i as u32 / w < edge))
+    let Some((px, w, _)) = dib_pixels(bmp) else {
+        return false;
+    };
+    px.as_chunks::<4>()
+        .0
+        .iter()
+        .enumerate()
+        .all(|(i, p)| p[3] == 0 || (i as u32 % w < edge && i as u32 / w < edge))
 }
 
 /// The shell's overlay for `abs` (shortcut arrow, sync state) as its own 48 px premultiplied image; None without one.
@@ -301,7 +405,9 @@ pub fn overlay_bitmap(abs: &Pidl) -> Option<HBITMAP> {
 /// For an item the shell gives the blank page: the opening app's icon as a straight-alpha DIB at least
 /// `size` px (48 or 256 wide; the caller scales). None when the shell has an icon of its own for it.
 pub fn app_icon_bitmap(abs: &Pidl, size: i32) -> Option<HBITMAP> {
-    let name = unsafe { take_cotaskmem_string(SHGetNameFromIDList(abs.as_ptr(), SIGDN_PARENTRELATIVEPARSING).ok()?) };
+    let name = unsafe {
+        take_cotaskmem_string(SHGetNameFromIDList(abs.as_ptr(), SIGDN_PARENTRELATIVEPARSING).ok()?)
+    };
     let ext = Path::new(&name).extension().and_then(|e| e.to_str())?;
     // The registry-only check (no disk access) goes first: it spares most items the bind and icon extraction below.
     if system_icon_index(ext) != generic_index() {
@@ -309,7 +415,15 @@ pub fn app_icon_bitmap(abs: &Pidl, size: i32) -> Option<HBITMAP> {
     }
     let mut fi = SHFILEINFOW::default();
     let flags = SHGFI_PIDL | SHGFI_SYSICONINDEX | SHGFI_SMALLICON;
-    let himl = unsafe { SHGetFileInfoW(PCWSTR(abs.as_ptr() as *const u16), FILE_FLAGS_AND_ATTRIBUTES(0), Some(&mut fi), size_of::<SHFILEINFOW>() as u32, flags) };
+    let himl = unsafe {
+        SHGetFileInfoW(
+            PCWSTR(abs.as_ptr() as *const u16),
+            FILE_FLAGS_AND_ATTRIBUTES(0),
+            Some(&mut fi),
+            size_of::<SHFILEINFOW>() as u32,
+            flags,
+        )
+    };
     if himl == 0 || Some(fi.iIcon) != generic_index() {
         return None;
     }
@@ -342,8 +456,15 @@ pub fn export_system_icons(dir: &Path) -> Vec<String> {
             continue;
         }
         // Extensions left with the blank page keep the theme's file.png.
-        let Some(index) = system_icon_index(&ext).map(|i| app_fallback(i, || format!("x.{ext}"))).filter(|i| Some(*i) != generic_index()) else { continue };
-        let Some(bmp) = draw_system_icon(SHIL_EXTRALARGE, index) else { continue };
+        let Some(index) = system_icon_index(&ext)
+            .map(|i| app_fallback(i, || format!("x.{ext}")))
+            .filter(|i| Some(*i) != generic_index())
+        else {
+            continue;
+        };
+        let Some(bmp) = draw_system_icon(SHIL_EXTRALARGE, index) else {
+            continue;
+        };
         straighten(bmp);
         if let Some((px, w, h)) = dib_pixels(bmp)
             && save_png(px, w, h, &out).is_ok()
@@ -370,7 +491,11 @@ pub fn load_theme(dir: &Path, size: i32) -> Result<IconTheme> {
     if !dir.is_dir() {
         return Err(Error::new(E_FAIL, "icon theme folder not found"));
     }
-    Ok(IconTheme { dir: dir.to_path_buf(), size, bitmaps: HashMap::new() })
+    Ok(IconTheme {
+        dir: dir.to_path_buf(),
+        size,
+        bitmaps: HashMap::new(),
+    })
 }
 
 impl IconTheme {
@@ -378,7 +503,8 @@ impl IconTheme {
     /// "folder" or "file".
     pub fn bitmap_for(&mut self, name: &str, is_folder: bool) -> Option<HBITMAP> {
         let ext = Path::new(name).extension().and_then(|e| e.to_str()).map(|e| e.to_lowercase());
-        ext.and_then(|e| self.get(&e)).or_else(|| self.get(if is_folder { "folder" } else { "file" }))
+        ext.and_then(|e| self.get(&e))
+            .or_else(|| self.get(if is_folder { "folder" } else { "file" }))
     }
 
     /// Drops the remembered misses, so a PNG written since is found on the next lookup.
@@ -412,9 +538,10 @@ impl Drop for IconTheme {
 
 #[cfg(test)]
 mod tests {
+    use windows::Win32::Graphics::Gdi::{BITMAP, GetObjectW};
+
     use super::*;
     use crate::com::ComInit;
-    use windows::Win32::Graphics::Gdi::{BITMAP, GetObjectW};
 
     fn tmp(tag: &str) -> std::path::PathBuf {
         let d = std::env::temp_dir().join(format!("rexplorer-icons-{}-{tag}", std::process::id()));
@@ -428,7 +555,8 @@ mod tests {
 
     #[test]
     fn overlay_bitmap_draws_in_the_lower_left() {
-        use windows::Win32::UI::Shell::{SHParseDisplayName, Common::ITEMIDLIST};
+        use windows::Win32::UI::Shell::Common::ITEMIDLIST;
+        use windows::Win32::UI::Shell::SHParseDisplayName;
         let _com = ComInit::sta();
         let dir = tmp("overlay");
         std::fs::write(dir.join("t.txt"), b"x").unwrap();
@@ -436,20 +564,26 @@ mod tests {
         let abs = |n: &str| unsafe {
             let wide = windows::core::HSTRING::from(dir.join(n).as_os_str());
             let mut p: *mut ITEMIDLIST = std::ptr::null_mut();
-            SHParseDisplayName(windows::core::PCWSTR(wide.as_ptr()), None, &mut p, 0, None).unwrap();
+            SHParseDisplayName(windows::core::PCWSTR(wide.as_ptr()), None, &mut p, 0, None)
+                .unwrap();
             Pidl::from_raw(p)
         };
         let (lnk, txt) = (overlay_bitmap(&abs("t.lnk")), overlay_bitmap(&abs("t.txt")));
         let found = lnk.and_then(|b| {
             let (px, w, h) = dib_pixels(b)?;
-            let hit = (h / 2..h).any(|y| (0..w / 2).any(|x| px[((y * w + x) * 4 + 3) as usize] > 0));
+            let hit =
+                (h / 2..h).any(|y| (0..w / 2).any(|x| px[((y * w + x) * 4 + 3) as usize] > 0));
             unsafe {
                 let _ = DeleteObject(b.into());
             }
             Some(hit)
         });
         std::fs::remove_dir_all(&dir).ok();
-        assert_eq!(found, Some(true), "the shortcut arrow overlay (absent if the Shell Icons 29 override removed it)");
+        assert_eq!(
+            found,
+            Some(true),
+            "the shortcut arrow overlay (absent if the Shell Icons 29 override removed it)"
+        );
         assert!(txt.is_none());
     }
 
@@ -462,7 +596,11 @@ mod tests {
         let h = load_png(&p, 16).unwrap();
         let mut bm = BITMAP::default();
         let n = unsafe {
-            GetObjectW(h.into(), size_of::<BITMAP>() as i32, Some(&mut bm as *mut _ as *mut _))
+            GetObjectW(
+                h.into(),
+                size_of::<BITMAP>() as i32,
+                Some(&mut bm as *mut _ as *mut _),
+            )
         };
         assert!(n > 0);
         assert_eq!((bm.bmWidth, bm.bmHeight, bm.bmBitsPixel), (16, 16, 32));
@@ -481,15 +619,27 @@ mod tests {
         }
         let mut t = load_theme(&dir, 16).unwrap();
         let rs = t.bitmap_for("main.rs", false).unwrap();
-        assert_eq!(t.bitmap_for("MAIN.RS", false), Some(rs), "decoded once, case-insensitive");
+        assert_eq!(
+            t.bitmap_for("MAIN.RS", false),
+            Some(rs),
+            "decoded once, case-insensitive"
+        );
         let file = t.get("file");
         assert!(file.is_some());
         assert_eq!(t.bitmap_for("x.unknownext", false), file);
         assert_eq!(t.bitmap_for("noext", false), file);
         assert_eq!(t.bitmap_for("docs", true), t.get("folder"));
         assert_eq!(t.bitmap_for("v1.2", true), t.get("folder"));
-        assert_eq!(t.bitmap_for("crate.rs", true), Some(rs), "a folder with a themed extension shows it");
-        assert_eq!(t.bitmaps.len(), 5, "rs, file, folder and the missing unknownext and 2 are remembered");
+        assert_eq!(
+            t.bitmap_for("crate.rs", true),
+            Some(rs),
+            "a folder with a themed extension shows it"
+        );
+        assert_eq!(
+            t.bitmaps.len(),
+            5,
+            "rs, file, folder and the missing unknownext and 2 are remembered"
+        );
         assert!(load_theme(&dir.join("nope"), 16).is_err());
         drop(t);
         std::fs::remove_dir_all(&dir).ok();
@@ -529,7 +679,12 @@ mod tests {
         assert!(alphas.clone().any(|a| a == 255), "no opaque pixel");
         assert!(alphas.clone().any(|a| a == 0), "no transparent pixel");
         // Straight alpha: an anti-aliased edge keeps its color above its alpha.
-        assert!(px.as_chunks::<4>().0.iter().any(|p| 0 < p[3] && p[3] < 255 && p[..3].iter().any(|&c| c > p[3])));
+        assert!(
+            px.as_chunks::<4>()
+                .0
+                .iter()
+                .any(|p| 0 < p[3] && p[3] < 255 && p[..3].iter().any(|&c| c > p[3]))
+        );
         assert!(!confined_to_corner(bmp, 16));
         assert!(confined_to_corner(bmp, 48));
         unsafe {
@@ -543,9 +698,15 @@ mod tests {
         let generic = generic_index().unwrap();
         // .txt opens with Notepad on every Windows; its icon is not the blank page.
         assert_ne!(app_fallback(generic, || "notes.txt".into()), generic);
-        assert_eq!(app_fallback(generic, || "x.rexplorer-no-such-ext".into()), generic);
+        assert_eq!(
+            app_fallback(generic, || "x.rexplorer-no-such-ext".into()),
+            generic
+        );
         assert_eq!(app_fallback(generic, || "noext".into()), generic);
-        assert_eq!(app_fallback(generic + 1, || panic!("name asked for an icon of its own")), generic + 1);
+        assert_eq!(
+            app_fallback(generic + 1, || panic!("name asked for an icon of its own")),
+            generic + 1
+        );
         assert!(app_icon_index("rexplorer-no-such-ext").is_none());
     }
 
@@ -557,26 +718,38 @@ mod tests {
         let txt = dir.join("a.txt");
         std::fs::write(&txt, "x").unwrap();
         let mut p = std::ptr::null_mut();
-        unsafe { SHParseDisplayName(&HSTRING::from(txt.as_os_str()), None, &mut p, 0, None) }.unwrap();
+        unsafe { SHParseDisplayName(&HSTRING::from(txt.as_os_str()), None, &mut p, 0, None) }
+            .unwrap();
         let abs = unsafe { Pidl::from_raw(p) };
-        assert!(app_icon_bitmap(&abs, 96).is_none(), "txt has an icon of its own");
+        assert!(
+            app_icon_bitmap(&abs, 96).is_none(),
+            "txt has an icon of its own"
+        );
         // An extension the shell leaves blank but an app opens: machine-dependent, so only checked when present.
-        let blank = registered_extensions().into_iter().find(|e| system_icon_index(e) == generic_index() && app_icon_index(e).is_some());
+        let blank = registered_extensions()
+            .into_iter()
+            .find(|e| system_icon_index(e) == generic_index() && app_icon_index(e).is_some());
         if let Some(ext) = blank {
             let f = dir.join(format!("b.{ext}"));
             std::fs::write(&f, "x").unwrap();
             let mut p = std::ptr::null_mut();
-            unsafe { SHParseDisplayName(&HSTRING::from(f.as_os_str()), None, &mut p, 0, None) }.unwrap();
+            unsafe { SHParseDisplayName(&HSTRING::from(f.as_os_str()), None, &mut p, 0, None) }
+                .unwrap();
             let abs = unsafe { Pidl::from_raw(p) };
             let bmp = app_icon_bitmap(&abs, 96).expect("opener icon");
             let (px, w, _) = dib_pixels(bmp).unwrap();
             assert!(w == 48 || w == 256, "w={w}");
-            assert!(px.as_chunks::<4>().0.iter().any(|p| p[3] == 255), "{ext}: no opaque pixel");
+            assert!(
+                px.as_chunks::<4>().0.iter().any(|p| p[3] == 255),
+                "{ext}: no opaque pixel"
+            );
             unsafe {
                 let _ = DeleteObject(bmp.into());
             }
         } else {
-            eprintln!("no blank-page extension with an opener on this machine; bitmap path not exercised");
+            eprintln!(
+                "no blank-page extension with an opener on this machine; bitmap path not exercised"
+            );
         }
         std::fs::remove_dir_all(&dir).ok();
     }

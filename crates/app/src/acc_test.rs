@@ -8,9 +8,20 @@ use windows::Win32::Foundation::{HWND, POINT, RECT};
 use windows::Win32::Graphics::Gdi::ClientToScreen;
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::System::Variant::VARIANT;
-use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, IAccessible, SetWinEventHook, UnhookWinEvent};
+use windows::Win32::UI::Accessibility::{
+    HWINEVENTHOOK,
+    IAccessible,
+    SetWinEventHook,
+    UnhookWinEvent,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
-    DispatchMessageW, MSG, OBJID_CLIENT, PM_REMOVE, PeekMessageW, TranslateMessage, WINEVENT_OUTOFCONTEXT,
+    DispatchMessageW,
+    MSG,
+    OBJID_CLIENT,
+    PM_REMOVE,
+    PeekMessageW,
+    TranslateMessage,
+    WINEVENT_OUTOFCONTEXT,
 };
 use windows::core::Result;
 
@@ -41,11 +52,19 @@ pub fn kid(acc: &IAccessible, n: i32) -> Kid {
         let (mut x, mut y, mut w, mut h) = (0, 0, 0, 0);
         acc.accLocation(&mut x, &mut y, &mut w, &mut h, &v).unwrap();
         Kid {
-            name: acc.get_accName(&v).map(|b| b.to_string()).unwrap_or_default(),
-            description: acc.get_accDescription(&v).map(|b| b.to_string()).unwrap_or_default(),
+            name: acc.get_accName(&v).map(|b| b.display().to_string()).unwrap_or_default(),
+            description: acc
+                .get_accDescription(&v)
+                .map(|b| b.display().to_string())
+                .unwrap_or_default(),
             role: i4(&acc.get_accRole(&v).unwrap()) as u32,
             state: i4(&acc.get_accState(&v).unwrap()) as u32,
-            rect: RECT { left: x, top: y, right: x + w, bottom: y + h },
+            rect: RECT {
+                left: x,
+                top: y,
+                right: x + w,
+                bottom: y + h,
+            },
         }
     }
 }
@@ -60,12 +79,26 @@ pub fn root(acc: &IAccessible) -> Kid {
 }
 
 pub fn screen(hwnd: HWND, r: RECT) -> RECT {
-    let (mut a, mut b) = (POINT { x: r.left, y: r.top }, POINT { x: r.right, y: r.bottom });
+    let (mut a, mut b) = (
+        POINT {
+            x: r.left,
+            y: r.top,
+        },
+        POINT {
+            x: r.right,
+            y: r.bottom,
+        },
+    );
     unsafe {
         let _ = ClientToScreen(hwnd, &mut a);
         let _ = ClientToScreen(hwnd, &mut b);
     }
-    RECT { left: a.x, top: a.y, right: b.x, bottom: b.y }
+    RECT {
+        left: a.x,
+        top: a.y,
+        right: b.x,
+        bottom: b.y,
+    }
 }
 
 pub fn pump() {
@@ -91,7 +124,11 @@ pub fn uia_kids(hwnd: HWND) -> Vec<(String, i32, i32, bool)> {
     use rexplorer_core::com::ComInit;
     use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
     use windows::Win32::UI::Accessibility::{
-        CUIAutomation, IUIAutomation, UIA_PositionInSetPropertyId, UIA_SelectionItemIsSelectedPropertyId, UIA_SizeOfSetPropertyId,
+        CUIAutomation,
+        IUIAutomation,
+        UIA_PositionInSetPropertyId,
+        UIA_SelectionItemIsSelectedPropertyId,
+        UIA_SizeOfSetPropertyId,
     };
     // One client at a time: two starting together in one process get E_FAIL from UIA.
     static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -100,14 +137,23 @@ pub fn uia_kids(hwnd: HWND) -> Vec<(String, i32, i32, bool)> {
     let client = std::thread::spawn(move || {
         let _com = ComInit::mta();
         unsafe {
-            let u: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).unwrap();
+            let u: IUIAutomation =
+                CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).unwrap();
             let walk = u.RawViewWalker().unwrap();
             let mut out = Vec::new();
-            let mut k = walk.GetFirstChildElement(&u.ElementFromHandle(HWND(target as *mut _)).unwrap()).ok();
+            let mut k = walk
+                .GetFirstChildElement(&u.ElementFromHandle(HWND(target as *mut _)).unwrap())
+                .ok();
             while let Some(e) = k {
                 let get = |id| e.GetCurrentPropertyValue(id).unwrap();
-                let selected = bool::try_from(&get(UIA_SelectionItemIsSelectedPropertyId)).unwrap_or(false);
-                out.push((e.CurrentName().unwrap().to_string(), i4(&get(UIA_PositionInSetPropertyId)), i4(&get(UIA_SizeOfSetPropertyId)), selected));
+                let selected =
+                    bool::try_from(&get(UIA_SelectionItemIsSelectedPropertyId)).unwrap_or(false);
+                out.push((
+                    e.CurrentName().unwrap().display().to_string(),
+                    i4(&get(UIA_PositionInSetPropertyId)),
+                    i4(&get(UIA_SizeOfSetPropertyId)),
+                    selected,
+                ));
                 k = walk.GetNextSiblingElement(&e).ok();
             }
             out
@@ -124,7 +170,15 @@ thread_local! {
     static EVENTS: RefCell<Vec<(u32, isize, i32)>> = const { RefCell::new(Vec::new()) };
 }
 
-unsafe extern "system" fn record(_: HWINEVENTHOOK, event: u32, hwnd: HWND, id_object: i32, id_child: i32, _: u32, _: u32) {
+unsafe extern "system" fn record(
+    _: HWINEVENTHOOK,
+    event: u32,
+    hwnd: HWND,
+    id_object: i32,
+    id_child: i32,
+    _: u32,
+    _: u32,
+) {
     if id_object == OBJID_CLIENT.0 {
         EVENTS.with(|e| e.borrow_mut().push((event, hwnd.0 as isize, id_child)));
     }
@@ -140,7 +194,17 @@ pub fn hook() -> Hook {
 /// Events `lo ..= hi` (`access::say`'s live region change lies past `hook`'s range), into the same record.
 pub fn hook_range(lo: u32, hi: u32) -> Hook {
     EVENTS.with(|e| e.borrow_mut().clear());
-    let h = unsafe { SetWinEventHook(lo, hi, None, Some(record), std::process::id(), GetCurrentThreadId(), WINEVENT_OUTOFCONTEXT) };
+    let h = unsafe {
+        SetWinEventHook(
+            lo,
+            hi,
+            None,
+            Some(record),
+            std::process::id(),
+            GetCurrentThreadId(),
+            WINEVENT_OUTOFCONTEXT,
+        )
+    };
     Hook(h)
 }
 
@@ -148,7 +212,9 @@ impl Hook {
     /// Pumps, then returns and clears what was recorded as (event, hwnd, child id).
     pub fn take(&self) -> Vec<(u32, HWND, i32)> {
         pump();
-        EVENTS.with(|e| e.borrow_mut().drain(..).map(|(ev, h, c)| (ev, HWND(h as *mut _), c)).collect())
+        EVENTS.with(|e| {
+            e.borrow_mut().drain(..).map(|(ev, h, c)| (ev, HWND(h as *mut _), c)).collect()
+        })
     }
 }
 

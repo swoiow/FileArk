@@ -1,7 +1,15 @@
-"""Read-only passive FTP server on 127.0.0.1 for scripts\ftp-check.ps1 (#36). Standard library only.
+r"""Read-only passive FTP server on 127.0.0.1 for scripts\ftp-check.ps1 (#36). Standard library only.
 usage: ftp-server.py <root> <port> <user> <password> <logfile>
-A file whose name starts with "slow-" is sent 6 s after its RETR, for a copy given up while it waits."""
-import os, socket, socketserver, sys, threading, time
+A file whose name starts with "slow-" is sent 6 s after its RETR, for a copy given up while it waits.
+"""
+
+import os
+import socket
+import socketserver
+import sys
+import threading
+import time
+
 
 ROOT, PORT, USER, PASSWORD, LOG = os.path.abspath(sys.argv[1]), int(sys.argv[2]), sys.argv[3], sys.argv[4], sys.argv[5]
 
@@ -79,7 +87,11 @@ class Handler(socketserver.StreamRequestHandler):
                 self.pasv.bind(("127.0.0.1", 0))
                 self.pasv.listen(1)
                 port = self.pasv.getsockname()[1]
-                self.reply(f"227 Entering Passive Mode (127,0,0,1,{port >> 8},{port & 255})" if cmd == "PASV" else f"229 Entering Extended Passive Mode (|||{port}|)")
+                self.reply(
+                    f"227 Entering Passive Mode (127,0,0,1,{port >> 8},{port & 255})"
+                    if cmd == "PASV"
+                    else f"229 Entering Extended Passive Mode (|||{port}|)"
+                )
             elif cmd in ("LIST", "NLST"):
                 names = [a for a in arg.split() if not a.startswith("-")]
                 _, real = self.local(names[0] if names else ".")
@@ -101,7 +113,11 @@ class Handler(socketserver.StreamRequestHandler):
                 _, real = self.local(arg)
                 if real and os.path.isfile(real):
                     st = os.stat(real)
-                    self.reply(f"213 {st.st_size}" if cmd == "SIZE" else "213 " + time.strftime("%Y%m%d%H%M%S", time.gmtime(st.st_mtime)))
+                    self.reply(
+                        f"213 {st.st_size}"
+                        if cmd == "SIZE"
+                        else "213 " + time.strftime("%Y%m%d%H%M%S", time.gmtime(st.st_mtime))
+                    )
                 else:
                     self.reply("550 not a file")
             elif cmd == "REST":
@@ -123,7 +139,11 @@ class Handler(socketserver.StreamRequestHandler):
                 conn.close()
                 self.reply("226 done")
             else:
-                self.reply("550 read-only server" if cmd in ("STOR", "DELE", "MKD", "RMD", "RNFR", "RNTO", "APPE") else "502 not implemented")
+                self.reply(
+                    "550 read-only server"
+                    if cmd in ("STOR", "DELE", "MKD", "RMD", "RNFR", "RNTO", "APPE")
+                    else "502 not implemented"
+                )
 
 
 class Server(socketserver.ThreadingTCPServer):

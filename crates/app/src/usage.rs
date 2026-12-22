@@ -6,18 +6,31 @@
 //! The walk (`rexplorer_core::usage::scan`) runs on a worker and posts batches into the control's own mailbox; the
 //! tree lives in the tab's `Source::Usage`, so a tab switch keeps it and closing the tab stops the walk.
 
-use super::*;
-use crate::mailbox::Mailbox;
-use crate::nav::{Crumb, Show, Target};
-use rexplorer_core::access;
-use rexplorer_core::i18n::{tr, trf};
-use rexplorer_core::usage::{Cell, Dir, Found, NONE, Nest, Rect as Area, Tree, layout, neighbour, scan};
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+
+use rexplorer_core::access;
+use rexplorer_core::i18n::{tr, trf};
+use rexplorer_core::usage::{
+    Cell,
+    Dir,
+    Found,
+    NONE,
+    Nest,
+    Rect as Area,
+    Tree,
+    layout,
+    neighbour,
+    scan,
+};
 use windows::Win32::Foundation::COLORREF;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::UI::Accessibility::{ROLE_SYSTEM_LIST, ROLE_SYSTEM_LISTITEM};
+
+use super::*;
+use crate::mailbox::Mailbox;
+use crate::nav::{Crumb, Show, Target};
 
 /// A batch of the walk is in BATCH (posted to the control).
 const UM_BATCH: u32 = WM_APP + 0x58;
@@ -77,8 +90,16 @@ impl UsageView {
     /// The folder's crumbs, "Disk usage", then the folders zoomed into (none of them a place of its own).
     fn trail(&self) -> Vec<Crumb> {
         let mut c = self.crumbs.clone();
-        c.push(Crumb { name: tr("usage.crumb").to_string(), parsing: String::new(), pidl: None });
-        c.extend(self.zoom.iter().map(|&z| Crumb { name: self.tree.name(z).to_string(), parsing: String::new(), pidl: None }));
+        c.push(Crumb {
+            name: tr("usage.crumb").to_string(),
+            parsing: String::new(),
+            pidl: None,
+        });
+        c.extend(self.zoom.iter().map(|&z| Crumb {
+            name: self.tree.name(z).to_string(),
+            parsing: String::new(),
+            pidl: None,
+        }));
         c
     }
 
@@ -144,9 +165,25 @@ pub(crate) unsafe fn start(app: *mut App, push: bool) {
     let (root, pidl, name, parsing, editing, crumbs, list) = match &tab.source {
         Some(Source::Shell(l)) => {
             let f = &l.folder;
-            (PathBuf::from(&f.parsing_name), f.pidl.clone(), f.name.clone(), f.parsing_name.clone(), f.editing_name.clone(), tab.crumbs.clone(), false)
+            (
+                PathBuf::from(&f.parsing_name),
+                f.pidl.clone(),
+                f.name.clone(),
+                f.parsing_name.clone(),
+                f.editing_name.clone(),
+                tab.crumbs.clone(),
+                false,
+            )
         }
-        Some(Source::Usage(u)) => (u.root.clone(), u.pidl.clone(), u.name.clone(), u.parsing.clone(), u.editing.clone(), u.crumbs.clone(), u.list),
+        Some(Source::Usage(u)) => (
+            u.root.clone(),
+            u.pidl.clone(),
+            u.name.clone(),
+            u.parsing.clone(),
+            u.editing.clone(),
+            u.crumbs.clone(),
+            u.list,
+        ),
         _ => return,
     };
     // A load still in flight for this tab no longer lands here, nor does a change reload.
@@ -188,8 +225,23 @@ pub(crate) unsafe fn start(app: *mut App, push: bool) {
     nav::session_changed(app);
     let ctl = (*app).usage.0 as isize;
     std::thread::spawn(move || {
-        let post = |found: Vec<Found>, skipped: u32, done: bool| BATCH.post(ctl, UM_BATCH, Box::new(Batch { generation, found, skipped, done })).is_ok();
-        if let Some(skipped) = scan(&root, &cancel, &mut |found, skipped| post(found, skipped, false)) {
+        let post = |found: Vec<Found>, skipped: u32, done: bool| {
+            BATCH
+                .post(
+                    ctl,
+                    UM_BATCH,
+                    Box::new(Batch {
+                        generation,
+                        found,
+                        skipped,
+                        done,
+                    }),
+                )
+                .is_ok()
+        };
+        if let Some(skipped) = scan(&root, &cancel, &mut |found, skipped| {
+            post(found, skipped, false)
+        }) {
             post(Vec::new(), skipped, true);
         }
     });
@@ -197,12 +249,30 @@ pub(crate) unsafe fn start(app: *mut App, push: bool) {
 
 /// The status bar's left text.
 pub(crate) fn status(v: &UsageView) -> String {
-    let (items, size) = (v.tree.node(0).items as u64, crate::statusbar::format_size(v.tree.node(0).size));
+    let (items, size) = (
+        v.tree.node(0).items as u64,
+        crate::statusbar::format_size(v.tree.node(0).size),
+    );
     let mut s = if v.running {
-        trf(if items == 1 { "usage.status_running.one" } else { "usage.status_running.many" }, &[("n", &items), ("size", &size)])
+        trf(
+            if items == 1 {
+                "usage.status_running.one"
+            } else {
+                "usage.status_running.many"
+            },
+            &[("n", &items), ("size", &size)],
+        )
     } else {
-        let secs = format!("{:.1}", v.took.unwrap_or_default().as_secs_f64()).replace('.', tr("num.decimal"));
-        trf(if items == 1 { "usage.status_done.one" } else { "usage.status_done.many" }, &[("n", &items), ("size", &size), ("secs", &secs)])
+        let secs = format!("{:.1}", v.took.unwrap_or_default().as_secs_f64())
+            .replace('.', tr("num.decimal"));
+        trf(
+            if items == 1 {
+                "usage.status_done.one"
+            } else {
+                "usage.status_done.many"
+            },
+            &[("n", &items), ("size", &size), ("secs", &secs)],
+        )
     };
     if v.stopped {
         s.push_str("  \u{b7}  ");
@@ -210,7 +280,14 @@ pub(crate) fn status(v: &UsageView) -> String {
     }
     if v.skipped > 0 {
         s.push_str("  \u{b7}  ");
-        s.push_str(&trf(if v.skipped == 1 { "usage.status_skipped.one" } else { "usage.status_skipped.many" }, &[("n", &v.skipped)]));
+        s.push_str(&trf(
+            if v.skipped == 1 {
+                "usage.status_skipped.one"
+            } else {
+                "usage.status_skipped.many"
+            },
+            &[("n", &v.skipped)],
+        ));
     }
     s
 }
@@ -238,14 +315,18 @@ pub(crate) unsafe fn command(app: *mut App, cmd: u16) -> bool {
         CMD_PROPERTIES => focused_verb(app, "properties"),
         CMD_DELETE => delete_focus(app, GetKeyState(VK_SHIFT.0 as i32) < 0),
         CMD_OPEN_TAB => match focused_path(app) {
-            Some((p, true)) => nav::new_tab(app, Target::Name(p.display().to_string()), false, None),
+            Some((p, true)) => {
+                nav::new_tab(app, Target::Name(p.display().to_string()), false, None)
+            }
             _ => beep(),
         },
         CMD_VIEW1 => set_list(app, true),
         CMD_VIEW_LARGE => set_list(app, false),
-        CMD_SELECT_ALL | CMD_SELECT_NONE | CMD_INVERT | CMD_RENAME | CMD_CUT | CMD_COPY | CMD_PASTE | CMD_PASTE_SHORTCUT | CMD_NEW | CMD_NEW_FOLDER
-        | CMD_SORT | CMD_VIEW | CMD_VIEW_MENU | CMD_VIEW_XL | CMD_VIEW_MEDIUM | CMD_VIEW_SMALL | CMD_VIEW_LIST | CMD_VIEW_TILES | CMD_VIEW_CONTENT
-        | CMD_VIEW_THUMBS | CMD_FIT_COLUMNS | CMD_CHOOSE_DETAILS | CMD_RUN_AS | CMD_SHARE | CMD_COPY_PATH | CMD_PIN | CMD_COMPACT
+        CMD_SELECT_ALL | CMD_SELECT_NONE | CMD_INVERT | CMD_RENAME | CMD_CUT | CMD_COPY
+        | CMD_PASTE | CMD_PASTE_SHORTCUT | CMD_NEW | CMD_NEW_FOLDER | CMD_SORT | CMD_VIEW
+        | CMD_VIEW_MENU | CMD_VIEW_XL | CMD_VIEW_MEDIUM | CMD_VIEW_SMALL | CMD_VIEW_LIST
+        | CMD_VIEW_TILES | CMD_VIEW_CONTENT | CMD_VIEW_THUMBS | CMD_FIT_COLUMNS
+        | CMD_CHOOSE_DETAILS | CMD_RUN_AS | CMD_SHARE | CMD_COPY_PATH | CMD_PIN | CMD_COMPACT
         | CMD_ITEM_CHECKS => beep(),
         _ => return false,
     }
@@ -300,7 +381,9 @@ pub(crate) unsafe fn sync(app: *mut App) {
 
 /// The status bar's view buttons in Disk usage: Details marks the list, Large icons the map. None elsewhere.
 pub(crate) unsafe fn view_button(app: *mut App) -> Option<Option<usize>> {
-    IsWindowVisible((*app).usage).as_bool().then(|| view(app).map(|v| if v.list { 0 } else { 1 }))
+    IsWindowVisible((*app).usage)
+        .as_bool()
+        .then(|| view(app).map(|v| if v.list { 0 } else { 1 }))
 }
 
 unsafe fn refresh_control(app: *mut App) {
@@ -335,13 +418,19 @@ unsafe fn activate(app: *mut App, node: u32) {
     if node == NONE {
         return set_list(app, true);
     }
-    let Some(n) = v.tree.get(node).copied() else { return };
+    let Some(n) = v.tree.get(node).copied() else {
+        return;
+    };
     if n.dir {
         return zoom_to(app, node);
     }
     let path = v.tree.path(&v.root, node);
     if rexplorer_core::archive::is_rar(&path) {
-        return go(app, Target::Name(path.display().to_string()), nav::History::Push);
+        return go(
+            app,
+            Target::Name(path.display().to_string()),
+            nav::History::Push,
+        );
     }
     match item_shell_menu(app, &path) {
         // The shell shows its own error UI when a file cannot be opened.
@@ -404,7 +493,9 @@ unsafe fn after_zoom(app: *mut App) {
 }
 
 unsafe fn focused_verb(app: *mut App, verb: &str) {
-    let Some((path, _)) = focused_path(app) else { return beep() };
+    let Some((path, _)) = focused_path(app) else {
+        return beep();
+    };
     match item_shell_menu(app, &path) {
         Some(menu) => {
             let _ = menu.invoke_verb((*app).hwnd, verb, false);
@@ -417,7 +508,9 @@ unsafe fn focused_verb(app: *mut App, verb: &str) {
 /// once it is gone.
 unsafe fn delete_focus(app: *mut App, shift: bool) {
     let Some(v) = view(app) else { return };
-    let Some(n) = v.focus.filter(|&n| n != NONE) else { return beep() };
+    let Some(n) = v.focus.filter(|&n| n != NONE) else {
+        return beep();
+    };
     let (generation, path) = (v.generation, v.tree.path(&v.root, n));
     delete_path(app, generation, &path, shift);
 }
@@ -440,7 +533,9 @@ unsafe fn forget_if_gone(app: *mut App, generation: u64, path: &Path) {
         _ => None,
     });
     let Some(v) = found else { return };
-    let Ok(rel) = path.strip_prefix(&v.root) else { return };
+    let Ok(rel) = path.strip_prefix(&v.root) else {
+        return;
+    };
     let mut node = 0;
     for part in rel.components() {
         match v.tree.child_named(node, &part.as_os_str().to_string_lossy()) {
@@ -470,14 +565,22 @@ unsafe fn item_menu(app: *mut App, node: u32, pt: POINT) {
     if node == NONE || (*app).active_menu.is_some() {
         return beep();
     }
-    let (generation, path, dir) = (v.generation, v.tree.path(&v.root, node), v.tree.node(node).dir);
-    let Some(mut menu) = item_shell_menu(app, &path) else { return beep() };
+    let (generation, path, dir) = (
+        v.generation,
+        v.tree.path(&v.root, node),
+        v.tree.node(node).dir,
+    );
+    let Some(mut menu) = item_shell_menu(app, &path) else {
+        return beep();
+    };
     menu.add_after_open(OPEN_IN_LIST, tr("usage.open_in_list"));
     let _op = crate::watchdog::op("context menu");
     // The menu pumps messages: everything after it works from the copies taken above.
     match list::track_menu(app, menu, &[], pt) {
         Ok(Picked::Own(OPEN_IN_LIST)) => open_in_list(app, &path, dir),
-        Ok(Picked::Delete) => delete_path(app, generation, &path, GetKeyState(VK_SHIFT.0 as i32) < 0),
+        Ok(Picked::Delete) => {
+            delete_path(app, generation, &path, GetKeyState(VK_SHIFT.0 as i32) < 0)
+        }
         Ok(Picked::Rename) => beep(),
         // A shell entry may have moved or deleted it.
         _ => forget_if_gone(app, generation, &path),
@@ -487,11 +590,19 @@ unsafe fn item_menu(app: *mut App, node: u32, pt: POINT) {
 /// A folder as a normal folder view; a file's folder with the file selected.
 unsafe fn open_in_list(app: *mut App, path: &Path, dir: bool) {
     if dir {
-        return go(app, Target::Name(path.display().to_string()), nav::History::Push);
+        return go(
+            app,
+            Target::Name(path.display().to_string()),
+            nav::History::Push,
+        );
     }
     let Some(parent) = path.parent() else { return };
     cur(app).select_after = vec![path.display().to_string()];
-    go(app, Target::Name(parent.display().to_string()), nav::History::Push);
+    go(
+        app,
+        Target::Name(parent.display().to_string()),
+        nav::History::Push,
+    );
 }
 
 // ---- the control ------------------------------------------------------------------------------
@@ -585,9 +696,34 @@ pub(crate) unsafe fn create(app: *mut App, parent: HWND, id: usize) -> Result<HW
     )?;
     let style = WS_POPUP | WINDOW_STYLE(TTS_ALWAYSTIP | TTS_NOPREFIX);
     // The tip text is asked for (LPSTR_TEXTCALLBACKW, -1): TTN_GETDISPINFOW.
-    if let Ok(tip) = CreateWindowExW(WS_EX_TOPMOST | crate::rtl::layout(), TOOLTIPS_CLASSW, PCWSTR::null(), style, 0, 0, 0, 0, Some(h), None, None, None) {
-        let ti = TTTOOLINFOW { cbSize: size_of::<TTTOOLINFOW>() as u32, uFlags: TTF_SUBCLASS, hwnd: h, uId: 1, lpszText: PWSTR(-1isize as *mut u16), ..Default::default() };
-        SendMessageW(tip, TTM_ADDTOOLW, None, Some(LPARAM(&ti as *const _ as isize)));
+    if let Ok(tip) = CreateWindowExW(
+        WS_EX_TOPMOST | crate::rtl::layout(),
+        TOOLTIPS_CLASSW,
+        PCWSTR::null(),
+        style,
+        0,
+        0,
+        0,
+        0,
+        Some(h),
+        None,
+        None,
+        None,
+    ) {
+        let ti = TTTOOLINFOW {
+            cbSize: size_of::<TTTOOLINFOW>() as u32,
+            uFlags: TTF_SUBCLASS,
+            hwnd: h,
+            uId: 1,
+            lpszText: PWSTR(-1isize as *mut u16),
+            ..Default::default()
+        };
+        SendMessageW(
+            tip,
+            TTM_ADDTOOLW,
+            None,
+            Some(LPARAM(&ti as *const _ as isize)),
+        );
         SendMessageW(tip, TTM_SETMAXTIPWIDTH, None, Some(LPARAM(600)));
         if let Some(s) = state(h) {
             s.tip = tip;
@@ -613,7 +749,12 @@ unsafe fn client(hwnd: HWND) -> RECT {
 }
 
 fn px(r: &Area) -> RECT {
-    RECT { left: r.l.round() as i32, top: r.t.round() as i32, right: r.r.round() as i32, bottom: r.b.round() as i32 }
+    RECT {
+        left: r.l.round() as i32,
+        top: r.t.round() as i32,
+        right: r.r.round() as i32,
+        bottom: r.b.round() as i32,
+    }
 }
 
 /// `v` px at 96 dpi for the window's text size.
@@ -646,7 +787,10 @@ unsafe fn relayout(hwnd: HWND, s: &mut State) {
             let kids = v.tree.by_size(v.level());
             let mut items: Vec<u32> = kids.iter().take(LIST_MAX).copied().collect();
             let others = &kids[items.len()..];
-            let rest = (others.len() as u32, others.iter().map(|&k| v.tree.node(k).size).sum::<u64>());
+            let rest = (
+                others.len() as u32,
+                others.iter().map(|&k| v.tree.node(k).size).sum::<u64>(),
+            );
             if rest.0 > 0 {
                 items.push(NONE);
             }
@@ -654,7 +798,12 @@ unsafe fn relayout(hwnd: HWND, s: &mut State) {
             let rects = (0..items.len())
                 .map(|i| {
                     let y = rh + (i as f64 - s.scroll as f64) * rh;
-                    Area { l: 0.0, t: y, r: rc.right as f64, b: y + rh }
+                    Area {
+                        l: 0.0,
+                        t: y,
+                        r: rc.right as f64,
+                        b: y + rh,
+                    }
                 })
                 .collect();
             (Vec::new(), items, rects, rest)
@@ -668,7 +817,12 @@ unsafe fn relayout(hwnd: HWND, s: &mut State) {
                 pad: sc(hwnd, 3) as f64,
                 max_items: LIST_MAX,
             };
-            let area = Area { l: 0.0, t: 0.0, r: rc.right as f64, b: rc.bottom as f64 };
+            let area = Area {
+                l: 0.0,
+                t: 0.0,
+                r: rc.right as f64,
+                b: rc.bottom as f64,
+            };
             let cells = layout(&v.tree, v.level(), area, &nest);
             let top: Vec<&Cell> = cells.iter().filter(|c| c.depth == 0).collect();
             let rest = top.iter().find(|c| c.node == NONE).map_or((0, 0), |c| c.rest);
@@ -680,7 +834,8 @@ unsafe fn relayout(hwnd: HWND, s: &mut State) {
     (s.cells, s.items, s.rects, s.rest) = (cells, items, rects, rest);
     // The focus stays on an item that is there; with the keyboard here, one item always has it.
     if let Some(v) = view(s.app)
-        && (v.focus.is_some_and(|f| !s.items.contains(&f)) || (v.focus.is_none() && GetFocus() == hwnd))
+        && (v.focus.is_some_and(|f| !s.items.contains(&f))
+            || (v.focus.is_none() && GetFocus() == hwnd))
     {
         v.focus = s.items.first().copied();
     }
@@ -692,7 +847,15 @@ unsafe fn sync_scroll(hwnd: HWND, s: &mut State) {
     let page = rows_shown(hwnd, s);
     let n = if list { s.items.len() as i32 } else { 0 };
     s.scroll = s.scroll.clamp(0, (n - page).max(0));
-    let si = SCROLLINFO { cbSize: size_of::<SCROLLINFO>() as u32, fMask: SIF_ALL, nMin: 0, nMax: (n - 1).max(0), nPage: page as u32, nPos: s.scroll, nTrackPos: 0 };
+    let si = SCROLLINFO {
+        cbSize: size_of::<SCROLLINFO>() as u32,
+        fMask: SIF_ALL,
+        nMin: 0,
+        nMax: (n - 1).max(0),
+        nPage: page as u32,
+        nPos: s.scroll,
+        nTrackPos: 0,
+    };
     SetScrollInfo(hwnd, SB_VERT, &si, true);
 }
 
@@ -749,46 +912,99 @@ unsafe fn hit(s: &State, x: i32, y: i32) -> Option<usize> {
 /// The level's item a map cell lies in.
 fn top_item(s: &State, cell: usize) -> Option<usize> {
     let c = s.cells.get(cell)?;
-    let inside = |p: &Cell| p.depth == 0 && p.rect.l <= c.rect.l && p.rect.r >= c.rect.r && p.rect.t <= c.rect.t && p.rect.b >= c.rect.b;
-    let top = if c.depth == 0 { cell } else { s.cells[..cell].iter().rposition(inside)? };
+    let inside = |p: &Cell| {
+        p.depth == 0
+            && p.rect.l <= c.rect.l
+            && p.rect.r >= c.rect.r
+            && p.rect.t <= c.rect.t
+            && p.rect.b >= c.rect.b
+    };
+    let top = if c.depth == 0 {
+        cell
+    } else {
+        s.cells[..cell].iter().rposition(inside)?
+    };
     s.items.iter().position(|&i| i == s.cells[top].node)
 }
 
 /// The node at a hit (a cell or a row); NONE for the smaller items.
 fn hit_node(s: &State, list: bool, h: usize) -> Option<u32> {
-    if list { s.items.get(h).copied() } else { s.cells.get(h).map(|c| c.node) }
+    if list {
+        s.items.get(h).copied()
+    } else {
+        s.cells.get(h).map(|c| c.node)
+    }
 }
 
 fn share(part: u64, whole: u64) -> String {
-    let pct = if whole == 0 { 0.0 } else { part as f64 * 100.0 / whole as f64 };
+    let pct = if whole == 0 {
+        0.0
+    } else {
+        part as f64 * 100.0 / whole as f64
+    };
     format!("{pct:.1} %").replace('.', tr("num.decimal"))
 }
 
 fn rest_name(n: u32) -> String {
-    trf(if n == 1 { "usage.rest.one" } else { "usage.rest.many" }, &[("n", &n)])
+    trf(
+        if n == 1 {
+            "usage.rest.one"
+        } else {
+            "usage.rest.many"
+        },
+        &[("n", &n)],
+    )
 }
 
 fn items_text(n: u32) -> String {
     let n = n as u64;
-    trf(if n == 1 { "usage.items.one" } else { "usage.items.many" }, &[("n", &n)])
+    trf(
+        if n == 1 {
+            "usage.items.one"
+        } else {
+            "usage.items.many"
+        },
+        &[("n", &n)],
+    )
 }
 
 /// An item's words for screen readers: name, size and share as its name; kind and count as its description.
 fn words(v: &UsageView, rest: (u32, u64), node: u32, parent: u32) -> (String, String) {
     let whole = v.tree.node(parent).size;
     if node == NONE {
-        return (format!("{}, {}, {}", rest_name(rest.0), crate::statusbar::format_size(rest.1), share(rest.1, whole)), String::new());
+        return (
+            format!(
+                "{}, {}, {}",
+                rest_name(rest.0),
+                crate::statusbar::format_size(rest.1),
+                share(rest.1, whole)
+            ),
+            String::new(),
+        );
     }
     let n = v.tree.node(node);
-    let name = format!("{}, {}, {}", v.tree.name(node), crate::statusbar::format_size(n.size), share(n.size, whole));
-    let desc = if n.dir { format!("{}, {}", tr("usage.folder"), items_text(n.items)) } else { tr("usage.file").to_string() };
+    let name = format!(
+        "{}, {}, {}",
+        v.tree.name(node),
+        crate::statusbar::format_size(n.size),
+        share(n.size, whole)
+    );
+    let desc = if n.dir {
+        format!("{}, {}", tr("usage.folder"), items_text(n.items))
+    } else {
+        tr("usage.file").to_string()
+    };
     (name, desc)
 }
 
 /// The hovered rectangle's tip: its full path, its size and share of its folder, its item count.
 unsafe fn tip_for(s: &State, h: usize) -> String {
-    let Some(v) = view(s.app) else { return String::new() };
-    let Some(node) = hit_node(s, v.list, h) else { return String::new() };
+    let Some(v) = view(s.app) else {
+        return String::new();
+    };
+    let Some(node) = hit_node(s, v.list, h) else {
+        return String::new();
+    };
     let parent = if v.list { v.level() } else { s.cells[h].parent };
     if node == NONE {
         let rest = if v.list { s.rest } else { s.cells[h].rest };
@@ -797,7 +1013,14 @@ unsafe fn tip_for(s: &State, h: usize) -> String {
     let n = v.tree.node(node);
     let size = crate::statusbar::format_size(n.size);
     let mut lines = vec![v.tree.path(&v.root, node).display().to_string()];
-    lines.push(trf("usage.tip_size", &[("size", &size), ("share", &share(n.size, v.tree.node(parent).size)), ("parent", &v.tree.name(parent))]));
+    lines.push(trf(
+        "usage.tip_size",
+        &[
+            ("size", &size),
+            ("share", &share(n.size, v.tree.node(parent).size)),
+            ("parent", &v.tree.name(parent)),
+        ],
+    ));
     if n.dir {
         lines.push(items_text(n.items));
     }
@@ -821,7 +1044,9 @@ unsafe fn acc_tree(hwnd: HWND, s: &State, t: &mut access::Tree) {
             description,
             role: ROLE_SYSTEM_LISTITEM,
             // The server adds focusable and focused (`t.focus`).
-            state: STATE_SYSTEM_SELECTABLE | if on { STATE_SYSTEM_SELECTED } else { 0 } | if off { STATE_SYSTEM_OFFSCREEN.0 } else { 0 },
+            state: STATE_SYSTEM_SELECTABLE
+                | if on { STATE_SYSTEM_SELECTED } else { 0 }
+                | if off { STATE_SYSTEM_OFFSCREEN.0 } else { 0 },
             rect: r,
             action: tr("tb.action_open"),
             ..Default::default()
@@ -830,7 +1055,11 @@ unsafe fn acc_tree(hwnd: HWND, s: &State, t: &mut access::Tree) {
 }
 
 unsafe fn ui_font(s: &State) -> HFONT {
-    if s.font.is_invalid() { HFONT(GetStockObject(DEFAULT_GUI_FONT).0) } else { s.font }
+    if s.font.is_invalid() {
+        HFONT(GetStockObject(DEFAULT_GUI_FONT).0)
+    } else {
+        s.font
+    }
 }
 
 unsafe fn text(dc: HDC, s: &str, r: RECT, flags: DRAW_TEXT_FORMAT) {
@@ -872,7 +1101,16 @@ unsafe fn paint(hwnd: HWND, s: &mut State) {
     if let Some(v) = view(s.app) {
         if s.items.is_empty() {
             SetTextColor(dc, COLORREF(t.secondary_text));
-            text(dc, tr(if v.running { "usage.reading" } else { "usage.empty" }), rc, DT_SINGLELINE | DT_VCENTER | DT_CENTER | DT_END_ELLIPSIS);
+            text(
+                dc,
+                tr(if v.running {
+                    "usage.reading"
+                } else {
+                    "usage.empty"
+                }),
+                rc,
+                DT_SINGLELINE | DT_VCENTER | DT_CENTER | DT_END_ELLIPSIS,
+            );
         } else if v.list {
             paint_list(hwnd, dc, s, v, &t, focused);
         } else {
@@ -891,7 +1129,11 @@ unsafe fn paint_map(hwnd: HWND, dc: HDC, s: &State, v: &UsageView, t: &Theme, fo
     let one = DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS;
     let (pad, line) = (sc(hwnd, 4), s.line);
     let contrast = t.contrast;
-    let border = if contrast.is_some() { t.text } else { theme::blend(t.surface, t.text, 0.35) };
+    let border = if contrast.is_some() {
+        t.text
+    } else {
+        theme::blend(t.surface, t.text, 0.35)
+    };
     for c in &s.cells {
         let r = px(&c.rect);
         if r.right - r.left < 1 || r.bottom - r.top < 1 {
@@ -909,13 +1151,24 @@ unsafe fn paint_map(hwnd: HWND, dc: HDC, s: &State, v: &UsageView, t: &Theme, fo
         };
         fill(dc, &r, shade);
         if rest {
-            let hatch = CreateHatchBrush(HS_BDIAGONAL, COLORREF(contrast.map_or(theme::blend(t.surface, t.text, 0.25), |c| c.gray)));
+            let hatch = CreateHatchBrush(
+                HS_BDIAGONAL,
+                COLORREF(contrast.map_or(theme::blend(t.surface, t.text, 0.25), |c| c.gray)),
+            );
             FillRect(dc, &r, hatch);
             let _ = DeleteObject(hatch.into());
         }
-        let nested = dir && c.depth < 2 && r.right - r.left >= line * 3 && r.bottom - r.top >= line * 3;
+        let nested =
+            dir && c.depth < 2 && r.right - r.left >= line * 3 && r.bottom - r.top >= line * 3;
         if nested && contrast.is_none() {
-            fill(dc, &RECT { bottom: (r.top + line + pad).min(r.bottom), ..r }, theme::blend(t.surface, t.accent, 0.22 + 0.08 * d));
+            fill(
+                dc,
+                &RECT {
+                    bottom: (r.top + line + pad).min(r.bottom),
+                    ..r
+                },
+                theme::blend(t.surface, t.accent, 0.22 + 0.08 * d),
+            );
         }
         frame(dc, &r, border);
         // A label where it fits: the name, and the size under it (after it in a folder's header or a low box).
@@ -923,32 +1176,73 @@ unsafe fn paint_map(hwnd: HWND, dc: HDC, s: &State, v: &UsageView, t: &Theme, fo
             let (name, size) = if rest {
                 (rest_name(c.rest.0), crate::statusbar::format_size(c.rest.1))
             } else {
-                (v.tree.name(c.node).to_string(), crate::statusbar::format_size(v.tree.node(c.node).size))
+                (
+                    v.tree.name(c.node).to_string(),
+                    crate::statusbar::format_size(v.tree.node(c.node).size),
+                )
             };
             SetTextColor(dc, COLORREF(t.text));
-            let first = RECT { left: r.left + pad, top: r.top + 1, right: r.right - pad, bottom: r.top + line + pad };
+            let first = RECT {
+                left: r.left + pad,
+                top: r.top + 1,
+                right: r.right - pad,
+                bottom: r.top + line + pad,
+            };
             if nested || r.bottom - r.top < 2 * line + pad {
                 text(dc, &format!("{name}  {size}"), first, one);
             } else {
                 text(dc, &name, first, one);
                 SetTextColor(dc, COLORREF(t.secondary_text));
-                text(dc, &size, RECT { top: first.bottom - pad / 2, bottom: first.bottom + line, ..first }, one);
+                text(
+                    dc,
+                    &size,
+                    RECT {
+                        top: first.bottom - pad / 2,
+                        bottom: first.bottom + line,
+                        ..first
+                    },
+                    one,
+                );
             }
         }
     }
     if let Some(r) = s.hover.and_then(|h| s.cells.get(h)).map(|c| px(&c.rect)) {
         let width = (GetDpiForWindow(hwnd) as i32 / 96).max(1);
-        theme::outline_round(dc, &r, contrast.map_or(theme::blend(t.surface, t.text, 0.7), |c| c.hot), 0, width);
+        theme::outline_round(
+            dc,
+            &r,
+            contrast.map_or(theme::blend(t.surface, t.text, 0.7), |c| c.hot),
+            0,
+            width,
+        );
     }
     if let Some(i) = focus_index(s) {
         let r = px(&s.rects[i]);
         // Thick while the map has the keyboard, thin otherwise, so the place is kept in sight.
         let w = if focused { sc(hwnd, 3).max(2) } else { 1 };
-        theme::outline_round(dc, &r, if contrast.is_some() { t.selection } else { t.accent }, 0, w);
+        theme::outline_round(
+            dc,
+            &r,
+            if contrast.is_some() {
+                t.selection
+            } else {
+                t.accent
+            },
+            0,
+            w,
+        );
         if focused {
             SetTextColor(dc, COLORREF(t.text));
             SetBkColor(dc, COLORREF(t.surface));
-            let _ = DrawFocusRect(dc, &RECT { left: r.left + w + 1, top: r.top + w + 1, right: r.right - w - 1, bottom: r.bottom - w - 1 });
+            let _ = DrawFocusRect(
+                dc,
+                &RECT {
+                    left: r.left + w + 1,
+                    top: r.top + w + 1,
+                    right: r.right - w - 1,
+                    bottom: r.bottom - w - 1,
+                },
+            );
         }
     }
 }
@@ -961,13 +1255,37 @@ unsafe fn paint_list(hwnd: HWND, dc: HDC, s: &State, v: &UsageView, t: &Theme, f
     let rc = client(hwnd);
     let (pad, rh) = (sc(hwnd, 8), row_h(s));
     let w = rc.right as f64;
-    let col = |i: usize, r: &RECT| RECT { left: (w * COLS[i]) as i32 + pad, right: COLS.get(i + 1).map_or(r.right, |&x| (w * x) as i32) - pad, ..*r };
-    let header = RECT { left: 0, top: 0, right: rc.right, bottom: rh };
+    let col = |i: usize, r: &RECT| RECT {
+        left: (w * COLS[i]) as i32 + pad,
+        right: COLS.get(i + 1).map_or(r.right, |&x| (w * x) as i32) - pad,
+        ..*r
+    };
+    let header = RECT {
+        left: 0,
+        top: 0,
+        right: rc.right,
+        bottom: rh,
+    };
     SetTextColor(dc, COLORREF(t.secondary_text));
-    for (i, key) in ["col.name", "col.size", "usage.col_share", "usage.col_items"].into_iter().enumerate() {
-        text(dc, tr(key), col(i, &header), one | if i == 0 { DT_LEFT } else { DT_RIGHT });
+    for (i, key) in ["col.name", "col.size", "usage.col_share", "usage.col_items"]
+        .into_iter()
+        .enumerate()
+    {
+        text(
+            dc,
+            tr(key),
+            col(i, &header),
+            one | if i == 0 { DT_LEFT } else { DT_RIGHT },
+        );
     }
-    fill(dc, &RECT { top: rh - 1, ..header }, theme::blend(t.surface, t.text, 0.2));
+    fill(
+        dc,
+        &RECT {
+            top: rh - 1,
+            ..header
+        },
+        theme::blend(t.surface, t.text, 0.2),
+    );
     let whole = v.tree.node(v.level()).size;
     let fi = focus_index(s);
     for (i, &node) in s.items.iter().enumerate() {
@@ -977,7 +1295,15 @@ unsafe fn paint_list(hwnd: HWND, dc: HDC, s: &State, v: &UsageView, t: &Theme, f
         }
         let picked = fi == Some(i);
         if picked {
-            fill(dc, &r, if focused || t.contrast.is_some() { t.selection } else { theme::blend(t.selection, t.surface, 0.4) });
+            fill(
+                dc,
+                &r,
+                if focused || t.contrast.is_some() {
+                    t.selection
+                } else {
+                    theme::blend(t.selection, t.surface, 0.4)
+                },
+            );
         } else if s.hover == Some(i) {
             fill(dc, &r, theme::hover(t));
             theme::hot_outline(dc, &r, t, 0, GetDpiForWindow(hwnd));
@@ -988,16 +1314,51 @@ unsafe fn paint_list(hwnd: HWND, dc: HDC, s: &State, v: &UsageView, t: &Theme, f
         } else {
             let n = v.tree.node(node);
             // A folder ends in "\": the kind shows without colour.
-            let shown = if n.dir { format!("{}\\", v.tree.name(node)) } else { v.tree.name(node).to_string() };
-            (shown, n.size, if n.dir { n.items.to_string() } else { String::new() })
+            let shown = if n.dir {
+                format!("{}\\", v.tree.name(node))
+            } else {
+                v.tree.name(node).to_string()
+            };
+            (
+                shown,
+                n.size,
+                if n.dir {
+                    n.items.to_string()
+                } else {
+                    String::new()
+                },
+            )
         };
         SetTextColor(dc, COLORREF(ink(t.text)));
         text(dc, &name, col(0, &r), one);
-        text(dc, &crate::statusbar::format_size(bytes), col(1, &r), one | DT_RIGHT);
+        text(
+            dc,
+            &crate::statusbar::format_size(bytes),
+            col(1, &r),
+            one | DT_RIGHT,
+        );
         let sh = col(2, &r);
-        let bar_w = ((sh.right - sh.left) as f64 * if whole == 0 { 0.0 } else { bytes as f64 / whole as f64 }) as i32;
-        let bar = RECT { left: sh.left, right: sh.left + bar_w.max(0), top: r.top + rh / 3, bottom: r.bottom - rh / 3 };
-        fill(dc, &bar, if t.contrast.is_some() { ink(t.text) } else { theme::blend(t.surface, t.accent, 0.45) });
+        let bar_w = ((sh.right - sh.left) as f64
+            * if whole == 0 {
+                0.0
+            } else {
+                bytes as f64 / whole as f64
+            }) as i32;
+        let bar = RECT {
+            left: sh.left,
+            right: sh.left + bar_w.max(0),
+            top: r.top + rh / 3,
+            bottom: r.bottom - rh / 3,
+        };
+        fill(
+            dc,
+            &bar,
+            if t.contrast.is_some() {
+                ink(t.text)
+            } else {
+                theme::blend(t.surface, t.accent, 0.45)
+            },
+        );
         SetTextColor(dc, COLORREF(ink(t.secondary_text)));
         text(dc, &share(bytes, whole), sh, one | DT_RIGHT);
         text(dc, &items, col(3, &r), one | DT_RIGHT);
@@ -1007,7 +1368,14 @@ unsafe fn paint_list(hwnd: HWND, dc: HDC, s: &State, v: &UsageView, t: &Theme, f
                 SetBkColor(dc, COLORREF(t.surface));
                 let _ = DrawFocusRect(dc, &r);
             } else {
-                theme::focus_ring(dc, &r, t, t.selection, 6 * GetDpiForWindow(hwnd) as i32 / 96, GetDpiForWindow(hwnd));
+                theme::focus_ring(
+                    dc,
+                    &r,
+                    t,
+                    t.selection,
+                    6 * GetDpiForWindow(hwnd) as i32 / 96,
+                    GetDpiForWindow(hwnd),
+                );
             }
         }
     }
@@ -1063,14 +1431,37 @@ unsafe fn on_hover(hwnd: HWND, s: &mut State, h: Option<usize>) {
     }
     // The tool is the hovered rectangle: moving onto another starts that one's tip.
     let list = view(s.app).is_some_and(|v| v.list);
-    let r = h.and_then(|h| if list { s.rects.get(h) } else { s.cells.get(h).map(|c| &c.rect) }).map(px).unwrap_or_default();
+    let r = h
+        .and_then(|h| {
+            if list {
+                s.rects.get(h)
+            } else {
+                s.cells.get(h).map(|c| &c.rect)
+            }
+        })
+        .map(px)
+        .unwrap_or_default();
     SendMessageW(s.tip, TTM_POP, None, None);
-    let ti = TTTOOLINFOW { cbSize: size_of::<TTTOOLINFOW>() as u32, hwnd, uId: 1, rect: r, ..Default::default() };
-    SendMessageW(s.tip, TTM_NEWTOOLRECTW, None, Some(LPARAM(&ti as *const _ as isize)));
+    let ti = TTTOOLINFOW {
+        cbSize: size_of::<TTTOOLINFOW>() as u32,
+        hwnd,
+        uId: 1,
+        rect: r,
+        ..Default::default()
+    };
+    SendMessageW(
+        s.tip,
+        TTM_NEWTOOLRECTW,
+        None,
+        Some(LPARAM(&ti as *const _ as isize)),
+    );
 }
 
 fn point(lparam: LPARAM) -> (i32, i32) {
-    ((lparam.0 & 0xFFFF) as i16 as i32, ((lparam.0 >> 16) & 0xFFFF) as i16 as i32)
+    (
+        (lparam.0 & 0xFFFF) as i16 as i32,
+        ((lparam.0 >> 16) & 0xFFFF) as i16 as i32,
+    )
 }
 
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
@@ -1087,7 +1478,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         BATCH.forget(hwnd);
         return DefWindowProcW(hwnd, msg, wparam, lparam);
     }
-    let Some(s) = state(hwnd) else { return DefWindowProcW(hwnd, msg, wparam, lparam) };
+    let Some(s) = state(hwnd) else {
+        return DefWindowProcW(hwnd, msg, wparam, lparam);
+    };
     let app = s.app;
     match msg {
         WM_ERASEBKGND => return LRESULT(1),
@@ -1104,7 +1497,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             let _ = InvalidateRect(Some(hwnd), None, false);
         }
         WM_PAINT => paint(hwnd, s),
-        WM_GETOBJECT if access::is_client(lparam) => return s.acc.get_or_insert_with(|| access::Server::new(hwnd)).answer(wparam),
+        WM_GETOBJECT if access::is_client(lparam) => {
+            return s.acc.get_or_insert_with(|| access::Server::new(hwnd)).answer(wparam);
+        }
         access::WM_ACC_ITEMS if access::own_send(hwnd, msg, lparam) => {
             acc_tree(hwnd, s, &mut *(lparam.0 as *mut access::Tree));
             return LRESULT(1);
@@ -1115,12 +1510,16 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             }
         }
         UM_BATCH => {
-            let Some(b) = BATCH.take(hwnd) else { return LRESULT(0) };
+            let Some(b) = BATCH.take(hwnd) else {
+                return LRESULT(0);
+            };
             let found = (*app).tabs.iter_mut().enumerate().find_map(|(i, t)| match &mut t.source {
                 Some(Source::Usage(u)) if u.generation == b.generation => Some((i, u)),
                 _ => None,
             });
-            let Some((ti, v)) = found else { return LRESULT(0) };
+            let Some((ti, v)) = found else {
+                return LRESULT(0);
+            };
             for f in b.found {
                 v.tree.add(f.parent, &f.name, f.size, f.dir);
             }
@@ -1151,7 +1550,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         }
         WM_VSCROLL => {
             let page = rows_shown(hwnd, s);
-            let mut si = SCROLLINFO { cbSize: size_of::<SCROLLINFO>() as u32, fMask: SIF_TRACKPOS, ..Default::default() };
+            let mut si = SCROLLINFO {
+                cbSize: size_of::<SCROLLINFO>() as u32,
+                fMask: SIF_TRACKPOS,
+                ..Default::default()
+            };
             let _ = GetScrollInfo(hwnd, SB_VERT, &mut si);
             let top = match SCROLLBAR_COMMAND((wparam.0 & 0xFFFF) as i32) {
                 SB_LINEUP => s.scroll - 1,
@@ -1171,7 +1574,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         }
         WM_MOUSEMOVE => {
             if !s.tracking {
-                let mut tme = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: hwnd, dwHoverTime: 0 };
+                let mut tme = TRACKMOUSEEVENT {
+                    cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                    dwFlags: TME_LEAVE,
+                    hwndTrack: hwnd,
+                    dwHoverTime: 0,
+                };
                 s.tracking = TrackMouseEvent(&mut tme).is_ok();
             }
             let (x, y) = point(lparam);
@@ -1184,10 +1592,14 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         }
         WM_LBUTTONDOWN => {
             let _ = SetFocus(Some(hwnd));
-            let Some(v) = view(app) else { return LRESULT(0) };
+            let Some(v) = view(app) else {
+                return LRESULT(0);
+            };
             let list = v.list;
             let (x, y) = point(lparam);
-            let Some(h) = hit(s, x, y) else { return LRESULT(0) };
+            let Some(h) = hit(s, x, y) else {
+                return LRESULT(0);
+            };
             match hit_node(s, list, h) {
                 // A click on a folder of the map zooms into it.
                 Some(n) if !list && n != NONE && v.tree.node(n).dir => {
@@ -1203,7 +1615,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         }
         WM_LBUTTONDBLCLK => {
             let now = GetMessageTime() as u32;
-            if s.zoomed_at.take().is_some_and(|at| now.wrapping_sub(at) <= GetDoubleClickTime()) {
+            if s.zoomed_at
+                .take()
+                .is_some_and(|at| now.wrapping_sub(at) <= GetDoubleClickTime())
+            {
                 return LRESULT(0);
             }
             let list = view(app).is_some_and(|v| v.list);
@@ -1216,9 +1631,14 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             let list = view(app).is_some_and(|v| v.list);
             let (node, pt) = if lparam.0 == -1 {
                 // The keyboard: the focused item, at its middle.
-                let Some(i) = focus_index(s) else { return LRESULT(0) };
+                let Some(i) = focus_index(s) else {
+                    return LRESULT(0);
+                };
                 let r = px(&s.rects[i]);
-                let mut pt = POINT { x: (r.left + r.right) / 2, y: ((r.top + r.bottom) / 2).max(0) };
+                let mut pt = POINT {
+                    x: (r.left + r.right) / 2,
+                    y: ((r.top + r.bottom) / 2).max(0),
+                };
                 let _ = ClientToScreen(hwnd, &mut pt);
                 (s.items[i], pt)
             } else {
@@ -1239,16 +1659,29 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         }
         WM_CHAR => {
             let now = GetMessageTime() as u32;
-            let (typed, needle) = crate::list::type_ahead(&s.typed, s.typed_at, now, char::from_u32(wparam.0 as u32).unwrap_or('\0'));
+            let (typed, needle) = crate::list::type_ahead(
+                &s.typed,
+                s.typed_at,
+                now,
+                char::from_u32(wparam.0 as u32).unwrap_or('\0'),
+            );
             if !needle.is_empty()
                 && let Some(v) = view(app)
             {
                 s.typed = typed;
                 s.typed_at = now;
                 let at = focus_index(s);
-                let start = if needle.chars().count() == 1 { at.map_or(0, |f| f + 1) } else { at.unwrap_or(0) };
+                let start = if needle.chars().count() == 1 {
+                    at.map_or(0, |f| f + 1)
+                } else {
+                    at.unwrap_or(0)
+                };
                 let found = crate::list::find_prefix(s.items.len(), start, true, &needle, |i| {
-                    s.items.get(i).filter(|&&n| n != NONE).map(|&n| v.tree.name(n).to_string()).unwrap_or_default()
+                    s.items
+                        .get(i)
+                        .filter(|&&n| n != NONE)
+                        .map(|&n| v.tree.name(n).to_string())
+                        .unwrap_or_default()
                 });
                 if let Some(i) = found {
                     set_focus_item(hwnd, s, i);

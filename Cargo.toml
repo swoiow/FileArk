@@ -1,21 +1,46 @@
 [workspace]
-resolver = "2"
+resolver = "3"
 members = ["crates/core", "crates/app"]
 
+# Centralized package metadata: member crates inherit, never repeat. One version for the
+# whole workspace, bumped here only.
 [workspace.package]
-# 1.88: let-chains and slice::as_chunks, both used in the sources (edition 2024 alone needs 1.85).
-rust-version = "1.88"
+version = "1.5.0"
+edition = "2024"
+# 1.100: workspace toolchain floor (see rust-toolchain.toml).
+rust-version = "1.100"
+license = "MIT"
+repository = "https://github.com/swoiow/FileArk"
 
+# Centralized dependencies: versions live here only; member crates pick features.
 [workspace.dependencies]
-# Pinned on purpose: the windows crate breaks its API across minors. Upgrade deliberately.
-windows = "=0.62.2"
+rexplorer-core = { path = "crates/core" }
+# The windows family shares one version since 0.100; upgrade windows, windows-core and
+# windows-collections together.
+windows = "0.101"
 # Same version as windows: the #[implement] macro needs windows-core as a direct dependency.
-windows-core = "=0.62.2"
+windows-core = "0.101"
+# The windows crate's own WinRT collections: IIterable for the share sheet.
+windows-collections = "0.101"
+# RAR has no shell namespace handler; this bundles libunrar and builds it with cc.
+# Built from vendor/unrar-ng through [patch.crates-io] below: 0.7.7 with one out-of-bounds read fixed.
+unrar-ng = "0.7.7"
+# "Rename several": its regular expressions. No dependencies of its own.
+regex-lite = "0.1.9"
 
 # unrar-ng 0.7.7 with one out-of-bounds read fixed; vendor/unrar-ng/VENDORED.md says what, why and when to drop it.
 [patch.crates-io]
 unrar-ng = { path = "vendor/unrar-ng" }
 
 [profile.release]
+opt-level = 3
+debug = 0
+split-debuginfo = "off"
+strip = "symbols"
+debug-assertions = false
+overflow-checks = false
 lto = true
+panic = "abort"
+incremental = false
 codegen-units = 1
+rpath = false

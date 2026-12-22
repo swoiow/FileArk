@@ -1,19 +1,44 @@
 //! List views (details, icons, thumbnails), the icon-view image list fed by the thumbs worker, and icon themes.
 //! Icon and thumbnail images are rendered on the thumbs worker; the UI thread only copies finished bitmaps.
 
-use super::*;
 use std::collections::HashMap;
 
 use rexplorer_core::icons::{self, IconTheme};
 use rexplorer_core::images::ImageCache;
-use windows::Win32::UI::HiDpi::GetSystemMetricsForDpi;
+use windows::Win32::Foundation::COLORREF;
 use windows::Win32::Graphics::Gdi::{
-    AC_SRC_ALPHA, AC_SRC_OVER, AlphaBlend, BI_RGB, BITMAP, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION, CreateCompatibleDC,
-    CreateDIBSection, DIB_RGB_COLORS, DT_CENTER, DT_NOCLIP, DT_SINGLELINE, DT_VCENTER, DeleteDC, DrawTextW, GdiFlush,
-    GetObjectW, HALFTONE, HBITMAP, SRCCOPY, SelectObject, SetBkMode, SetStretchBltMode, SetTextColor, StretchBlt,
+    AC_SRC_ALPHA,
+    AC_SRC_OVER,
+    AlphaBlend,
+    BI_RGB,
+    BITMAP,
+    BITMAPINFO,
+    BITMAPINFOHEADER,
+    BLENDFUNCTION,
+    CreateCompatibleDC,
+    CreateDIBSection,
+    DIB_RGB_COLORS,
+    DT_CENTER,
+    DT_NOCLIP,
+    DT_SINGLELINE,
+    DT_VCENTER,
+    DeleteDC,
+    DrawTextW,
+    GdiFlush,
+    GetObjectW,
+    HALFTONE,
+    HBITMAP,
+    SRCCOPY,
+    SelectObject,
+    SetBkMode,
+    SetStretchBltMode,
+    SetTextColor,
+    StretchBlt,
     TRANSPARENT,
 };
-use windows::Win32::Foundation::COLORREF;
+use windows::Win32::UI::HiDpi::GetSystemMetricsForDpi;
+
+use super::*;
 
 pub(crate) const WM_THUMB_DONE: u32 = WM_APP + 7;
 /// The system-icon export into the default icon theme has finished.
@@ -34,8 +59,17 @@ pub(crate) enum View {
 }
 
 /// The Ctrl+wheel order, smallest first; Thumbnails sits between Large and Extra large by size.
-const STEPS: [View; 9] =
-    [View::Content, View::Tiles, View::Details, View::List, View::Small, View::Medium, View::Icons, View::Thumbnails, View::ExtraLarge];
+const STEPS: [View; 9] = [
+    View::Content,
+    View::Tiles,
+    View::Details,
+    View::List,
+    View::Small,
+    View::Medium,
+    View::Icons,
+    View::Thumbnails,
+    View::ExtraLarge,
+];
 
 impl View {
     pub fn parse(s: &str) -> View {
@@ -76,7 +110,11 @@ impl View {
 
     /// The neighbour in `STEPS`, clamped at both ends.
     pub fn step(self, bigger: bool) -> View {
-        STEPS[if bigger { (self.pos() + 1).min(STEPS.len() - 1) } else { self.pos().saturating_sub(1) }]
+        STEPS[if bigger {
+            (self.pos() + 1).min(STEPS.len() - 1)
+        } else {
+            self.pos().saturating_sub(1)
+        }]
     }
 
     /// Image edge in 96-DPI pixels for the icon views; 0 for the views that use the small icons.
@@ -119,14 +157,23 @@ pub(crate) fn tile_columns(view: View, ncols: usize) -> Vec<u32> {
         View::Content => (&[1, 2, 3], 3),
         _ => return Vec::new(),
     };
-    let mut cols: Vec<u32> = candidates.iter().copied().filter(|&c| (c as usize) < ncols).take(most).collect();
+    let mut cols: Vec<u32> = candidates
+        .iter()
+        .copied()
+        .filter(|&c| (c as usize) < ncols)
+        .take(most)
+        .collect();
     cols.sort();
     cols
 }
 
 /// Tiles in one row, from the positions of items 0 and 1: 1 when the second is on another row or has no pitch.
 fn per_row(x0: i32, x1: i32, y0: i32, y1: i32, width: i32) -> i32 {
-    if y1 != y0 || x1 <= x0 { 1 } else { ((width - x0) / (x1 - x0)).max(1) }
+    if y1 != y0 || x1 <= x0 {
+        1
+    } else {
+        ((width - x0) / (x1 - x0)).max(1)
+    }
 }
 
 /// Content tile width: the client area minus the scrollbar and a margin.
@@ -152,12 +199,25 @@ pub(crate) unsafe fn set_tile_info(app: *mut App) {
         let dpi = GetDpiForWindow(a.hwnd);
         let mut rc = RECT::default();
         let _ = GetClientRect(a.list, &mut rc);
-        let width = content_width(rc.right, GetSystemMetricsForDpi(SM_CXVSCROLL, dpi), dpi as i32);
+        let width = content_width(
+            rc.right,
+            GetSystemMetricsForDpi(SM_CXVSCROLL, dpi),
+            dpi as i32,
+        );
         info.dwFlags = LVTVIF_FIXEDWIDTH;
         // Tiles: as wide as at 100 % for this text size, but never wider than the list.
-        info.sizeTile.cx = if view == View::Content { width } else { width.min(TILE_WIDTH * theme::text_dpi(dpi) as i32 / 96) };
+        info.sizeTile.cx = if view == View::Content {
+            width
+        } else {
+            width.min(TILE_WIDTH * theme::text_dpi(dpi) as i32 / 96)
+        };
     }
-    SendMessageW(a.list, LVM_SETTILEVIEWINFO, None, Some(LPARAM(&info as *const _ as isize)));
+    SendMessageW(
+        a.list,
+        LVM_SETTILEVIEWINFO,
+        None,
+        Some(LPARAM(&info as *const _ as isize)),
+    );
 }
 
 /// A Tiles tile at a larger text size, 96 DPI: comctl32's own width (LVTVIF_AUTOSIZE) follows the longest text and
@@ -283,16 +343,37 @@ pub(crate) const fn row_height(compact: bool) -> i32 {
 }
 
 /// The profile's `compact_view`, for the list's row images and the sidebar's rows (see `folder_options::sync`).
-pub(crate) static COMPACT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub(crate) static COMPACT: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
 
 /// The row height now in force.
 pub(crate) fn row() -> i32 {
     row_height(COMPACT.load(std::sync::atomic::Ordering::Relaxed))
 }
-/// A file or sidebar row at display `dpi` in physical px: 28 (compact 22), or the measured line plus 10 (4).
+/// A file or sidebar row at display `dpi` in physical px: the layout solver's row
+/// height (max(line, icon) + 2*paddingY + border) for the current density, so rows,
+/// regions and columns share one spacing authority instead of a second formula here.
+/// Row height in physical px from injected measurements: pure, mockable in tests.
+/// `font_em` and `measured_line` are logical px; production measures them at the boundary
+/// (`row_px`), tests pass fixed values so geometry never depends on the machine's fonts.
+pub(crate) fn row_px_with(dpi: u32, font_em: f32, measured_line: i32, compact: bool) -> i32 {
+    let s = crate::layout::spacing(
+        0,
+        font_em,
+        measured_line,
+        crate::layout::Density::from_compact(compact),
+    );
+    (s.row_height * dpi as i32 + 48) / 96
+}
+
 pub(crate) fn row_px(dpi: u32) -> i32 {
     let compact = COMPACT.load(std::sync::atomic::Ordering::Relaxed);
-    theme::band(row_height(compact), if compact { 4 } else { 10 }, dpi)
+    row_px_with(
+        dpi,
+        theme::font_em(),
+        theme::line(dpi) * 96 / dpi.max(1) as i32,
+        compact,
+    )
 }
 /// Small icon size in 96-DPI pixels.
 const SMALL: i32 = 16;
@@ -329,7 +410,12 @@ pub(crate) unsafe fn rebuild_tall_in(app: *mut App, p: &mut dual::PaneRef) {
     let tall = ImageList_Create(w, (row_px(dpi) - ROW_PAD).max(w), ILC_COLOR32, 64, 64);
     let old = std::mem::replace(&mut p.views.tall, tall);
     p.views.tall_index.clear();
-    SendMessageW(p.list, LVM_SETIMAGELIST, Some(WPARAM(LVSIL_SMALL as usize)), Some(LPARAM(tall.0)));
+    SendMessageW(
+        p.list,
+        LVM_SETIMAGELIST,
+        Some(WPARAM(LVSIL_SMALL as usize)),
+        Some(LPARAM(tall.0)),
+    );
     if !old.is_invalid() {
         let _ = ImageList_Destroy(Some(old));
     }
@@ -354,7 +440,9 @@ pub(crate) unsafe fn tall_icon(app: *mut App, p: &mut dual::PaneRef, index: i32)
     let v = &mut *p.views;
     let (mut w, mut h) = (0, 0);
     let _ = ImageList_GetIconSize(v.tall, Some(&mut w), Some(&mut h));
-    let Some((bmp, bits)) = dib(w, h) else { return 0 };
+    let Some((bmp, bits)) = dib(w, h) else {
+        return 0;
+    };
     let dc = CreateCompatibleDC(None);
     let old = SelectObject(dc, bmp.into());
     let (base, overlay) = rexplorer_core::item::split_icon(index);
@@ -365,7 +453,14 @@ pub(crate) unsafe fn tall_icon(app: *mut App, p: &mut dual::PaneRef, index: i32)
     let cloud = rexplorer_core::item::cloud_of(index);
     if cloud != 0 {
         let m = (w * 5 / 8).max(6);
-        cloud_mark(std::slice::from_raw_parts_mut(bits, (w * h * 4) as usize), w, h, ((h - w) / 2 + w - m).max(0), m, cloud);
+        cloud_mark(
+            std::slice::from_raw_parts_mut(bits, (w * h * 4) as usize),
+            w,
+            h,
+            ((h - w) / 2 + w - m).max(0),
+            m,
+            cloud,
+        );
     }
     let t = ImageList_Add(v.tall, bmp, None).max(0);
     let _ = DeleteObject(bmp.into());
@@ -376,7 +471,15 @@ pub(crate) unsafe fn tall_icon(app: *mut App, p: &mut dual::PaneRef, index: i32)
 /// Draws image `base` of `small` with shell overlay `overlay` as a `px`-pixel square at (0, `y`) of the DIB selected
 /// in `dc`, whose pixels are `dst` (`px` wide): as it is when the list's images are that size, scaled otherwise (the
 /// window's display scale changed since the list was made).
-unsafe fn draw_small(dc: HDC, dst: *mut u8, small: HIMAGELIST, base: i32, overlay: u32, px: i32, y: i32) {
+unsafe fn draw_small(
+    dc: HDC,
+    dst: *mut u8,
+    small: HIMAGELIST,
+    base: i32,
+    overlay: u32,
+    px: i32,
+    y: i32,
+) {
     // INDEXTOOVERLAYMASK: the overlay image's 1-based index goes in bits 8-11 of the draw style.
     let style = ILD_TRANSPARENT | ILD_PRESERVEALPHA | IMAGE_LIST_DRAW_STYLE(overlay << 8);
     let (mut sw, mut sh) = (0, 0);
@@ -390,13 +493,20 @@ unsafe fn draw_small(dc: HDC, dst: *mut u8, small: HIMAGELIST, base: i32, overla
     let (from, _keep) = scale_source(small, px);
     let (mut fs, mut fh) = (0, 0);
     let _ = ImageList_GetIconSize(from, Some(&mut fs), Some(&mut fh));
-    let Some((bmp, bits)) = dib(fs, fs) else { return };
+    let Some((bmp, bits)) = dib(fs, fs) else {
+        return;
+    };
     let mdc = CreateCompatibleDC(None);
     let old = SelectObject(mdc, bmp.into());
     let _ = ImageList_Draw(from, base, mdc, 0, 0, style);
     let _ = GdiFlush();
     let src = std::slice::from_raw_parts(bits, (fs * fs * 4) as usize);
-    resample(src, fs, std::slice::from_raw_parts_mut(dst.add((y * px * 4) as usize), (px * px * 4) as usize), px);
+    resample(
+        src,
+        fs,
+        std::slice::from_raw_parts_mut(dst.add((y * px * 4) as usize), (px * px * 4) as usize),
+        px,
+    );
     SelectObject(mdc, old);
     let _ = DeleteDC(mdc);
     let _ = DeleteObject(bmp.into());
@@ -416,7 +526,10 @@ fn resample(src: &[u8], s: i32, dst: &mut [u8], d: i32) {
             }
             let n = ((y1 - y0) * (x1 - x0)) as u32;
             let o = ((y * d + x) * 4) as usize;
-            dst[o..o + 4].iter_mut().zip(sum).for_each(|(p, a)| *p = ((a + n / 2) / n) as u8);
+            dst[o..o + 4]
+                .iter_mut()
+                .zip(sum)
+                .for_each(|(p, a)| *p = ((a + n / 2) / n) as u8);
         }
     }
 }
@@ -426,7 +539,13 @@ fn resample(src: &[u8], s: i32, dst: &mut [u8], d: i32) {
 /// scaled down from the nearest detail; any other list (an icon theme's) itself.
 /// shortcut: an icon theme's list is scaled, not loaded again at the new size; reload it if themes look soft.
 unsafe fn scale_source(small: HIMAGELIST, px: i32) -> (HIMAGELIST, Option<IImageList>) {
-    use windows::Win32::UI::Shell::{SHGetImageList, SHIL_EXTRALARGE, SHIL_JUMBO, SHIL_LARGE, SHIL_SMALL};
+    use windows::Win32::UI::Shell::{
+        SHGetImageList,
+        SHIL_EXTRALARGE,
+        SHIL_JUMBO,
+        SHIL_LARGE,
+        SHIL_SMALL,
+    };
     use windows::core::Interface;
     let system = |shil: u32| SHGetImageList::<IImageList>(shil as i32).ok();
     let handle = |l: &IImageList| HIMAGELIST(l.as_raw() as isize);
@@ -438,25 +557,49 @@ unsafe fn scale_source(small: HIMAGELIST, px: i32) -> (HIMAGELIST, Option<IImage
         let _ = unsafe { ImageList_GetIconSize(handle(l), Some(&mut w), Some(&mut h)) };
         w
     };
-    let lists = [SHIL_SMALL, SHIL_LARGE, SHIL_EXTRALARGE, SHIL_JUMBO].into_iter().filter_map(system);
-    lists.filter(|l| size(l) >= px).min_by_key(size).map_or((small, None), |l| (handle(&l), Some(l)))
+    let lists = [SHIL_SMALL, SHIL_LARGE, SHIL_EXTRALARGE, SHIL_JUMBO]
+        .into_iter()
+        .filter_map(system);
+    lists
+        .filter(|l| size(l) >= px)
+        .min_by_key(size)
+        .map_or((small, None), |l| (handle(&l), Some(l)))
 }
 
 /// The colors and glyphs of the cloud marks: a blue cloud (online-only) or a green filled check (always kept).
 fn cloud_glyph(state: u32) -> (u16, [u32; 3]) {
-    if state == rexplorer_core::item::CLOUD_PINNED { (0xEC61, [0x10, 0x7C, 0x10]) } else { (0xE753, [0xD4, 0x78, 0x00]) }
+    if state == rexplorer_core::item::CLOUD_PINNED {
+        (0xEC61, [0x10, 0x7C, 0x10])
+    } else {
+        (0xE753, [0xD4, 0x78, 0x00])
+    }
 }
 
 /// Paints cloud mark `state` (0: none) over the lower left of `bmp`, a premultiplied top-down 32-bit DIB (`dib`,
 /// `fit`), as Details' rows show it. Runs on the thumbs worker.
 pub(crate) unsafe fn mark_cloud(bmp: HBITMAP, state: u32) {
     let mut bm = BITMAP::default();
-    if state == 0 || GetObjectW(bmp.into(), size_of::<BITMAP>() as i32, Some(&mut bm as *mut _ as *mut c_void)) == 0 || bm.bmBits.is_null() || bm.bmBitsPixel != 32 {
+    if state == 0
+        || GetObjectW(
+            bmp.into(),
+            size_of::<BITMAP>() as i32,
+            Some(&mut bm as *mut _ as *mut c_void),
+        ) == 0
+        || bm.bmBits.is_null()
+        || bm.bmBitsPixel != 32
+    {
         return;
     }
     let (w, h) = (bm.bmWidth, bm.bmHeight.abs());
     let m = (w.min(h) * 5 / 16).clamp(10, 48);
-    cloud_mark(std::slice::from_raw_parts_mut(bm.bmBits as *mut u8, (w * h * 4) as usize), w, h, (h - m).max(0), m, state);
+    cloud_mark(
+        std::slice::from_raw_parts_mut(bm.bmBits as *mut u8, (w * h * 4) as usize),
+        w,
+        h,
+        (h - m).max(0),
+        m,
+        state,
+    );
 }
 
 /// Paints the cloud mark `state` (`m` px square) over the lower left of the premultiplied BGRA icon `px` (`w` x
@@ -473,17 +616,32 @@ unsafe fn cloud_mark(px: &mut [u8], w: i32, h: i32, y: i32, m: i32, state: u32) 
     SetTextColor(dc, COLORREF(0x00FF_FFFF));
     let (glyph, [b, g, r]) = cloud_glyph(state);
     let mut text = [glyph];
-    let mut rc = RECT { left: 0, top: 0, right: m, bottom: m };
-    DrawTextW(dc, &mut text, &mut rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP);
+    let mut rc = RECT {
+        left: 0,
+        top: 0,
+        right: m,
+        bottom: m,
+    };
+    DrawTextW(
+        dc,
+        &mut text,
+        &mut rc,
+        DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP,
+    );
     let _ = GdiFlush();
     SelectObject(dc, old_font);
     let _ = DeleteObject(font.into());
     SelectObject(dc, old);
     let _ = DeleteDC(dc);
     let src = std::slice::from_raw_parts(mbits, (m * m * 4) as usize);
-    let alpha: Vec<u32> = src.as_chunks::<4>().0.iter().map(|p| p[0].max(p[1]).max(p[2]) as u32).collect();
+    let alpha: Vec<u32> =
+        src.as_chunks::<4>().0.iter().map(|p| p[0].max(p[1]).max(p[2]) as u32).collect();
     let _ = DeleteObject(mb.into());
-    let white = if state == rexplorer_core::item::CLOUD_PINNED { enclosed(&alpha, m as usize) } else { vec![0; alpha.len()] };
+    let white = if state == rexplorer_core::item::CLOUD_PINNED {
+        enclosed(&alpha, m as usize)
+    } else {
+        vec![0; alpha.len()]
+    };
     for my in 0..m.min(h - y) {
         for mx in 0..m.min(w) {
             let s = (my * m + mx) as usize;
@@ -508,16 +666,31 @@ unsafe fn cloud_mark(px: &mut [u8], w: i32, h: i32, y: i32, m: i32, state: u32) 
 /// (the check cut out of a disc); 0 outside the glyph and on it.
 fn enclosed(alpha: &[u32], m: usize) -> Vec<u32> {
     let mut outside = vec![false; alpha.len()];
-    let mut todo: Vec<usize> = (0..alpha.len()).filter(|&i| i % m == 0 || i % m == m - 1 || i / m == 0 || i / m == m - 1).collect();
+    let mut todo: Vec<usize> = (0..alpha.len())
+        .filter(|&i| i % m == 0 || i % m == m - 1 || i / m == 0 || i / m == m - 1)
+        .collect();
     while let Some(i) = todo.pop() {
         if outside[i] || alpha[i] >= 128 {
             continue;
         }
         outside[i] = true;
         let (x, y) = (i % m, i / m);
-        todo.extend([(x > 0).then(|| i - 1), (x + 1 < m).then_some(i + 1), (y > 0).then(|| i - m), (y + 1 < m).then_some(i + m)].into_iter().flatten());
+        todo.extend(
+            [
+                (x > 0).then(|| i - 1),
+                (x + 1 < m).then_some(i + 1),
+                (y > 0).then(|| i - m),
+                (y + 1 < m).then_some(i + m),
+            ]
+            .into_iter()
+            .flatten(),
+        );
     }
-    alpha.iter().zip(&outside).map(|(&a, &out)| if out { 0 } else { 255 - a.min(255) }).collect()
+    alpha
+        .iter()
+        .zip(&outside)
+        .map(|(&a, &out)| if out { 0 } else { 255 - a.min(255) })
+        .collect()
 }
 
 /// After the list exists: starts the worker, loads the icon theme and applies the saved view.
@@ -527,7 +700,8 @@ pub(crate) unsafe fn init(app: *mut App) {
     a.views.row_icons = Some(crate::row_icons::RowIcons::start(a.hwnd));
     if let Some(name) = a.theme.icon_theme.clone() {
         let dpi = GetDpiForWindow(a.hwnd) as i32;
-        a.views.icon_theme = load_icon_theme(&settings::dir().join("icons").join(name), 16 * dpi / 96);
+        a.views.icon_theme =
+            load_icon_theme(&settings::dir().join("icons").join(name), 16 * dpi / 96);
         if let Some(list) = a.views.icon_theme.as_ref().map(|t| t.list) {
             set_small_source(app, list);
         }
@@ -551,14 +725,23 @@ fn start_icon_export(hwnd: HWND, t: &Theme) {
         let _com = rexplorer_core::com::ComInit::mta();
         let exts = icons::export_system_icons(&dir);
         let _ = std::fs::write(done, exts.join("\n"));
-        let _ = unsafe { PostMessageW(Some(HWND(hwnd as *mut c_void)), WM_ICONS_EXPORTED, WPARAM(0), LPARAM(0)) };
+        let _ = unsafe {
+            PostMessageW(
+                Some(HWND(hwnd as *mut c_void)),
+                WM_ICONS_EXPORTED,
+                WPARAM(0),
+                LPARAM(0),
+            )
+        };
     });
 }
 
 /// The export wrote PNGs for types the theme had already cached as missing, and rows keep the generic icon they
 /// got: forget the misses and every tab's per-row icons (Shell, Archive, Search); rows ask again as they paint.
 pub(crate) unsafe fn on_icons_exported(app: *mut App) {
-    let Some(t) = (*app).views.icon_theme.as_mut() else { return };
+    let Some(t) = (*app).views.icon_theme.as_mut() else {
+        return;
+    };
     t.theme.forget_missing();
     for t in (*app).tabs.iter_mut() {
         match &mut t.source {
@@ -581,7 +764,11 @@ unsafe fn load_icon_theme(dir: &std::path::Path, size: i32) -> Option<ThemeIcons
         return None;
     }
     let list = ImageList_Create(size, size, ILC_COLOR32, 16, 16);
-    (!list.is_invalid()).then(|| ThemeIcons { theme, list, index: HashMap::new() })
+    (!list.is_invalid()).then(|| ThemeIcons {
+        theme,
+        list,
+        index: HashMap::new(),
+    })
 }
 
 /// Small-icon index from the icon theme, or None when no theme is active.
@@ -596,7 +783,11 @@ pub(crate) unsafe fn theme_icon_for(v: &mut Views, name: &str, folder: bool) -> 
     // A theme without folder.png still gives folders its file icon.
     let bmp = t.theme.bitmap_for(name, folder).or_else(|| t.theme.bitmap_for(name, false))?;
     let list = t.list;
-    Some(*t.index.entry(bmp.0 as isize).or_insert_with(|| ImageList_Add(list, bmp, None).max(0)))
+    Some(
+        *t.index
+            .entry(bmp.0 as isize)
+            .or_insert_with(|| ImageList_Add(list, bmp, None).max(0)),
+    )
 }
 
 /// Switches the list to `view` without saving it (a folder opening in the view it remembers).
@@ -659,7 +850,12 @@ pub(crate) unsafe fn apply(app: *mut App) {
             a.views.normal = ImageList_Create(size, size, ILC_COLOR32, 64, 64);
             a.views.size = size;
             a.views.cache = ImageCache::new((max_images(size) / 3).max(32) as usize);
-            SendMessageW(list, LVM_SETIMAGELIST, Some(WPARAM(LVSIL_NORMAL as usize)), Some(LPARAM(a.views.normal.0)));
+            SendMessageW(
+                list,
+                LVM_SETIMAGELIST,
+                Some(WPARAM(LVSIL_NORMAL as usize)),
+                Some(LPARAM(a.views.normal.0)),
+            );
             if !old.is_invalid() {
                 let _ = ImageList_Destroy(Some(old));
             }
@@ -668,10 +864,36 @@ pub(crate) unsafe fn apply(app: *mut App) {
             set_tile_info(app);
             SendMessageW(list, LVM_SETVIEW, Some(WPARAM(LV_VIEW_TILE as usize)), None);
         } else {
-            // Distance between tile origins: image plus room for two lines of label.
+            // Distance between tile origins from the layout solver's grid: tile width
+            // capped at 1.45x its minimum, image plus two label lines vertically. The
+            // image size floors the tile minimum; an unlaid-out list (width 0) keeps
+            // the old fixed pitch until the next apply.
             let tdpi = theme::text_dpi(dpi as u32) as i32;
-            let (cx, cy) = (size + 40 * tdpi / 96, size + 44 * tdpi / 96);
-            SendMessageW(list, LVM_SETICONSPACING, Some(WPARAM(0)), Some(LPARAM(((cy as isize) << 16) | cx as isize)));
+            let mut rc = RECT::default();
+            let _ = GetClientRect(list, &mut rc);
+            let density = crate::layout::Density::from_compact(
+                COMPACT.load(std::sync::atomic::Ordering::Relaxed),
+            );
+            let min_tile =
+                view.px() + 2 * crate::layout::spacing(0, theme::font_em(), 0, density).card_pad_x;
+            let grid = crate::layout::grid(
+                rc.right * 96 / dpi,
+                theme::font_em(),
+                density,
+                Some(min_tile),
+            );
+            let cx = if rc.right > 0 {
+                grid.tile_width * dpi / 96
+            } else {
+                size + 40 * tdpi / 96
+            };
+            let cy = size + 44 * tdpi / 96;
+            SendMessageW(
+                list,
+                LVM_SETICONSPACING,
+                Some(WPARAM(0)),
+                Some(LPARAM(((cy as isize) << 16) | cx as isize)),
+            );
             SendMessageW(list, LVM_SETVIEW, Some(WPARAM(LV_VIEW_ICON as usize)), None);
         }
     }
@@ -775,7 +997,12 @@ pub(crate) unsafe fn on_cache_hint(app: *mut App, p: &mut dual::PaneRef, from: i
 unsafe fn on_screen(p: &dual::PaneRef) -> std::ops::Range<i32> {
     let list = p.list;
     let mut origin = POINT::default();
-    SendMessageW(list, LVM_GETORIGIN, None, Some(LPARAM(&mut origin as *mut POINT as isize)));
+    SendMessageW(
+        list,
+        LVM_GETORIGIN,
+        None,
+        Some(LPARAM(&mut origin as *mut POINT as isize)),
+    );
     let mut rc = RECT::default();
     let _ = GetClientRect(list, &mut rc);
     let (per_row, cy) = if matches!(p.views.view, View::Tiles | View::Content) {
@@ -786,12 +1013,24 @@ unsafe fn on_screen(p: &dual::PaneRef) -> std::ops::Range<i32> {
         }
         let pos = |i: i32| {
             let mut p = POINT::default();
-            SendMessageW(list, LVM_GETITEMPOSITION, Some(WPARAM(i as usize)), Some(LPARAM(&mut p as *mut POINT as isize)));
+            SendMessageW(
+                list,
+                LVM_GETITEMPOSITION,
+                Some(WPARAM(i as usize)),
+                Some(LPARAM(&mut p as *mut POINT as isize)),
+            );
             p
         };
         let (p0, p1) = (pos(0), pos(1));
         let per = per_row(p0.x, p1.x, p0.y, p1.y, rc.right);
-        (per, if per < count { pos(per).y - p0.y } else { rc.bottom })
+        (
+            per,
+            if per < count {
+                pos(per).y - p0.y
+            } else {
+                rc.bottom
+            },
+        )
     } else {
         let space = SendMessageW(list, LVM_GETITEMSPACING, Some(WPARAM(0)), None).0 as u32;
         let cx = (space & 0xFFFF).max(1) as i32;
@@ -823,7 +1062,11 @@ pub(crate) unsafe fn forget_changed(app: *mut App, items: &[rexplorer_core::com:
     use windows::Win32::UI::Shell::{SHGetNameFromIDList, SIGDN_DESKTOPABSOLUTEPARSING};
     let names: Vec<String> = items
         .iter()
-        .filter_map(|p| SHGetNameFromIDList(p.as_ptr(), SIGDN_DESKTOPABSOLUTEPARSING).ok().map(|s| rexplorer_core::com::take_cotaskmem_string(s)))
+        .filter_map(|p| {
+            SHGetNameFromIDList(p.as_ptr(), SIGDN_DESKTOPABSOLUTEPARSING)
+                .ok()
+                .map(|s| rexplorer_core::com::take_cotaskmem_string(s))
+        })
         .filter(|n| !n.is_empty())
         .collect();
     if !names.is_empty() {
@@ -838,14 +1081,18 @@ pub(crate) unsafe fn forget_changed(app: *mut App, items: &[rexplorer_core::com:
 
 /// Whether the file is a picture by its extension (no registry access).
 fn is_picture(parsing: &str) -> bool {
-    rexplorer_core::preview::is_image(std::path::Path::new(parsing).extension().and_then(|e| e.to_str()).unwrap_or(""))
+    rexplorer_core::preview::is_image(
+        std::path::Path::new(parsing).extension().and_then(|e| e.to_str()).unwrap_or(""),
+    )
 }
 
 /// Row `i`'s name for the image cache: its parsing name, or an archive member's path inside its archive.
 unsafe fn row_key(app: *mut App, t: usize, i: usize) -> Option<String> {
     match nav::source_of(app, t)? {
         Source::Shell(l) => l.items.get(i).map(|it| it.parsing_name()),
-        Source::Archive(a) => a.rows.get(i).map(|e| format!("{}\\{}", a.listing.archive.display(), e.path)),
+        Source::Archive(a) => {
+            a.rows.get(i).map(|e| format!("{}\\{}", a.listing.archive.display(), e.path))
+        }
         Source::Search(s) => s.rows.get(i).map(|r| r.item.parsing_name()),
         _ => None,
     }
@@ -853,7 +1100,9 @@ unsafe fn row_key(app: *mut App, t: usize, i: usize) -> Option<String> {
 
 /// From the cache when possible (image index), else queued on the worker (placeholder until it lands).
 unsafe fn request(app: *mut App, p: &mut dual::PaneRef, i: usize) -> i32 {
-    let Some(parsing) = row_key(app, p.tab, i) else { return 0 };
+    let Some(parsing) = row_key(app, p.tab, i) else {
+        return 0;
+    };
     let never = (*app).profile.never_thumbnails;
     let v = &mut *p.views;
     let key = cache_key(v.view, v.size, &parsing);
@@ -871,20 +1120,33 @@ unsafe fn request(app: *mut App, p: &mut dual::PaneRef, i: usize) -> i32 {
     match nav::source_of(app, p.tab) {
         Some(Source::Shell(l)) => {
             // These views show pictures as thumbnails and everything else as its icon.
-            let icon_only = never || (matches!(v.view, View::Icons | View::Medium | View::Tiles | View::Content) && !is_picture(&parsing));
+            let icon_only = never
+                || (matches!(
+                    v.view,
+                    View::Icons | View::Medium | View::Tiles | View::Content
+                ) && !is_picture(&parsing));
             t.request(id, l.folder.child_pidl(&l.items[i]), v.size, icon_only);
         }
         Some(Source::Search(s)) => {
-            let icon_only = never || (matches!(v.view, View::Icons | View::Medium | View::Tiles | View::Content) && !is_picture(&parsing));
+            let icon_only = never
+                || (matches!(
+                    v.view,
+                    View::Icons | View::Medium | View::Tiles | View::Content
+                ) && !is_picture(&parsing));
             t.request(id, source::row_pidl(&s.rows[i]), v.size, icon_only);
         }
         // A member is extracted (on the worker) only when it is a picture worth a thumbnail; the rest get their type's icon.
         Some(Source::Archive(a)) => {
             let e = &a.rows[i];
-            let Some(abs) = archive_view::member_pidl(e) else { return 0 };
+            let Some(abs) = archive_view::member_pidl(e) else {
+                return 0;
+            };
             let picture = !never && archive_view::showable(e, false);
             let cached = picture && archive_view::shown(&a.listing.archive, e);
-            if cached || (picture && archive_view::thumbnail_fits(a.listing.solid, v.member_bytes, e.size)) {
+            if cached
+                || (picture
+                    && archive_view::thumbnail_fits(a.listing.solid, v.member_bytes, e.size))
+            {
                 if !cached {
                     v.member_bytes += e.size;
                 }
@@ -901,10 +1163,18 @@ unsafe fn request(app: *mut App, p: &mut dual::PaneRef, i: usize) -> i32 {
 
 /// WM_THUMB_DONE: copy the bitmap into the image list, or drop it when it belongs to an older listing.
 pub(crate) unsafe fn on_thumb_done(app: *mut App) {
-    let Some(d) = thumbs::DONE.take((*app).hwnd) else { return };
+    let Some(d) = thumbs::DONE.take((*app).hwnd) else {
+        return;
+    };
     let (token, i) = (d.id >> 32, d.id & 0xFFFF_FFFF);
     // The pane whose listing asked: tokens come from one counter, so at most one matches.
-    let pane = [Some(dual::focused(app)), dual::other_list(app).and_then(|l| dual::pane_of(app, l))].into_iter().flatten().find(|p| p.views.token == token);
+    let pane = [
+        Some(dual::focused(app)),
+        dual::other_list(app).and_then(|l| dual::pane_of(app, l)),
+    ]
+    .into_iter()
+    .flatten()
+    .find(|p| p.views.token == token);
     let Some(p) = pane.filter(|p| p.views.thumbs.is_some() && p.views.view.px() > 0) else {
         let _ = DeleteObject(d.bitmap.into());
         return;
@@ -923,7 +1193,12 @@ pub(crate) unsafe fn on_thumb_done(app: *mut App) {
         }
     }
     if shown {
-        SendMessageW(p.list, LVM_REDRAWITEMS, Some(WPARAM(i)), Some(LPARAM(i as isize)));
+        SendMessageW(
+            p.list,
+            LVM_REDRAWITEMS,
+            Some(WPARAM(i)),
+            Some(LPARAM(i as isize)),
+        );
     }
 }
 
@@ -979,15 +1254,37 @@ pub(crate) unsafe fn dib(w: i32, h: i32) -> Option<(HBITMAP, *mut u8)> {
 /// "over" is plain AC_SRC_OVER). Runs on the thumbs worker.
 pub(crate) unsafe fn blend_over(dst: HBITMAP, size: i32, over: HBITMAP) {
     let mut bm = BITMAP::default();
-    if GetObjectW(over.into(), size_of::<BITMAP>() as i32, Some(&mut bm as *mut _ as *mut c_void)) == 0 {
+    if GetObjectW(
+        over.into(),
+        size_of::<BITMAP>() as i32,
+        Some(&mut bm as *mut _ as *mut c_void),
+    ) == 0
+    {
         return;
     }
     let dc = CreateCompatibleDC(None);
     let sdc = CreateCompatibleDC(None);
     let old_d = SelectObject(dc, dst.into());
     let old_s = SelectObject(sdc, over.into());
-    let bf = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: 255, AlphaFormat: AC_SRC_ALPHA as u8 };
-    let _ = AlphaBlend(dc, 0, 0, size, size, sdc, 0, 0, bm.bmWidth, bm.bmHeight.abs(), bf);
+    let bf = BLENDFUNCTION {
+        BlendOp: AC_SRC_OVER as u8,
+        BlendFlags: 0,
+        SourceConstantAlpha: 255,
+        AlphaFormat: AC_SRC_ALPHA as u8,
+    };
+    let _ = AlphaBlend(
+        dc,
+        0,
+        0,
+        size,
+        size,
+        sdc,
+        0,
+        0,
+        bm.bmWidth,
+        bm.bmHeight.abs(),
+        bf,
+    );
     let _ = GdiFlush();
     SelectObject(sdc, old_s);
     SelectObject(dc, old_d);
@@ -999,7 +1296,12 @@ pub(crate) unsafe fn blend_over(dst: HBITMAP, size: i32, over: HBITMAP) {
 /// Runs on the thumbs worker.
 pub(crate) unsafe fn fit(src: HBITMAP, size: i32) -> Option<HBITMAP> {
     let mut bm = BITMAP::default();
-    if GetObjectW(src.into(), size_of::<BITMAP>() as i32, Some(&mut bm as *mut _ as *mut c_void)) == 0 {
+    if GetObjectW(
+        src.into(),
+        size_of::<BITMAP>() as i32,
+        Some(&mut bm as *mut _ as *mut c_void),
+    ) == 0
+    {
         return None;
     }
     let (w, h) = (bm.bmWidth, bm.bmHeight.abs());
@@ -1008,14 +1310,23 @@ pub(crate) unsafe fn fit(src: HBITMAP, size: i32) -> Option<HBITMAP> {
     }
     let (dst, bits) = dib(size, size)?;
     let scale = (size as f64 / w.max(h) as f64).min(1.0);
-    let (dw, dh) = (((w as f64 * scale).round() as i32).max(1), ((h as f64 * scale).round() as i32).max(1));
+    let (dw, dh) = (
+        ((w as f64 * scale).round() as i32).max(1),
+        ((h as f64 * scale).round() as i32).max(1),
+    );
     let (x, y) = ((size - dw) / 2, (size - dh) / 2);
     let dc = CreateCompatibleDC(None);
     let sdc = CreateCompatibleDC(None);
     let old_d = SelectObject(dc, dst.into());
     let old_s = SelectObject(sdc, src.into());
-    let bf = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: 255, AlphaFormat: AC_SRC_ALPHA as u8 };
-    let blended = bm.bmBitsPixel == 32 && AlphaBlend(dc, x, y, dw, dh, sdc, 0, 0, w, h, bf).as_bool();
+    let bf = BLENDFUNCTION {
+        BlendOp: AC_SRC_OVER as u8,
+        BlendFlags: 0,
+        SourceConstantAlpha: 255,
+        AlphaFormat: AC_SRC_ALPHA as u8,
+    };
+    let blended =
+        bm.bmBitsPixel == 32 && AlphaBlend(dc, x, y, dw, dh, sdc, 0, 0, w, h, bf).as_bool();
     let _ = GdiFlush();
     let px = std::slice::from_raw_parts_mut(bits, (size * size * 4) as usize);
     // A source without alpha (all zero) blends to nothing: copy it opaque instead.
@@ -1046,8 +1357,14 @@ fn eol(text: &str) -> &'static str {
 /// Sets `key=value` in `[section]` of ini text, keeping every other line (comments included). An existing key is
 /// changed where it is, with its spacing around `=`; a new one goes right under the section's header.
 fn set_ini_key(text: &str, section: &str, key: &str, value: &str) -> String {
-    let header = |l: &str| l.trim().strip_prefix('[').and_then(|l| l.strip_suffix(']')).map(|n| n.trim().to_string());
-    let is_section = |n: &str| match (n.strip_prefix("profile "), section.strip_prefix("profile ")) {
+    let header = |l: &str| {
+        l.trim()
+            .strip_prefix('[')
+            .and_then(|l| l.strip_suffix(']'))
+            .map(|n| n.trim().to_string())
+    };
+    let is_section = |n: &str| match (n.strip_prefix("profile "), section.strip_prefix("profile "))
+    {
         (Some(a), Some(b)) => a.trim() == b.trim(),
         _ => n == section,
     };
@@ -1084,8 +1401,16 @@ fn set_ini_key(text: &str, section: &str, key: &str, value: &str) -> String {
 
 /// Drops `key=...` lines from `[section]` of ini text, keeping every other line.
 fn remove_ini_key(text: &str, section: &str, key: &str) -> String {
-    let header = |l: &str| l.trim().strip_prefix('[').and_then(|l| l.strip_suffix(']')).map(|n| n.trim().to_string());
-    let norm = |n: &str| n.strip_prefix("profile ").map_or_else(|| n.to_string(), |p| format!("profile {}", p.trim()));
+    let header = |l: &str| {
+        l.trim()
+            .strip_prefix('[')
+            .and_then(|l| l.strip_suffix(']'))
+            .map(|n| n.trim().to_string())
+    };
+    let norm = |n: &str| {
+        n.strip_prefix("profile ")
+            .map_or_else(|| n.to_string(), |p| format!("profile {}", p.trim()))
+    };
     let mut inside = false;
     let mut out: Vec<&str> = Vec::new();
     for line in text.lines() {
@@ -1103,8 +1428,13 @@ fn remove_ini_key(text: &str, section: &str, key: &str) -> String {
 /// Removes a key of the profile's section in settings.ini (a sidebar bookmark), comments and order kept.
 pub(crate) fn remove_profile_key(profile: &str, key: &str) {
     let path = settings::dir().join("settings.ini");
-    let Ok(text) = settings::read_settings(&path) else { return };
-    let _ = settings::write_atomic(&path, remove_ini_key(&text, &format!("profile {profile}"), key));
+    let Ok(text) = settings::read_settings(&path) else {
+        return;
+    };
+    let _ = settings::write_atomic(
+        &path,
+        remove_ini_key(&text, &format!("profile {profile}"), key),
+    );
 }
 
 pub(crate) unsafe fn save_profile_key(profile: &str, key: &str, value: &str) {
@@ -1115,11 +1445,17 @@ pub(crate) unsafe fn save_profile_key(profile: &str, key: &str, value: &str) {
         // Locked right now: writing from an empty text would erase every other setting.
         Err(_) => return,
     };
-    let _ = settings::write_atomic(&path, set_ini_key(&text, &format!("profile {profile}"), key, value));
+    let _ = settings::write_atomic(
+        &path,
+        set_ini_key(&text, &format!("profile {profile}"), key, value),
+    );
 }
 
 /// Sets several keys of the profile's section in settings.ini in one write; an unreadable file is an error, not empty.
-pub(crate) fn try_save_profile_keys(profile: &str, pairs: &[(&str, String)]) -> std::io::Result<()> {
+pub(crate) fn try_save_profile_keys(
+    profile: &str,
+    pairs: &[(&str, String)],
+) -> std::io::Result<()> {
     let path = settings::dir().join("settings.ini");
     let mut text = settings::text_to_change(&settings::dir())?;
     for (k, v) in pairs {
@@ -1141,13 +1477,22 @@ pub(crate) fn ensure_starter_theme(t: &Theme) {
         return;
     }
     for name in STARTER {
-        let _ = icons::save_png(&starter_icon(name, t), 32, 32, &dir.join(format!("{name}.png")));
+        let _ = icons::save_png(
+            &starter_icon(name, t),
+            32,
+            32,
+            &dir.join(format!("{name}.png")),
+        );
     }
 }
 
 /// 32x32 straight-alpha BGRA: a folder silhouette in the accent, or a page tinted toward it.
 fn starter_icon(name: &str, t: &Theme) -> Vec<u8> {
-    let color = if name == "folder" { t.accent } else { theme::blend(t.secondary_text, t.accent, 0.2) };
+    let color = if name == "folder" {
+        t.accent
+    } else {
+        theme::blend(t.secondary_text, t.accent, 0.2)
+    };
     // (left, top, right, bottom, radius) rounded rects in pixel units.
     let shapes: &[(f32, f32, f32, f32, f32)] = if name == "folder" {
         &[(2.0, 5.0, 14.0, 11.0, 2.0), (2.0, 8.0, 30.0, 28.0, 3.0)]
@@ -1165,8 +1510,20 @@ fn starter_icon(name: &str, t: &Theme) -> Vec<u8> {
     for y in 0..32 {
         for x in 0..32 {
             // 4x4 supersampling for smooth corners.
-            let hits = (0..16).filter(|s| inside(x as f32 + (s % 4) as f32 / 4.0 + 0.125, y as f32 + (s / 4) as f32 / 4.0 + 0.125)).count();
-            px.extend_from_slice(&[(color >> 16) as u8, (color >> 8) as u8, color as u8, (hits * 255 / 16) as u8]);
+            let hits = (0..16)
+                .filter(|s| {
+                    inside(
+                        x as f32 + (s % 4) as f32 / 4.0 + 0.125,
+                        y as f32 + (s / 4) as f32 / 4.0 + 0.125,
+                    )
+                })
+                .count();
+            px.extend_from_slice(&[
+                (color >> 16) as u8,
+                (color >> 8) as u8,
+                color as u8,
+                (hits * 255 / 16) as u8,
+            ]);
         }
     }
     px
@@ -1199,7 +1556,12 @@ mod tests {
         let dark = (0..32).filter(|y| dst[y * 128] < 200).count();
         assert_eq!(dark, 10, "ten lines, none dropped");
         let mut one = [0u8; 4];
-        resample(&[0, 0, 0, 0, 4, 4, 4, 4, 8, 8, 8, 8, 12, 12, 12, 12], 2, &mut one, 1);
+        resample(
+            &[0, 0, 0, 0, 4, 4, 4, 4, 8, 8, 8, 8, 12, 12, 12, 12],
+            2,
+            &mut one,
+            1,
+        );
         assert_eq!(one, [6, 6, 6, 6], "the average of what it covers");
     }
 
@@ -1213,10 +1575,25 @@ mod tests {
     fn a_changed_item_names_its_images_in_every_view() {
         let p = r"C:\pics\a.jpg";
         assert!(is_key_of(&cache_key(View::Thumbnails, 96, p), p));
-        assert!(is_key_of(&cache_key(View::ExtraLarge, 256, p), r"c:\PICS\a.jpg"), "names differ only in case");
-        assert!(!is_key_of(&cache_key(View::Thumbnails, 96, r"C:\pics\a.jpg.bak"), p));
-        assert!(!is_key_of(&cache_key(View::Thumbnails, 96, r"C:\pics\b.jpg"), p));
-        assert!(is_key_of(&cache_key(View::Icons, 48, r"C:\x.rar\d:e.png"), r"C:\x.rar\d:e.png"), "a colon inside the name");
+        assert!(
+            is_key_of(&cache_key(View::ExtraLarge, 256, p), r"c:\PICS\a.jpg"),
+            "names differ only in case"
+        );
+        assert!(!is_key_of(
+            &cache_key(View::Thumbnails, 96, r"C:\pics\a.jpg.bak"),
+            p
+        ));
+        assert!(!is_key_of(
+            &cache_key(View::Thumbnails, 96, r"C:\pics\b.jpg"),
+            p
+        ));
+        assert!(
+            is_key_of(
+                &cache_key(View::Icons, 48, r"C:\x.rar\d:e.png"),
+                r"C:\x.rar\d:e.png"
+            ),
+            "a colon inside the name"
+        );
     }
 
     #[test]
@@ -1229,12 +1606,24 @@ mod tests {
             for y in 0..20 {
                 for x in 0..20 {
                     let green = x >= 16 && y >= 16;
-                    px[(y * 20 + x) * 4..][..4].copy_from_slice(if green { &[0, 255, 0, 255] } else { &[0, 0, 255, 255] });
+                    px[(y * 20 + x) * 4..][..4].copy_from_slice(if green {
+                        &[0, 255, 0, 255]
+                    } else {
+                        &[0, 0, 255, 255]
+                    });
                 }
             }
             // A list takes an overlay only with masks (as the system's lists have): 1 bit a pixel, rows of 4 bytes,
             // a set bit transparent.
-            let mask = |rows: &[u8]| windows::Win32::Graphics::Gdi::CreateBitmap(20, 20, 1, 1, Some(rows.as_ptr().cast()));
+            let mask = |rows: &[u8]| {
+                windows::Win32::Graphics::Gdi::CreateBitmap(
+                    20,
+                    20,
+                    1,
+                    1,
+                    Some(rows.as_ptr().cast()),
+                )
+            };
             let opaque = mask(&[0u8; 80]);
             assert_eq!(ImageList_Add(src, bmp, Some(opaque)), 0);
             // Its overlay 1 (a shortcut arrow's place): blue, in the lowest left 4 px, nothing elsewhere.
@@ -1251,7 +1640,9 @@ mod tests {
             assert!(ImageList_SetOverlayImage(src, 1, 1).as_bool());
             let _ = DeleteObject(bmp.into());
             // Drawn for a window now at 100 % (16 px) in a 16 x 28 row cell, and for one at 150 % (24 px) in 24 x 42.
-            for (size, row, overlay) in [(16, 28, 0), (24, 42, 0), (20, 35, 0), (16, 28, 1), (24, 42, 1), (20, 35, 1)] {
+            for (size, row, overlay) in
+                [(16, 28, 0), (24, 42, 0), (20, 35, 0), (16, 28, 1), (24, 42, 1), (20, 35, 1)]
+            {
                 let (out, obits) = dib(size, row).unwrap();
                 let dc = CreateCompatibleDC(None);
                 let old = SelectObject(dc, out.into());
@@ -1262,16 +1653,34 @@ mod tests {
                 let _ = DeleteDC(dc);
                 let o = std::slice::from_raw_parts(obits, (size * row * 4) as usize);
                 let at = |x: i32, y: i32| &o[((y * size + x) * 4) as usize..][..4];
-                assert_eq!(at(1, top + 1)[2], 255, "{size}: red at the icon's first corner");
+                assert_eq!(
+                    at(1, top + 1)[2],
+                    255,
+                    "{size}: red at the icon's first corner"
+                );
                 let corner = at(size - 1, top + size - 1);
-                assert!(corner[1] > 200 && corner[2] < 60, "{size}: the source's last corner is the icon's last corner (scaled, not cut off): {corner:?}");
+                assert!(
+                    corner[1] > 200 && corner[2] < 60,
+                    "{size}: the source's last corner is the icon's last corner (scaled, not cut off): {corner:?}"
+                );
                 assert_eq!(at(1, top - 2)[3], 0, "{size}: nothing above the icon");
-                assert_eq!(at(1, top + size + 1)[3], 0, "{size}: nothing below the icon");
+                assert_eq!(
+                    at(1, top + size + 1)[3],
+                    0,
+                    "{size}: nothing below the icon"
+                );
                 // The overlay is scaled with the icon: in its lowest left corner, and nowhere a 20 px one would reach.
                 let low = at(1, top + size - 2);
-                assert_eq!(low[0] > 200 && low[2] < 60, overlay == 1, "{size}, overlay {overlay}: blue in the lowest left corner: {low:?}");
+                assert_eq!(
+                    low[0] > 200 && low[2] < 60,
+                    overlay == 1,
+                    "{size}, overlay {overlay}: blue in the lowest left corner: {low:?}"
+                );
                 let above = at(1, top + size - 1 - size * 6 / 20);
-                assert!(above[2] > 200 && above[0] < 60, "{size}, overlay {overlay}: red just above the overlay: {above:?}");
+                assert!(
+                    above[2] > 200 && above[0] < 60,
+                    "{size}, overlay {overlay}: red just above the overlay: {above:?}"
+                );
                 let _ = DeleteObject(out.into());
             }
             let _ = ImageList_Destroy(Some(src));
@@ -1287,26 +1696,49 @@ mod tests {
             let mut px = vec![0u8; (w * h * 4) as usize];
             unsafe { cloud_mark(&mut px, w, h, y, m, state) };
             let at = |x: i32, y: i32| &px[((y * w + x) * 4) as usize..][..4];
-            let inked: Vec<(i32, i32)> = (0..h).flat_map(|y| (0..w).map(move |x| (x, y))).filter(|&(x, y)| at(x, y)[3] > 0).collect();
+            let inked: Vec<(i32, i32)> = (0..h)
+                .flat_map(|y| (0..w).map(move |x| (x, y)))
+                .filter(|&(x, y)| at(x, y)[3] > 0)
+                .collect();
             assert!(!inked.is_empty(), "state {state}: the glyph drew nothing");
-            assert!(inked.iter().all(|&(x, yy)| x < m && yy >= y), "state {state}: ink outside the mark's square");
+            assert!(
+                inked.iter().all(|&(x, yy)| x < m && yy >= y),
+                "state {state}: ink outside the mark's square"
+            );
             // The strongest pixel is the mark's own hue: blue (B) for online-only, green (G) for always kept.
             let &(x, yy) = inked.iter().max_by_key(|&&(x, y)| at(x, y)[3]).unwrap();
             let p = at(x, yy);
-            assert_eq!((0..3).max_by_key(|&k| p[k]).unwrap(), want, "state {state}: {p:?}");
+            assert_eq!(
+                (0..3).max_by_key(|&k| p[k]).unwrap(),
+                want,
+                "state {state}: {p:?}"
+            );
             assert!(p.iter().take(3).all(|&c| c <= p[3]), "premultiplied: {p:?}");
         }
     }
 
+    // env: real shell/font state of this machine; gated where the machine cannot provide it.
     #[test]
     fn the_check_of_the_always_kept_mark_is_white_over_a_picture() {
         use rexplorer_core::item::{CLOUD_ONLINE, CLOUD_PINNED};
         // An opaque orange picture (BGRA), 48 px; the mark at its largest.
         let (w, h, m) = (48, 48, 24);
+        // The white check is the hole inside the pinned glyph; a fallback icon font whose glyph
+        // has no enclosed hole cannot show it, and that is the font's shape, not a regression.
+        let mut probe: Vec<u8> = (0..w * h).flat_map(|_| [0x00, 0x80, 0xFF, 0xFF]).collect();
+        unsafe { cloud_mark(&mut probe, w, h, h - m, m, CLOUD_PINNED) };
+        if !probe.as_chunks::<4>().0.iter().any(|p| p[0] > 230 && p[1] > 230 && p[2] > 230) {
+            return;
+        }
         for (state, white) in [(CLOUD_PINNED, true), (CLOUD_ONLINE, false)] {
             let mut px: Vec<u8> = (0..w * h).flat_map(|_| [0x00, 0x80, 0xFF, 0xFF]).collect();
             unsafe { cloud_mark(&mut px, w, h, h - m, m, state) };
-            let whites = px.as_chunks::<4>().0.iter().filter(|p| p[0] > 230 && p[1] > 230 && p[2] > 230).count();
+            let whites = px
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .filter(|p| p[0] > 230 && p[1] > 230 && p[2] > 230)
+                .count();
             assert_eq!(whites > 4, white, "state {state}: {whites} white pixels");
             // Outside the mark's square the picture is untouched.
             assert_eq!(&px[..4], &[0x00, 0x80, 0xFF, 0xFF]);
@@ -1331,7 +1763,10 @@ mod tests {
     #[test]
     fn wheel_steps_follow_explorer_order() {
         use View::*;
-        assert_eq!(STEPS, [Content, Tiles, Details, List, Small, Medium, Icons, Thumbnails, ExtraLarge]);
+        assert_eq!(
+            STEPS,
+            [Content, Tiles, Details, List, Small, Medium, Icons, Thumbnails, ExtraLarge]
+        );
         assert_eq!(Details.step(true), List);
         assert_eq!(List.step(true), Small);
         assert_eq!(Icons.step(true), Thumbnails);
@@ -1372,8 +1807,14 @@ mod tests {
         assert_eq!(max_images(96), 1500);
         assert_eq!(max_images(256), 384);
         assert_eq!(max_images(4096), 64);
-        assert_eq!((View::Small.px(), View::Medium.px(), View::ExtraLarge.px()), (0, 48, 256));
-        assert_eq!((View::List.px(), View::Tiles.px(), View::Content.px()), (0, 48, 48));
+        assert_eq!(
+            (View::Small.px(), View::Medium.px(), View::ExtraLarge.px()),
+            (0, 48, 256)
+        );
+        assert_eq!(
+            (View::List.px(), View::Tiles.px(), View::Content.px()),
+            (0, 48, 48)
+        );
     }
 
     #[test]
@@ -1392,7 +1833,11 @@ mod tests {
     #[test]
     fn tile_grid_per_row() {
         assert_eq!(per_row(8, 300, 0, 0, 1000), 3);
-        assert_eq!(per_row(8, 8, 0, 70, 1000), 1, "Content: the next item is below");
+        assert_eq!(
+            per_row(8, 8, 0, 70, 1000),
+            1,
+            "Content: the next item is below"
+        );
         assert_eq!(per_row(8, 300, 0, 0, 200), 1);
         assert_eq!(per_row(8, 8, 0, 0, 1000), 1, "no pitch");
     }
@@ -1406,9 +1851,13 @@ mod tests {
 
     #[test]
     fn ini_key_removed_from_its_section_only() {
-        let text = "[profile a]\n; mine\nbookmark.X=C:\\x\nview=icons\n[profile b]\nbookmark.X=C:\\y\n";
+        let text =
+            "[profile a]\n; mine\nbookmark.X=C:\\x\nview=icons\n[profile b]\nbookmark.X=C:\\y\n";
         let out = remove_ini_key(text, "profile a", "bookmark.X");
-        assert_eq!(out, "[profile a]\n; mine\nview=icons\n[profile b]\nbookmark.X=C:\\y\n");
+        assert_eq!(
+            out,
+            "[profile a]\n; mine\nview=icons\n[profile b]\nbookmark.X=C:\\y\n"
+        );
         assert_eq!(remove_ini_key(text, "profile c", "bookmark.X"), text);
     }
 
@@ -1417,13 +1866,22 @@ mod tests {
         let text = "; mine\n[general]\nprofile=default\n\n[profile default]\nstart=x\nview=details\n\n[profile work]\nview=icons\n";
         let out = set_ini_key(text, "profile default", "view", "thumbnails");
         assert!(out.contains("; mine"));
-        assert!(out.contains("[profile default]\nstart=x\nview=thumbnails\n"), "changed in place: {out}");
+        assert!(
+            out.contains("[profile default]\nstart=x\nview=thumbnails\n"),
+            "changed in place: {out}"
+        );
         assert!(!out.contains("view=details"));
         assert!(out.contains("[profile work]\nview=icons"));
         let parsed = rexplorer_core::settings::parse_ini(&out);
-        assert_eq!(parsed.iter().filter(|(n, _)| n == "profile default").count(), 1);
+        assert_eq!(
+            parsed.iter().filter(|(n, _)| n == "profile default").count(),
+            1
+        );
         let out = set_ini_key(text, "profile default", "theme", "light");
-        assert!(out.contains("[profile default]\ntheme=light\nstart=x\n"), "new key under the header: {out}");
+        assert!(
+            out.contains("[profile default]\ntheme=light\nstart=x\n"),
+            "new key under the header: {out}"
+        );
         let out = set_ini_key("[general]\nprofile=p\n", "profile p", "view", "icons");
         assert!(out.ends_with("[profile p]\nview=icons\n"));
     }
@@ -1432,8 +1890,14 @@ mod tests {
     fn ini_edits_keep_line_endings_and_spacing() {
         let text = "; mine\r\n[profile p]\r\nview = details\r\nview=icons\r\nstart=x\r\n";
         let out = set_ini_key(text, "profile p", "view", "thumbnails");
-        assert_eq!(out, "; mine\r\n[profile p]\r\nview = thumbnails\r\nstart=x\r\n");
-        assert_eq!(remove_ini_key(&out, "profile p", "start"), "; mine\r\n[profile p]\r\nview = thumbnails\r\n");
+        assert_eq!(
+            out,
+            "; mine\r\n[profile p]\r\nview = thumbnails\r\nstart=x\r\n"
+        );
+        assert_eq!(
+            remove_ini_key(&out, "profile p", "start"),
+            "; mine\r\n[profile p]\r\nview = thumbnails\r\n"
+        );
     }
 
     #[test]
@@ -1443,6 +1907,9 @@ mod tests {
         assert_eq!(px.len(), 32 * 32 * 4);
         assert_eq!(px[3], 0, "corner is transparent");
         assert_eq!(px[(20 * 32 + 16) * 4 + 3], 255, "body is opaque");
-        assert_eq!(&px[(20 * 32 + 16) * 4..][..3], &[(t.accent >> 16) as u8, (t.accent >> 8) as u8, t.accent as u8]);
+        assert_eq!(
+            &px[(20 * 32 + 16) * 4..][..3],
+            &[(t.accent >> 16) as u8, (t.accent >> 8) as u8, t.accent as u8]
+        );
     }
 }

@@ -10,6 +10,7 @@
 mod acc_test;
 mod address_run;
 mod archive_view;
+mod auto_view;
 #[allow(dead_code)] // parts of the API are for later steps
 mod breadcrumb;
 mod choose_details;
@@ -27,6 +28,7 @@ mod home;
 #[allow(dead_code)] // parts of the API are for later steps
 mod instance;
 mod keys;
+mod layout;
 mod list;
 mod mailbox;
 mod nav;
@@ -35,19 +37,20 @@ mod palette;
 mod panes;
 mod places;
 mod preview_pane;
-mod row_icons;
 mod rename_dialog;
+mod row_icons;
 mod rtl;
 mod session;
 mod setup;
+mod sftp_view;
 mod shellwin;
 mod sidebar;
-mod sftp_view;
 mod source;
 mod statusbar;
 mod suggest_list;
 mod sync_dialog;
 #[allow(dead_code)] // parts of the API are for later steps
+mod tab_reuse;
 mod tabs;
 mod tags;
 mod tags_dialog;
@@ -65,33 +68,40 @@ use std::mem::size_of;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use rexplorer_core::cli;
+use nav::{Tab, cur, go};
 use rexplorer_core::com::{ComInit, Pidl};
-use rexplorer_core::crash;
 use rexplorer_core::fallback::open_in_explorer;
 use rexplorer_core::fuzzy::{Candidate, Recent};
 use rexplorer_core::menu::{ContextMenu, Picked};
 use rexplorer_core::notify::ChangeWatch;
-use rexplorer_core::register;
 use rexplorer_core::settings::{self, Profile, Settings, Theme};
-use rexplorer_core::{Column, ShellFolder, ShellItem};
+use rexplorer_core::{Column, ShellFolder, ShellItem, cli, crash, register};
+use source::Source;
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{DeleteObject, HDC, HFONT, InvalidateRect};
 use windows::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_DIRECTORY, FILE_FLAGS_AND_ATTRIBUTES};
 use windows::Win32::System::Diagnostics::Debug::MessageBeep;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Controls::*;
-use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForWindow, SetProcessDpiAwarenessContext};
+use windows::Win32::UI::HiDpi::{
+    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+    GetDpiForWindow,
+    SetProcessDpiAwarenessContext,
+};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::Shell::{
-    DefSubclassProc, SHFILEINFOW, SHGFI_PIDL, SHGFI_SMALLICON, SHGFI_SYSICONINDEX, SHGFI_USEFILEATTRIBUTES, SHGetFileInfoW,
-    SetWindowSubclass, ShellExecuteW,
+    DefSubclassProc,
+    SHFILEINFOW,
+    SHGFI_PIDL,
+    SHGFI_SMALLICON,
+    SHGFI_SYSICONINDEX,
+    SHGFI_USEFILEATTRIBUTES,
+    SHGetFileInfoW,
+    SetWindowSubclass,
+    ShellExecuteW,
 };
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{Error, HSTRING, PCWSTR, PWSTR, Result, w};
-
-use nav::{Tab, cur, go};
-use source::Source;
 
 const WM_ENUM_DONE: u32 = WM_APP + 1;
 const WM_SHELL_CHANGE: u32 = WM_APP + 2;
@@ -102,7 +112,8 @@ const WM_UPDATE_FOUND: u32 = WM_APP + 11;
 static UPDATE_FOUND: mailbox::Mailbox<(String, bool)> = mailbox::Mailbox::new();
 /// "Update now" ended: its result waits in UPDATE_DONE.
 const WM_UPDATE_DONE: u32 = WM_APP + 20;
-static UPDATE_DONE: mailbox::Mailbox<std::result::Result<(), rexplorer_core::update::Failure>> = mailbox::Mailbox::new();
+static UPDATE_DONE: mailbox::Mailbox<std::result::Result<(), rexplorer_core::update::Failure>> =
+    mailbox::Mailbox::new();
 /// What the update notice says and what a click on it does.
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) enum Notice {
@@ -298,7 +309,11 @@ const CMD_REMOVE_TAGS: u16 = 116;
 const CRASH_GUARD_SECS: u64 = 60;
 
 const fn accel(flags: u8, key: VIRTUAL_KEY, cmd: u16) -> ACCEL {
-    ACCEL { fVirt: ACCEL_VIRT_FLAGS(FVIRTKEY.0 | flags), key: key.0, cmd }
+    ACCEL {
+        fVirt: ACCEL_VIRT_FLAGS(FVIRTKEY.0 | flags),
+        key: key.0,
+        cmd,
+    }
 }
 
 const ACCELS: [ACCEL; 56] = [
@@ -461,21 +476,29 @@ fn main() -> Result<()> {
     theme::keep_menus_painted();
     // Before the usage and argument-error boxes, so they speak the user's language too. Reads settings.ini only (a
     // missing or unreadable file means `system`); nothing may call `tr` before this line: the first call freezes English.
-    rexplorer_core::i18n::init(&settings::dir(), &Settings::load().language, &system_language());
+    rexplorer_core::i18n::init(
+        &settings::dir(),
+        &Settings::load().language,
+        &system_language(),
+    );
     // ssh.exe started this exe to ask for a password or about a host key (only its child's environment says so).
     if std::env::var_os(rexplorer_core::sftp::ASKPASS_ENV).is_some_and(|v| v == "1") {
         std::process::exit(sftp_view::askpass());
     }
     let args = match cli::parse(command_args()) {
-        Ok(a) if a.help => return {
-            info_box(&cli::usage(), MB_ICONINFORMATION);
-            Ok(())
-        },
+        Ok(a) if a.help => {
+            return {
+                info_box(&cli::usage(), MB_ICONINFORMATION);
+                Ok(())
+            };
+        }
         Ok(a) => a,
-        Err(e) => return {
-            info_box(&format!("{e}\n\n{}", cli::usage()), MB_ICONERROR);
-            Ok(())
-        },
+        Err(e) => {
+            return {
+                info_box(&format!("{e}\n\n{}", cli::usage()), MB_ICONERROR);
+                Ok(())
+            };
+        }
     };
     // Exit code of the install and register flows: 0 done, 1 failed, 2 cancelled.
     let code = |o: ui::InstallOutcome| match o {
@@ -484,23 +507,41 @@ fn main() -> Result<()> {
         ui::InstallOutcome::Failed => 1,
     };
     if args.register || args.unregister {
-        std::process::exit(code(unsafe { ui::register_flow(None, args.unregister, true, args.quiet) }));
+        std::process::exit(code(unsafe {
+            ui::register_flow(None, args.unregister, true, args.quiet)
+        }));
     }
     if args.install || args.uninstall {
         // Both ask first unless --quiet, which the Apps and Features entry's UninstallString passes.
-        std::process::exit(code(unsafe { ui::install_flow(None, args.uninstall, true, args.quiet, args.check_updates) }));
+        std::process::exit(code(unsafe {
+            ui::install_flow(None, args.uninstall, true, args.quiet, args.check_updates)
+        }));
     }
     if args.import_explorer {
-        std::process::exit(if unsafe { ui::import_explorer_flow(args.profile.as_deref(), args.overwrite, args.quiet) } { 0 } else { 1 });
+        std::process::exit(
+            if unsafe {
+                ui::import_explorer_flow(args.profile.as_deref(), args.overwrite, args.quiet)
+            } {
+                0
+            } else {
+                1
+            },
+        );
     }
     // A folder window never runs elevated unless asked (see core::elevation); the registry flows above are HKCU-only.
     // The desktop icons view never stays elevated: its icons are files any program can replace.
-    if (!args.elevated || args.desktop_icons) && rexplorer_core::elevation::is_elevated() && (rexplorer_core::elevation::relaunch_unelevated().is_ok() || args.desktop_icons) {
+    if (!args.elevated || args.desktop_icons)
+        && rexplorer_core::elevation::is_elevated()
+        && (rexplorer_core::elevation::relaunch_unelevated().is_ok() || args.desktop_icons)
+    {
         return Ok(());
     }
     // The release's setup file is this exe under another name: a double-click opens the setup window. After the
     // step above, so "Run as administrator" neither installs nor opens anything elevated.
-    if args.setup || (command_args().next().is_none() && std::env::current_exe().is_ok_and(|e| cli::is_setup_exe(&e))) {
+    if args.setup
+        || (command_args().next().is_none()
+            && std::env::current_exe().is_ok_and(|e| cli::is_setup_exe(&e)))
+    {
         std::process::exit(code(unsafe { setup::run() }));
     }
     // A lone link or an `/idlist` line (cli::forward_of judges the raw line), after the step above so a link opens unelevated.
@@ -510,13 +551,19 @@ fn main() -> Result<()> {
             return Ok(());
         }
         // Nothing may be started from this line: each argument is a place to try, which the navigation refuses.
-        cli::Args { paths: command_args().collect(), ..Default::default() }
+        cli::Args {
+            paths: command_args().collect(),
+            ..Default::default()
+        }
     } else {
         args
     };
     // The processes below without crash recovery still leave a trace of a panic; crash::install replaces this hook.
     std::panic::set_hook(Box::new(|info| {
         crash::log(&format!("panic: {info}"));
+        for line in rexplorer_core::diag::tail(32) {
+            crash::log(&format!("diag {line}"));
+        }
         std::process::abort();
     }));
     if args.desktop {
@@ -539,17 +586,24 @@ fn main() -> Result<()> {
         return Ok(());
     }
     // A recovery launch must not hand off to the instance that is crashing.
-    let _instance = if args.new_window { None } else { instance::claim() };
+    let _instance = if args.new_window {
+        None
+    } else {
+        instance::claim()
+    };
     // "Open Win+E in a new window": a launch that names no place, while a window is open, is a window of its own.
     let mut args = args;
     if _instance.is_none() && args.names_no_place() && win_e_window(args.profile.as_deref()) {
         args.new_window = true;
     }
-    if _instance.is_none() && !args.recover && !args.new_window
+    if _instance.is_none()
+        && !args.recover
+        && !args.new_window
         && let Some(h) = instance::find_main_window()
-            && instance::send(h, &cli::payload(&args)) {
-                return Ok(());
-            } // else UIPI dropped it: open our own window
+        && instance::send(h, &cli::payload(&args))
+    {
+        return Ok(());
+    } // else UIPI dropped it: open our own window
     if !args.recover && !args.new_window {
         crash::reset_recoveries();
     }
@@ -565,10 +619,16 @@ fn main() -> Result<()> {
     }
     // Undocumented, for the smoke test: an access violation after this many ms exercises the recovery path. A
     // recovery launch inherits the variable and ignores it.
-    if let Some(ms) = std::env::var("REXPLORER_CRASH_AFTER_MS").ok().and_then(|v| v.parse::<u64>().ok()).filter(|_| !args.recover) {
+    if let Some(ms) = std::env::var("REXPLORER_CRASH_AFTER_MS")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .filter(|_| !args.recover)
+    {
         std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(ms));
-            unsafe { windows::Win32::System::Diagnostics::Debug::RaiseException(0xC000_0005, 0, None) };
+            unsafe {
+                windows::Win32::System::Diagnostics::Debug::RaiseException(0xC000_0005, 0, None)
+            };
         });
     }
 
@@ -577,7 +637,10 @@ fn main() -> Result<()> {
         let _com = ComInit::ole();
         // Before the first window: a copy the shell runs on a thread of its own for us holds the process (`linger`).
         let process_ref = rexplorer_core::process_ref::hold();
-        let icc = INITCOMMONCONTROLSEX { dwSize: size_of::<INITCOMMONCONTROLSEX>() as u32, dwICC: ICC_LISTVIEW_CLASSES };
+        let icc = INITCOMMONCONTROLSEX {
+            dwSize: size_of::<INITCOMMONCONTROLSEX>() as u32,
+            dwICC: ICC_LISTVIEW_CLASSES,
+        };
         let _ = InitCommonControlsEx(&icc);
         // Creates the system image list here, before the workers ask it for folder icons: a worker's first
         // SHGFI_SYSICONINDEX call racing the UI thread's own first use comes back empty.
@@ -601,7 +664,12 @@ fn main() -> Result<()> {
         let profile = settings.active_profile().clone();
         folder_options::sync(&profile);
         home::load_hidden(dir.join("home_hidden.txt"));
-        let base = settings.theme(settings::resolve_theme_name(&profile.theme, rexplorer_core::import_explorer::apps_use_dark())).clone();
+        let base = settings
+            .theme(settings::resolve_theme_name(
+                &profile.theme,
+                rexplorer_core::import_explorer::apps_use_dark(),
+            ))
+            .clone();
         // The starter PNGs never take contrast colors.
         views::ensure_starter_theme(&base);
         let theme = theme::effective_theme(&base, theme::high_contrast_on(), theme::sys_color);
@@ -615,7 +683,8 @@ fn main() -> Result<()> {
             lpfnWndProc: Some(wndproc),
             hInstance: hinst,
             hCursor: LoadCursorW(None, IDC_ARROW)?,
-            hIcon: LoadIconW(Some(hinst), PCWSTR(std::ptr::without_provenance(1))).unwrap_or_default(),
+            hIcon: LoadIconW(Some(hinst), PCWSTR(std::ptr::without_provenance(1)))
+                .unwrap_or_default(),
             hbrBackground: brushes.background,
             lpszClassName: class,
             ..Default::default()
@@ -710,8 +779,19 @@ fn main() -> Result<()> {
         }
         if args.recover && crash::has_dumps() {
             let q = HSTRING::from(rexplorer_core::i18n::tr("dlg.crash.saved"));
-            if MessageBoxW(Some(hwnd), PCWSTR(q.as_ptr()), w!("rexplorer"), MB_YESNO | MB_ICONINFORMATION | rtl::message_box()) == IDYES {
-                nav::new_tab(app, nav::Target::Name(crash::crash_dir().to_string_lossy().into_owned()), true, None);
+            if MessageBoxW(
+                Some(hwnd),
+                PCWSTR(q.as_ptr()),
+                w!("rexplorer"),
+                MB_YESNO | MB_ICONINFORMATION | rtl::message_box(),
+            ) == IDYES
+            {
+                nav::new_tab(
+                    app,
+                    nav::Target::Name(crash::crash_dir().to_string_lossy().into_owned()),
+                    true,
+                    None,
+                );
             }
         }
         if damaged {
@@ -736,17 +816,43 @@ fn main() -> Result<()> {
             // Esc gives up a load that can be stopped from wherever the keyboard is in the window's own bars and panes,
             // before one of them takes it to move the focus. A menu, a list or an in-place edit open over them is
             // another window, and keeps its Esc.
-            let bars = [(*app).list, (*app).sidebar, (*app).crumbs, (*app).strip, (*app).nav, (*app).search, (*app).addr];
-            let in_tree = (*app).panes.tree.as_ref().is_some_and(|t| focus == t.hwnd() || IsChild(t.hwnd(), focus).as_bool());
-            if msg.message == WM_KEYDOWN && msg.wParam.0 == VK_ESCAPE.0 as usize && (bars.contains(&focus) || in_tree) && nav::stop_loading(app) {
+            let bars = [
+                (*app).list,
+                (*app).sidebar,
+                (*app).crumbs,
+                (*app).strip,
+                (*app).nav,
+                (*app).search,
+                (*app).addr,
+            ];
+            let in_tree = (*app)
+                .panes
+                .tree
+                .as_ref()
+                .is_some_and(|t| focus == t.hwnd() || IsChild(t.hwnd(), focus).as_bool());
+            if msg.message == WM_KEYDOWN
+                && msg.wParam.0 == VK_ESCAPE.0 as usize
+                && (bars.contains(&focus) || in_tree)
+                && nav::stop_loading(app)
+            {
                 continue;
             }
             let addr = focus == (*app).addr;
             // Enter on a Home filter pill picks the pill, not the entry selected before.
-            let home = focus == (*app).home && !(msg.message == WM_KEYDOWN && msg.wParam.0 == VK_RETURN.0 as usize && home::on_pill(focus));
-            let ours = focus == (*app).list || dual::other_list(app) == Some(focus) || home || addr || focus == (*app).usage || focus == hwnd || pane_accel(app, &msg, focus);
+            let home = focus == (*app).home
+                && !(msg.message == WM_KEYDOWN
+                    && msg.wParam.0 == VK_RETURN.0 as usize
+                    && home::on_pill(focus));
+            let ours = focus == (*app).list
+                || dual::other_list(app) == Some(focus)
+                || home
+                || addr
+                || focus == (*app).usage
+                || focus == hwnd
+                || pane_accel(app, &msg, focus);
             // Timed too: an accelerator sends its WM_COMMAND from inside TranslateAcceleratorW, not through dispatch.
-            if ours && watchdog::timed(&msg, || TranslateAcceleratorW(hwnd, accel_table, &msg)) != 0 {
+            if ours && watchdog::timed(&msg, || TranslateAcceleratorW(hwnd, accel_table, &msg)) != 0
+            {
                 continue;
             }
             let _ = TranslateMessage(&msg);
@@ -759,7 +865,10 @@ fn main() -> Result<()> {
         sftp_view::shutdown();
         let waited = rexplorer_core::process_ref::linger(process_ref, LINGER_IDLE);
         if waited >= Duration::from_secs(1) {
-            crash::log(&format!("exit: waited {} s for the shell's work after the window closed", waited.as_secs()));
+            crash::log(&format!(
+                "exit: waited {} s for the shell's work after the window closed",
+                waited.as_secs()
+            ));
         }
     }
     // Last, after every teardown main does (COM above): until then a crash keeps its record.
@@ -773,8 +882,10 @@ fn check_updates(hwnd: HWND) {
     let hwnd = hwnd.0 as isize;
     std::thread::spawn(move || {
         ui::background_priority();
-        if let Some(v) = rexplorer_core::update::check(&settings::dir(), env!("CARGO_PKG_VERSION")) {
-            let installed = rexplorer_core::install::runs_installed(&rexplorer_core::install::default_dir());
+        if let Some(v) = rexplorer_core::update::check(&settings::dir(), env!("CARGO_PKG_VERSION"))
+        {
+            let installed =
+                rexplorer_core::install::runs_installed(&rexplorer_core::install::default_dir());
             let _ = UPDATE_FOUND.post(hwnd, WM_UPDATE_FOUND, (v, installed));
         }
     });
@@ -783,16 +894,29 @@ fn check_updates(hwnd: HWND) {
 /// "Update now", on a worker: downloads, checks and installs the release found; WM_UPDATE_DONE brings the result.
 unsafe fn update_now(app: *mut App) {
     use rexplorer_core::{install, update};
-    let Some(v) = UPDATE.get().cloned() else { return };
+    let Some(v) = UPDATE.get().cloned() else {
+        return;
+    };
     // Installed another way since the check (a window open for days): never an older version over a newer one.
-    if install::installed_version(&install::reg_base()).and_then(|have| update::is_newer(&v, &have)) == Some(false) {
+    if install::installed_version(&install::reg_base()).and_then(|have| update::is_newer(&v, &have))
+        == Some(false)
+    {
         set_notice(Notice::Installed);
         ui::update_status(app);
         return;
     }
-    let q = HSTRING::from(rexplorer_core::i18n::trf("dlg.update.confirm", &[("version", &v)]));
+    let q = HSTRING::from(rexplorer_core::i18n::trf(
+        "dlg.update.confirm",
+        &[("version", &v)],
+    ));
     let style = MB_YESNO | MB_DEFBUTTON2 | MB_ICONQUESTION | rtl::message_box();
-    if MessageBoxW(Some((*app).hwnd), PCWSTR(q.as_ptr()), w!("rexplorer"), style) != IDYES {
+    if MessageBoxW(
+        Some((*app).hwnd),
+        PCWSTR(q.as_ptr()),
+        w!("rexplorer"),
+        style,
+    ) != IDYES
+    {
         return;
     }
     set_notice(Notice::Installing);
@@ -806,7 +930,14 @@ unsafe fn update_now(app: *mut App) {
 
 unsafe fn open_release_page(hwnd: HWND) {
     let page = HSTRING::from(rexplorer_core::update::RELEASE_PAGE);
-    ShellExecuteW(Some(hwnd), w!("open"), &page, PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL);
+    ShellExecuteW(
+        Some(hwnd),
+        w!("open"),
+        &page,
+        PCWSTR::null(),
+        PCWSTR::null(),
+        SW_SHOWNORMAL,
+    );
 }
 
 /// Rebuilds the taskbar jump list on a worker: Quick Access's frequent folders and `recent`. A call made while one
@@ -826,16 +957,27 @@ fn refresh_jump_list(recent: Vec<String>) {
         let _com = ComInit::sta();
         let exe = std::env::current_exe().unwrap_or_default();
         let tr = |k: &'static str| rexplorer_core::i18n::tr(k).to_string();
-        let labels = rexplorer_core::jumplist::Labels { frequent: tr("menu.jump.frequent"), recent: tr("menu.jump.recent"), new_window: tr("menu.jump.new_window") };
+        let labels = rexplorer_core::jumplist::Labels {
+            frequent: tr("menu.jump.frequent"),
+            recent: tr("menu.jump.recent"),
+            new_window: tr("menu.jump.new_window"),
+        };
         loop {
             while let Some(recent) = next() {
-                if let Err(e) = rexplorer_core::jumplist::update(&exe, &panes::frequent_folders(), &recent, &labels) {
+                if let Err(e) = rexplorer_core::jumplist::update(
+                    &exe,
+                    &panes::frequent_folders(),
+                    &recent,
+                    &labels,
+                ) {
                     crash::log(&format!("jump list: {e}"));
                 }
             }
             BUSY.store(false, Ordering::Release);
             // A call between the last take and the store saw BUSY and left its list: take the work back for it.
-            if NEXT.lock().unwrap_or_else(|e| e.into_inner()).is_none() || BUSY.swap(true, Ordering::AcqRel) {
+            if NEXT.lock().unwrap_or_else(|e| e.into_inner()).is_none()
+                || BUSY.swap(true, Ordering::AcqRel)
+            {
                 break;
             }
         }
@@ -861,29 +1003,48 @@ fn startup_session(profile: &Profile, explicit_profile: bool) -> session::Sessio
 /// The tree, the embedded browser and the search box keep Enter and Escape; every other shortcut works while
 /// they have the focus.
 unsafe fn pane_accel(app: *mut App, msg: &MSG, focus: HWND) -> bool {
-    if !matches!(msg.message, WM_KEYDOWN | WM_SYSKEYDOWN) || matches!(VIRTUAL_KEY(msg.wParam.0 as u16), VK_RETURN | VK_ESCAPE) {
+    if !matches!(msg.message, WM_KEYDOWN | WM_SYSKEYDOWN)
+        || matches!(VIRTUAL_KEY(msg.wParam.0 as u16), VK_RETURN | VK_ESCAPE)
+    {
         return false;
     }
     let inside = |h: HWND| focus == h || IsChild(h, focus).as_bool();
     // The embedded Explorer view keeps Ctrl+Z / Ctrl+Y for its own undo.
-    let undo_key = GetKeyState(VK_CONTROL.0 as i32) < 0 && matches!(VIRTUAL_KEY(msg.wParam.0 as u16), VK_Z | VK_Y);
-    let panes = (*app).panes.tree.as_ref().is_some_and(|t| inside(t.hwnd())) || (!undo_key && source::browser_hwnd(app).is_some_and(inside));
+    let undo_key = GetKeyState(VK_CONTROL.0 as i32) < 0
+        && matches!(VIRTUAL_KEY(msg.wParam.0 as u16), VK_Z | VK_Y);
+    let panes = (*app).panes.tree.as_ref().is_some_and(|t| inside(t.hwnd()))
+        || (!undo_key && source::browser_hwnd(app).is_some_and(inside));
     let bars = [(*app).nav, (*app).tools, (*app).cmdbar].contains(&focus);
     // The preview's text, reached by a click, is no trap: Tab and F6 leave it. Its other keys stay its own.
-    let leaves_preview = matches!(VIRTUAL_KEY(msg.wParam.0 as u16), VK_TAB | VK_F6) && inside((*app).panes.preview);
-    bars || leaves_preview || focus == (*app).search || focus == (*app).sidebar || focus == (*app).strip || focus == (*app).crumbs || (panes && !edit_keeps_tab(msg))
+    let leaves_preview =
+        matches!(VIRTUAL_KEY(msg.wParam.0 as u16), VK_TAB | VK_F6) && inside((*app).panes.preview);
+    bars || leaves_preview
+        || focus == (*app).search
+        || focus == (*app).sidebar
+        || focus == (*app).strip
+        || focus == (*app).crumbs
+        || (panes && !edit_keeps_tab(msg))
 }
 
 /// Tab in an Edit (a rename in the tree or the embedded view) is the Edit's: it commits and edits the next item.
 unsafe fn edit_keeps_tab(msg: &MSG) -> bool {
     let mut class = [0u16; 16];
     let n = GetClassNameW(msg.hwnd, &mut class).max(0) as usize;
-    VIRTUAL_KEY(msg.wParam.0 as u16) == VK_TAB && String::from_utf16_lossy(&class[..n]).eq_ignore_ascii_case("Edit")
+    VIRTUAL_KEY(msg.wParam.0 as u16) == VK_TAB
+        && String::from_utf16_lossy(&class[..n]).eq_ignore_ascii_case("Edit")
 }
 
 fn accels(overrides: &[(String, String)]) -> Vec<ACCEL> {
     let digits = [VK_1, VK_2, VK_3, VK_4, VK_5, VK_6, VK_7, VK_8, VK_9];
-    keys::apply(&ACCELS, overrides).into_iter().chain(digits.iter().enumerate().map(|(i, &k)| accel(FCONTROL.0, k, CMD_TAB1 + i as u16))).collect()
+    keys::apply(&ACCELS, overrides)
+        .into_iter()
+        .chain(
+            digits
+                .iter()
+                .enumerate()
+                .map(|(i, &k)| accel(FCONTROL.0, k, CMD_TAB1 + i as u16)),
+        )
+        .collect()
 }
 
 /// The "Open Win+E in a new window" option of the profile the launch uses.
@@ -903,10 +1064,17 @@ unsafe fn open_startup_tabs(app: *mut App, args: &cli::Args) {
         saved = nav::skip_crashed(saved);
     }
     let names = !args.paths.is_empty() || args.select.is_some();
-    if session::restores(args.recover || args.restart, (*app).profile.restore_tabs, args.new_window, names) && !saved.is_empty() {
+    if session::restores(
+        args.recover || args.restart,
+        (*app).profile.restore_tabs,
+        args.new_window,
+        names,
+    ) && !saved.is_empty()
+    {
         let active = (*app).session.active;
         for name in saved {
-            nav::new_tab(app, nav::Target::Name(name), false, None);
+            // Restore never merges: the saved tabs are the user's state, duplicates included.
+            nav::new_tab_no_reuse(app, nav::Target::Name(name), false, None);
         }
         nav::switch_tab(app, active.min((*app).tabs.len() - 1));
         return nav::apply_search(app, args);
@@ -915,7 +1083,12 @@ unsafe fn open_startup_tabs(app: *mut App, args: &cli::Args) {
     // window opened beside the main one.
     (*app).session.split = (*app).session.split.filter(|_| !args.new_window).map(|_| usize::MAX);
     if !nav::open_args(app, args) {
-        nav::new_tab(app, nav::Target::Name((*app).profile.start.clone()), true, None);
+        nav::new_tab(
+            app,
+            nav::Target::Name((*app).profile.start.clone()),
+            true,
+            None,
+        );
     }
     nav::apply_search(app, args);
 }
@@ -928,7 +1101,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
     if msg == WM_GETMINMAXINFO {
         let mmi = &mut *(lparam.0 as *mut MINMAXINFO);
         let dpi = GetDpiForWindow(hwnd) as i32;
-        mmi.ptMinTrackSize = POINT { x: 640 * dpi / 96, y: 400 * dpi / 96 };
+        mmi.ptMinTrackSize = POINT {
+            x: 640 * dpi / 96,
+            y: 400 * dpi / 96,
+        };
         return LRESULT(0);
     }
     if msg == WM_CREATE {
@@ -937,7 +1113,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, app as isize);
         (*app).hwnd = hwnd;
         if let Err(e) = ui::create_children(app) {
-            message(hwnd, &rexplorer_core::i18n::trf("err.controls", &[("error", &e)]));
+            message(
+                hwnd,
+                &rexplorer_core::i18n::trf("err.controls", &[("error", &e)]),
+            );
             return LRESULT(-1);
         }
         return LRESULT(0);
@@ -958,10 +1137,21 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 SetTimer(Some(hwnd), TIMER_RELAYOUT, 50, None);
                 return LRESULT(0);
             }
-            WM_SETFOCUS | WM_APPCOMMAND | WM_COPYDATA | WM_LBUTTONDOWN | WM_CONTEXTMENU => return LRESULT(0),
+            WM_SETFOCUS | WM_APPCOMMAND | WM_COPYDATA | WM_LBUTTONDOWN | WM_CONTEXTMENU => {
+                return LRESULT(0);
+            }
             WM_NOTIFY if !rexplorer_core::access::own_send(hwnd, WM_NOTIFY, lparam) => {}
             WM_NOTIFY => return LRESULT(0),
-            m if (WM_APP..0xC000).contains(&m) && ![WM_SHELL_CHANGE, WM_SHELL_GONE, views::WM_THUMB_DONE, row_icons::WM_ROW_ICON, watchdog::WM_HEARTBEAT].contains(&m) => {
+            m if (WM_APP..0xC000).contains(&m)
+                && ![
+                    WM_SHELL_CHANGE,
+                    WM_SHELL_GONE,
+                    views::WM_THUMB_DONE,
+                    row_icons::WM_ROW_ICON,
+                    watchdog::WM_HEARTBEAT,
+                ]
+                .contains(&m) =>
+            {
                 dual::defer(app, msg, wparam, lparam);
                 return LRESULT(0);
             }
@@ -984,7 +1174,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             if (wparam.0 & 0xFFFF) as u32 == WA_INACTIVE {
                 suggest_list::close(app);
             } else {
-                SetTimer(Some(hwnd), TIMER_SIDEBAR, if panes::sidebar_stale(app) { 1 } else { 30_000 }, None);
+                SetTimer(
+                    Some(hwnd),
+                    TIMER_SIDEBAR,
+                    if panes::sidebar_stale(app) { 1 } else { 30_000 },
+                    None,
+                );
                 // Another window may have tagged something meanwhile.
                 tags::fresh(app);
             }
@@ -1003,7 +1198,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             return DefWindowProcW(hwnd, msg, wparam, lparam);
         }
         WM_SETFOCUS => {
-            let _ = SetFocus(Some(source::browser_hwnd(app).unwrap_or_else(|| ui::view_hwnd(app))));
+            let _ = SetFocus(Some(
+                source::browser_hwnd(app).unwrap_or_else(|| ui::view_hwnd(app)),
+            ));
         }
         WM_CLIPBOARDUPDATE => {
             commands::update_paste(app);
@@ -1022,30 +1219,48 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             } else if id == ID_SEARCH {
                 // The field's focus edge and the prompt (shown only while the box is empty and unfocused).
                 if code == EN_SETFOCUS as usize || code == EN_KILLFOCUS as usize {
-                    let _ = InvalidateRect(Some(hwnd), Some(&(*app).search_field as *const RECT), true);
+                    let _ =
+                        InvalidateRect(Some(hwnd), Some(&(*app).search_field as *const RECT), true);
                     let _ = InvalidateRect(Some((*app).search), None, true);
                 }
                 if code == EN_CHANGE as usize {
-                    SetTimer(Some(hwnd), TIMER_SEARCH, (*app).profile.search_delay_ms, None);
+                    SetTimer(
+                        Some(hwnd),
+                        TIMER_SEARCH,
+                        (*app).profile.search_delay_ms,
+                        None,
+                    );
                 }
             } else if id == ID_STATUS {
                 // A click on the status bar's right text, where the update notice is.
                 if UPDATE.get().is_some() {
                     on_command(app, CMD_UPDATE);
                 }
-            } else if is_command(code, (lparam.0 != 0).then(|| GetDlgCtrlID(HWND(lparam.0 as *mut c_void)) as usize)) {
+            } else if is_command(
+                code,
+                (lparam.0 != 0).then(|| GetDlgCtrlID(HWND(lparam.0 as *mut c_void)) as usize),
+            ) {
                 on_command(app, id as u16);
             }
         }
         WM_CTLCOLOREDIT | WM_CTLCOLORSTATIC => {
-            return LRESULT(theme::ctl_color(HDC(wparam.0 as *mut c_void), &(*app).theme, &(*app).brushes).0 as isize);
+            return LRESULT(
+                theme::ctl_color(HDC(wparam.0 as *mut c_void), &(*app).theme, &(*app).brushes).0
+                    as isize,
+            );
         }
         WM_COPYDATA => {
             // A sender on another protocol version gets 0 and opens its own window.
-            if let Some(args) = instance::receive(lparam).and_then(|text| cli::parse_payload(&text)) {
+            if let Some(args) = instance::receive(lparam).and_then(|text| cli::parse_payload(&text))
+            {
                 // A launch without folders (Win+E, the taskbar icon once installed) opens a tab at the start place.
                 if !nav::open_args(app, &args) && args.search.is_none() {
-                    nav::new_tab(app, nav::Target::Name((*app).profile.start.clone()), true, None);
+                    nav::new_tab(
+                        app,
+                        nav::Target::Name((*app).profile.start.clone()),
+                        true,
+                        None,
+                    );
                 }
                 nav::apply_search(app, &args);
                 if IsIconic(hwnd).as_bool() {
@@ -1066,7 +1281,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             return LRESULT(1);
         }
         WM_SETTINGCHANGE | WM_SYSCOLORCHANGE | WM_THEMECHANGED => {
-            let setting = (msg == WM_SETTINGCHANGE && lparam.0 != 0).then(|| PCWSTR(lparam.0 as *const u16).to_string().ok()).flatten();
+            let setting = (msg == WM_SETTINGCHANGE && lparam.0 != 0)
+                .then(|| PCWSTR(lparam.0 as *const u16).to_string().ok())
+                .flatten();
             if theme::is_color_change(msg, wparam.0, setting.as_deref()) {
                 suggest_list::close(app);
                 ui::refresh_theme(app);
@@ -1088,8 +1305,14 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             }
             return DefWindowProcW(hwnd, msg, wparam, lparam);
         }
-        WM_SYSCOMMAND if ui::is_bare_menu_key(wparam.0, lparam.0, GetKeyState(VK_SHIFT.0 as i32) < 0) => ui::focus_command_bar(app),
-        WM_CONTEXTMENU if HWND(wparam.0 as *mut c_void) == (*app).nav => nav::on_nav_context(app, lparam),
+        WM_SYSCOMMAND
+            if ui::is_bare_menu_key(wparam.0, lparam.0, GetKeyState(VK_SHIFT.0 as i32) < 0) =>
+        {
+            ui::focus_command_bar(app)
+        }
+        WM_CONTEXTMENU if HWND(wparam.0 as *mut c_void) == (*app).nav => {
+            nav::on_nav_context(app, lparam)
+        }
         // Worker results: each message stands for one payload in a mailbox; the message itself carries none.
         WM_ENUM_DONE => {
             if let Some(d) = nav::ENUM_DONE.take(hwnd) {
@@ -1220,7 +1443,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         views::WM_ICONS_EXPORTED => views::on_icons_exported(app),
         watchdog::WM_HEARTBEAT => watchdog::beat(),
         WM_SETCURSOR => {
-            if HWND(wparam.0 as *mut c_void) == hwnd && (lparam.0 & 0xFFFF) as u32 == HTCLIENT && panes::on_set_cursor(app) {
+            if HWND(wparam.0 as *mut c_void) == hwnd
+                && (lparam.0 & 0xFFFF) as u32 == HTCLIENT
+                && panes::on_set_cursor(app)
+            {
                 return LRESULT(1);
             }
             return DefWindowProcW(hwnd, msg, wparam, lparam);
@@ -1259,7 +1485,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 TIMER_CHANGE => {
                     // The other pane's folder too: a change there (a copy into it) shows without a tab switch.
                     let tabs = &(*app).tabs;
-                    let other = dual::other_tab(app).filter(|&t| tabs.get(t).is_some_and(|t| t.dirty));
+                    let other =
+                        dual::other_tab(app).filter(|&t| tabs.get(t).is_some_and(|t| t.dirty));
                     change_reload(app, true);
                     if other.is_some() {
                         dual::lend(app, |app| change_reload(app, false));
@@ -1296,15 +1523,24 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         }
         WM_INITMENUPOPUP | WM_DRAWITEM | WM_MEASUREITEM | WM_MENUCHAR => {
             if let Some(menu) = &(*app).active_menu
-                && let Some(result) = menu.handle_message(msg, wparam, lparam) {
-                    return result;
-                }
+                && let Some(result) = menu.handle_message(msg, wparam, lparam)
+            {
+                return result;
+            }
             return DefWindowProcW(hwnd, msg, wparam, lparam);
         }
         WM_DPICHANGED => {
             suggest_list::close(app);
             let r = &*(lparam.0 as *const RECT);
-            let _ = SetWindowPos(hwnd, None, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
+            let _ = SetWindowPos(
+                hwnd,
+                None,
+                r.left,
+                r.top,
+                r.right - r.left,
+                r.bottom - r.top,
+                SWP_NOZORDER | SWP_NOACTIVATE,
+            );
             ui::rescale(app);
         }
         // A restart for an update (Restart Manager) closes the app after this: the session is saved first.
@@ -1342,7 +1578,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             }
             (*app).browser = None;
             let _ = windows::Win32::System::DataExchange::RemoveClipboardFormatListener(hwnd);
-            for w in [(*app).list, (*app).sidebar, (*app).crumbs, (*app).strip, (*app).home].into_iter().chain((*app).dual.as_ref().map(|d| d.list)) {
+            for w in [(*app).list, (*app).sidebar, (*app).crumbs, (*app).strip, (*app).home]
+                .into_iter()
+                .chain((*app).dual.as_ref().map(|d| d.list))
+            {
                 rexplorer_core::dragdrop::unregister(w);
             }
             views::destroy(app);
@@ -1411,7 +1650,11 @@ unsafe fn on_notify(app: *mut App, lparam: LPARAM) -> LRESULT {
     // anything else here is the list's (comctl32's own notifications).
     if !rexplorer_core::access::own_send((*app).hwnd, WM_NOTIFY, lparam) {
         let hdr = &*(lparam.0 as *const NMHDR);
-        return if hdr.hwndFrom == (*app).list || dual::other_list(app) == Some(hdr.hwndFrom) { list::on_notify(app, lparam) } else { LRESULT(0) };
+        return if hdr.hwndFrom == (*app).list || dual::other_list(app) == Some(hdr.hwndFrom) {
+            list::on_notify(app, lparam)
+        } else {
+            LRESULT(0)
+        };
     }
     let hdr = &*(lparam.0 as *const NMHDR);
     let from = hdr.hwndFrom;
@@ -1427,7 +1670,9 @@ unsafe fn on_notify(app: *mut App, lparam: LPARAM) -> LRESULT {
             tabs::TN_NEW => nav::new_start_tab(app),
             tabs::TN_MOVE => nav::tab_moved(app, nm.index, nm.to),
             tabs::TN_CONTEXT => nav::tab_menu(app, nm.index, None),
-            tabs::TN_CONTEXT_KEY => nav::tab_menu(app, nm.index, Some(tabs::menu_point(from, nm.index))),
+            tabs::TN_CONTEXT_KEY => {
+                nav::tab_menu(app, nm.index, Some(tabs::menu_point(from, nm.index)))
+            }
             tabs::TN_TEAR => nav::tear_tab(app, nm.index),
             _ => {}
         }
@@ -1452,9 +1697,13 @@ unsafe fn on_notify(app: *mut App, lparam: LPARAM) -> LRESULT {
             }
             breadcrumb::CN_EDIT => ui::show_edit(app),
             breadcrumb::CN_DROPDOWN => ui::crumb_dropdown(app, nm.index, None),
-            breadcrumb::CN_DROPDOWN_KEY => ui::crumb_dropdown(app, nm.index, Some(breadcrumb::menu_point(from, nm.index))),
+            breadcrumb::CN_DROPDOWN_KEY => {
+                ui::crumb_dropdown(app, nm.index, Some(breadcrumb::menu_point(from, nm.index)))
+            }
             breadcrumb::CN_CONTEXT => ui::crumbs_menu(app, None),
-            breadcrumb::CN_CONTEXT_KEY => ui::crumbs_menu(app, Some(breadcrumb::menu_point(from, nm.index))),
+            breadcrumb::CN_CONTEXT_KEY => {
+                ui::crumbs_menu(app, Some(breadcrumb::menu_point(from, nm.index)))
+            }
             _ => {}
         }
     } else if from == (*app).sidebar && hdr.code == sidebar::SN_PICK {
@@ -1468,7 +1717,9 @@ unsafe fn on_notify(app: *mut App, lparam: LPARAM) -> LRESULT {
     } else if from == (*app).sidebar && hdr.code == sidebar::SN_CONTEXT_KEY {
         let index = (*(lparam.0 as *const sidebar::NmSidebar)).index;
         panes::sidebar_menu(app, index, Some(sidebar::menu_point(from, index)));
-    } else if hdr.idFrom == ID_PALETTE && (hdr.code == palette::PN_PICK || hdr.code == palette::PN_CLOSE) {
+    } else if hdr.idFrom == ID_PALETTE
+        && (hdr.code == palette::PN_PICK || hdr.code == palette::PN_CLOSE)
+    {
         ui::on_palette(app, hdr);
     }
     LRESULT(0)
@@ -1484,7 +1735,11 @@ pub(crate) unsafe fn enter_address(app: *mut App, text: &str, exact: bool) {
     if address_refreshes(text, &current, searching) {
         nav::refresh(app);
     } else {
-        let typed = if exact { text.to_string() } else { nav::expand_env(text.trim(), |n| std::env::var(n).ok()) };
+        let typed = if exact {
+            text.to_string()
+        } else {
+            nav::expand_env(text.trim(), |n| std::env::var(n).ok())
+        };
         // A program, a file or a link typed here starts; anything else is a place to go to.
         if !address_run::run_typed(app, &typed) {
             go(app, nav::Target::Name(typed), nav::History::Push);
@@ -1495,7 +1750,21 @@ pub(crate) unsafe fn enter_address(app: *mut App, text: &str, exact: bool) {
 
 unsafe fn on_command(app: *mut App, cmd: u16) {
     // Gate 3: a command acts on the pane the keyboard is in; none while a focus change waits on a pump.
-    if !dual::command_gate(app, matches!(cmd, CMD_PALETTE | CMD_DUAL_PANE | CMD_NEW_WINDOW | CMD_TOGGLE_SIDEBAR | CMD_FOLDER_TREE | CMD_TOGGLE_PREVIEW | CMD_TOGGLE_DETAILS | CMD_FULLSCREEN | CMD_ABOUT)) {
+    if !dual::command_gate(
+        app,
+        matches!(
+            cmd,
+            CMD_PALETTE
+                | CMD_DUAL_PANE
+                | CMD_NEW_WINDOW
+                | CMD_TOGGLE_SIDEBAR
+                | CMD_FOLDER_TREE
+                | CMD_TOGGLE_PREVIEW
+                | CMD_TOGGLE_DETAILS
+                | CMD_FULLSCREEN
+                | CMD_ABOUT
+        ),
+    ) {
         let _ = MessageBeep(MB_OK);
         return;
     }
@@ -1524,7 +1793,13 @@ unsafe fn on_command(app: *mut App, cmd: u16) {
             if GetFocus() == addr {
                 enter_address(app, &window_text(addr), false);
             } else {
-                let i = SendMessageW(list, LVM_GETNEXTITEM, Some(WPARAM(usize::MAX)), Some(LPARAM(LVNI_FOCUSED as isize))).0;
+                let i = SendMessageW(
+                    list,
+                    LVM_GETNEXTITEM,
+                    Some(WPARAM(usize::MAX)),
+                    Some(LPARAM(LVNI_FOCUSED as isize)),
+                )
+                .0;
                 if i >= 0 {
                     source::activate(app, i as usize);
                 }
@@ -1534,7 +1809,11 @@ unsafe fn on_command(app: *mut App, cmd: u16) {
             if GetFocus() == addr {
                 // Losing focus hides the Edit and restores its text. An Esc that closes the suggestions never gets here.
                 let _ = SetFocus(Some(ui::view_hwnd(app)));
-            } else if !nav::stop_loading(app) && !source::cancel_search(app) && !verify::stop() && !compare_view::escape(app) {
+            } else if !nav::stop_loading(app)
+                && !source::cancel_search(app)
+                && !verify::stop()
+                && !compare_view::escape(app)
+            {
                 list::cancel_cut(app);
             } else {
                 ui::update_status(app);
@@ -1560,7 +1839,13 @@ unsafe fn on_command(app: *mut App, cmd: u16) {
         CMD_NEW => commands::new_menu(app),
         CMD_NEW_FOLDER => commands::new_folder(app),
         CMD_OPEN_TAB => {
-            let i = SendMessageW(list, LVM_GETNEXTITEM, Some(WPARAM(usize::MAX)), Some(LPARAM(LVNI_FOCUSED as isize))).0;
+            let i = SendMessageW(
+                list,
+                LVM_GETNEXTITEM,
+                Some(WPARAM(usize::MAX)),
+                Some(LPARAM(LVNI_FOCUSED as isize)),
+            )
+            .0;
             // From the address bar Ctrl+Enter would open a list row the user is not looking at.
             if i >= 0 && GetFocus() != addr {
                 nav::open_in_background(app, i as usize);
@@ -1584,7 +1869,8 @@ unsafe fn on_command(app: *mut App, cmd: u16) {
                 let _ = MessageBeep(MB_OK);
             }
         }
-        CMD_SWAP_PANES | CMD_FOCUS_OTHER_PANE | CMD_COPY_TO_OTHER | CMD_MOVE_TO_OTHER | CMD_COMPARE | CMD_SYNC | CMD_DIFFERENCES_ONLY | CMD_COMPARE_CONTENT | CMD_WIDEN_PANE => {
+        CMD_SWAP_PANES | CMD_FOCUS_OTHER_PANE | CMD_COPY_TO_OTHER | CMD_MOVE_TO_OTHER
+        | CMD_COMPARE | CMD_SYNC | CMD_DIFFERENCES_ONLY | CMD_COMPARE_CONTENT | CMD_WIDEN_PANE => {
             let done = match cmd {
                 CMD_SWAP_PANES => dual::swap_panes(app),
                 CMD_FOCUS_OTHER_PANE => dual::focus_other(app),
@@ -1649,7 +1935,12 @@ unsafe fn on_command(app: *mut App, cmd: u16) {
             }
         }
         CMD_FOLDER_OPTIONS => folder_options::run(app),
-        CMD_SETTINGS => nav::new_tab(app, nav::Target::Name(settings::dir().display().to_string()), true, None),
+        CMD_SETTINGS => nav::new_tab(
+            app,
+            nav::Target::Name(settings::dir().display().to_string()),
+            true,
+            None,
+        ),
         CMD_ABOUT => ui::about(app),
         CMD_UPDATE => match notice() {
             Notice::Install => update_now(app),
@@ -1660,7 +1951,11 @@ unsafe fn on_command(app: *mut App, cmd: u16) {
         c if (CMD_TAB1..CMD_TAB1 + 9).contains(&c) => {
             // Ctrl+9 is the last tab, as in browsers.
             let n = (*app).tabs.len();
-            let i = if c == CMD_TAB1 + 8 { n - 1 } else { (c - CMD_TAB1) as usize };
+            let i = if c == CMD_TAB1 + 8 {
+                n - 1
+            } else {
+                (c - CMD_TAB1) as usize
+            };
             nav::switch_tab(app, i);
         }
         _ => {
@@ -1687,22 +1982,46 @@ unsafe fn window_text(hwnd: HWND) -> String {
 
 unsafe fn message(hwnd: HWND, text: &str) {
     let h = HSTRING::from(text);
-    MessageBoxW(Some(hwnd), PCWSTR(h.as_ptr()), w!("rexplorer"), MB_OK | MB_ICONERROR | rtl::message_box());
+    MessageBoxW(
+        Some(hwnd),
+        PCWSTR(h.as_ptr()),
+        w!("rexplorer"),
+        MB_OK | MB_ICONERROR | rtl::message_box(),
+    );
 }
 
 /// The Windows UI language as a locale name (`es-ES`); `en` when the system gives none.
 fn system_language() -> String {
-    use windows::Win32::Globalization::{GetUserDefaultLocaleName, GetUserDefaultUILanguage, LCIDToLocaleName};
+    use windows::Win32::Globalization::{
+        GetUserDefaultLocaleName,
+        GetUserDefaultUILanguage,
+        LCIDToLocaleName,
+    };
     let mut buf = [0u16; 85];
     let n = unsafe { LCIDToLocaleName(GetUserDefaultUILanguage() as u32, Some(&mut buf), 0) };
-    let n = if n > 0 { n } else { unsafe { GetUserDefaultLocaleName(&mut buf) } };
-    if n > 1 { String::from_utf16_lossy(&buf[..n as usize - 1]) } else { "en".into() }
+    let n = if n > 0 {
+        n
+    } else {
+        unsafe { GetUserDefaultLocaleName(&mut buf) }
+    };
+    if n > 1 {
+        String::from_utf16_lossy(&buf[..n as usize - 1])
+    } else {
+        "en".into()
+    }
 }
 
 /// A message box before any window exists (--help, bad arguments).
 fn info_box(text: &str, icon: MESSAGEBOX_STYLE) {
     let h = HSTRING::from(text);
-    unsafe { MessageBoxW(None, PCWSTR(h.as_ptr()), w!("rexplorer"), MB_OK | icon | rtl::message_box()) };
+    unsafe {
+        MessageBoxW(
+            None,
+            PCWSTR(h.as_ptr()),
+            w!("rexplorer"),
+            MB_OK | icon | rtl::message_box(),
+        )
+    };
 }
 
 fn placement_path() -> Option<PathBuf> {
@@ -1712,23 +2031,37 @@ fn placement_path() -> Option<PathBuf> {
 /// Saves `hwnd`'s placement, or `saved` (the one full screen returns to) when given.
 unsafe fn save_placement(hwnd: HWND, saved: Option<WINDOWPLACEMENT>) {
     let Some(path) = placement_path() else { return };
-    let mut wp = WINDOWPLACEMENT { length: size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
+    let mut wp = WINDOWPLACEMENT {
+        length: size_of::<WINDOWPLACEMENT>() as u32,
+        ..Default::default()
+    };
     if let Some(p) = saved {
         wp = p;
     } else if GetWindowPlacement(hwnd, &mut wp).is_err() {
         return;
     }
     let r = wp.rcNormalPosition;
-    let show = if wp.showCmd == SW_SHOWMINIMIZED.0 as u32 { SW_SHOWNORMAL.0 as u32 } else { wp.showCmd };
+    let show = if wp.showCmd == SW_SHOWMINIMIZED.0 as u32 {
+        SW_SHOWNORMAL.0 as u32
+    } else {
+        wp.showCmd
+    };
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
-    let _ = rexplorer_core::settings::write_atomic(&path, format!("{show} {} {} {} {}", r.left, r.top, r.right, r.bottom));
+    let _ = rexplorer_core::settings::write_atomic(
+        &path,
+        format!("{show} {} {} {} {}", r.left, r.top, r.right, r.bottom),
+    );
 }
 
 unsafe fn restore_placement(hwnd: HWND) -> bool {
-    let Some(path) = placement_path() else { return false };
-    let Ok(text) = std::fs::read_to_string(path) else { return false };
+    let Some(path) = placement_path() else {
+        return false;
+    };
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return false;
+    };
     let v: Vec<i32> = text.split_whitespace().filter_map(|s| s.parse().ok()).collect();
     if v.len() != 5 {
         return false;
@@ -1736,7 +2069,12 @@ unsafe fn restore_placement(hwnd: HWND) -> bool {
     let wp = WINDOWPLACEMENT {
         length: size_of::<WINDOWPLACEMENT>() as u32,
         showCmd: v[0] as u32,
-        rcNormalPosition: RECT { left: v[1], top: v[2], right: v[3], bottom: v[4] },
+        rcNormalPosition: RECT {
+            left: v[1],
+            top: v[2],
+            right: v[3],
+            bottom: v[4],
+        },
         ..Default::default()
     };
     SetWindowPlacement(hwnd, &wp).is_ok()
@@ -1765,7 +2103,11 @@ mod tests {
         use super::*;
         assert!(is_command(0, None));
         assert!(is_command(1, None));
-        assert!(is_command(0, Some(ID_NAV)) && is_command(0, Some(ID_TOOLS)) && is_command(0, Some(ID_CMDBAR)));
+        assert!(
+            is_command(0, Some(ID_NAV))
+                && is_command(0, Some(ID_TOOLS))
+                && is_command(0, Some(ID_CMDBAR))
+        );
         // The label edit (id 1): EN_UPDATE 0x400, EN_CHANGE 0x300, EN_SETFOCUS 0x100, EN_KILLFOCUS 0x200.
         for code in [0x100, 0x200, 0x300, 0x400] {
             assert!(!is_command(code, Some(1)));

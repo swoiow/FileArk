@@ -1,22 +1,19 @@
 [package]
 name = "rexplorer-core"
-version = "1.4.0"
-edition = "2024"
+version.workspace = true
+edition.workspace = true
 rust-version.workspace = true
-license = "MIT"
-repository = "https://github.com/CodingDiego/rexplorer"
+license.workspace = true
+repository.workspace = true
 
 [lints.rust]
 # cargo-fuzz builds with --cfg fuzzing: the fuzz/ targets reach the parsers' checks through it.
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(fuzzing)"] }
 
 [dependencies]
-# RAR has no shell namespace handler; this bundles libunrar 7.21 beta 1 (past CVE-2025-6218 and CVE-2025-8088) and builds it with cc.
-# Built from vendor/unrar-ng through the workspace's [patch.crates-io]: 0.7.7 with one out-of-bounds read fixed.
-unrar-ng = "0.7.7"
-# "Rename several": its regular expressions. No dependencies of its own.
-regex-lite = "0.1.9"
-windows-core = { workspace = true }
+unrar-ng.workspace = true
+regex-lite.workspace = true
+windows-core.workspace = true
 windows = { workspace = true, features = [
     "Win32_Foundation",
     "Win32_Globalization",

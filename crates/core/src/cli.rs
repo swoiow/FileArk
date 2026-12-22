@@ -53,7 +53,12 @@ impl Args {
     /// A launch that names no place: Win+E, the taskbar icon, Start's File Explorer. A folder opened from another
     /// program names one.
     pub fn names_no_place(&self) -> bool {
-        self.paths.is_empty() && self.select.is_none() && self.search.is_none() && !self.new_tab && !self.recover && !self.restart
+        self.paths.is_empty()
+            && self.select.is_none()
+            && self.search.is_none()
+            && !self.new_tab
+            && !self.recover
+            && !self.restart
     }
 }
 
@@ -68,7 +73,9 @@ fn explorer_switches(a: &str, it: &mut impl Iterator<Item = String>, out: &mut A
         };
         match switch.as_str() {
             "/root" | "/select" => {
-                let Some(path) = Some(after).filter(|p| !p.is_empty()).or_else(|| it.next()) else { return true };
+                let Some(path) = Some(after).filter(|p| !p.is_empty()).or_else(|| it.next()) else {
+                    return true;
+                };
                 if path.starts_with('/') {
                     rest = path;
                     continue;
@@ -82,7 +89,10 @@ fn explorer_switches(a: &str, it: &mut impl Iterator<Item = String>, out: &mut A
             }
             // `/idlist,:<handle>:<process>,<path>`, as Windows' own commands write it: the path says it too.
             "/idlist" => {
-                let path = after.split_once(',').map(|(_, p)| p).filter(|p| !p.is_empty() && !p.starts_with('/'));
+                let path = after
+                    .split_once(',')
+                    .map(|(_, p)| p)
+                    .filter(|p| !p.is_empty() && !p.starts_with('/'));
                 return path.map(|p| out.paths.push(clean(p))).is_some();
             }
             // `/n`, `/e`, `/separate`: tabs stand in for windows, and every hand-off opens a new tab anyway.
@@ -109,9 +119,19 @@ fn launchable(t: &str) -> bool {
     }
     let lower = t.to_ascii_lowercase();
     if let Some(id) = lower.strip_prefix("shell:appsfolder\\") {
-        return !id.is_empty() && !id.contains("..") && id.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '!' | '{' | '}' | '\\'));
+        return !id.is_empty()
+            && !id.contains("..")
+            && id.chars().all(|c| {
+                c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '!' | '{' | '}' | '\\')
+            });
     }
-    lower == "ms-settings:" || LINKS.iter().any(|s| lower.strip_prefix(s).and_then(|r| r.strip_prefix(':')).is_some_and(|r| !r.is_empty()))
+    lower == "ms-settings:"
+        || LINKS.iter().any(|s| {
+            lower
+                .strip_prefix(s)
+                .and_then(|r| r.strip_prefix(':'))
+                .is_some_and(|r| !r.is_empty())
+        })
 }
 
 /// What a forwarded command line may reach.
@@ -138,18 +158,34 @@ pub fn forward_of(tail: &str) -> Option<Forward> {
         return Some(Forward::Link(t.to_string()));
     }
     let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
-    let handle = |p: &str| p.strip_prefix(':').and_then(|r| r.split_once(':')).is_some_and(|(a, b)| digits(a) && digits(b));
-    let parts: Vec<&str> = tail.split([' ', '\t', ',', '=', '"']).filter(|p| !p.is_empty()).collect();
-    let known = parts.iter().all(|p| EXPLORER_SWITCHES.contains(&p.to_ascii_lowercase().as_str()) || handle(p));
-    (known && parts.iter().any(|p| p.eq_ignore_ascii_case("/idlist"))).then(|| Forward::Explorer(parts.join(",")))
+    let handle = |p: &str| {
+        p.strip_prefix(':')
+            .and_then(|r| r.split_once(':'))
+            .is_some_and(|(a, b)| digits(a) && digits(b))
+    };
+    let parts: Vec<&str> =
+        tail.split([' ', '\t', ',', '=', '"']).filter(|p| !p.is_empty()).collect();
+    let known = parts
+        .iter()
+        .all(|p| EXPLORER_SWITCHES.contains(&p.to_ascii_lowercase().as_str()) || handle(p));
+    (known && parts.iter().any(|p| p.eq_ignore_ascii_case("/idlist")))
+        .then(|| Forward::Explorer(parts.join(",")))
 }
 
 /// Undoes callers' quoting artefacts: a trailing quote (`C:"` from `"C:\"`, with whatever spaces followed it on
 /// the command line), a trailing backslash (kept on a drive root, which needs it).
 fn clean(p: &str) -> String {
     let t = p.trim_end().trim_end_matches('"');
-    let t = if t.len() > 3 { t.trim_end_matches('\\') } else { t };
-    if t.len() == 2 && t.ends_with(':') { format!("{t}\\") } else { t.to_string() }
+    let t = if t.len() > 3 {
+        t.trim_end_matches('\\')
+    } else {
+        t
+    };
+    if t.len() == 2 && t.ends_with(':') {
+        format!("{t}\\")
+    } else {
+        t.to_string()
+    }
 }
 
 /// An existing file other than an archive the app browses: Explorer would show it selected in its folder.
@@ -188,7 +224,10 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> std::result::Result<Arg
     if let [one] = args.as_slice()
         && launchable(one)
     {
-        return Ok(Args { forward: true, ..Default::default() });
+        return Ok(Args {
+            forward: true,
+            ..Default::default()
+        });
     }
     let mut it = args.into_iter();
     // An Explorer switch was seen: the caller is a program that starts explorer.exe, and what follows `/select,` is
@@ -232,9 +271,14 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> std::result::Result<Arg
             "--new-window" => out.new_window = true,
             "--restart" => out.restart = true,
             "-h" | "--help" => out.help = true,
-            _ if a.starts_with('-') => return Err(trf("cli.err.unknown_option", &[("option", &a)])),
+            _ if a.starts_with('-') => {
+                return Err(trf("cli.err.unknown_option", &[("option", &a)]));
+            }
             _ if a.starts_with('/') && !explorer_switches(&a, &mut it, &mut out) => {
-                return Ok(Args { forward: true, ..Default::default() });
+                return Ok(Args {
+                    forward: true,
+                    ..Default::default()
+                });
             }
             _ if a.starts_with('/') => explorer = true,
             _ => out.paths.push(clean(&a)),
@@ -250,7 +294,8 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> std::result::Result<Arg
 
 /// The release's setup file, `rexplorer-setup-<version>-<arch>.exe` (a browser may add ` (1)`).
 pub fn is_setup_exe(exe: &std::path::Path) -> bool {
-    exe.file_name().is_some_and(|n| n.to_string_lossy().to_ascii_lowercase().starts_with("rexplorer-setup"))
+    exe.file_name()
+        .is_some_and(|n| n.to_string_lossy().to_ascii_lowercase().starts_with("rexplorer-setup"))
 }
 
 /// Option column and the key of its description, in usage order. Only the description is translated.
@@ -295,7 +340,13 @@ const NAMES: [(&str, &dyn std::fmt::Display); 10] = [
 /// In a right-to-left language the command line and each option column sit between left-to-right marks (U+200E),
 /// so a right-to-left paragraph keeps `--install` and `[options]` whole instead of moving their dashes and brackets.
 fn usage_with(rtl: bool, describe: impl Fn(&'static str) -> String) -> String {
-    let ltr = |t: &str| if rtl { format!("\u{200E}{t}\u{200E}") } else { t.to_string() };
+    let ltr = |t: &str| {
+        if rtl {
+            format!("\u{200E}{t}\u{200E}")
+        } else {
+            t.to_string()
+        }
+    };
     let mut s = ltr("rexplorer [options] [folder...]") + "\n";
     // Padded by the option column, so the descriptions line up whatever their length (the marks count as columns).
     let w = if rtl { 22 } else { 20 };
@@ -346,11 +397,20 @@ pub fn fuzz_check(line: &str, args: &[String], values: &[String], new_tab: bool)
     let _ = parse_payload(line);
     match forward_of(tail(line)) {
         Some(Forward::Link(l)) => assert!(launchable(&l), "{line:?}"),
-        Some(Forward::Explorer(e)) => assert!(e.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | ',' | ':')), "{line:?}"),
+        Some(Forward::Explorer(e)) => assert!(
+            e.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | ',' | ':')),
+            "{line:?}"
+        ),
         None => {}
     }
     let v = |i: usize| values.get(i).map_or_else(String::new, |s| s.replace(['\n', '\r'], ""));
-    let a = Args { paths: vec![v(0), v(1)], select: Some(v(2)), search: Some(v(3)), new_tab, ..Args::default() };
+    let a = Args {
+        paths: vec![v(0), v(1)],
+        select: Some(v(2)),
+        search: Some(v(3)),
+        new_tab,
+        ..Args::default()
+    };
     assert_eq!(parse_payload(&payload(&a)), Some(a), "{values:?}");
 }
 
@@ -381,7 +441,18 @@ mod tests {
 
     #[test]
     fn options_and_paths() {
-        let a = p(&["--profile", "work", "-t", "--register", "--unregister", "--recover", "-h", "C:\\a", "D:\\b"]).unwrap();
+        let a = p(&[
+            "--profile",
+            "work",
+            "-t",
+            "--register",
+            "--unregister",
+            "--recover",
+            "-h",
+            "C:\\a",
+            "D:\\b",
+        ])
+        .unwrap();
         assert_eq!(a.paths, ["C:\\a", "D:\\b"]);
         assert_eq!(a.profile.as_deref(), Some("work"));
         assert!(a.new_tab && a.register && a.unregister && a.recover && a.help);
@@ -396,20 +467,35 @@ mod tests {
         assert_eq!(a.profile.as_deref(), Some("p"));
         assert_eq!(a.search.as_deref(), Some("a b"));
         assert_eq!(p(&["--search", "q"]).unwrap().search.as_deref(), Some("q"));
-        assert_eq!(p(&["--select", "C:\\f"]).unwrap().select.as_deref(), Some("C:\\f"));
+        assert_eq!(
+            p(&["--select", "C:\\f"]).unwrap().select.as_deref(),
+            Some("C:\\f")
+        );
     }
 
     #[test]
     fn explorer_style() {
-        assert_eq!(p(&["/select,C:\\f.txt"]).unwrap().select.as_deref(), Some("C:\\f.txt"));
-        assert_eq!(p(&["/select,", "C:\\f.txt"]).unwrap().select.as_deref(), Some("C:\\f.txt"));
-        assert_eq!(p(&["/SELECT,C:\\a b\\f.txt"]).unwrap().select.as_deref(), Some("C:\\a b\\f.txt"));
+        assert_eq!(
+            p(&["/select,C:\\f.txt"]).unwrap().select.as_deref(),
+            Some("C:\\f.txt")
+        );
+        assert_eq!(
+            p(&["/select,", "C:\\f.txt"]).unwrap().select.as_deref(),
+            Some("C:\\f.txt")
+        );
+        assert_eq!(
+            p(&["/SELECT,C:\\a b\\f.txt"]).unwrap().select.as_deref(),
+            Some("C:\\a b\\f.txt")
+        );
         let a = p(&["/e", "/n", "/root,C:\\r"]).unwrap();
         assert_eq!(a.paths, ["C:\\r"]);
         assert_eq!(a.select, None);
         assert_eq!(p(&["/e,C:\\x"]).unwrap().paths, ["C:\\x"]);
         assert_eq!(p(&["/n,/e,C:\\a,b"]).unwrap().paths, ["C:\\a,b"]);
-        assert_eq!(p(&["/n,/e,/select,C:\\f.txt"]).unwrap().select.as_deref(), Some("C:\\f.txt"));
+        assert_eq!(
+            p(&["/n,/e,/select,C:\\f.txt"]).unwrap().select.as_deref(),
+            Some("C:\\f.txt")
+        );
         assert_eq!(p(&["/separate,C:\\x"]).unwrap().paths, ["C:\\x"]);
         assert_eq!(p(&["/e,"]).unwrap(), Args::default());
         assert!(!p(&["/n"]).unwrap().forward);
@@ -425,10 +511,19 @@ mod tests {
         assert_eq!(p(&["C:\\Users\\x\""]).unwrap().paths, ["C:\\Users\\x"]);
         assert_eq!(p(&["C:\\Users\\x\" "]).unwrap().paths, ["C:\\Users\\x"]);
         assert_eq!(p(&["/e,C:\""]).unwrap().paths, ["C:\\"]);
-        for n in ["shell:Downloads", "shell:::{20D04FE0-3AEA-1069-A2D8-08002B30309D}", "::{20D04FE0-3AEA-1069-A2D8-08002B30309D}", "\\\\server\\share", "ftp://h/x"] {
+        for n in [
+            "shell:Downloads",
+            "shell:::{20D04FE0-3AEA-1069-A2D8-08002B30309D}",
+            "::{20D04FE0-3AEA-1069-A2D8-08002B30309D}",
+            "\\\\server\\share",
+            "ftp://h/x",
+        ] {
             assert_eq!(p(&[n]).unwrap().paths, [n], "{n}");
         }
-        assert_eq!(p(&["\\\\server\\share\\"]).unwrap().paths, ["\\\\server\\share"]);
+        assert_eq!(
+            p(&["\\\\server\\share\\"]).unwrap().paths,
+            ["\\\\server\\share"]
+        );
         assert_eq!(p(&[]).unwrap(), Args::default());
     }
 
@@ -449,7 +544,9 @@ mod tests {
     #[test]
     fn a_file_over_260_characters_opens_its_folder_selected() {
         let root = std::env::temp_dir().join(format!("rexplorer-cli-long-{}", std::process::id()));
-        let dir = (0..6).fold(root.clone(), |d, i| d.join(format!("{i}-{}", "x".repeat(50))));
+        let dir = (0..6).fold(root.clone(), |d, i| {
+            d.join(format!("{i}-{}", "x".repeat(50)))
+        });
         std::fs::create_dir_all(&dir).unwrap();
         let f = dir.join("a.txt");
         std::fs::write(&f, "x").unwrap();
@@ -463,11 +560,33 @@ mod tests {
     #[test]
     fn forwarded_to_explorer() {
         // `forward` asks the caller to judge the raw line (`forward_of`); a link counts only when it is alone.
-        for a in [&["/idlist,:123:456"][..], &["/root,/idlist,:1:2"], &["ms-settings:display"], &["ms-settings:"], &["https://example.com"], &["shell:AppsFolder\\Microsoft.WindowsCalculator_8wekyb3d8bbwe!App"], &["C:\\x", "/idlist,1"]] {
-            assert_eq!(p(a).unwrap(), Args { forward: true, ..Default::default() }, "{a:?}");
+        for a in [
+            &["/idlist,:123:456"][..],
+            &["/root,/idlist,:1:2"],
+            &["ms-settings:display"],
+            &["ms-settings:"],
+            &["https://example.com"],
+            &["shell:AppsFolder\\Microsoft.WindowsCalculator_8wekyb3d8bbwe!App"],
+            &["C:\\x", "/idlist,1"],
+        ] {
+            assert_eq!(
+                p(a).unwrap(),
+                Args {
+                    forward: true,
+                    ..Default::default()
+                },
+                "{a:?}"
+            );
         }
         // Beside anything else a link is a path, which the navigation refuses.
-        for a in [&["rexprobe-e:g1", "shell:AppsFolder\\rexplorer.bogus!x"][..], &["https://example.com", "C:\\x"], &["--new-tab", "ms-settings:"], &["https://a b"], &["shell:AppsFolder\\..\\x"], &["http:"]] {
+        for a in [
+            &["rexprobe-e:g1", "shell:AppsFolder\\rexplorer.bogus!x"][..],
+            &["https://example.com", "C:\\x"],
+            &["--new-tab", "ms-settings:"],
+            &["https://a b"],
+            &["shell:AppsFolder\\..\\x"],
+            &["http:"],
+        ] {
             let got = p(a).unwrap();
             assert!(!got.forward && !got.paths.is_empty(), "{a:?} {got:?}");
         }
@@ -478,8 +597,21 @@ mod tests {
         for a in [&["/zzz"][..], &["/select,"], &["/select"], &["/root,"], &["/zzz,/n"]] {
             assert_eq!(p(a).unwrap(), Args::default(), "{a:?}");
         }
-        for a in [&["/zzz", "/e,C:\\x"][..], &["/zzz,C:\\x"], &["/idlist,:1:2,C:\\x"], &["/separate,/idlist,:1:2,C:\\x\\"], &["/root,/e,C:\\x"]] {
-            assert_eq!(p(a).unwrap(), Args { paths: vec!["C:\\x".into()], ..Default::default() }, "{a:?}");
+        for a in [
+            &["/zzz", "/e,C:\\x"][..],
+            &["/zzz,C:\\x"],
+            &["/idlist,:1:2,C:\\x"],
+            &["/separate,/idlist,:1:2,C:\\x\\"],
+            &["/root,/e,C:\\x"],
+        ] {
+            assert_eq!(
+                p(a).unwrap(),
+                Args {
+                    paths: vec!["C:\\x".into()],
+                    ..Default::default()
+                },
+                "{a:?}"
+            );
         }
         // A link after a switch is a path too, which the navigation refuses.
         for a in ["/root,shell:AppsFolder\\a!b", "/e,https://h", "/idlist,:1:2,ms-settings:x"] {
@@ -493,17 +625,41 @@ mod tests {
         let link = |s: &str| Some(Forward::Link(s.to_string()));
         let line = |s: &str| Some(Forward::Explorer(s.to_string()));
         // What Start, the taskbar, installers and the shell pass to `explorer.exe`.
-        assert_eq!(forward_of("ms-settings:display"), link("ms-settings:display"));
+        assert_eq!(
+            forward_of("ms-settings:display"),
+            link("ms-settings:display")
+        );
         assert_eq!(forward_of("ms-settings:"), link("ms-settings:"));
-        assert_eq!(forward_of("\"https://example.com/a?b=1\" "), link("https://example.com/a?b=1"));
-        assert_eq!(forward_of("mailto:me@example.com"), link("mailto:me@example.com"));
+        assert_eq!(
+            forward_of("\"https://example.com/a?b=1\" "),
+            link("https://example.com/a?b=1")
+        );
+        assert_eq!(
+            forward_of("mailto:me@example.com"),
+            link("mailto:me@example.com")
+        );
         // Opened by itself, Explorer never splits it: the link's program gets the whole text as one link.
-        assert_eq!(forward_of("https://a,rexprobe-e:b"), link("https://a,rexprobe-e:b"));
-        assert_eq!(forward_of("shell:AppsFolder\\Microsoft.WindowsCalculator_8wekyb3d8bbwe!App"), link("shell:AppsFolder\\Microsoft.WindowsCalculator_8wekyb3d8bbwe!App"));
+        assert_eq!(
+            forward_of("https://a,rexprobe-e:b"),
+            link("https://a,rexprobe-e:b")
+        );
+        assert_eq!(
+            forward_of("shell:AppsFolder\\Microsoft.WindowsCalculator_8wekyb3d8bbwe!App"),
+            link("shell:AppsFolder\\Microsoft.WindowsCalculator_8wekyb3d8bbwe!App")
+        );
         assert_eq!(forward_of("/idlist,:123:456"), line("/idlist,:123:456"));
-        assert_eq!(forward_of("/separate,/idlist,:123:456,"), line("/separate,/idlist,:123:456"));
-        assert_eq!(forward_of("/n /e,/root,/IDLIST,:1:2"), line("/n,/e,/root,/IDLIST,:1:2"));
-        assert_eq!(forward_of("\"/select,/idlist,:1:2\""), line("/select,/idlist,:1:2"));
+        assert_eq!(
+            forward_of("/separate,/idlist,:123:456,"),
+            line("/separate,/idlist,:123:456")
+        );
+        assert_eq!(
+            forward_of("/n /e,/root,/IDLIST,:1:2"),
+            line("/n,/e,/root,/IDLIST,:1:2")
+        );
+        assert_eq!(
+            forward_of("\"/select,/idlist,:1:2\""),
+            line("/select,/idlist,:1:2")
+        );
         // Item 59's lines, the comma, `=` and quote forms, and anything else beside a link or `/idlist`: nothing.
         for bad in [
             "rexprobe-e:g1 shell:AppsFolder\\rexplorer.bogus!x",
@@ -539,7 +695,14 @@ mod tests {
     #[test]
     fn other_schemes_are_not_handed_to_explorer() {
         // They stay paths, which the navigation refuses (folder::is_place_name): Explorer would start their program.
-        for s in ["ms-msdt:/id x", "search-ms:query=x", "javascript:x", "vbscript:x", "rexprobe-none:x", "x.cmd::$DATA"] {
+        for s in [
+            "ms-msdt:/id x",
+            "search-ms:query=x",
+            "javascript:x",
+            "vbscript:x",
+            "rexprobe-none:x",
+            "x.cmd::$DATA",
+        ] {
             let a = p(&[s]).unwrap();
             assert!(!a.forward && a.paths == [s], "{s}");
             let sel = format!("/select,{s}");
@@ -551,8 +714,14 @@ mod tests {
 
     #[test]
     fn command_line_tail() {
-        assert_eq!(tail(r#""C:\a b\rexplorer.exe" /idlist,:1:2 x"#), "/idlist,:1:2 x");
-        assert_eq!(tail(r#"rexplorer.exe   "/select,C:\x""#), r#""/select,C:\x""#);
+        assert_eq!(
+            tail(r#""C:\a b\rexplorer.exe" /idlist,:1:2 x"#),
+            "/idlist,:1:2 x"
+        );
+        assert_eq!(
+            tail(r#"rexplorer.exe   "/select,C:\x""#),
+            r#""/select,C:\x""#
+        );
         assert_eq!(tail("rexplorer.exe"), "");
         assert_eq!(tail(r#""C:\rexplorer.exe""#), "");
     }
@@ -565,8 +734,15 @@ mod tests {
         // The same after an Explorer switch, which sets no path of its own: an unquoted `/select,` path with spaces.
         for first in ["/select,C:\\dl\\a", "/n", "/e,/select,C:\\dl\\a"] {
             let a = p(&[first, "--uninstall", "--quiet", "--import-explorer"]).unwrap();
-            assert!(!a.uninstall && !a.quiet && !a.import_explorer && !a.forward, "{first}");
-            assert_eq!(a.paths, ["--uninstall", "--quiet", "--import-explorer"], "{first}");
+            assert!(
+                !a.uninstall && !a.quiet && !a.import_explorer && !a.forward,
+                "{first}"
+            );
+            assert_eq!(
+                a.paths,
+                ["--uninstall", "--quiet", "--import-explorer"],
+                "{first}"
+            );
         }
         // Options before the switch are the caller's own.
         assert!(p(&["--new-tab", "/select,C:\\dl\\a"]).unwrap().new_tab);
@@ -607,8 +783,18 @@ mod tests {
 
     #[test]
     fn payload_leaves_out_a_value_with_a_line_break() {
-        let a = Args { paths: vec!["C:\\a\nselect=C:\\secret".into(), "C:\\b".into()], search: Some("x\rnewtab=1".into()), ..Default::default() };
-        assert_eq!(parse_payload(&payload(&a)), Some(Args { paths: vec!["C:\\b".into()], ..Default::default() }));
+        let a = Args {
+            paths: vec!["C:\\a\nselect=C:\\secret".into(), "C:\\b".into()],
+            search: Some("x\rnewtab=1".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            parse_payload(&payload(&a)),
+            Some(Args {
+                paths: vec!["C:\\b".into()],
+                ..Default::default()
+            })
+        );
     }
 
     #[test]
@@ -625,40 +811,215 @@ mod tests {
     fn each_flag_sets_exactly_its_field() {
         let d = Args::default;
         let cases: Vec<(Vec<&str>, Args)> = vec![
-            (vec!["--select", "C:\\x"], Args { select: Some("C:\\x".into()), ..d() }),
-            (vec!["--select=C:\\x"], Args { select: Some("C:\\x".into()), ..d() }),
-            (vec!["/select,C:\\x"], Args { select: Some("C:\\x".into()), ..d() }),
-            (vec!["/select,", "C:\\x"], Args { select: Some("C:\\x".into()), ..d() }),
-            (vec!["--profile", "w"], Args { profile: Some("w".into()), ..d() }),
-            (vec!["--profile=w"], Args { profile: Some("w".into()), ..d() }),
-            (vec!["--new-tab"], Args { new_tab: true, ..d() }),
-            (vec!["-t"], Args { new_tab: true, ..d() }),
-            (vec!["--search", "q"], Args { search: Some("q".into()), ..d() }),
-            (vec!["--search=q"], Args { search: Some("q".into()), ..d() }),
-            (vec!["--register"], Args { register: true, ..d() }),
-            (vec!["--unregister"], Args { unregister: true, ..d() }),
-            (vec!["--install"], Args { install: true, ..d() }),
-            (vec!["--uninstall"], Args { uninstall: true, ..d() }),
+            (
+                vec!["--select", "C:\\x"],
+                Args {
+                    select: Some("C:\\x".into()),
+                    ..d()
+                },
+            ),
+            (
+                vec!["--select=C:\\x"],
+                Args {
+                    select: Some("C:\\x".into()),
+                    ..d()
+                },
+            ),
+            (
+                vec!["/select,C:\\x"],
+                Args {
+                    select: Some("C:\\x".into()),
+                    ..d()
+                },
+            ),
+            (
+                vec!["/select,", "C:\\x"],
+                Args {
+                    select: Some("C:\\x".into()),
+                    ..d()
+                },
+            ),
+            (
+                vec!["--profile", "w"],
+                Args {
+                    profile: Some("w".into()),
+                    ..d()
+                },
+            ),
+            (
+                vec!["--profile=w"],
+                Args {
+                    profile: Some("w".into()),
+                    ..d()
+                },
+            ),
+            (
+                vec!["--new-tab"],
+                Args {
+                    new_tab: true,
+                    ..d()
+                },
+            ),
+            (
+                vec!["-t"],
+                Args {
+                    new_tab: true,
+                    ..d()
+                },
+            ),
+            (
+                vec!["--search", "q"],
+                Args {
+                    search: Some("q".into()),
+                    ..d()
+                },
+            ),
+            (
+                vec!["--search=q"],
+                Args {
+                    search: Some("q".into()),
+                    ..d()
+                },
+            ),
+            (
+                vec!["--register"],
+                Args {
+                    register: true,
+                    ..d()
+                },
+            ),
+            (
+                vec!["--unregister"],
+                Args {
+                    unregister: true,
+                    ..d()
+                },
+            ),
+            (
+                vec!["--install"],
+                Args {
+                    install: true,
+                    ..d()
+                },
+            ),
+            (
+                vec!["--uninstall"],
+                Args {
+                    uninstall: true,
+                    ..d()
+                },
+            ),
             (vec!["--quiet"], Args { quiet: true, ..d() }),
-            (vec!["--install", "--quiet"], Args { install: true, quiet: true, ..d() }),
-            (vec!["--import-explorer"], Args { import_explorer: true, ..d() }),
-            (vec!["--overwrite"], Args { overwrite: true, ..d() }),
-            (vec!["--check-updates"], Args { check_updates: Some(true), ..d() }),
-            (vec!["--no-check-updates"], Args { check_updates: Some(false), ..d() }),
-            (vec!["--recover"], Args { recover: true, ..d() }),
-            (vec!["--elevated"], Args { elevated: true, ..d() }),
-            (vec!["--desktop"], Args { desktop: true, ..d() }),
-            (vec!["--desktop-icons"], Args { desktop_icons: true, ..d() }),
-            (vec!["--new-window"], Args { new_window: true, ..d() }),
+            (
+                vec!["--install", "--quiet"],
+                Args {
+                    install: true,
+                    quiet: true,
+                    ..d()
+                },
+            ),
+            (
+                vec!["--import-explorer"],
+                Args {
+                    import_explorer: true,
+                    ..d()
+                },
+            ),
+            (
+                vec!["--overwrite"],
+                Args {
+                    overwrite: true,
+                    ..d()
+                },
+            ),
+            (
+                vec!["--check-updates"],
+                Args {
+                    check_updates: Some(true),
+                    ..d()
+                },
+            ),
+            (
+                vec!["--no-check-updates"],
+                Args {
+                    check_updates: Some(false),
+                    ..d()
+                },
+            ),
+            (
+                vec!["--recover"],
+                Args {
+                    recover: true,
+                    ..d()
+                },
+            ),
+            (
+                vec!["--elevated"],
+                Args {
+                    elevated: true,
+                    ..d()
+                },
+            ),
+            (
+                vec!["--desktop"],
+                Args {
+                    desktop: true,
+                    ..d()
+                },
+            ),
+            (
+                vec!["--desktop-icons"],
+                Args {
+                    desktop_icons: true,
+                    ..d()
+                },
+            ),
+            (
+                vec!["--new-window"],
+                Args {
+                    new_window: true,
+                    ..d()
+                },
+            ),
             (vec!["-h"], Args { help: true, ..d() }),
             (vec!["--help"], Args { help: true, ..d() }),
-            (vec!["/e,C:\\x"], Args { paths: vec!["C:\\x".into()], ..d() }),
-            (vec!["/root,C:\\x"], Args { paths: vec!["C:\\x".into()], ..d() }),
+            (
+                vec!["/e,C:\\x"],
+                Args {
+                    paths: vec!["C:\\x".into()],
+                    ..d()
+                },
+            ),
+            (
+                vec!["/root,C:\\x"],
+                Args {
+                    paths: vec!["C:\\x".into()],
+                    ..d()
+                },
+            ),
             (vec!["/n"], d()),
             (vec!["/separate"], d()),
-            (vec!["C:\\x\\"], Args { paths: vec!["C:\\x".into()], ..d() }),
-            (vec!["/idlist,1"], Args { forward: true, ..d() }),
-            (vec!["ms-settings:"], Args { forward: true, ..d() }),
+            (
+                vec!["C:\\x\\"],
+                Args {
+                    paths: vec!["C:\\x".into()],
+                    ..d()
+                },
+            ),
+            (
+                vec!["/idlist,1"],
+                Args {
+                    forward: true,
+                    ..d()
+                },
+            ),
+            (
+                vec!["ms-settings:"],
+                Args {
+                    forward: true,
+                    ..d()
+                },
+            ),
         ];
         for (argv, want) in cases {
             assert_eq!(p(&argv).unwrap(), want, "{argv:?}");
@@ -678,8 +1039,17 @@ mod tests {
     #[test]
     fn only_a_launch_without_a_place_names_none() {
         assert!(parse(Vec::<String>::new()).unwrap().names_no_place());
-        for some in [vec![r"C:\x"], vec![r"/select,C:\x"], vec!["--search", "a"], vec!["--recover"], vec!["--restart"]] {
-            assert!(!parse(some.iter().map(|s| s.to_string())).unwrap().names_no_place(), "{some:?}");
+        for some in [
+            vec![r"C:\x"],
+            vec![r"/select,C:\x"],
+            vec!["--search", "a"],
+            vec!["--recover"],
+            vec!["--restart"],
+        ] {
+            assert!(
+                !parse(some.iter().map(|s| s.to_string())).unwrap().names_no_place(),
+                "{some:?}"
+            );
         }
     }
 
@@ -687,14 +1057,24 @@ mod tests {
     fn new_window_flag() {
         let a = p(&["--new-window", "C:\\x"]).unwrap();
         assert!(a.new_window && a.paths == ["C:\\x"]);
-        assert!(!parse_payload(&payload(&Args { new_window: true, ..Default::default() })).unwrap().new_window);
+        assert!(
+            !parse_payload(&payload(&Args {
+                new_window: true,
+                ..Default::default()
+            }))
+            .unwrap()
+            .new_window
+        );
     }
 
     #[test]
     fn only_the_setup_file_name_opens_setup() {
         let is = |n: &str| is_setup_exe(&std::path::Path::new(r"C:\rexplorer-setup").join(n));
         assert!(is("rexplorer-setup-1.4.0-x64.exe") && is("Rexplorer-Setup-1.4.0-arm64 (1).exe"));
-        assert!(!is("rexplorer.exe") && !is("rexplorer-1.4.0-x64.exe"), "neither the program nor Update now's exe, whatever the folder");
+        assert!(
+            !is("rexplorer.exe") && !is("rexplorer-1.4.0-x64.exe"),
+            "neither the program nor Update now's exe, whatever the folder"
+        );
         assert!(p(&["--setup"]).unwrap().setup && !p(&[]).unwrap().setup);
     }
 
@@ -702,7 +1082,31 @@ mod tests {
     fn usage_mentions_every_option() {
         let u = usage();
         assert!(u.starts_with("rexplorer [options] [folder...]\n"));
-        for o in ["--select", "/select,", "--profile", "--new-tab", "-t", "--register", "--unregister", "--setup", "--install", "--uninstall", "--quiet", "--import-explorer", "--overwrite", "--check-updates", "--no-check-updates", "--recover", "--elevated", "--desktop", "--desktop-icons", "--new-window", "--search", "-h", "--help"] {
+        for o in [
+            "--select",
+            "/select,",
+            "--profile",
+            "--new-tab",
+            "-t",
+            "--register",
+            "--unregister",
+            "--setup",
+            "--install",
+            "--uninstall",
+            "--quiet",
+            "--import-explorer",
+            "--overwrite",
+            "--check-updates",
+            "--no-check-updates",
+            "--recover",
+            "--elevated",
+            "--desktop",
+            "--desktop-icons",
+            "--new-window",
+            "--search",
+            "-h",
+            "--help",
+        ] {
             assert!(u.contains(o), "{o}");
         }
     }
@@ -722,12 +1126,27 @@ mod tests {
             assert_ne!(en, sp, "the translated table is used");
             assert_eq!(flags(&en), flags(&sp));
             assert!(flags(&sp).len() >= 15);
-            let first = if text == crate::i18n::AR { "\u{200E}rexplorer [options] [folder...]\u{200E}\n" } else { "rexplorer [options] [folder...]\n" };
+            let first = if text == crate::i18n::AR {
+                "\u{200E}rexplorer [options] [folder...]\u{200E}\n"
+            } else {
+                "rexplorer [options] [folder...]\n"
+            };
             assert!(sp.starts_with(first), "{sp}");
             if text == crate::i18n::AR {
-                assert!(sp.lines().skip(1).all(|l| l.starts_with("  \u{200E}-")), "every option column is marked left to right: {sp}");
+                assert!(
+                    sp.lines().skip(1).all(|l| l.starts_with("  \u{200E}-")),
+                    "every option column is marked left to right: {sp}"
+                );
             }
-            for o in ["-t", "-h", "<path>", "<text>", "/select,<path>", r"%LOCALAPPDATA%\Programs", "settings.ini"] {
+            for o in [
+                "-t",
+                "-h",
+                "<path>",
+                "<text>",
+                "/select,<path>",
+                r"%LOCALAPPDATA%\Programs",
+                "settings.ini",
+            ] {
                 assert!(sp.contains(o), "{o}");
             }
         }
@@ -735,19 +1154,30 @@ mod tests {
 
     #[test]
     fn every_opt_key_has_a_usage_line_and_back() {
-        let keys: Vec<String> = crate::i18n::Table::parse(crate::i18n::EN).into_keys().filter(|k| k.starts_with("cli.opt.")).collect();
+        let keys: Vec<String> = crate::i18n::Table::parse(crate::i18n::EN)
+            .into_keys()
+            .filter(|k| k.starts_with("cli.opt."))
+            .collect();
         assert_eq!(keys.len(), OPTS.len());
-        assert!(OPTS.iter().all(|(_, k)| keys.iter().any(|x| x == k)), "{keys:?}");
+        assert!(
+            OPTS.iter().all(|(_, k)| keys.iter().any(|x| x == k)),
+            "{keys:?}"
+        );
         let u = usage();
         for (name, _) in OPTS {
-            assert!(u.lines().any(|l| l.trim_start().starts_with(name)), "{name}");
+            assert!(
+                u.lines().any(|l| l.trim_start().starts_with(name)),
+                "{name}"
+            );
         }
         assert_eq!(u.lines().count(), OPTS.len() + 1);
     }
 
     #[test]
     fn usage_columns_align_in_every_language() {
-        for table in [None, Some(crate::i18n::ES), Some(crate::i18n::AR)].map(crate::i18n::Table::new) {
+        for table in
+            [None, Some(crate::i18n::ES), Some(crate::i18n::AR)].map(crate::i18n::Table::new)
+        {
             for l in usage_in(&table).lines().skip(1) {
                 let l = &l.replacen('\u{200E}', "", 2);
                 assert!(l.starts_with("  -"), "{l}");
@@ -761,13 +1191,26 @@ mod tests {
     #[test]
     fn help_separates_install_from_taking_over() {
         let u = usage();
-        let line = |opt: &str| u.lines().find(|l| l.trim_start().starts_with(opt)).unwrap().to_string();
-        assert!(line("--install").contains("Explorer still opens folders"), "{u}");
+        let line =
+            |opt: &str| u.lines().find(|l| l.trim_start().starts_with(opt)).unwrap().to_string();
+        assert!(
+            line("--install").contains("Explorer still opens folders"),
+            "{u}"
+        );
         assert!(line("--register").contains("default file manager"), "{u}");
-        assert!(line("--unregister").contains("back to Windows Explorer") && line("--unregister").contains("--register"), "{u}");
+        assert!(
+            line("--unregister").contains("back to Windows Explorer")
+                && line("--unregister").contains("--register"),
+            "{u}"
+        );
         assert!(line("--uninstall ").contains("back to Explorer"), "{u}");
         let quiet = line("--quiet");
-        assert!(["--install", "--uninstall", "--register", "--unregister", "--import-explorer"].iter().all(|f| quiet.contains(f)), "{quiet}");
+        assert!(
+            ["--install", "--uninstall", "--register", "--unregister", "--import-explorer"]
+                .iter()
+                .all(|f| quiet.contains(f)),
+            "{quiet}"
+        );
         let a = p(&["--register", "--quiet"]).unwrap();
         assert!(a.register && a.quiet && !a.install);
         for opt in ["--check-updates ", "--no-check-updates"] {
@@ -788,7 +1231,8 @@ mod tests {
         for seed in 0..500 {
             let mut r = crate::fuzz::Rng::new(seed);
             let line = r.text(crate::fuzz::TOKENS, 20);
-            let args: Vec<String> = (0..r.below(6)).map(|_| r.text(crate::fuzz::TOKENS, 6)).collect();
+            let args: Vec<String> =
+                (0..r.below(6)).map(|_| r.text(crate::fuzz::TOKENS, 6)).collect();
             let values: Vec<String> = (0..4).map(|_| r.text(crate::fuzz::TOKENS, 6)).collect();
             fuzz_check(&line, &args, &values, seed % 2 == 0);
         }

@@ -1,20 +1,39 @@
 //! Tabs and navigation: each tab owns its source (a shell listing, an archive, a search or the embedded browser)
 //! and its history; the single ListView shows the active tab. Loads run on worker threads that post WM_ENUM_DONE.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Instant;
+
+use rexplorer_core::i18n::{tr, trf};
+use windows::Win32::Foundation::{E_ABORT, FILETIME, SYSTEMTIME};
+use windows::Win32::Globalization::{
+    GetLocaleInfoEx,
+    LOCALE_IFIRSTDAYOFWEEK,
+    LOCALE_RETURN_NUMBER,
+};
+use windows::Win32::System::SystemInformation::GetSystemTimeAsFileTime;
+use windows::Win32::System::Time::{
+    FileTimeToSystemTime,
+    SystemTimeToFileTime,
+    SystemTimeToTzSpecificLocalTime,
+};
+use windows::Win32::UI::Shell::Common::SHCOLSTATE_TYPE_DATE;
+use windows::Win32::UI::Shell::{
+    FOLDERID_Downloads,
+    ILIsEqual,
+    SHGetNameFromIDList,
+    SHParseDisplayName,
+    SIGDN,
+    SIGDN_DESKTOPABSOLUTEPARSING,
+    SIGDN_FILESYSPATH,
+    SIGDN_NORMALDISPLAY,
+};
+
 use super::*;
 use crate::places;
 use crate::source::Source;
 use crate::ui::{Entry, hinted};
-use rexplorer_core::i18n::{tr, trf};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Instant;
-use windows::Win32::Foundation::{E_ABORT, FILETIME, SYSTEMTIME};
-use windows::Win32::Globalization::{GetLocaleInfoEx, LOCALE_IFIRSTDAYOFWEEK, LOCALE_RETURN_NUMBER};
-use windows::Win32::System::SystemInformation::GetSystemTimeAsFileTime;
-use windows::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToFileTime, SystemTimeToTzSpecificLocalTime};
-use windows::Win32::UI::Shell::Common::SHCOLSTATE_TYPE_DATE;
-use windows::Win32::UI::Shell::{FOLDERID_Downloads, SHGetNameFromIDList, SHParseDisplayName, SIGDN, SIGDN_DESKTOPABSOLUTEPARSING, SIGDN_NORMALDISPLAY};
 
 /// The shell's Home ("Inicio") and Quick Access, as parsing names.
 pub(crate) const HOME: &str = "::{F874310E-B6B7-47DC-BC84-B9E6B38F5903}";
@@ -125,7 +144,9 @@ static LISTINGS: AtomicU64 = AtomicU64::new(0);
 
 /// Home or Quick Access: shown on the Home page instead of the list.
 pub(crate) fn is_home(l: &Listing) -> bool {
-    [HOME, QUICK_ACCESS].iter().any(|h| l.folder.parsing_name.eq_ignore_ascii_case(h))
+    [HOME, QUICK_ACCESS]
+        .iter()
+        .any(|h| l.folder.parsing_name.eq_ignore_ascii_case(h))
 }
 
 pub(crate) struct Tab {
@@ -193,18 +214,37 @@ impl Deleted {
     /// (`replaced`): only a reload of the folder deleted in, soon after the delete, of a selection of deleted rows.
     /// Never on Home or Quick Access, whose page orders the items its own way (the list behind it would select a
     /// row the page does not show next to the deleted one).
-    fn next_for(self, refresh: bool, folder: &str, home: bool, replaced: &[String], now: Instant) -> Option<String> {
+    fn next_for(
+        self,
+        refresh: bool,
+        folder: &str,
+        home: bool,
+        replaced: &[String],
+        now: Instant,
+    ) -> Option<String> {
         let recent = self.at.is_some_and(|at| now.duration_since(at) < DELETED_WAIT);
-        let names: std::collections::HashSet<&str> = self.names.iter().map(String::as_str).collect();
-        let ours = refresh && !home && recent && self.folder.eq_ignore_ascii_case(folder) && !replaced.is_empty() && replaced.iter().all(|r| names.contains(r.as_str()));
+        let names: std::collections::HashSet<&str> =
+            self.names.iter().map(String::as_str).collect();
+        let ours = refresh
+            && !home
+            && recent
+            && self.folder.eq_ignore_ascii_case(folder)
+            && !replaced.is_empty()
+            && replaced.iter().all(|r| names.contains(r.as_str()));
         if ours { self.next } else { None }
     }
 }
 
 /// The row that takes the selection after the `selected` rows (ascending) go: the first survivor after the focused
 /// one (the first selected when the focus is elsewhere), else the last survivor before it; None when none survives.
-pub(crate) fn row_taking_place(len: usize, selected: &[usize], focused: Option<usize>) -> Option<usize> {
-    let at = focused.filter(|f| selected.binary_search(f).is_ok()).or_else(|| selected.first().copied())?;
+pub(crate) fn row_taking_place(
+    len: usize,
+    selected: &[usize],
+    focused: Option<usize>,
+) -> Option<usize> {
+    let at = focused
+        .filter(|f| selected.binary_search(f).is_ok())
+        .or_else(|| selected.first().copied())?;
     let survives = |i: &usize| selected.binary_search(i).is_err();
     (at + 1..len).find(survives).or_else(|| (0..at.min(len)).rev().find(survives))
 }
@@ -213,13 +253,24 @@ pub(crate) fn row_taking_place(len: usize, selected: &[usize], focused: Option<u
 /// before the delete runs and `delete_over` after); returns the tab, which the delete's dialogs may move.
 pub(crate) unsafe fn delete_starts(app: *mut App, rows: &[usize]) -> Arc<AtomicU64> {
     let list = (*app).list;
-    let focused = usize::try_from(SendMessageW(list, LVM_GETNEXTITEM, Some(WPARAM(usize::MAX)), Some(LPARAM(LVNI_FOCUSED as isize))).0).ok();
+    let focused = usize::try_from(
+        SendMessageW(
+            list,
+            LVM_GETNEXTITEM,
+            Some(WPARAM(usize::MAX)),
+            Some(LPARAM(LVNI_FOCUSED as isize)),
+        )
+        .0,
+    )
+    .ok();
     let tab = cur(app);
     tab.deleted = match &tab.source {
         Some(Source::Shell(l)) => Some(Deleted {
             folder: l.folder.parsing_name.clone(),
             names: rows.iter().filter_map(|&i| l.items.get(i)).map(|i| i.parsing_name()).collect(),
-            next: row_taking_place(l.items.len(), rows, focused).and_then(|i| l.items.get(i)).map(|i| i.parsing_name()),
+            next: row_taking_place(l.items.len(), rows, focused)
+                .and_then(|i| l.items.get(i))
+                .map(|i| i.parsing_name()),
             at: None,
         }),
         _ => None,
@@ -229,9 +280,12 @@ pub(crate) unsafe fn delete_starts(app: *mut App, rows: &[usize]) -> Arc<AtomicU
 
 /// The delete `delete_starts` armed has returned; a cancelled one disarms (`Deleted::over`).
 pub(crate) unsafe fn delete_over(app: *mut App, id: &Arc<AtomicU64>) {
-    let Some(t) = find_tab((*app).tabs.iter().map(|x| &x.latest), id) else { return };
+    let Some(t) = find_tab((*app).tabs.iter().map(|x| &x.latest), id) else {
+        return;
+    };
     let tab = &mut (&mut (*app).tabs)[t];
-    let gone = |n: &str| ui::is_fs_path(n) && matches!(std::path::Path::new(n).try_exists(), Ok(false));
+    let gone =
+        |n: &str| ui::is_fs_path(n) && matches!(std::path::Path::new(n).try_exists(), Ok(false));
     tab.deleted = tab.deleted.take().and_then(|d| d.over(Instant::now(), gone));
 }
 
@@ -244,7 +298,11 @@ impl Tab {
             Source::Search(mut s) => {
                 s.stop();
                 let target = Target::Search(s.generation, s.root.clone());
-                self.kept.push(Kept { listing: s, top: self.top, selected: std::mem::take(&mut self.selected) });
+                self.kept.push(Kept {
+                    listing: s,
+                    top: self.top,
+                    selected: std::mem::take(&mut self.selected),
+                });
                 if self.kept.len() > KEPT {
                     self.kept.remove(0);
                 }
@@ -283,7 +341,11 @@ pub(crate) enum Show {
     /// A new place: select `0` (by parsing name) if given, else focus the first item.
     Fresh(Vec<String>),
     /// Same place again (refresh or tab switch): keep the scroll position and selection.
-    Restore { top: i32, selected: Vec<String>, columns: bool },
+    Restore {
+        top: i32,
+        selected: Vec<String>,
+        columns: bool,
+    },
 }
 
 pub(crate) unsafe fn cur<'a>(app: *mut App) -> &'a mut Tab {
@@ -321,7 +383,13 @@ pub(crate) unsafe fn listing_of<'a>(app: *mut App, t: usize) -> Option<&'a Listi
 #[allow(clippy::needless_borrow)] // the explicit borrow of a raw-pointer field silences rustc's dangerous_implicit_autorefs
 /// `asked`: the user just asked for this place (a click, Enter, the address bar, the sidebar, the tree). Only such a
 /// load, when Windows refuses it in a way it can ask about, is tried once more with the window (`ask_again`).
-pub(crate) unsafe fn navigate(app: *mut App, t: usize, target: Target, history: History, asked: bool) {
+pub(crate) unsafe fn navigate(
+    app: *mut App,
+    t: usize,
+    target: Target,
+    history: History,
+    asked: bool,
+) {
     let _op = crate::watchdog::op("navigate");
     if t == (*app).active {
         flush_columns(app);
@@ -329,7 +397,9 @@ pub(crate) unsafe fn navigate(app: *mut App, t: usize, target: Target, history: 
     (*app).generation += 1;
     crate::panes::stop_hover(app);
     let generation = (*app).generation;
-    let Some(tab) = (&mut (*app).tabs).get_mut(t) else { return };
+    let Some(tab) = (&mut (*app).tabs).get_mut(t) else {
+        return;
+    };
     tab.pending = generation;
     tab.latest.store(generation, Ordering::Relaxed);
     // A change notified from here on is not in this load.
@@ -339,7 +409,14 @@ pub(crate) unsafe fn navigate(app: *mut App, t: usize, target: Target, history: 
         tab.deleted = None;
         let (name, parsing) = destination(&target);
         tabs::set_title((*app).strip, t, &name);
-        tab.loading = Some(Loading { name, parsing, since: Instant::now(), history, said: false, step: None });
+        tab.loading = Some(Loading {
+            name,
+            parsing,
+            since: Instant::now(),
+            history,
+            said: false,
+            step: None,
+        });
         if t == (*app).active {
             present_loading(app);
         }
@@ -353,7 +430,9 @@ pub(crate) unsafe fn navigate(app: *mut App, t: usize, target: Target, history: 
     // The worker sorts, as on_enum_done would: a refresh keeps the tab's sort, anything else the folder's remembered
     // one, else load() picks the default.
     let sort = match &tab.source {
-        Some(Source::Shell(l)) if history == History::Refresh && !tab.forget_view => Some((l.sort_col, l.sort_desc, l.group)),
+        Some(Source::Shell(l)) if history == History::Refresh && !tab.forget_view => {
+            Some((l.sort_col, l.sort_desc, l.group))
+        }
         _ => None,
     };
     let saved = (*app).session.folders.clone();
@@ -386,16 +465,36 @@ pub(crate) unsafe fn navigate(app: *mut App, t: usize, target: Target, history: 
         }
         // The folder shown came back empty or not at all: it may be gone. Asked here, never on the window's thread.
         let empty = match &result {
-            Err(_) | Ok(Loaded { source: Source::Browser(_), .. }) => true,
-            Ok(Loaded { source: Source::Shell(l), .. }) => l.items.is_empty() && l.denied.is_none(),
+            Err(_)
+            | Ok(Loaded {
+                source: Source::Browser(_),
+                ..
+            }) => true,
+            Ok(Loaded {
+                source: Source::Shell(l),
+                ..
+            }) => l.items.is_empty() && l.denied.is_none(),
             Ok(_) => false,
         };
-        let gone = (history == History::Refresh && empty && ui::is_fs_path(&parsing)).then(|| gone_to(&parsing, found)).flatten();
+        let gone = (history == History::Refresh && empty && ui::is_fs_path(&parsing))
+            .then(|| gone_to(&parsing, found))
+            .flatten();
         // That apartment ends with this thread, so its objects are released here and only IDs travel (`parked`).
-        if sta && let Ok(Loaded { source: Source::Shell(l), parked, .. }) = &mut result {
+        if sta
+            && let Ok(Loaded {
+                source: Source::Shell(l),
+                parked,
+                ..
+            }) = &mut result
+        {
             match l.folder.park(&mut l.items) {
                 Ok(()) => *parked = true,
-                Err(err) => result = Err(LoadError { name: l.folder.parsing_name.clone(), err }),
+                Err(err) => {
+                    result = Err(LoadError {
+                        name: l.folder.parsing_name.clone(),
+                        err,
+                    })
+                }
             }
         }
         // An error made in that apartment can hold an error object of it (IErrorInfo): only its code travels.
@@ -404,16 +503,32 @@ pub(crate) unsafe fn navigate(app: *mut App, t: usize, target: Target, history: 
         }
         // A newer load of this tab would make on_enum_done drop this one anyway.
         if superseded() {
+            rexplorer_core::diag::event(
+                "mailbox-drop",
+                format!("load generation {generation} superseded"),
+            );
             return;
         }
-        let _ = ENUM_DONE.post(hwnd, WM_ENUM_DONE, Box::new(EnumDone { generation, history, result, gone }));
+        let _ = ENUM_DONE.post(
+            hwnd,
+            WM_ENUM_DONE,
+            Box::new(EnumDone {
+                generation,
+                history,
+                result,
+                gone,
+            }),
+        );
     });
 }
 
 /// Whether Windows might ask about this failed load: a folder it would not list, or an error it can ask about.
 fn may_ask(result: &std::result::Result<Loaded, LoadError>) -> bool {
     match result {
-        Ok(Loaded { source: Source::Shell(l), .. }) => l.denied.is_some(),
+        Ok(Loaded {
+            source: Source::Shell(l),
+            ..
+        }) => l.denied.is_some(),
         Err(e) => rexplorer_core::folder::windows_may_ask(e.err.code()),
         Ok(_) => false,
     }
@@ -444,12 +559,19 @@ fn ask_again(target: Target, owner: isize, superseded: impl Fn() -> bool + Send 
 }
 
 /// Finished loads, for WM_ENUM_DONE.
-pub(crate) static ENUM_DONE: crate::mailbox::Mailbox<Box<EnumDone>> = crate::mailbox::Mailbox::new();
+pub(crate) static ENUM_DONE: crate::mailbox::Mailbox<Box<EnumDone>> =
+    crate::mailbox::Mailbox::new();
 
 /// Navigates the active tab.
 pub(crate) unsafe fn go(app: *mut App, target: Target, history: History) {
     // Every caller but `refresh` is something the user just did (a click, Enter, a menu pick, Back).
-    navigate(app, (*app).active, target, history, history != History::Refresh);
+    navigate(
+        app,
+        (*app).active,
+        target,
+        history,
+        history != History::Refresh,
+    );
 }
 
 /// Where to go when `name` does not parse: Windows without Home (older Windows 10 builds) starts at This PC.
@@ -458,7 +580,9 @@ pub(crate) fn expand_env(s: &str, get: impl Fn(&str) -> Option<String>) -> Strin
     let (mut out, mut rest) = (String::new(), s);
     while let Some(a) = rest.find('%') {
         let after = &rest[a + 1..];
-        let Some(b) = after.find('%').filter(|&b| b > 0) else { break };
+        let Some(b) = after.find('%').filter(|&b| b > 0) else {
+            break;
+        };
         match get(&after[..b]) {
             Some(v) => {
                 out.push_str(&rest[..a]);
@@ -521,47 +645,93 @@ fn gone_to(path: &str, found: impl Fn(&str) -> Found) -> Option<String> {
 }
 
 fn fallback_of(name: &str) -> Option<&'static str> {
-    name.eq_ignore_ascii_case(settings::HOME_START).then_some("shell:MyComputerFolder")
+    name.eq_ignore_ascii_case(settings::HOME_START)
+        .then_some("shell:MyComputerFolder")
 }
 
 /// Worker side: the listing sorted by `sort` (shell column, descending, grouped by date; else `saved` for the
 /// folder, else `default_sort`). No icon is looked up here: one slow file would hold the whole folder (#129).
 /// Once `superseded` says a newer load of the tab started, gives up after enumerating (an error nobody reads).
-fn load(target: Target, (show_hidden, show_protected): (bool, bool), sort: Option<(u32, bool, Option<u32>)>, saved: &[(String, session::FolderView)], superseded: &dyn Fn() -> bool) -> std::result::Result<Loaded, LoadError> {
+fn load(
+    target: Target,
+    (show_hidden, show_protected): (bool, bool),
+    sort: Option<(u32, bool, Option<u32>)>,
+    saved: &[(String, session::FolderView)],
+    superseded: &dyn Fn() -> bool,
+) -> std::result::Result<Loaded, LoadError> {
     if let Target::Name(n) = &target
         && rexplorer_core::sftp::is_sftp(n)
     {
-        return crate::sftp_view::load(n, superseded).map_err(|err| LoadError { name: crate::connect::redact(n), err });
+        return crate::sftp_view::load(n, superseded).map_err(|err| LoadError {
+            name: crate::connect::redact(n),
+            err,
+        });
     }
     if let Target::Name(n) = &target
-        && let Some((archive, dir)) = archive_view::split_archive_path(n).filter(|(a, _)| a.is_file()) {
-            return source::load_archive(&archive, &dir).map_err(|err| LoadError { name: n.clone(), err });
-        }
+        && let Some((archive, dir)) =
+            archive_view::split_archive_path(n).filter(|(a, _)| a.is_file())
+    {
+        return source::load_archive(&archive, &dir).map_err(|err| LoadError {
+            name: n.clone(),
+            err,
+        });
+    }
     let folder = match target {
         Target::Name(n) => ShellFolder::parse(&n)
             .or_else(|e| fallback_of(&n).map_or(Err(e), ShellFolder::parse))
             .map_err(|err| LoadError { name: n, err })?,
-        Target::Pidl(p) | Target::Search(_, p) => ShellFolder::from_pidl(&p).map_err(|err| LoadError { name: String::new(), err })?,
+        Target::Pidl(p) | Target::Search(_, p) => {
+            ShellFolder::from_pidl(&p).map_err(|err| LoadError {
+                name: String::new(),
+                err,
+            })?
+        }
     };
     let crumbs = crumbs_of(&folder);
     let icon = folder_icon(&folder.pidl);
     // A filesystem folder Windows refuses to read (C:\System Volume Information): why, for the status bar.
-    let why = || ui::is_fs_path(&folder.parsing_name).then(|| std::fs::read_dir(&folder.parsing_name).err()).flatten().filter(|e| e.kind() == std::io::ErrorKind::PermissionDenied).map(|e| e.to_string());
+    let why = || {
+        ui::is_fs_path(&folder.parsing_name)
+            .then(|| std::fs::read_dir(&folder.parsing_name).err())
+            .flatten()
+            .filter(|e| e.kind() == std::io::ErrorKind::PermissionDenied)
+            .map(|e| e.to_string())
+    };
     // Listing Network can block for half a minute: the collector does it, and what it has found so far is shown.
-    let listed = if places::is_network(&folder.parsing_name) { Ok(places::devices(&folder)) } else { folder.enumerate() };
+    let listed = if places::is_network(&folder.parsing_name) {
+        Ok(places::devices(&folder))
+    } else {
+        folder.enumerate()
+    };
     let (mut items, mut denied) = match listed {
         Ok(items) => (items, None),
         Err(e) => match why() {
             // An empty listing that says why: the embedded Explorer view could not read it either.
             Some(e) => (Vec::new(), Some(e)),
             // An FTP server that refused the login or did not answer: say so (the embedded view would show a blank page).
-            None if crate::connect::is_ftp(&folder.parsing_name) => return Err(LoadError { name: folder.parsing_name.clone(), err: e }),
+            None if crate::connect::is_ftp(&folder.parsing_name) => {
+                return Err(LoadError {
+                    name: folder.parsing_name.clone(),
+                    err: e,
+                });
+            }
             // The folder exists but we cannot list it (a phone, an odd namespace extension): the embedded Explorer view.
-            None => return Ok(Loaded { source: Source::Browser(source::BrowserPlace::of(&folder)), crumbs, icon, unsorted: false, parked: false }),
+            None => {
+                return Ok(Loaded {
+                    source: Source::Browser(source::BrowserPlace::of(&folder)),
+                    crumbs,
+                    icon,
+                    unsorted: false,
+                    parked: false,
+                });
+            }
         },
     };
     if superseded() {
-        return Err(LoadError { name: String::new(), err: E_ABORT.into() });
+        return Err(LoadError {
+            name: String::new(),
+            err: E_ABORT.into(),
+        });
     }
     items.retain(|i| i.is_shown(show_hidden, show_protected));
     if items.is_empty() && denied.is_none() {
@@ -569,7 +739,10 @@ fn load(target: Target, (show_hidden, show_protected): (bool, bool), sort: Optio
     }
     // A file system folder with no memory of its own takes its type's default ("Apply to Folders").
     let pictures = ui::is_fs_path(&folder.parsing_name).then(pictures_roots);
-    let kind = pictures.as_deref().filter(|_| !is_downloads(&folder.parsing_name)).map(|roots| kind_of(&folder.parsing_name, roots));
+    let kind = pictures
+        .as_deref()
+        .filter(|_| !is_downloads(&folder.parsing_name))
+        .map(|roots| kind_of(&folder.parsing_name, roots));
     let find = |key: &str| saved.iter().find(|(k, _)| k.eq_ignore_ascii_case(key)).map(|(_, f)| f);
     let fv = find(&folder.parsing_name).or_else(|| kind.and_then(|k| find(k.key())));
     let columns = match fv.filter(|f| !f.cols.is_empty()) {
@@ -581,19 +754,40 @@ fn load(target: Target, (show_hidden, show_protected): (bool, bool), sort: Optio
             let beyond = extra_wanted(&menu.iter().map(|c| c.index).collect::<Vec<_>>(), &f.cols);
             menu.extend(folder.columns_at(&beyond));
             let offered: Vec<u32> = menu.iter().map(|c| c.index).collect();
-            chosen_columns(&offered, &f.cols).into_iter().filter_map(|i| menu.iter().find(|c| c.index == i).cloned()).collect()
+            chosen_columns(&offered, &f.cols)
+                .into_iter()
+                .filter_map(|i| menu.iter().find(|c| c.index == i).cloned())
+                .collect()
         }
         None => folder.columns(),
     };
     // No memory of the folder: This PC and Network open grouped, as Explorer shows them.
     let sort = sort.or_else(|| fv.map(|f| (f.sort.0, f.sort.1, f.group))).unwrap_or_else(|| {
         let (col, desc, group) = default_sort(&folder.parsing_name, &columns);
-        (col, desc, group.or_else(|| places::default_group(&folder, &columns)))
+        (
+            col,
+            desc,
+            group.or_else(|| places::default_group(&folder, &columns)),
+        )
     });
+    // No remembered view and no place/pictures default: the folder's composition may
+    // suggest one (image-heavy toward large icons, long document/code lists toward
+    // details). Only the view is wired; density waits for a per-folder mechanism
+    // (`auto_view::classify`).
     let view = fv
         .map(|f| views::View::parse(&f.view))
         .or_else(|| places::default_view(&folder.parsing_name))
-        .or_else(|| pictures.as_deref().and_then(|roots| default_view(&folder.parsing_name, roots)));
+        .or_else(|| pictures.as_deref().and_then(|roots| default_view(&folder.parsing_name, roots)))
+        .or_else(|| {
+            ui::is_fs_path(&folder.parsing_name).then(|| {
+                let names: Vec<String> =
+                    items.iter().filter(|i| !i.is_folder()).map(|i| i.parsing_name()).collect();
+                crate::auto_view::classify(crate::auto_view::Composition::of(
+                    names.iter().map(|n| n.as_str()),
+                ))
+                .map(|s| s.view)
+            })?
+        });
     let icons = vec![ICON_UNKNOWN; items.len()];
     let cells = vec![std::cell::OnceCell::new(); items.len()];
     let mut l = Listing {
@@ -625,11 +819,23 @@ fn load(target: Target, (show_hidden, show_protected): (bool, bool), sort: Optio
     // shortcut: a big library sorts on the UI thread; give those an STA worker of their own if one stalls.
     let unsorted = l.home.is_none() && sorts_on_ui_thread(&l.folder.parsing_name);
     if unsorted {
-        return Ok(Loaded { source: Source::Shell(l), crumbs, icon, unsorted, parked: false });
+        return Ok(Loaded {
+            source: Source::Shell(l),
+            crumbs,
+            icon,
+            unsorted,
+            parked: false,
+        });
     }
     // After the Home build: its tiles keep the enumeration order.
     unsafe { sort_listing(&mut l) };
-    Ok(Loaded { source: Source::Shell(l), crumbs, icon, unsorted, parked: false })
+    Ok(Loaded {
+        source: Source::Shell(l),
+        crumbs,
+        icon,
+        unsorted,
+        parked: false,
+    })
 }
 
 /// The Libraries root, a library, or a folder inside an archive file (.zip, .cab): apartment-threaded folders whose
@@ -638,7 +844,9 @@ fn sorts_on_ui_thread(parsing_name: &str) -> bool {
     let lower = parsing_name.to_lowercase();
     lower.starts_with("::{031e4825-7b94-4dc3-b131-e946b44c8dd5}")
         || lower.contains(".library-ms")
-        || (ui::is_fs_path(parsing_name) && !std::path::Path::new(parsing_name).is_dir() && std::path::Path::new(parsing_name).ancestors().any(|a| a.is_file()))
+        || (ui::is_fs_path(parsing_name)
+            && !std::path::Path::new(parsing_name).is_dir()
+            && std::path::Path::new(parsing_name).ancestors().any(|a| a.is_file()))
 }
 
 /// The kind of file system folder that shares a default view ("Apply to Folders").
@@ -660,34 +868,57 @@ impl FolderKind {
 
 /// The user's Pictures, Videos, Camera Roll and Screenshots known folders.
 pub(crate) fn pictures_roots() -> Vec<String> {
-    use windows::Win32::UI::Shell::{FOLDERID_CameraRoll, FOLDERID_Pictures, FOLDERID_Screenshots, FOLDERID_Videos};
-    [FOLDERID_Pictures, FOLDERID_Videos, FOLDERID_CameraRoll, FOLDERID_Screenshots].iter().filter_map(panes::known_folder).collect()
+    use windows::Win32::UI::Shell::{
+        FOLDERID_CameraRoll,
+        FOLDERID_Pictures,
+        FOLDERID_Screenshots,
+        FOLDERID_Videos,
+    };
+    [FOLDERID_Pictures, FOLDERID_Videos, FOLDERID_CameraRoll, FOLDERID_Screenshots]
+        .iter()
+        .filter_map(panes::known_folder)
+        .collect()
 }
 
 /// Whether `path` is `root` or inside it: case and trailing backslashes do not matter, and `C:\x\Pictures2` is not
 /// inside `C:\x\Pictures`.
 fn is_inside(path: &str, root: &str) -> bool {
-    let (path, root) = (path.trim_end_matches('\\').to_lowercase(), root.trim_end_matches('\\').to_lowercase());
-    !root.is_empty() && path.strip_prefix(&root).is_some_and(|rest| rest.is_empty() || rest.starts_with('\\'))
+    let (path, root) = (
+        path.trim_end_matches('\\').to_lowercase(),
+        root.trim_end_matches('\\').to_lowercase(),
+    );
+    !root.is_empty()
+        && path
+            .strip_prefix(&root)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('\\'))
 }
 
 /// A folder in or under one of the `pictures` roots is a pictures folder, every other file system folder a general one.
 pub(crate) fn kind_of(path: &str, pictures: &[String]) -> FolderKind {
-    if pictures.iter().any(|r| is_inside(path, r)) { FolderKind::Pictures } else { FolderKind::General }
+    if pictures.iter().any(|r| is_inside(path, r)) {
+        FolderKind::Pictures
+    } else {
+        FolderKind::General
+    }
 }
 
 /// The type of the active folder when "Apply to Folders" applies to it: a file system folder (not Home, a search or an
 /// archive).
 pub(crate) unsafe fn view_kind(app: *mut App) -> Option<FolderKind> {
     match source(app) {
-        Some(Source::Shell(l)) if !is_home(l) && is_fs_folder(&l.folder) && !is_downloads(&l.folder.parsing_name) => Some(kind_of(&l.folder.parsing_name, &pictures_roots())),
+        Some(Source::Shell(l))
+            if !is_home(l) && is_fs_folder(&l.folder) && !is_downloads(&l.folder.parsing_name) =>
+        {
+            Some(kind_of(&l.folder.parsing_name, &pictures_roots()))
+        }
         _ => None,
     }
 }
 
 /// A folder of the file system: a path, and not a file the shell opens as a folder (a ZIP's path is a file's).
 pub(crate) fn is_fs_folder(f: &ShellFolder) -> bool {
-    ui::is_fs_path(&f.parsing_name) && ShellFolder::split_pidl(&f.pidl).is_some_and(|(_, it)| source::named_folder(&it))
+    ui::is_fs_path(&f.parsing_name)
+        && ShellFolder::split_pidl(&f.pidl).is_some_and(|(_, it)| source::named_folder(&it))
 }
 
 /// The view a folder with no remembered one opens in: pictures folders in large icons.
@@ -713,14 +944,24 @@ fn folder_icon(pidl: &Pidl) -> (usize, i32) {
     let mut fi = SHFILEINFOW::default();
     let flags = SHGFI_PIDL | SHGFI_SYSICONINDEX | SHGFI_SMALLICON;
     let himl = unsafe {
-        SHGetFileInfoW(PCWSTR(pidl.as_ptr() as *const u16), FILE_FLAGS_AND_ATTRIBUTES(0), Some(&mut fi), size_of::<SHFILEINFOW>() as u32, flags)
+        SHGetFileInfoW(
+            PCWSTR(pidl.as_ptr() as *const u16),
+            FILE_FLAGS_AND_ATTRIBUTES(0),
+            Some(&mut fi),
+            size_of::<SHFILEINFOW>() as u32,
+            flags,
+        )
     };
     (himl, fi.iIcon)
 }
 
 /// The folder and its ancestors up to (not including) the desktop root, root first.
 pub(crate) fn crumbs_of(folder: &ShellFolder) -> Vec<Crumb> {
-    let crumb = |f: &ShellFolder| Crumb { name: f.name.clone(), parsing: f.parsing_name.clone(), pidl: Some(f.pidl.clone()) };
+    let crumb = |f: &ShellFolder| Crumb {
+        name: f.name.clone(),
+        parsing: f.parsing_name.clone(),
+        pidl: Some(f.pidl.clone()),
+    };
     let mut out = vec![crumb(folder)];
     let mut next = folder.parent();
     while let Some(f) = next {
@@ -735,13 +976,22 @@ pub(crate) fn crumbs_of(folder: &ShellFolder) -> Vec<Crumb> {
 }
 
 /// The position of the tab whose `latest` counter is `id`, if it is still open (each tab has its own counter).
-fn find_tab<'a>(mut latests: impl Iterator<Item = &'a Arc<AtomicU64>>, id: &Arc<AtomicU64>) -> Option<usize> {
+fn find_tab<'a>(
+    mut latests: impl Iterator<Item = &'a Arc<AtomicU64>>,
+    id: &Arc<AtomicU64>,
+) -> Option<usize> {
     latests.position(|l| Arc::ptr_eq(l, id))
 }
 
 pub(crate) unsafe fn on_enum_done(app: *mut App, done: Box<EnumDone>) {
     let _op = crate::watchdog::op("show a loaded folder (nav::on_enum_done)");
-    let Some(mut t) = (*app).tabs.iter().position(|x| x.pending == done.generation) else { return };
+    let Some(mut t) = (*app).tabs.iter().position(|x| x.pending == done.generation) else {
+        rexplorer_core::diag::event(
+            "mailbox-drop",
+            format!("load generation {} has no tab", done.generation),
+        );
+        return;
+    };
     // The other pane's tab lands in its own list, as the focused one's does.
     let mut done = Some(done);
     if crate::dual::in_other(app, t, |app| {
@@ -766,8 +1016,22 @@ pub(crate) unsafe fn on_enum_done(app: *mut App, done: Box<EnumDone>) {
     // Bound on the loader's thread: Libraries and .zip folders answer only there until bound again here (a plain
     // directory answers on any thread). Unbound, every name would show empty: a failed load instead.
     let unbound = match &mut result {
-        Ok(Loaded { source: Source::Shell(l), unsorted: true, .. }) => l.folder.adopt(&mut l.items).err().map(|err| LoadError { name: l.folder.parsing_name.clone(), err }),
-        Ok(Loaded { source: Source::Shell(l), parked: true, .. }) => l.folder.rebind(&mut l.items).err().map(|err| LoadError { name: l.folder.parsing_name.clone(), err }),
+        Ok(Loaded {
+            source: Source::Shell(l),
+            unsorted: true,
+            ..
+        }) => l.folder.adopt(&mut l.items).err().map(|err| LoadError {
+            name: l.folder.parsing_name.clone(),
+            err,
+        }),
+        Ok(Loaded {
+            source: Source::Shell(l),
+            parked: true,
+            ..
+        }) => l.folder.rebind(&mut l.items).err().map(|err| LoadError {
+            name: l.folder.parsing_name.clone(),
+            err,
+        }),
         _ => None,
     };
     if let Some(e) = unbound {
@@ -775,15 +1039,27 @@ pub(crate) unsafe fn on_enum_done(app: *mut App, done: Box<EnumDone>) {
     }
     let loaded = match result {
         Err(LoadError { name, err }) => {
+            rexplorer_core::diag::event(
+                "nav-load-failed",
+                format!(
+                    "{} hresult={:#010x}",
+                    rexplorer_core::diag::place(&name),
+                    err.code().0
+                ),
+            );
             // An archive with encrypted names: ask for its password and load it again. The prompt is modal over the
             // window; the tab is looked at again after it.
             let archive = archive_view::split_archive_path(&name).map(|(a, _)| a);
             let mut cancelled = false;
-            if let (Some(wrong), Some(archive)) = (rexplorer_core::archive::password_needed(&err), archive) {
+            if let (Some(wrong), Some(archive)) =
+                (rexplorer_core::archive::password_needed(&err), archive)
+            {
                 let id = (&(*app).tabs)[t].latest.clone();
                 let asked = source::ask_password(app, &archive, wrong);
                 // The prompt pumps messages: a tab may have closed meanwhile and moved this one, or closed it.
-                let Some(now) = find_tab((*app).tabs.iter().map(|x| &x.latest), &id) else { return };
+                let Some(now) = find_tab((*app).tabs.iter().map(|x| &x.latest), &id) else {
+                    return;
+                };
                 t = now;
                 match asked {
                     Some(pw) => {
@@ -796,7 +1072,10 @@ pub(crate) unsafe fn on_enum_done(app: *mut App, done: Box<EnumDone>) {
             }
             let active = t == (*app).active;
             // Decide about the tab before the message box: it pumps messages and other loads may land meanwhile.
-            if (&mut (*app).tabs)[t].source.is_none() && (*app).tabs.len() > 1 && !crate::dual::lent(app) {
+            if (&mut (*app).tabs)[t].source.is_none()
+                && (*app).tabs.len() > 1
+                && !crate::dual::lent(app)
+            {
                 close_tab(app, t);
             } else if was_loading {
                 // The old place comes back: its items, title and crumbs.
@@ -807,7 +1086,14 @@ pub(crate) unsafe fn on_enum_done(app: *mut App, done: Box<EnumDone>) {
                     save_view_state(app);
                     let tab = cur(app);
                     let (top, selected) = (tab.top, std::mem::take(&mut tab.selected));
-                    show(app, Show::Restore { top, selected, columns: true });
+                    show(
+                        app,
+                        Show::Restore {
+                            top,
+                            selected,
+                            columns: true,
+                        },
+                    );
                 }
             } else if active && let Some(s) = &(&(*app).tabs)[t].source {
                 set_address(app, &crate::connect::redact(&s.editing_name()));
@@ -815,7 +1101,16 @@ pub(crate) unsafe fn on_enum_done(app: *mut App, done: Box<EnumDone>) {
             note_loading(app);
             panes::forget_probe(&name, hwnd);
             if !cancelled {
-                message(hwnd, &trf("err.open", &[("name", &crate::connect::redact(&name)), ("error", &crate::connect::redact(&err.to_string()))]));
+                message(
+                    hwnd,
+                    &trf(
+                        "err.open",
+                        &[
+                            ("name", &crate::connect::redact(&name)),
+                            ("error", &crate::connect::redact(&err.to_string())),
+                        ],
+                    ),
+                );
             }
             return;
         }
@@ -830,7 +1125,14 @@ pub(crate) unsafe fn on_enum_done(app: *mut App, done: Box<EnumDone>) {
 
     let refresh = done.history == History::Refresh;
     // Read before the listing goes: in group view the list asks it (the groups callback) where each row is.
-    let (shown, shown_top) = if refresh && active { (list::selected_indices(list), SendMessageW(list, LVM_GETTOPINDEX, None, None).0 as i32) } else { (Vec::new(), 0) };
+    let (shown, shown_top) = if refresh && active {
+        (
+            list::selected_indices(list),
+            SendMessageW(list, LVM_GETTOPINDEX, None, None).0 as i32,
+        )
+    } else {
+        (Vec::new(), 0)
+    };
     let editing = active && SendMessageW(list, LVM_GETEDITCONTROL, None, None).0 != 0;
     // Search results left for good are kept with where the list was (Tab::leave).
     if active && !refresh {
@@ -868,11 +1170,23 @@ pub(crate) unsafe fn on_enum_done(app: *mut App, done: Box<EnumDone>) {
                 if !forget && let Source::Shell(old) = &old {
                     // What an item the reload finds unchanged (same PIDL bytes) shows until its icon is looked up again.
                     let known = old.items.iter().zip(&old.icons).filter(|p| *p.1 != ICON_UNKNOWN);
-                    icons = known.map(|(it, &i)| (source::pidl_bytes(&it.pidl).to_vec(), i)).collect();
+                    icons =
+                        known.map(|(it, &i)| (source::pidl_bytes(&it.pidl).to_vec(), i)).collect();
                     sort = Some((old.sort_col, old.sort_desc, old.group));
-                    carry = Some((old.columns.clone(), old.layout.clone(), old.view, old.filters.clone(), old.folded.clone(), old.hide.clone()));
+                    carry = Some((
+                        old.columns.clone(),
+                        old.layout.clone(),
+                        old.view,
+                        old.filters.clone(),
+                        old.folded.clone(),
+                        old.hide.clone(),
+                    ));
                     if active {
-                        keep = shown.iter().filter_map(|&i| old.items.get(i)).map(|i| i.parsing_name()).collect();
+                        keep = shown
+                            .iter()
+                            .filter_map(|&i| old.items.get(i))
+                            .map(|i| i.parsing_name())
+                            .collect();
                         top = shown_top;
                     } else {
                         keep = std::mem::take(&mut tab.selected);
@@ -885,13 +1199,23 @@ pub(crate) unsafe fn on_enum_done(app: *mut App, done: Box<EnumDone>) {
     // A reload adds them to the selection it keeps: "Show in folder" may have selected others already.
     if !tab.select_after.is_empty() {
         let after = std::mem::take(&mut tab.select_after);
-        if refresh { keep.extend(after) } else { keep = after }
+        if refresh {
+            keep.extend(after)
+        } else {
+            keep = after
+        }
     }
     let mut src = loaded.source;
     // One shot: any load of the tab ends the delete's wait, except a reload while the delete still runs.
-    let deleted = if refresh && tab.deleted.as_ref().is_some_and(|d| d.at.is_none()) { None } else { tab.deleted.take() };
+    let deleted = if refresh && tab.deleted.as_ref().is_some_and(|d| d.at.is_none()) {
+        None
+    } else {
+        tab.deleted.take()
+    };
     let home = matches!(&src, Source::Shell(l) if is_home(l));
-    let after_delete = deleted.filter(|_| active).and_then(|d| d.next_for(refresh, &src.parsing_name(), home, &keep, Instant::now()));
+    let after_delete = deleted
+        .filter(|_| active)
+        .and_then(|d| d.next_for(refresh, &src.parsing_name(), home, &keep, Instant::now()));
 
     if let Source::Shell(l) = &mut src {
         // A reload keeps the header, so the listing keeps the columns it shows (a column toggled while it ran), their
@@ -907,7 +1231,9 @@ pub(crate) unsafe fn on_enum_done(app: *mut App, done: Box<EnumDone>) {
             (l.filters, l.folded, l.hide) = (filters, folded, hide);
         }
         // load() sorted by the sort the tab had then; only a sort changed meanwhile (a header click) sorts again.
-        if let Some((c, d, g)) = sort.filter(|&s| regroup || s != (l.sort_col, l.sort_desc, l.group)) {
+        if let Some((c, d, g)) =
+            sort.filter(|&s| regroup || s != (l.sort_col, l.sort_desc, l.group))
+        {
             l.sort_col = c;
             l.sort_desc = d;
             l.group = g;
@@ -936,7 +1262,9 @@ pub(crate) unsafe fn on_enum_done(app: *mut App, done: Box<EnumDone>) {
             (*app).recent.save();
             // Tests drive windows too, and the test scripts run on a scratch profile (they always set both
             // variables): neither may rewrite the user's jump list.
-            let scratch = ["REXPLORER_REG_BASE", "REXPLORER_INSTALL_DIR"].iter().any(|v| std::env::var_os(v).is_some());
+            let scratch = ["REXPLORER_REG_BASE", "REXPLORER_INSTALL_DIR"]
+                .iter()
+                .any(|v| std::env::var_os(v).is_some());
             if !cfg!(test) && !scratch {
                 crate::refresh_jump_list((*app).recent.items().to_vec());
             }
@@ -949,7 +1277,18 @@ pub(crate) unsafe fn on_enum_done(app: *mut App, done: Box<EnumDone>) {
     }
     if active {
         // After Reset Folders the reload shows the folder's default columns, not the header it had.
-        show(app, if refresh { Show::Restore { top, selected: keep, columns: forget } } else { Show::Fresh(keep) });
+        show(
+            app,
+            if refresh {
+                Show::Restore {
+                    top,
+                    selected: keep,
+                    columns: forget,
+                }
+            } else {
+                Show::Fresh(keep)
+            },
+        );
         // The place reached is read once it has loaded: while loading, the crumbs were a stand-in.
         if was_loading {
             crate::breadcrumb::read_focus((*app).crumbs);
@@ -957,7 +1296,8 @@ pub(crate) unsafe fn on_enum_done(app: *mut App, done: Box<EnumDone>) {
         // The deleted rows are gone for good only when none of them is selected again.
         if let Some(next) = after_delete.filter(|_| list::selected_indices(list).is_empty())
             && let Some(l) = listing(app)
-            && let Some(&i) = selection_matches(&[next], l.items.iter().map(|i| i.parsing_name())).first()
+            && let Some(&i) =
+                selection_matches(&[next], l.items.iter().map(|i| i.parsing_name())).first()
         {
             list::select_after_delete(list, i, l.items.len());
         }
@@ -975,7 +1315,11 @@ pub(crate) unsafe fn on_enum_done(app: *mut App, done: Box<EnumDone>) {
     {
         places::read_space(app, &l.items);
     }
-    let pending_search = if shell { (&mut (*app).tabs)[t].search_after.take() } else { None };
+    let pending_search = if shell {
+        (&mut (*app).tabs)[t].search_after.take()
+    } else {
+        None
+    };
     if let Some(q) = pending_search {
         source::start_search(app, t, &q, true);
     }
@@ -1034,15 +1378,18 @@ unsafe fn show_source(app: *mut App, mode: Show) {
         if crate::compare_view::showing(app) {
             views::show_view(app, views::View::Details);
         } else if !is_home(l) {
-            views::show_view(app, l.view.unwrap_or_else(|| views::View::parse(&(*app).session.view)));
+            views::show_view(
+                app,
+                l.view.unwrap_or_else(|| views::View::parse(&(*app).session.view)),
+            );
         }
         // By type, nothing read from disk: the first item may be a slow file.
         if !(*app).views.small_set && !l.items.is_empty() {
-                let (himl, _) = source::sys_icon("x", false);
-                if himl != 0 {
-                    views::set_small_source(app, HIMAGELIST(himl as isize));
-                }
+            let (himl, _) = source::sys_icon("x", false);
+            if himl != 0 {
+                views::set_small_source(app, HIMAGELIST(himl as isize));
             }
+        }
     }
     if !matches!(mode, Show::Restore { columns: false, .. }) {
         set_columns(app, &src.columns());
@@ -1052,7 +1399,12 @@ unsafe fn show_source(app: *mut App, mode: Show) {
     let count = src.len();
     views::reset(app, count);
     // The list asks for item text synchronously from here on, so the source must be in place first.
-    SendMessageW(list, LVM_SETITEMCOUNT, Some(WPARAM(count)), Some(LPARAM(LVSICF_NOSCROLL as isize)));
+    SendMessageW(
+        list,
+        LVM_SETITEMCOUNT,
+        Some(WPARAM(count)),
+        Some(LPARAM(LVSICF_NOSCROLL as isize)),
+    );
     list::set_groups(app, true);
     // After the groups are back: dropping a watch with changes pending answers other programs' sent messages (#128).
     match src {
@@ -1066,14 +1418,22 @@ unsafe fn show_source(app: *mut App, mode: Show) {
         }
         _ => tab.watch = None,
     }
-    list::set_item_state(list, usize::MAX, LIST_VIEW_ITEM_STATE_FLAGS(0), LIST_VIEW_ITEM_STATE_FLAGS(LVIS_SELECTED.0 | LVIS_FOCUSED.0));
-    if !lent && !matches!(mode, Show::Restore { columns: false, .. }) && (*app).panes.tree.is_some() {
+    list::set_item_state(
+        list,
+        usize::MAX,
+        LIST_VIEW_ITEM_STATE_FLAGS(0),
+        LIST_VIEW_ITEM_STATE_FLAGS(LVIS_SELECTED.0 | LVIS_FOCUSED.0),
+    );
+    if !lent && !matches!(mode, Show::Restore { columns: false, .. }) && (*app).panes.tree.is_some()
+    {
         SetTimer(Some(hwnd), crate::TIMER_TREE_SYNC, 1, None);
     }
     let select = |names: &[String]| -> Option<usize> {
         let hits = match src {
             Source::Shell(l) => selection_matches(names, l.items.iter().map(|i| i.parsing_name())),
-            Source::Search(s) => selection_matches(names, s.rows.iter().map(|r| r.item.parsing_name())),
+            Source::Search(s) => {
+                selection_matches(names, s.rows.iter().map(|r| r.item.parsing_name()))
+            }
             _ => return None,
         };
         for &i in &hits {
@@ -1104,8 +1464,18 @@ unsafe fn show_source(app: *mut App, mode: Show) {
                 // In group view ENSUREVISIBLE(0) leaves the first group's header above the view.
                 SendMessageW(list, WM_VSCROLL, Some(WPARAM(SB_TOP.0 as usize)), None);
             } else if last >= 0 {
-                SendMessageW(list, LVM_ENSUREVISIBLE, Some(WPARAM(last as usize)), Some(LPARAM(0)));
-                SendMessageW(list, LVM_ENSUREVISIBLE, Some(WPARAM(top.max(0) as usize)), Some(LPARAM(0)));
+                SendMessageW(
+                    list,
+                    LVM_ENSUREVISIBLE,
+                    Some(WPARAM(last as usize)),
+                    Some(LPARAM(0)),
+                );
+                SendMessageW(
+                    list,
+                    LVM_ENSUREVISIBLE,
+                    Some(WPARAM(top.max(0) as usize)),
+                    Some(LPARAM(0)),
+                );
             }
         }
     }
@@ -1137,10 +1507,25 @@ pub(crate) unsafe fn show_chrome(app: *mut App) {
     };
     // The shell's FTP folder keeps user:password in its names; nothing on screen shows the password.
     set_address(app, &crate::connect::redact(&src.editing_name()));
-    let parsing = if let Source::Shell(l) = src { l.folder.parsing_name.as_str() } else { "" };
-    set_text(hwnd, &window_title((*app).profile.full_path_title, &crate::connect::redact(&src.title()), parsing));
+    let parsing = if let Source::Shell(l) = src {
+        l.folder.parsing_name.as_str()
+    } else {
+        ""
+    };
+    set_text(
+        hwnd,
+        &window_title(
+            (*app).profile.full_path_title,
+            &crate::connect::redact(&src.title()),
+            parsing,
+        ),
+    );
     // Rewriting text the user is typing would move the caret to the start and drop trailing spaces.
-    let needle = if let Source::Search(s) = src { s.needle.as_str() } else { "" };
+    let needle = if let Source::Search(s) = src {
+        s.needle.as_str()
+    } else {
+        ""
+    };
     if window_text((*app).search).trim() != needle {
         set_text((*app).search, needle);
     }
@@ -1155,7 +1540,10 @@ pub(crate) unsafe fn show_chrome(app: *mut App) {
 /// Indices of the items whose parsing name is one of `names`, stopping at the last match. Exact matches come
 /// first (a case-sensitive folder can hold `a.txt` and `A.txt`); a name with none falls back to an ASCII
 /// case-insensitive match on an item not already hit, so a rename that only changed case still reselects.
-pub(crate) fn selection_matches(names: &[String], mut parsing: impl Iterator<Item = String>) -> Vec<usize> {
+pub(crate) fn selection_matches(
+    names: &[String],
+    mut parsing: impl Iterator<Item = String>,
+) -> Vec<usize> {
     let mut wanted: std::collections::HashSet<&str> = names.iter().map(String::as_str).collect();
     let mut seen = Vec::new(); // kept for the fallback pass: parsing a name is a shell call
     let mut hits = Vec::new();
@@ -1168,7 +1556,8 @@ pub(crate) fn selection_matches(names: &[String], mut parsing: impl Iterator<Ite
     }
     if !wanted.is_empty() {
         // The walk ran out of items, so `seen` is all of them.
-        let mut loose: std::collections::HashSet<String> = wanted.iter().map(|n| n.to_ascii_lowercase()).collect();
+        let mut loose: std::collections::HashSet<String> =
+            wanted.iter().map(|n| n.to_ascii_lowercase()).collect();
         let exact: std::collections::HashSet<usize> = hits.iter().copied().collect();
         for (i, p) in seen.iter().enumerate() {
             if loose.is_empty() {
@@ -1193,8 +1582,15 @@ pub(crate) unsafe fn sync_home(app: *mut App) {
         Some(Source::Shell(l)) if !(*app).view.skeleton => l.home.as_ref().map(|c| (l, c)),
         _ => None,
     };
-    let Some((l, content)) = shown else { return show_home(app, false) };
-    let index: std::collections::HashMap<String, usize> = l.items.iter().enumerate().map(|(i, it)| (it.parsing_name().to_lowercase(), i)).collect();
+    let Some((l, content)) = shown else {
+        return show_home(app, false);
+    };
+    let index: std::collections::HashMap<String, usize> = l
+        .items
+        .iter()
+        .enumerate()
+        .map(|(i, it)| (it.parsing_name().to_lowercase(), i))
+        .collect();
     let mut content = content.clone();
     for e in content.tiles.iter_mut().chain(content.rows.iter_mut()) {
         e.index = index.get(&e.key.to_lowercase()).copied().unwrap_or(usize::MAX);
@@ -1202,8 +1598,18 @@ pub(crate) unsafe fn sync_home(app: *mut App) {
     let (h, list) = ((*app).home, (*app).list);
     home::set_filter(h, cur(app).home_filter);
     home::set_content(h, content);
-    let focus = SendMessageW(list, LVM_GETNEXTITEM, Some(WPARAM(usize::MAX)), Some(LPARAM(LVNI_FOCUSED as isize))).0;
-    home::set_selection(h, &list::selected_indices(list), usize::try_from(focus).ok());
+    let focus = SendMessageW(
+        list,
+        LVM_GETNEXTITEM,
+        Some(WPARAM(usize::MAX)),
+        Some(LPARAM(LVNI_FOCUSED as isize)),
+    )
+    .0;
+    home::set_selection(
+        h,
+        &list::selected_indices(list),
+        usize::try_from(focus).ok(),
+    );
     show_home(app, true);
 }
 
@@ -1232,7 +1638,12 @@ pub(crate) unsafe fn on_home_notify(app: *mut App, nm: &home::NmHome) {
         home::HN_SELCHANGE => {
             let (sel, focus) = home::selection((*app).home);
             let none = LIST_VIEW_ITEM_STATE_FLAGS(0);
-            list::set_item_state(list, usize::MAX, none, LIST_VIEW_ITEM_STATE_FLAGS(LVIS_SELECTED.0 | LVIS_FOCUSED.0));
+            list::set_item_state(
+                list,
+                usize::MAX,
+                none,
+                LIST_VIEW_ITEM_STATE_FLAGS(LVIS_SELECTED.0 | LVIS_FOCUSED.0),
+            );
             for i in sel {
                 list::set_item_state(list, i, LVIS_SELECTED, LVIS_SELECTED);
             }
@@ -1242,7 +1653,11 @@ pub(crate) unsafe fn on_home_notify(app: *mut App, nm: &home::NmHome) {
         }
         home::HN_ACTIVATE => activate_or_tab(app, nm.index, GetKeyState(VK_CONTROL.0 as i32) < 0),
         home::HN_CONTEXT => list::show_menu(app, nm.index != usize::MAX, None),
-        home::HN_CONTEXT_KEY => list::show_menu(app, nm.index != usize::MAX, Some(home::menu_point((*app).home))),
+        home::HN_CONTEXT_KEY => list::show_menu(
+            app,
+            nm.index != usize::MAX,
+            Some(home::menu_point((*app).home)),
+        ),
         home::HN_KEYDOWN => list::on_key(app, VIRTUAL_KEY(nm.index as u16)),
         home::HN_RENAME => list::rename_item(app, nm.index, &home::rename_text((*app).home), false),
         home::HN_DRAG => list::begin_drag(app),
@@ -1257,7 +1672,11 @@ pub(crate) unsafe fn update_chrome(app: *mut App) {
     let nav = (*app).nav;
     toolbar::set_enabled(nav, CMD_BACK, !tab.back.is_empty());
     toolbar::set_enabled(nav, CMD_FORWARD, !tab.forward.is_empty());
-    toolbar::set_enabled(nav, CMD_UP, tab.source.as_ref().is_some_and(|s| s.parent().is_some()));
+    toolbar::set_enabled(
+        nav,
+        CMD_UP,
+        tab.source.as_ref().is_some_and(|s| s.parent().is_some()),
+    );
     // While a load the tab can give up runs, Stop (Esc) stands where Refresh is.
     let stop = stoppable(tab);
     toolbar::set_visible(nav, CMD_REFRESH, !stop);
@@ -1286,7 +1705,11 @@ fn civil(day: i64) -> (i64, i64, i64) {
     let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
     let mp = (5 * doy + 2) / 153;
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    (yoe + era * 400 + (m <= 2) as i64, m, doy - (153 * mp + 2) / 5 + 1)
+    (
+        yoe + era * 400 + (m <= 2) as i64,
+        m,
+        doy - (153 * mp + 2) / 5 + 1,
+    )
 }
 
 /// The DATE_GROUPS index Explorer puts `day` in, seen from `today` (both days since 1601-01-01, which was a Monday);
@@ -1310,7 +1733,11 @@ fn date_group(day: i64, today: i64, week_start: i64) -> usize {
 
 /// The local day of a UTC time, by the time zone's rules at that date (as Explorer shows it).
 fn local_day(ft: FILETIME) -> Option<i64> {
-    let (mut utc, mut local, mut out) = (SYSTEMTIME::default(), SYSTEMTIME::default(), FILETIME::default());
+    let (mut utc, mut local, mut out) = (
+        SYSTEMTIME::default(),
+        SYSTEMTIME::default(),
+        FILETIME::default(),
+    );
     unsafe {
         FileTimeToSystemTime(&ft, &mut utc).ok()?;
         SystemTimeToTzSpecificLocalTime(None, &utc, &mut local).ok()?;
@@ -1322,7 +1749,13 @@ fn local_day(ft: FILETIME) -> Option<i64> {
 /// The user's first day of the week, 0 = Monday.
 fn week_start() -> i64 {
     let mut n = [0u16; 2];
-    unsafe { GetLocaleInfoEx(PCWSTR::null(), LOCALE_IFIRSTDAYOFWEEK | LOCALE_RETURN_NUMBER, Some(&mut n)) };
+    unsafe {
+        GetLocaleInfoEx(
+            PCWSTR::null(),
+            LOCALE_IFIRSTDAYOFWEEK | LOCALE_RETURN_NUMBER,
+            Some(&mut n),
+        )
+    };
     n[0] as i64 % 7
 }
 
@@ -1365,11 +1798,23 @@ fn name_group(name: &str) -> String {
 /// that and "Other" go last.
 fn text_ranks(labels: Vec<String>) -> (Vec<usize>, Vec<String>) {
     let (unspecified, other) = (tr("group.unspecified"), tr("group.other"));
-    let labels: Vec<String> = labels.into_iter().map(|l| if l.is_empty() { unspecified.to_string() } else { l }).collect();
+    let labels: Vec<String> = labels
+        .into_iter()
+        .map(|l| {
+            if l.is_empty() {
+                unspecified.to_string()
+            } else {
+                l
+            }
+        })
+        .collect();
     let mut table = labels.clone();
     table.sort_by_cached_key(|l| (l == unspecified || l == other, l.to_lowercase()));
     table.dedup();
-    (labels.iter().map(|l| table.iter().position(|t| t == l).unwrap_or(0)).collect(), table)
+    (
+        labels.iter().map(|l| table.iter().position(|t| t == l).unwrap_or(0)).collect(),
+        table,
+    )
 }
 
 /// Whether the lowest group rank comes first: always, unless the rows are sorted by the group column in the order that
@@ -1379,31 +1824,74 @@ fn groups_lowest_first(same_col: bool, sort_desc: bool, desc_first: bool) -> boo
 }
 
 /// (rank per item, labels by rank) for grouping `items` by column `c`; None when the column has no usable key.
-unsafe fn group_ranks<'a>(folder: &ShellFolder, c: &Column, items: impl Iterator<Item = &'a ShellItem>) -> Option<(Vec<usize>, Vec<String>)> {
+unsafe fn group_ranks<'a>(
+    folder: &ShellFolder,
+    c: &Column,
+    items: impl Iterator<Item = &'a ShellItem>,
+) -> Option<(Vec<usize>, Vec<String>)> {
     // This PC by item type is Explorer's three groups, decided from the drive and not from the type's text.
     if places::is_drive_grouping(folder, c.index) {
         let ranks = items.map(|it| places::group_of(it) as usize).collect();
-        return Some((ranks, places::PC_GROUP_LABELS.iter().map(|s| tr(s).to_string()).collect()));
+        return Some((
+            ranks,
+            places::PC_GROUP_LABELS.iter().map(|s| tr(s).to_string()).collect(),
+        ));
     }
     if c.kind == SHCOLSTATE_TYPE_DATE {
         let key = folder.column_key(c.index)?;
-        let (today, week) = (local_day(GetSystemTimeAsFileTime()).unwrap_or_default(), week_start());
+        let (today, week) = (
+            local_day(GetSystemTimeAsFileTime()).unwrap_or_default(),
+            week_start(),
+        );
         // An item without that date goes with the oldest.
-        let ranks = items.map(|it| it.property_time(&key).and_then(local_day).map_or(8, |d| date_group(d, today, week))).collect();
-        return Some((ranks, DATE_GROUPS.iter().map(|s| tr(s).to_string()).collect()));
+        let ranks = items
+            .map(|it| {
+                it.property_time(&key)
+                    .and_then(local_day)
+                    .map_or(8, |d| date_group(d, today, week))
+            })
+            .collect();
+        return Some((
+            ranks,
+            DATE_GROUPS.iter().map(|s| tr(s).to_string()).collect(),
+        ));
     }
     if panes::size_and_type_columns(&folder.folder).0 == Some(c.index) {
         let ranks = items.map(|it| size_group(it.is_folder(), it.size())).collect();
-        return Some((ranks, SIZE_GROUPS.iter().map(|s| tr(s).to_string()).collect()));
+        return Some((
+            ranks,
+            SIZE_GROUPS.iter().map(|s| tr(s).to_string()).collect(),
+        ));
     }
     // shortcut: text groups read every row's cell on the UI thread; move to the worker if a big folder stalls
     let other = places::is_category_grouping(folder, c.index);
-    Some(text_ranks(items.map(|it| if c.index == 0 { name_group(&it.display_name()) } else { it.detail(c.index) }).map(|l| if other && l.is_empty() { tr("group.other").to_string() } else { l }).collect()))
+    Some(text_ranks(
+        items
+            .map(|it| {
+                if c.index == 0 {
+                    name_group(&it.display_name())
+                } else {
+                    it.detail(c.index)
+                }
+            })
+            .map(|l| {
+                if other && l.is_empty() {
+                    tr("group.other").to_string()
+                } else {
+                    l
+                }
+            })
+            .collect(),
+    ))
 }
 
 /// Stable-sorts the sorted `items` by group `rank`, the lowest rank first when `desc` (newest first), so a
 /// folders-first order cannot split a group. Returns the groups as (rank, first row).
-fn group_rows<T>(items: &mut Vec<T>, rank: impl Fn(&T) -> usize, desc: bool) -> Vec<(usize, usize)> {
+fn group_rows<T>(
+    items: &mut Vec<T>,
+    rank: impl Fn(&T) -> usize,
+    desc: bool,
+) -> Vec<(usize, usize)> {
     let mut ranked: Vec<(usize, T)> = items.drain(..).map(|t| (rank(&t), t)).collect();
     ranked.sort_by_key(|&(r, _)| if desc { r } else { usize::MAX - r });
     let mut groups: Vec<(usize, usize)> = Vec::new();
@@ -1428,7 +1916,8 @@ pub(crate) unsafe fn sort_listing(l: &mut Listing) {
     l.groups = match gc.and_then(|c| group_ranks(folder, c, l.items.iter()).map(|r| (c, r))) {
         Some((c, (ranks, table))) => {
             let first = groups_lowest_first(c.index == col, l.sort_desc, c.descending_first());
-            let mut paired: Vec<(usize, ShellItem)> = ranks.into_iter().zip(l.items.drain(..)).collect();
+            let mut paired: Vec<(usize, ShellItem)> =
+                ranks.into_iter().zip(l.items.drain(..)).collect();
             let groups = group_rows(&mut paired, |p| p.0, first);
             l.items.extend(paired.into_iter().map(|p| p.1));
             groups.iter().map(|&(r, f)| (table[r].clone(), f)).collect()
@@ -1448,7 +1937,10 @@ fn known_icons(l: &Listing) -> std::collections::HashMap<usize, i32> {
 
 /// The icons of `items` as `known_icons` kept them, ICON_UNKNOWN for the rest.
 fn icons_of(items: &[ShellItem], known: &std::collections::HashMap<usize, i32>) -> Vec<i32> {
-    items.iter().map(|it| known.get(&(it.pidl.as_ptr() as usize)).copied().unwrap_or(ICON_UNKNOWN)).collect()
+    items
+        .iter()
+        .map(|it| known.get(&(it.pidl.as_ptr() as usize)).copied().unwrap_or(ICON_UNKNOWN))
+        .collect()
 }
 
 /// What a group's header says: its label and how many rows it holds (`first` is its first row, `next` the first row
@@ -1462,7 +1954,11 @@ impl Listing {
     #[cfg(test)]
     pub(crate) fn header(&self, id: usize) -> Option<String> {
         let (label, first) = self.groups.get(id)?;
-        Some(group_header(label, *first, self.groups.get(id + 1).map_or(self.items.len(), |g| g.1)))
+        Some(group_header(
+            label,
+            *first,
+            self.groups.get(id + 1).map_or(self.items.len(), |g| g.1),
+        ))
     }
 
     /// Whether `row` is in a group that is folded away.
@@ -1472,8 +1968,15 @@ impl Listing {
 }
 
 /// Whether `row` is inside a group of `groups` (label, first row) whose label is in `folded`.
-pub(crate) fn in_folded(groups: &[(String, usize)], folded: &std::collections::HashSet<String>, row: usize) -> bool {
-    !folded.is_empty() && groups.get(groups.partition_point(|g| g.1 <= row).saturating_sub(1)).is_some_and(|g| folded.contains(&g.0))
+pub(crate) fn in_folded(
+    groups: &[(String, usize)],
+    folded: &std::collections::HashSet<String>,
+    row: usize,
+) -> bool {
+    !folded.is_empty()
+        && groups
+            .get(groups.partition_point(|g| g.1 <= row).saturating_sub(1))
+            .is_some_and(|g| folded.contains(&g.0))
 }
 
 // ---- header filters ----------------------------------------------------------------------------
@@ -1484,7 +1987,11 @@ const FILTER_VALUES: usize = 200;
 /// Which of the `n` items pass every filter. `ranked[k]` is filter k's column as `group_ranks` makes it: each item's
 /// rank and the labels by rank. A label no item has any more (its last item deleted) only stops matching: the filter
 /// stays, even holding back every item, until the user clears it or the tab navigates.
-fn resolve_filters(filters: &[(u32, Vec<String>)], ranked: &[(Vec<usize>, Vec<String>)], n: usize) -> Vec<bool> {
+fn resolve_filters(
+    filters: &[(u32, Vec<String>)],
+    ranked: &[(Vec<usize>, Vec<String>)],
+    n: usize,
+) -> Vec<bool> {
     let mut keep = vec![true; n];
     for ((_, allowed), (ranks, table)) in filters.iter().zip(ranked) {
         let passes: Vec<bool> = table.iter().map(|t| allowed.contains(t)).collect();
@@ -1503,7 +2010,13 @@ fn present_labels(ranks: &[usize], table: &[String]) -> Vec<String> {
             *s = true;
         }
     }
-    table.iter().zip(seen).filter(|p| p.1).map(|p| p.0.clone()).take(FILTER_VALUES).collect()
+    table
+        .iter()
+        .zip(seen)
+        .filter(|p| p.1)
+        .map(|p| p.0.clone())
+        .take(FILTER_VALUES)
+        .collect()
 }
 
 /// What the filters (`l.filters`) hold back: puts `held` back, splits the items by the filters, sorts and groups the
@@ -1514,7 +2027,12 @@ pub(crate) unsafe fn apply_filters(l: &mut Listing) {
     let mut asked = Vec::new();
     let mut ranked = Vec::new();
     for (col, labels) in std::mem::take(&mut l.filters) {
-        if let Some(r) = l.columns.iter().find(|c| c.index == col).and_then(|c| group_ranks(&l.folder, c, l.items.iter())) {
+        if let Some(r) = l
+            .columns
+            .iter()
+            .find(|c| c.index == col)
+            .and_then(|c| group_ranks(&l.folder, c, l.items.iter()))
+        {
             asked.push((col, labels));
             ranked.push(r);
         }
@@ -1522,7 +2040,10 @@ pub(crate) unsafe fn apply_filters(l: &mut Listing) {
     let mut keep = resolve_filters(&asked, &ranked, l.items.len()).into_iter();
     l.filters = asked;
     let hide = &l.hide;
-    let (shown, held) = std::mem::take(&mut l.items).into_iter().partition(|it| keep.next().unwrap_or(true) && (hide.is_empty() || !hide.contains(&it.file_name().to_lowercase())));
+    let (shown, held) = std::mem::take(&mut l.items).into_iter().partition(|it| {
+        keep.next().unwrap_or(true)
+            && (hide.is_empty() || !hide.contains(&it.file_name().to_lowercase()))
+    });
     (l.items, l.held) = (shown, held);
     l.icons = icons_of(&l.items, &known);
     l.cells = vec![std::cell::OnceCell::new(); l.items.len()];
@@ -1531,8 +2052,11 @@ pub(crate) unsafe fn apply_filters(l: &mut Listing) {
 
 /// The values the filter of column `col` offers: its group labels over every item, held back or not.
 pub(crate) unsafe fn filter_values(l: &Listing, col: u32) -> Vec<String> {
-    let Some(c) = l.columns.iter().find(|c| c.index == col) else { return Vec::new() };
-    group_ranks(&l.folder, c, l.items.iter().chain(&l.held)).map_or_else(Vec::new, |(ranks, table)| present_labels(&ranks, &table))
+    let Some(c) = l.columns.iter().find(|c| c.index == col) else {
+        return Vec::new();
+    };
+    group_ranks(&l.folder, c, l.items.iter().chain(&l.held))
+        .map_or_else(Vec::new, |(ranks, table)| present_labels(&ranks, &table))
 }
 
 /// Whether header filters apply: a shell listing that is not Home (the Home page orders its own rows).
@@ -1548,9 +2072,18 @@ pub(crate) unsafe fn remember_folder(app: *mut App) {
     }
     // A compare shows its column and Details for a while: the folder keeps its own.
     let compare = crate::own_cols::Own::Compare.index();
-    let view = if crate::compare_view::showing(app) { l.view.unwrap_or_else(|| views::View::parse(&(*app).session.view)) } else { (*app).views.view };
+    let view = if crate::compare_view::showing(app) {
+        l.view.unwrap_or_else(|| views::View::parse(&(*app).session.view))
+    } else {
+        (*app).views.view
+    };
     let cols = l.layout.iter().copied().filter(|c| c.0 != compare).collect();
-    let fv = session::FolderView { view: view.name().to_string(), sort: (l.sort_col, l.sort_desc), group: l.group, cols };
+    let fv = session::FolderView {
+        view: view.name().to_string(),
+        sort: (l.sort_col, l.sort_desc),
+        group: l.group,
+        cols,
+    };
     (*app).session.remember(&l.folder.parsing_name, fv);
     session_changed(app);
 }
@@ -1577,7 +2110,8 @@ pub(crate) unsafe fn remember_layout(app: *mut App) {
 
 /// `layout` with column `index` shown or hidden: removed when there, else appended at its default width. Name stays.
 pub(crate) fn toggled(layout: &[(u32, i32)], index: u32) -> Vec<(u32, i32)> {
-    let mut out: Vec<(u32, i32)> = layout.iter().copied().filter(|c| index == 0 || c.0 != index).collect();
+    let mut out: Vec<(u32, i32)> =
+        layout.iter().copied().filter(|c| index == 0 || c.0 != index).collect();
     if index != 0 && out.len() == layout.len() {
         out.push((index, 0));
     }
@@ -1605,7 +2139,9 @@ pub(crate) fn extra_wanted(menu: &[u32], layout: &[(u32, i32)]) -> Vec<u32> {
 fn display_order(layout: &[(u32, i32)], shown: &[u32]) -> Vec<i32> {
     let mut out: Vec<i32> = Vec::new();
     for (i, _) in layout {
-        if let Some(p) = shown.iter().position(|s| s == i).map(|p| p as i32).filter(|p| !out.contains(p)) {
+        if let Some(p) =
+            shown.iter().position(|s| s == i).map(|p| p as i32).filter(|p| !out.contains(p))
+        {
             out.push(p);
         }
     }
@@ -1618,72 +2154,174 @@ fn display_order(layout: &[(u32, i32)], shown: &[u32]) -> Vec<i32> {
 fn layout_of(order: &[i32], shown: &[u32], widths96: &[i32]) -> Vec<(u32, i32)> {
     order
         .iter()
-        .filter_map(|&o| Some((*shown.get(usize::try_from(o).ok()?)?, *widths96.get(o as usize)?)))
+        .filter_map(|&o| {
+            Some((
+                *shown.get(usize::try_from(o).ok()?)?,
+                *widths96.get(o as usize)?,
+            ))
+        })
         .collect()
 }
 
 /// The active listing's layout as the header has it now; the listing's own outside Details (an icon view's header
 /// is not there to ask).
 pub(crate) unsafe fn header_layout(app: *mut App) -> Vec<(u32, i32)> {
-    let Some(l) = listing(app) else { return Vec::new() };
+    let Some(l) = listing(app) else {
+        return Vec::new();
+    };
     let list = (*app).list;
     let header = HWND(SendMessageW(list, LVM_GETHEADER, None, None).0 as *mut c_void);
     let n = l.columns.len();
-    if (*app).views.view != views::View::Details || header.is_invalid() || SendMessageW(header, HDM_GETITEMCOUNT, None, None).0 as usize != n {
+    if (*app).views.view != views::View::Details
+        || header.is_invalid()
+        || SendMessageW(header, HDM_GETITEMCOUNT, None, None).0 as usize != n
+    {
         return l.layout.clone();
     }
     let mut order = vec![0i32; n];
-    SendMessageW(list, LVM_GETCOLUMNORDERARRAY, Some(WPARAM(n)), Some(LPARAM(order.as_mut_ptr() as isize)));
+    SendMessageW(
+        list,
+        LVM_GETCOLUMNORDERARRAY,
+        Some(WPARAM(n)),
+        Some(LPARAM(order.as_mut_ptr() as isize)),
+    );
     let dpi = GetDpiForWindow((*app).hwnd).max(96) as i32;
-    let widths: Vec<i32> = (0..n).map(|i| SendMessageW(list, LVM_GETCOLUMNWIDTH, Some(WPARAM(i)), None).0 as i32 * 96 / dpi).collect();
+    let widths: Vec<i32> = (0..n)
+        .map(|i| SendMessageW(list, LVM_GETCOLUMNWIDTH, Some(WPARAM(i)), None).0 as i32 * 96 / dpi)
+        .collect();
     let shown: Vec<u32> = l.columns.iter().map(|c| c.index).collect();
     layout_of(&order, &shown, &widths)
 }
 
 /// Puts the listing's remembered widths and order on the header (after set_columns).
 pub(crate) unsafe fn apply_layout(app: *mut App) {
-    let Some(l) = listing(app).filter(|l| !l.layout.is_empty()) else { return };
+    let Some(l) = listing(app).filter(|l| !l.layout.is_empty()) else {
+        return;
+    };
     let (list, dpi) = ((*app).list, GetDpiForWindow((*app).hwnd).max(96) as i32);
     let shown: Vec<u32> = l.columns.iter().map(|c| c.index).collect();
     for &(index, w) in &l.layout {
         if let (true, Some(pos)) = (w > 0, shown.iter().position(|&s| s == index)) {
-            SendMessageW(list, LVM_SETCOLUMNWIDTH, Some(WPARAM(pos)), Some(LPARAM((w.max(20) * dpi / 96) as isize)));
+            SendMessageW(
+                list,
+                LVM_SETCOLUMNWIDTH,
+                Some(WPARAM(pos)),
+                Some(LPARAM((w.max(20) * dpi / 96) as isize)),
+            );
         }
     }
     let order = display_order(&l.layout, &shown);
-    SendMessageW(list, LVM_SETCOLUMNORDERARRAY, Some(WPARAM(order.len())), Some(LPARAM(order.as_ptr() as isize)));
+    SendMessageW(
+        list,
+        LVM_SETCOLUMNORDERARRAY,
+        Some(WPARAM(order.len())),
+        Some(LPARAM(order.as_ptr() as isize)),
+    );
 }
 
 /// Uncustomized file-system Details columns (name, size, type, date) for a list `v` wide, all in 96-DPI pixels. Type,
 /// then date, then the name give up room before the list scrolls; `titles` is the least size, type and date need to
 /// show their headings, which a translation can make wider than the column's own share.
-fn detail_widths(v: i32, large: bool, titles: [i32; 3]) -> [i32; 4] {
-    let size = 80.max(titles[0]);
-    let kind = (v - 538).clamp(128, 186).max(titles[1]);
-    let date = (v - 362 - kind).clamp(144, 176).max(titles[2]);
-    let min_name = if large { v.min(208.max(v * 3 / 5)) } else { 208 };
-    [min_name.max(v - size - kind - date), size, kind, date]
+/// Bounded text measurements for the solver's column specs, cached per folder: at
+/// most 64 items sampled across the listing (names at P80, metadata at the sample
+/// maximum), so a resize never walks a large folder through Shell calls. Headings
+/// floor the metadata widths. All values are text widths in logical px; the solver
+/// adds icon, gaps and heading room itself.
+unsafe fn measure_columns(
+    dc: windows::Win32::Graphics::Gdi::HDC,
+    l: &Listing,
+    at: [usize; 4],
+    titles: [i32; 3],
+    dpi: i32,
+) -> crate::layout::Measurements {
+    // (folder, item count, dpi, text size) -> measurements; one entry, the folder on screen.
+    type Cache = std::cell::RefCell<Option<(String, usize, i32, u32, crate::layout::Measurements)>>;
+    thread_local! {
+        static CACHE: Cache = const { std::cell::RefCell::new(None) };
+    }
+    let key = (
+        l.folder.parsing_name.clone(),
+        l.items.len(),
+        dpi,
+        theme::text_scale(),
+    );
+    if let Some(m) = CACHE.with(|c| {
+        c.borrow()
+            .as_ref()
+            .filter(|(p, n, d, s, _)| p == &key.0 && (*n, *d, *s) == (key.1, key.2, key.3))
+            .map(|e| e.4)
+    }) {
+        return m;
+    }
+    let measure = |text: &str| {
+        let mut size = windows::Win32::Foundation::SIZE::default();
+        let _ = windows::Win32::Graphics::Gdi::GetTextExtentPoint32W(
+            dc,
+            &text.encode_utf16().collect::<Vec<_>>(),
+            &mut size,
+        );
+        size.cx * 96 / dpi
+    };
+    let stride = (l.items.len() / 64).max(1);
+    let (mut names, mut meta) = (Vec::new(), [0; 3]);
+    for item in l.items.iter().step_by(stride).take(64) {
+        names.push(measure(&item.display_name()));
+        for (id, slot) in meta.iter_mut().enumerate() {
+            *slot = (*slot).max(measure(&item.detail(l.columns[at[id + 1]].index)));
+        }
+    }
+    names.sort_unstable();
+    let name = (!names.is_empty()).then(|| names[(names.len() * 4 / 5).min(names.len() - 1)]);
+    let m = crate::layout::Measurements {
+        name,
+        kind: Some(meta[1].max(titles[1])),
+        date: Some(meta[2].max(titles[2])),
+        size: Some(meta[0].max(titles[0])),
+    };
+    CACHE.with(|c| *c.borrow_mut() = Some((key.0, key.1, key.2, key.3, m)));
+    m
 }
 
-unsafe fn defaults(list: HWND, l: &Listing) -> Option<[i32; 4]> {
-    if !l.layout.is_empty() || l.columns.len() != 4 || l.columns[0].index != 0 || !ui::is_fs_path(&l.folder.parsing_name) {
+/// The standard folder's four columns from the layout solver, in display order and
+/// physical px: min first, weighted growth to preferred then max, neutral slack
+/// past max, and Type/Modified/Size hidden (width 0) in that order when the minimum
+/// budget fails. A user layout (dragged widths, folder memory) opts out entirely.
+/// shortcut: a hidden column dragged by the user can be remembered as width 0 in the
+/// folder memory; widening the window does not restore it (the memory wins by design).
+unsafe fn defaults(list: HWND, l: &Listing, compact: bool) -> Option<[i32; 4]> {
+    if !l.layout.is_empty()
+        || l.columns.len() != 4
+        || l.columns[0].index != 0
+        || !ui::is_fs_path(&l.folder.parsing_name)
+    {
         return None;
     }
     let mut rc = RECT::default();
     let _ = GetClientRect(list, &mut rc);
     // Room for the vertical scroll bar a long folder brings, so its arrival does not start a horizontal one.
-    use windows::Win32::UI::WindowsAndMessaging::{GWL_STYLE, GetSystemMetrics, GetWindowLongW, SM_CXVSCROLL, WS_VSCROLL};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GWL_STYLE,
+        GetSystemMetrics,
+        GetWindowLongW,
+        SM_CXVSCROLL,
+        WS_VSCROLL,
+    };
     if GetWindowLongW(list, GWL_STYLE) as u32 & WS_VSCROLL.0 == 0 {
         rc.right -= GetSystemMetrics(SM_CXVSCROLL);
     }
     let dpi = GetDpiForWindow(list).max(96) as i32;
     let dc = windows::Win32::Graphics::Gdi::GetDC(Some(list));
     let font = SendMessageW(list, WM_GETFONT, None, None).0;
-    let old = windows::Win32::Graphics::Gdi::SelectObject(dc, windows::Win32::Graphics::Gdi::HGDIOBJ(font as *mut c_void));
+    let old = windows::Win32::Graphics::Gdi::SelectObject(
+        dc,
+        windows::Win32::Graphics::Gdi::HGDIOBJ(font as *mut c_void),
+    );
     // Where size (1), type (2) and date (3) are among the columns, and what their headings need.
     let (mut at, mut titles) = ([0usize; 4], [0; 3]);
     for (i, col) in l.columns.iter().enumerate().skip(1) {
-        let Some(key) = l.folder.column_key(col.index) else { break };
+        let Some(key) = l.folder.column_key(col.index) else {
+            break;
+        };
         let id = match (key.fmtid.to_u128(), key.pid) {
             (0xB725F130_47EF_101A_A5F1_02608C9EEBAC, 12) => 1,
             (0x28636AA6_953D_11D2_B5D6_00C04FD918D0, 11) => 2,
@@ -1692,28 +2330,57 @@ unsafe fn defaults(list: HWND, l: &Listing) -> Option<[i32; 4]> {
         };
         at[id] = i;
         let mut size = windows::Win32::Foundation::SIZE::default();
-        let _ = windows::Win32::Graphics::Gdi::GetTextExtentPoint32W(dc, &col.title.encode_utf16().collect::<Vec<_>>(), &mut size);
-        titles[id - 1] = size.cx * 96 / dpi + 52;
+        let _ = windows::Win32::Graphics::Gdi::GetTextExtentPoint32W(
+            dc,
+            &col.title.encode_utf16().collect::<Vec<_>>(),
+            &mut size,
+        );
+        titles[id - 1] = size.cx * 96 / dpi;
     }
-    windows::Win32::Graphics::Gdi::SelectObject(dc, old);
-    windows::Win32::Graphics::Gdi::ReleaseDC(Some(list), dc);
     if at[1..].contains(&0) {
+        windows::Win32::Graphics::Gdi::SelectObject(dc, old);
+        windows::Win32::Graphics::Gdi::ReleaseDC(Some(list), dc);
         return None;
     }
-    let widths = detail_widths(rc.right.max(1) * 96 / dpi, theme::text_scale() > 100, titles);
+    let measurements = measure_columns(dc, l, at, titles, dpi);
+    windows::Win32::Graphics::Gdi::SelectObject(dc, old);
+    windows::Win32::Graphics::Gdi::ReleaseDC(Some(list), dc);
+    let density = crate::layout::Density::from_compact(compact);
+    let spacing = crate::layout::spacing(
+        rc.right * 96 / dpi,
+        theme::font_em(),
+        theme::line(dpi as u32) * 96 / dpi,
+        density,
+    );
+    // The list card's own outer margin is the solver's; columns budget inside it.
+    let available = (rc.right.max(1) * 96 / dpi - 2 * spacing.outer_x).max(1);
+    let sol = crate::layout::columns(available, theme::font_em(), &spacing, &measurements);
+    let by_id = [
+        sol.width_of(crate::layout::ColumnId::Name),
+        sol.width_of(crate::layout::ColumnId::Size),
+        sol.width_of(crate::layout::ColumnId::Type),
+        sol.width_of(crate::layout::ColumnId::Date),
+    ];
     let mut result = [0; 4];
-    for (id, w) in widths.into_iter().enumerate() {
+    for (id, w) in by_id.into_iter().enumerate() {
         result[at[id]] = w * dpi / 96;
     }
     Some(result)
 }
 
 pub(crate) unsafe fn resize_defaults(app: *mut App, list: HWND, tab: usize) {
-    let Some(Source::Shell(l)) = source_of(app, tab) else { return };
-    if let Some(widths) = defaults(list, l) {
+    let Some(Source::Shell(l)) = source_of(app, tab) else {
+        return;
+    };
+    if let Some(widths) = defaults(list, l, (*app).profile.compact_view) {
         for (i, width) in widths.into_iter().enumerate() {
             if SendMessageW(list, LVM_GETCOLUMNWIDTH, Some(WPARAM(i)), None).0 != width as isize {
-                SendMessageW(list, LVM_SETCOLUMNWIDTH, Some(WPARAM(i)), Some(LPARAM(width as isize)));
+                SendMessageW(
+                    list,
+                    LVM_SETCOLUMNWIDTH,
+                    Some(WPARAM(i)),
+                    Some(LPARAM(width as isize)),
+                );
             }
         }
     }
@@ -1731,7 +2398,7 @@ pub(crate) unsafe fn set_columns(app: *mut App, columns: &[Column]) {
         let display = GetDpiForWindow((*app).hwnd) as i32;
         search_widths(c.right * 96 / display.max(1)).map(|w| w * display / 96)
     });
-    let standard = listing(app).and_then(|l| defaults(list, l));
+    let standard = listing(app).and_then(|l| defaults(list, l, (*app).profile.compact_view));
     for (i, c) in columns.iter().enumerate() {
         let mut title: Vec<u16> = c.title.encode_utf16().collect();
         title.push(0);
@@ -1744,13 +2411,22 @@ pub(crate) unsafe fn set_columns(app: *mut App, columns: &[Column]) {
         }
         let col = LVCOLUMNW {
             mask: LVCF_TEXT | LVCF_WIDTH | LVCF_FMT | LVCF_SUBITEM,
-            fmt: if c.right_align { LVCFMT_RIGHT } else { LVCFMT_LEFT },
+            fmt: if c.right_align {
+                LVCFMT_RIGHT
+            } else {
+                LVCFMT_LEFT
+            },
             cx,
             pszText: PWSTR(title.as_mut_ptr()),
             iSubItem: i as i32,
             ..Default::default()
         };
-        SendMessageW(list, LVM_INSERTCOLUMNW, Some(WPARAM(i)), Some(LPARAM(&col as *const _ as isize)));
+        SendMessageW(
+            list,
+            LVM_INSERTCOLUMNW,
+            Some(WPARAM(i)),
+            Some(LPARAM(&col as *const _ as isize)),
+        );
     }
     list::set_sort_arrow(app);
 }
@@ -1777,7 +2453,11 @@ pub(crate) unsafe fn refresh(app: *mut App) {
     // A reload would end a rename in progress (a new item's, right after its creation): wait for it, unless its item
     // is gone from the disk (deleted or renamed elsewhere): that edit ends unsaved (on_end_edit drops it too).
     if SendMessageW((*app).list, LVM_GETEDITCONTROL, None, None).0 != 0 {
-        if (*app).renaming.as_ref().map(|r| r.item.as_str()).is_some_and(|p| ui::is_fs_path(p) && std::fs::symlink_metadata(p).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)) {
+        if (*app).renaming.as_ref().map(|r| r.item.as_str()).is_some_and(|p| {
+            ui::is_fs_path(p)
+                && std::fs::symlink_metadata(p)
+                    .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+        }) {
             // Forgotten first: the cancel still ends the edit with its text, and that commit must find nothing to rename.
             (*app).renaming = None;
             SendMessageW((*app).list, LVM_CANCELEDITLABEL, None, None);
@@ -1787,7 +2467,9 @@ pub(crate) unsafe fn refresh(app: *mut App) {
         }
     }
     let target = match source(app) {
-        Some(Source::Search(s)) if s.dups.is_some() => return crate::dups::start(app, (*app).active, false),
+        Some(Source::Search(s)) if s.dups.is_some() => {
+            return crate::dups::start(app, (*app).active, false);
+        }
         Some(Source::Usage(_)) => return crate::usage::start(app, false),
         Some(Source::Search(s)) => {
             let needle = s.needle.clone();
@@ -1829,14 +2511,18 @@ pub(crate) unsafe fn mark_changed(app: *mut App, items: &[Pidl]) -> bool {
         t.dirty |= marks(t);
     }
     let other = crate::dual::other_tab(app);
-    (&(*app).tabs).get((*app).active).is_some_and(marks) || other.and_then(|t| (&(*app).tabs).get(t)).is_some_and(marks)
+    (&(*app).tabs).get((*app).active).is_some_and(marks)
+        || other.and_then(|t| (&(*app).tabs).get(t)).is_some_and(marks)
 }
 
 pub(crate) unsafe fn go_back(app: *mut App) {
     // Back while a new place is still loading returns to the place it left, as in Explorer: the chrome already shows
     // the new place, but its history entry is only pushed when the load lands, so a plain jump would skip a step.
     let tab = cur(app);
-    if back_cancels_load(tab.loading.as_ref().map(|l| l.history), tab.source.is_some()) {
+    if back_cancels_load(
+        tab.loading.as_ref().map(|l| l.history),
+        tab.source.is_some(),
+    ) {
         return cancel_load(app);
     }
     jump(app, true, 1);
@@ -1873,9 +2559,22 @@ unsafe fn cancel_load(app: *mut App) {
     // The worker gives up (before it asks for a sign-in), and a result that still arrives no longer matches the tab.
     tab.pending = 0;
     tab.latest.store((*app).generation, Ordering::Relaxed);
-    if let Some(Loading { history, step: Some(step), .. }) = tab.loading.take() {
+    if let Some(Loading {
+        history,
+        step: Some(step),
+        ..
+    }) = tab.loading.take()
+    {
         let skipped = std::mem::take(&mut tab.skipped);
-        put_back(if history == History::Back { &mut tab.back } else { &mut tab.forward }, step, skipped);
+        put_back(
+            if history == History::Back {
+                &mut tab.back
+            } else {
+                &mut tab.forward
+            },
+            step,
+            skipped,
+        );
     }
     note_loading(app);
     let tab = cur(app);
@@ -1885,7 +2584,14 @@ unsafe fn cancel_load(app: *mut App) {
     save_view_state(app);
     let tab = cur(app);
     let (top, selected) = (tab.top, std::mem::take(&mut tab.selected));
-    show(app, Show::Restore { top, selected, columns: true });
+    show(
+        app,
+        Show::Restore {
+            top,
+            selected,
+            columns: true,
+        },
+    );
 }
 
 pub(crate) unsafe fn go_forward(app: *mut App) {
@@ -1899,16 +2605,33 @@ pub(crate) unsafe fn jump(app: *mut App, back: bool, steps: usize) {
         return;
     }
     // A Back or Forward still loading: its entries are the new jump's to count from.
-    let earlier = tab.loading.as_mut().and_then(|l| Some((l.history == History::Back, l.step.take()?)));
-    let earlier = earlier.map(|(was_back, step)| (was_back, step, std::mem::take(&mut tab.skipped)));
-    let Some(((target, label), skipped)) = jump_from(&mut tab.back, &mut tab.forward, earlier, back, steps) else { return };
+    let earlier = tab
+        .loading
+        .as_mut()
+        .and_then(|l| Some((l.history == History::Back, l.step.take()?)));
+    let earlier =
+        earlier.map(|(was_back, step)| (was_back, step, std::mem::take(&mut tab.skipped)));
+    let Some(((target, label), skipped)) =
+        jump_from(&mut tab.back, &mut tab.forward, earlier, back, steps)
+    else {
+        return;
+    };
     tab.skipped = skipped;
     if let Target::Search(id, _) = &target
-        && let Some(k) = tab.kept.iter().position(|k| k.listing.generation == *id) {
-            let kept = tab.kept.remove(k);
-            return restore_search(app, kept, back);
-        }
-    go(app, target.clone(), if back { History::Back } else { History::Forward });
+        && let Some(k) = tab.kept.iter().position(|k| k.listing.generation == *id)
+    {
+        let kept = tab.kept.remove(k);
+        return restore_search(app, kept, back);
+    }
+    go(
+        app,
+        target.clone(),
+        if back {
+            History::Back
+        } else {
+            History::Forward
+        },
+    );
     if let Some(l) = &mut cur(app).loading {
         l.step = Some((target, label));
     }
@@ -1930,16 +2653,39 @@ unsafe fn restore_search(app: *mut App, kept: Kept, back: bool) {
     if let Some(old) = tab.source.take() {
         let left = tab.leave(old);
         let skipped = std::mem::take(&mut tab.skipped);
-        land(if back { &mut tab.forward } else { &mut tab.back }, left, skipped);
+        land(
+            if back {
+                &mut tab.forward
+            } else {
+                &mut tab.back
+            },
+            left,
+            skipped,
+        );
     }
-    let Kept { listing, top, selected } = kept;
+    let Kept {
+        listing,
+        top,
+        selected,
+    } = kept;
     let title = listing.title();
     tab.crumbs = listing.root_crumbs.clone();
-    tab.crumbs.push(Crumb { name: title.clone(), parsing: String::new(), pidl: None });
+    tab.crumbs.push(Crumb {
+        name: title.clone(),
+        parsing: String::new(),
+        pidl: None,
+    });
     tab.name = listing.root_parsing.clone();
     tab.source = Some(Source::Search(listing));
     tabs::set_title((*app).strip, t, &title);
-    show(app, Show::Restore { top, selected, columns: true });
+    show(
+        app,
+        Show::Restore {
+            top,
+            selected,
+            columns: true,
+        },
+    );
     session_changed(app);
 }
 
@@ -1964,13 +2710,27 @@ fn put_back<T>(stack: &mut Vec<T>, destination: T, skipped: Vec<T>) {
 /// destination and skipped entries) still loads: those go back on their stack first, and a jump the same way counts
 /// from where the earlier one started. So Back, Back given up together puts the whole history back, and landing
 /// keeps every entry passed over.
-fn jump_from<T>(back_stack: &mut Vec<T>, forward: &mut Vec<T>, earlier: Option<(bool, T, Vec<T>)>, back: bool, steps: usize) -> Option<(T, Vec<T>)> {
+fn jump_from<T>(
+    back_stack: &mut Vec<T>,
+    forward: &mut Vec<T>,
+    earlier: Option<(bool, T, Vec<T>)>,
+    back: bool,
+    steps: usize,
+) -> Option<(T, Vec<T>)> {
     let mut steps = steps;
     if let Some((was_back, step, skipped)) = earlier {
         if was_back == back {
             steps += skipped.len() + 1;
         }
-        put_back(if was_back { &mut *back_stack } else { &mut *forward }, step, skipped);
+        put_back(
+            if was_back {
+                &mut *back_stack
+            } else {
+                &mut *forward
+            },
+            step,
+            skipped,
+        );
     }
     take_steps(if back { back_stack } else { forward }, steps)
 }
@@ -1983,7 +2743,13 @@ fn land<T>(other: &mut Vec<T>, left: T, skipped: Vec<T>) {
 
 /// Menu rows for a history stack: next destination first, `&` doubled (menus eat it), passwords redacted, at most 16.
 fn history_entries(labels: &[&str]) -> Vec<(usize, String)> {
-    labels.iter().rev().take(16).enumerate().map(|(k, l)| (k + 1, crate::connect::redact(l).replace('&', "&&"))).collect()
+    labels
+        .iter()
+        .rev()
+        .take(16)
+        .enumerate()
+        .map(|(k, l)| (k + 1, crate::connect::redact(l).replace('&', "&&")))
+        .collect()
 }
 
 /// Right click on Back or Forward: the places that button would go through, newest first.
@@ -1993,7 +2759,10 @@ pub(crate) unsafe fn on_nav_context(app: *mut App, lparam: LPARAM) {
         return;
     }
     let at = POINT { x, y };
-    let hit = |cmd| toolbar::button_rect((*app).nav, cmd).filter(|r| windows::Win32::Graphics::Gdi::PtInRect(r, at).as_bool());
+    let hit = |cmd| {
+        toolbar::button_rect((*app).nav, cmd)
+            .filter(|r| windows::Win32::Graphics::Gdi::PtInRect(r, at).as_bool())
+    };
     let (back, r) = match (hit(CMD_BACK), hit(CMD_FORWARD)) {
         (Some(r), _) => (true, r),
         (_, Some(r)) => (false, r),
@@ -2020,13 +2789,104 @@ pub(crate) unsafe fn go_up(app: *mut App) {
 
 // ---- tabs ---------------------------------------------------------------------------------------
 
-/// Adds a tab loading `target`; the first tab is always active.
-pub(crate) unsafe fn new_tab(app: *mut App, target: Target, activate: bool, select_after: Option<String>) {
+/// The existing tab `target` reuses, if any. Identity prefers the shell's own answer —
+/// PIDL sameness, then the file-system path from `SHGetNameFromIDList` — and falls back
+/// to canonical-name comparison as a fast path. Search targets never reuse.
+unsafe fn reuse_target(app: *mut App, target: &Target) -> Option<usize> {
+    let (name, pidl) = match target {
+        Target::Name(n) => (n.clone(), None),
+        Target::Pidl(p) => {
+            let parsing = SHGetNameFromIDList(p.as_ptr(), SIGDN_DESKTOPABSOLUTEPARSING)
+                .map(|s| rexplorer_core::com::take_cotaskmem_string(s))
+                .unwrap_or_default();
+            (parsing, Some(p))
+        }
+        Target::Search(..) => return None,
+    };
+    if name.is_empty() || !crate::tab_reuse::should_merge(&name, &(*app).profile.tab_reuse) {
+        return None;
+    }
+    let fs_path = pidl.and_then(|p| {
+        SHGetNameFromIDList(p.as_ptr(), SIGDN_FILESYSPATH)
+            .ok()
+            .map(|s| rexplorer_core::com::take_cotaskmem_string(s))
+    });
+    (*app).tabs.iter().position(|tab| {
+        let shell_pidl = match &tab.source {
+            Some(Source::Shell(l)) => Some(&l.folder.pidl),
+            _ => None,
+        };
+        if let (Some(want), Some(have)) = (pidl, shell_pidl)
+            && ILIsEqual(want.as_ptr(), have.as_ptr()).as_bool()
+        {
+            return true;
+        }
+        if let Some(fs) = &fs_path
+            && !fs.is_empty()
+            && tab.source.as_ref().is_some_and(|s| s.parsing_name().eq_ignore_ascii_case(fs))
+        {
+            return true;
+        }
+        crate::tab_reuse::find_match(&name, [tab.name.as_str()]).is_some()
+            || tab.source.as_ref().is_some_and(|s| {
+                crate::tab_reuse::find_match(&name, [s.parsing_name().as_str()]).is_some()
+            })
+    })
+}
+
+/// Adds a tab loading `target`, or focuses the tab already showing it when reuse applies
+/// (`tab_reuse`): namespace roots merge by default, ordinary folders only on opt-in.
+/// The first tab is always active.
+pub(crate) unsafe fn new_tab(
+    app: *mut App,
+    target: Target,
+    activate: bool,
+    select_after: Option<String>,
+) {
+    if let Some(t) = reuse_target(app, &target) {
+        rexplorer_core::diag::event(
+            "tab-reuse",
+            format!("merged into tab {t} (activate={activate})"),
+        );
+        #[allow(clippy::needless_borrow)] // explicit borrow of a raw-pointer field, as elsewhere
+        let tab = &mut (&mut (*app).tabs)[t];
+        if let Some(sel) = select_after {
+            tab.select_after.push(sel);
+            // The selection applies on the reload `show_tab` runs for a dirty tab.
+            tab.dirty = true;
+        }
+        if activate {
+            if t == (*app).active {
+                refresh(app);
+            } else {
+                // The other pane's tab focuses that pane: `switch_tab` already knows.
+                switch_tab(app, t);
+            }
+        }
+        // shortcut: a background open of an already-open folder does nothing visible;
+        // the tab is there when the user looks. Stealing focus would break the gesture.
+        return;
+    }
+    new_tab_no_reuse(app, target, activate, select_after);
+}
+
+/// A tab that must not merge: the Duplicate command (a reference tab is the point) and
+/// session restore (saved tabs are the user's state, duplicates included).
+pub(crate) unsafe fn new_tab_no_reuse(
+    app: *mut App,
+    target: Target,
+    activate: bool,
+    select_after: Option<String>,
+) {
     let name = match &target {
         Target::Name(n) => n.clone(),
         Target::Pidl(_) | Target::Search(..) => String::new(),
     };
-    let title = if name.is_empty() { "…".to_string() } else { name.clone() };
+    let title = if name.is_empty() {
+        "…".to_string()
+    } else {
+        name.clone()
+    };
     (*app).tabs.push(Tab {
         name,
         source: None,
@@ -2076,7 +2936,9 @@ pub(crate) unsafe fn switch_tab(app: *mut App, t: usize) {
     if let Some(d) = crate::dual::on(app).filter(|d| d.other == t) {
         let side = d.focused.other();
         if crate::dual::focus(app, side) {
-            let _ = SetFocus(Some(source::browser_hwnd(app).unwrap_or_else(|| ui::view_hwnd(app))));
+            let _ = SetFocus(Some(
+                source::browser_hwnd(app).unwrap_or_else(|| ui::view_hwnd(app)),
+            ));
         }
         return;
     }
@@ -2100,8 +2962,16 @@ pub(crate) unsafe fn save_view_state(app: *mut App) {
     let tab = cur(app);
     tab.top = SendMessageW(list, LVM_GETTOPINDEX, None, None).0 as i32;
     tab.selected = match &tab.source {
-        Some(Source::Shell(l)) => list::selected_indices(list).iter().filter_map(|&i| l.items.get(i)).map(|i| i.parsing_name()).collect(),
-        Some(Source::Search(s)) => list::selected_indices(list).iter().filter_map(|&i| s.rows.get(i)).map(|r| r.item.parsing_name()).collect(),
+        Some(Source::Shell(l)) => list::selected_indices(list)
+            .iter()
+            .filter_map(|&i| l.items.get(i))
+            .map(|i| i.parsing_name())
+            .collect(),
+        Some(Source::Search(s)) => list::selected_indices(list)
+            .iter()
+            .filter_map(|&i| s.rows.get(i))
+            .map(|r| r.item.parsing_name())
+            .collect(),
         _ => Vec::new(),
     };
 }
@@ -2111,7 +2981,11 @@ pub(crate) unsafe fn save_view_state(app: *mut App) {
 /// The window's title: the folder's name, or with "full path in the title bar" its path when it is a file system
 /// folder (other places keep their name).
 fn window_title(full_path: bool, name: &str, parsing: &str) -> String {
-    let shown = if full_path && ui::is_fs_path(parsing) { crate::connect::redact(parsing) } else { name.to_string() };
+    let shown = if full_path && ui::is_fs_path(parsing) {
+        crate::connect::redact(parsing)
+    } else {
+        name.to_string()
+    };
     format!("{shown} - rexplorer")
 }
 
@@ -2125,8 +2999,15 @@ pub(crate) fn shown_name(name: &str) -> String {
 /// names resolve in the namespace (no disk access); anything else shows as typed.
 fn destination(target: &Target) -> (String, String) {
     let names = |p: *const windows::Win32::UI::Shell::Common::ITEMIDLIST| unsafe {
-        let get = |k: SIGDN| SHGetNameFromIDList(p, k).map(|s| rexplorer_core::com::take_cotaskmem_string(s)).unwrap_or_default();
-        (crate::connect::redact(&get(SIGDN_NORMALDISPLAY)), get(SIGDN_DESKTOPABSOLUTEPARSING)) // the first is shown
+        let get = |k: SIGDN| {
+            SHGetNameFromIDList(p, k)
+                .map(|s| rexplorer_core::com::take_cotaskmem_string(s))
+                .unwrap_or_default()
+        };
+        (
+            crate::connect::redact(&get(SIGDN_NORMALDISPLAY)),
+            get(SIGDN_DESKTOPABSOLUTEPARSING),
+        ) // the first is shown
     };
     match target {
         Target::Pidl(p) | Target::Search(_, p) => names(p.as_ptr()),
@@ -2135,7 +3016,10 @@ fn destination(target: &Target) -> (String, String) {
             if lower.starts_with("shell:") || lower.starts_with("::") {
                 let parse = |s: &str| {
                     let (wide, mut abs) = (HSTRING::from(s), std::ptr::null_mut());
-                    let ok = unsafe { SHParseDisplayName(PCWSTR(wide.as_ptr()), None, &mut abs, 0, None) }.is_ok();
+                    let ok = unsafe {
+                        SHParseDisplayName(PCWSTR(wide.as_ptr()), None, &mut abs, 0, None)
+                    }
+                    .is_ok();
                     if ok { abs } else { std::ptr::null_mut() }
                 };
                 let mut abs = parse(n);
@@ -2172,7 +3056,10 @@ unsafe fn present_loading(app: *mut App) {
     let Some(l) = &tab.loading else { return };
     let waited = l.since.elapsed();
     if !lent {
-        set_text(hwnd, &window_title((*app).profile.full_path_title, &l.name, &l.parsing));
+        set_text(
+            hwnd,
+            &window_title((*app).profile.full_path_title, &l.name, &l.parsing),
+        );
         set_address(app, &crate::connect::redact(&l.parsing));
         sidebar::select((*app).sidebar, &l.parsing);
         ui::set_crumbs(app);
@@ -2182,7 +3069,12 @@ unsafe fn present_loading(app: *mut App) {
     }
     // Next the skeleton, then the slow line.
     if let Some(next) = [SKELETON_DELAY, SLOW_DELAY].into_iter().find(|&d| waited < d) {
-        SetTimer(Some(hwnd), TIMER_SKELETON, (next - waited).as_millis() as u32 + 1, None);
+        SetTimer(
+            Some(hwnd),
+            TIMER_SKELETON,
+            (next - waited).as_millis() as u32 + 1,
+            None,
+        );
     }
     if lent {
         return;
@@ -2250,14 +3142,32 @@ unsafe fn show_tab(app: *mut App, t: usize, refresh_after: bool) {
     let catch_up = matches!(&tab.source, Some(Source::Shell(l)) if tab.dirty || !tab.watch.as_ref().is_some_and(|w| w.is_on(&l.folder.pidl)) || !ui::is_fs_path(&l.folder.parsing_name) || ui::is_remote(&l.folder.parsing_name))
         // An SFTP folder an upload, rename or delete changed while away (`sftp_view::mark_changed`).
         || matches!(&tab.source, Some(Source::Sftp(_)) if tab.dirty);
-    show(app, Show::Restore { top, selected, columns: true });
+    show(
+        app,
+        Show::Restore {
+            top,
+            selected,
+            columns: true,
+        },
+    );
     // A folder tab left with nothing selected comes back with a focused row, as a fresh listing does: a screen reader
     // reads that row, and with none only the list's name.
     let list = (*app).list;
     let count = SendMessageW(list, LVM_GETITEMCOUNT, None, None).0;
-    let focused = SendMessageW(list, LVM_GETNEXTITEM, Some(WPARAM(usize::MAX)), Some(LPARAM(LVNI_FOCUSED as isize))).0;
+    let focused = SendMessageW(
+        list,
+        LVM_GETNEXTITEM,
+        Some(WPARAM(usize::MAX)),
+        Some(LPARAM(LVNI_FOCUSED as isize)),
+    )
+    .0;
     if IsWindowVisible(list).as_bool() && count > 0 && focused < 0 {
-        list::set_item_state(list, top.clamp(0, count as i32 - 1) as usize, LVIS_FOCUSED, LVIS_FOCUSED);
+        list::set_item_state(
+            list,
+            top.clamp(0, count as i32 - 1) as usize,
+            LVIS_FOCUSED,
+            LVIS_FOCUSED,
+        );
     }
     if catch_up && refresh_after {
         refresh(app);
@@ -2279,7 +3189,9 @@ pub(crate) fn take_returned() -> Vec<String> {
 /// window of its own. Only a place a command line can carry moves out (no FTP password, not empty); the last tab stays.
 pub(crate) unsafe fn tear_tab(app: *mut App, t: usize) {
     // A tab a pane shows leaves dual mode first.
-    if crate::dual::other_tab(app).is_some_and(|o| o == t || t == (*app).active) && !crate::dual::set_on(app, false) {
+    if crate::dual::other_tab(app).is_some_and(|o| o == t || t == (*app).active)
+        && !crate::dual::set_on(app, false)
+    {
         let _ = MessageBeep(MB_OK);
         return;
     }
@@ -2293,17 +3205,30 @@ pub(crate) unsafe fn tear_tab(app: *mut App, t: usize) {
     let pos = GetMessagePos();
     let pt = ((pos & 0xFFFF) as i16 as i32, (pos >> 16) as i16 as i32);
     let at = WindowFromPoint(POINT { x: pt.0, y: pt.1 });
-    match instance::other_main_window(at, (*app).hwnd).filter(|&w| instance::release_lands_on(w, pt)) {
+    match instance::other_main_window(at, (*app).hwnd)
+        .filter(|&w| instance::release_lands_on(w, pt))
+    {
         Some(other) => {
             // A busy window can take seconds to answer: the hand-off runs on a worker, and a refusal brings the tab back.
-            let (other, own, payload) = (other.0 as isize, (*app).hwnd.0 as isize, instance::tab_payload(&name));
+            let (other, own, payload) = (
+                other.0 as isize,
+                (*app).hwnd.0 as isize,
+                instance::tab_payload(&name),
+            );
             close_tab(app, t);
             std::thread::spawn(move || {
                 if !instance::send(HWND(other as *mut c_void), &payload) {
                     if let Ok(mut v) = RETURNED.lock() {
                         v.push(name);
                     }
-                    let _ = unsafe { PostMessageW(Some(HWND(own as *mut c_void)), WM_TAB_RETURN, WPARAM(0), LPARAM(0)) };
+                    let _ = unsafe {
+                        PostMessageW(
+                            Some(HWND(own as *mut c_void)),
+                            WM_TAB_RETURN,
+                            WPARAM(0),
+                            LPARAM(0),
+                        )
+                    };
                 }
             });
         }
@@ -2327,7 +3252,9 @@ pub(crate) unsafe fn close_tab(app: *mut App, t: usize) {
     }
     // Dual pane: a pane whose tab closes takes the next tab the other pane does not show; with none left, one pane.
     let other = crate::dual::other_tab(app);
-    if other.is_some_and(|o| n == 2 && (t == o || t == (*app).active)) && !crate::dual::set_on(app, false) {
+    if other.is_some_and(|o| n == 2 && (t == o || t == (*app).active))
+        && !crate::dual::set_on(app, false)
+    {
         let _ = MessageBeep(MB_OK);
         return;
     }
@@ -2381,7 +3308,9 @@ pub(crate) unsafe fn close_tab(app: *mut App, t: usize) {
 
 /// Drops the password typed for `archive` unless a tab still shows it.
 unsafe fn forget_unshown(app: *mut App, archive: &std::path::Path) {
-    let shown = (*app).tabs.iter().any(|t| matches!(&t.source, Some(Source::Archive(b)) if b.listing.archive.as_path() == archive));
+    let shown = (*app).tabs.iter().any(
+        |t| matches!(&t.source, Some(Source::Archive(b)) if b.listing.archive.as_path() == archive),
+    );
     if !shown {
         rexplorer_core::archive::forget_password(archive);
     }
@@ -2417,7 +3346,9 @@ fn to_close(n: usize, i: usize, others: bool) -> Vec<usize> {
 #[allow(clippy::needless_borrow)] // the explicit borrow of a raw-pointer field silences rustc's dangerous_implicit_autorefs
 pub(crate) unsafe fn tab_menu(app: *mut App, i: usize, at: Option<POINT>) {
     let n = (*app).tabs.len();
-    let Some(name) = (&(*app).tabs).get(i).map(|t| t.name.clone()) else { return };
+    let Some(name) = (&(*app).tabs).get(i).map(|t| t.name.clone()) else {
+        return;
+    };
     let entries = [
         Entry::new(TAB_DUPLICATE, tr("tabs.duplicate"), 0).enabled(!name.is_empty()),
         Entry::sep(),
@@ -2433,7 +3364,7 @@ pub(crate) unsafe fn tab_menu(app: *mut App, i: usize, at: Option<POINT>) {
     match ui::pick_entries(app, &entries, pt.x, pt.y) {
         // Same place, without the history: the copy sits next to its source.
         Some(TAB_DUPLICATE) => {
-            new_tab(app, Target::Name(name), true, None);
+            new_tab_no_reuse(app, Target::Name(name), true, None);
             let last = (*app).tabs.len() - 1;
             tabs::move_tab((*app).strip, last, i + 1);
             tab_moved(app, last, i + 1);
@@ -2467,7 +3398,9 @@ pub(crate) unsafe fn cycle_tab(app: *mut App, delta: isize) {
 /// Middle-click on a folder item: open it in a background tab.
 pub(crate) unsafe fn open_in_background(app: *mut App, index: usize) {
     let Some(l) = listing(app) else { return };
-    let Some(item) = l.items.get(index) else { return };
+    let Some(item) = l.items.get(index) else {
+        return;
+    };
     if item.is_folder() {
         new_tab(app, Target::Pidl(l.folder.child_pidl(item)), false, None);
     }
@@ -2495,8 +3428,16 @@ pub(crate) unsafe fn open_args(app: *mut App, a: &cli::Args) -> bool {
         new_tab(app, Target::Name(p.clone()), true, None);
     }
     if let Some(sel) = &a.select {
-        let parent = std::path::Path::new(sel).parent().map(|p| p.display().to_string()).filter(|p| !p.is_empty());
-        new_tab(app, Target::Name(parent.unwrap_or_else(|| sel.clone())), true, Some(sel.clone()));
+        let parent = std::path::Path::new(sel)
+            .parent()
+            .map(|p| p.display().to_string())
+            .filter(|p| !p.is_empty());
+        new_tab(
+            app,
+            Target::Name(parent.unwrap_or_else(|| sel.clone())),
+            true,
+            Some(sel.clone()),
+        );
     }
     !a.paths.is_empty() || a.select.is_some()
 }
@@ -2537,7 +3478,13 @@ pub(crate) unsafe fn note_loading(app: *mut App) {
     if (*app).secondary {
         return;
     }
-    let places: Vec<String> = (*app).tabs.iter().filter_map(|t| t.loading.as_ref()).map(|l| crate::connect::redact(&l.parsing)).filter(|p| !p.contains(['\r', '\n'])).collect();
+    let places: Vec<String> = (*app)
+        .tabs
+        .iter()
+        .filter_map(|t| t.loading.as_ref())
+        .map(|l| crate::connect::redact(&l.parsing))
+        .filter(|p| !p.contains(['\r', '\n']))
+        .collect();
     let text = places.join("\n");
     NOTED.with(|n| {
         if n.borrow().as_deref() != Some(&text) {
@@ -2550,14 +3497,22 @@ pub(crate) unsafe fn note_loading(app: *mut App) {
 /// `--recover`: a saved tab whose place was loading when the app crashed would crash it again, so it opens Home.
 pub(crate) fn skip_crashed(saved: Vec<String>) -> Vec<String> {
     let loading = crash::read_state().unwrap_or_default();
-    session::recover_tabs(saved, &loading, |n| destination(&Target::Name(n.to_string())).1, HOME)
+    session::recover_tabs(
+        saved,
+        &loading,
+        |n| destination(&Target::Name(n.to_string())).1,
+        HOME,
+    )
 }
 
 pub(crate) unsafe fn save_session(app: *mut App) {
     if (*app).restartable {
         let names: Vec<&str> = (*app).tabs.iter().map(|t| t.name.as_str()).collect();
         let line = crate::instance::restart_command((*app).secondary, &names);
-        let _ = windows::Win32::System::Recovery::RegisterApplicationRestart(&HSTRING::from(line.as_str()), crate::instance::RESTART_FLAGS);
+        let _ = windows::Win32::System::Recovery::RegisterApplicationRestart(
+            &HSTRING::from(line.as_str()),
+            crate::instance::RESTART_FLAGS,
+        );
     }
     if (*app).secondary {
         // A separate window keeps no tabs, but what its folders remember is the profile's.
@@ -2565,7 +3520,8 @@ pub(crate) unsafe fn save_session(app: *mut App) {
         return;
     }
     let a = &mut *app;
-    let named: Vec<(usize, &Tab)> = a.tabs.iter().enumerate().filter(|(_, t)| !t.name.is_empty()).collect();
+    let named: Vec<(usize, &Tab)> =
+        a.tabs.iter().enumerate().filter(|(_, t)| !t.name.is_empty()).collect();
     a.session.active = named.iter().position(|(i, _)| *i == a.active).unwrap_or(0);
     // Dual pane: the other pane's tab, remapped like the active one (none when it has no name to save).
     if let Some(d) = a.dual.as_deref() {
@@ -2601,35 +3557,98 @@ mod tests {
     fn a_reload_selects_the_next_row_only_after_the_users_own_delete() {
         let t0 = Instant::now();
         let soon = t0 + Duration::from_secs(1);
-        let reload = |d: Option<Deleted>, replaced: &[&str]| d.and_then(|d| d.next_for(true, r"c:\D", false, &names(replaced), soon));
-        assert_eq!(reload(deleted(&[1], Some(1), t0), &[r"C:\d\b"]), Some(r"C:\d\c".into()), "the next row");
-        assert_eq!(reload(deleted(&[4], Some(4), t0), &[r"C:\d\e"]), Some(r"C:\d\d".into()), "the last row went: the new last row");
-        assert_eq!(reload(None, &[r"C:\d\b"]), None, "another program removed the selected file: nothing");
+        let reload = |d: Option<Deleted>, replaced: &[&str]| {
+            d.and_then(|d| d.next_for(true, r"c:\D", false, &names(replaced), soon))
+        };
+        assert_eq!(
+            reload(deleted(&[1], Some(1), t0), &[r"C:\d\b"]),
+            Some(r"C:\d\c".into()),
+            "the next row"
+        );
+        assert_eq!(
+            reload(deleted(&[4], Some(4), t0), &[r"C:\d\e"]),
+            Some(r"C:\d\d".into()),
+            "the last row went: the new last row"
+        );
+        assert_eq!(
+            reload(None, &[r"C:\d\b"]),
+            None,
+            "another program removed the selected file: nothing"
+        );
         // Several rows: where the focused one was (the first selected when the focus is not on one of them).
-        assert_eq!(reload(deleted(&[0, 3], Some(3), t0), &[r"C:\d\a", r"C:\d\d"]), Some(r"C:\d\e".into()));
-        assert_eq!(reload(deleted(&[0, 1, 4], Some(2), t0), &[r"C:\d\a", r"C:\d\b", r"C:\d\e"]), Some(r"C:\d\c".into()));
-        assert_eq!(row_taking_place(3, &[0, 1, 2], Some(1)), None, "nothing survives");
+        assert_eq!(
+            reload(deleted(&[0, 3], Some(3), t0), &[r"C:\d\a", r"C:\d\d"]),
+            Some(r"C:\d\e".into())
+        );
+        assert_eq!(
+            reload(
+                deleted(&[0, 1, 4], Some(2), t0),
+                &[r"C:\d\a", r"C:\d\b", r"C:\d\e"]
+            ),
+            Some(r"C:\d\c".into())
+        );
+        assert_eq!(
+            row_taking_place(3, &[0, 1, 2], Some(1)),
+            None,
+            "nothing survives"
+        );
         // A reload while the delete ran took part of the selection; the rest is what the next one replaces.
-        assert_eq!(reload(deleted(&[0, 3], Some(3), t0), &[r"C:\d\d"]), Some(r"C:\d\e".into()));
-        assert_eq!(reload(deleted(&[1], Some(1), t0), &[r"C:\d\c"]), None, "the user selected another row since");
-        assert_eq!(reload(deleted(&[1], Some(1), t0), &[]), None, "nothing was selected when the reload came");
-        let other = deleted(&[1], Some(1), t0).and_then(|d| d.next_for(true, r"C:\elsewhere", false, &names(&[r"C:\d\b"]), soon));
+        assert_eq!(
+            reload(deleted(&[0, 3], Some(3), t0), &[r"C:\d\d"]),
+            Some(r"C:\d\e".into())
+        );
+        assert_eq!(
+            reload(deleted(&[1], Some(1), t0), &[r"C:\d\c"]),
+            None,
+            "the user selected another row since"
+        );
+        assert_eq!(
+            reload(deleted(&[1], Some(1), t0), &[]),
+            None,
+            "nothing was selected when the reload came"
+        );
+        let other = deleted(&[1], Some(1), t0)
+            .and_then(|d| d.next_for(true, r"C:\elsewhere", false, &names(&[r"C:\d\b"]), soon));
         assert_eq!(other, None, "another folder");
-        let late = deleted(&[1], Some(1), t0).and_then(|d| d.next_for(true, r"C:\d", false, &names(&[r"C:\d\b"]), t0 + DELETED_WAIT));
+        let late = deleted(&[1], Some(1), t0).and_then(|d| {
+            d.next_for(
+                true,
+                r"C:\d",
+                false,
+                &names(&[r"C:\d\b"]),
+                t0 + DELETED_WAIT,
+            )
+        });
         assert_eq!(late, None, "no reload came soon after the delete");
-        let running = Deleted { at: None, ..deleted(&[1], Some(1), t0).unwrap() };
-        assert_eq!(running.next_for(true, r"C:\d", false, &names(&[r"C:\d\b"]), soon), None, "the delete still runs");
+        let running = Deleted {
+            at: None,
+            ..deleted(&[1], Some(1), t0).unwrap()
+        };
+        assert_eq!(
+            running.next_for(true, r"C:\d", false, &names(&[r"C:\d\b"]), soon),
+            None,
+            "the delete still runs"
+        );
     }
 
     #[test]
     fn a_cancelled_delete_disarms() {
         let t0 = Instant::now();
-        let armed = Deleted { at: None, ..deleted(&[1], Some(1), t0).unwrap() };
+        let armed = Deleted {
+            at: None,
+            ..deleted(&[1], Some(1), t0).unwrap()
+        };
         // The confirmation was cancelled: the file is still there, so an unrelated reload later (another program
         // removing it) selects nothing.
         assert!(armed.over(t0, |_| false).is_none());
-        let d = Deleted { at: None, ..deleted(&[1, 2], Some(1), t0).unwrap() };
-        assert!(d.over(t0, |n| n.ends_with('c')).is_some(), "one of them went");
+        let d = Deleted {
+            at: None,
+            ..deleted(&[1, 2], Some(1), t0).unwrap()
+        };
+        assert!(
+            d.over(t0, |n| n.ends_with('c')).is_some(),
+            "one of them went"
+        );
     }
 
     #[test]
@@ -2638,9 +3657,16 @@ mod tests {
         let soon = t0 + Duration::from_secs(1);
         let replaced = names(&[r"C:\d\b"]);
         // A navigation (and Back to the folder) consumes the marker without selecting.
-        assert_eq!(deleted(&[1], Some(1), t0).and_then(|d| d.next_for(false, r"C:\d", false, &replaced, soon)), None);
+        assert_eq!(
+            deleted(&[1], Some(1), t0)
+                .and_then(|d| d.next_for(false, r"C:\d", false, &replaced, soon)),
+            None
+        );
         // On Home and Quick Access the list behind the page would select a row the page does not show there.
-        let home = Deleted { folder: HOME.into(), ..deleted(&[1], Some(1), t0).unwrap() };
+        let home = Deleted {
+            folder: HOME.into(),
+            ..deleted(&[1], Some(1), t0).unwrap()
+        };
         assert_eq!(home.next_for(true, HOME, true, &replaced, soon), None);
     }
 
@@ -2650,7 +3676,11 @@ mod tests {
         let id = tabs[2].clone();
         assert_eq!(find_tab(tabs.iter(), &id), Some(2));
         let after_close: Vec<_> = tabs[1..].to_vec();
-        assert_eq!(find_tab(after_close.iter(), &id), Some(1), "a tab before it closed");
+        assert_eq!(
+            find_tab(after_close.iter(), &id),
+            Some(1),
+            "a tab before it closed"
+        );
         assert_eq!(find_tab(tabs[..2].iter(), &id), None, "it closed");
     }
 
@@ -2663,11 +3693,25 @@ mod tests {
         let d = dir.to_string_lossy();
         assert!(!sorts_on_ui_thread(&d), "a plain directory");
         assert!(sorts_on_ui_thread(&zip.to_string_lossy()));
-        assert!(sorts_on_ui_thread(&format!("{d}\\a.zip\\sub\\deeper")), "a folder inside the archive");
-        assert!(sorts_on_ui_thread("::{031E4825-7B94-4DC3-B131-E946B44C8DD5}"));
-        assert!(sorts_on_ui_thread("::{031E4825-7B94-4DC3-B131-E946B44C8DD5}\\Documents.library-ms"));
-        assert!(sorts_on_ui_thread("C:\\Users\\u\\AppData\\Roaming\\Microsoft\\Windows\\Libraries\\Music.library-ms"));
-        for loader in ["::{645FF040-5081-101B-9F08-00AA002F954E}", "::{20D04FE0-3AEA-1069-A2D8-08002B30309D}", "::{F02C1A0D-BE21-4350-88B0-7367FC96EF3C}", "::{26EE0668-A00A-44D7-9371-BEB064C98683}\\0"] {
+        assert!(
+            sorts_on_ui_thread(&format!("{d}\\a.zip\\sub\\deeper")),
+            "a folder inside the archive"
+        );
+        assert!(sorts_on_ui_thread(
+            "::{031E4825-7B94-4DC3-B131-E946B44C8DD5}"
+        ));
+        assert!(sorts_on_ui_thread(
+            "::{031E4825-7B94-4DC3-B131-E946B44C8DD5}\\Documents.library-ms"
+        ));
+        assert!(sorts_on_ui_thread(
+            "C:\\Users\\u\\AppData\\Roaming\\Microsoft\\Windows\\Libraries\\Music.library-ms"
+        ));
+        for loader in [
+            "::{645FF040-5081-101B-9F08-00AA002F954E}",
+            "::{20D04FE0-3AEA-1069-A2D8-08002B30309D}",
+            "::{F02C1A0D-BE21-4350-88B0-7367FC96EF3C}",
+            "::{26EE0668-A00A-44D7-9371-BEB064C98683}\\0",
+        ] {
             assert!(!sorts_on_ui_thread(loader), "{loader}");
         }
         let _ = std::fs::remove_dir_all(&dir);
@@ -2680,7 +3724,10 @@ mod tests {
         assert_eq!(b, ["A"]);
         let mut f = vec![];
         land(&mut f, "C", vec!["E", "D"]);
-        assert_eq!((f.pop(), f.pop(), f.pop()), (Some("D"), Some("E"), Some("C")));
+        assert_eq!(
+            (f.pop(), f.pop(), f.pop()),
+            (Some("D"), Some("E"), Some("C"))
+        );
         assert_eq!(take_steps(&mut b, 0), None);
         assert_eq!(take_steps(&mut b, 9), None);
         assert_eq!(b, ["A"]);
@@ -2700,32 +3747,77 @@ mod tests {
         // root, docs, out: Back, Back, then Stop.
         let (mut back, mut forward) = (vec!["root", "docs"], Vec::<&str>::new());
         let (dest, skipped) = jump_from(&mut back, &mut forward, None, true, 1).unwrap();
-        assert_eq!((dest, &skipped[..], &back[..]), ("docs", &[][..], &["root"][..]));
-        let (dest, skipped) = jump_from(&mut back, &mut forward, Some((true, dest, skipped)), true, 1).unwrap();
-        assert_eq!((dest, &skipped[..]), ("root", &["docs"][..]), "two steps from where the first started");
+        assert_eq!(
+            (dest, &skipped[..], &back[..]),
+            ("docs", &[][..], &["root"][..])
+        );
+        let (dest, skipped) = jump_from(
+            &mut back,
+            &mut forward,
+            Some((true, dest, skipped)),
+            true,
+            1,
+        )
+        .unwrap();
+        assert_eq!(
+            (dest, &skipped[..]),
+            ("root", &["docs"][..]),
+            "two steps from where the first started"
+        );
         let mut stopped = back.clone();
         put_back(&mut stopped, dest, skipped.clone());
-        assert_eq!(stopped, ["root", "docs"], "Stop: the next Back is docs again");
+        assert_eq!(
+            stopped,
+            ["root", "docs"],
+            "Stop: the next Back is docs again"
+        );
         land(&mut forward, "out", skipped);
-        assert_eq!(forward, ["out", "docs"], "landed on root: Forward goes to docs, then out");
+        assert_eq!(
+            forward,
+            ["out", "docs"],
+            "landed on root: Forward goes to docs, then out"
+        );
         // Back then Forward: the Back's entry goes back before the Forward is taken.
         let (mut back, mut forward) = (vec!["a", "b"], vec!["x"]);
         let first = jump_from(&mut back, &mut forward, None, true, 1).unwrap();
-        let (dest, skipped) = jump_from(&mut back, &mut forward, Some((true, first.0, first.1)), false, 1).unwrap();
-        assert_eq!((dest, skipped.len(), &back[..], forward.len()), ("x", 0, &["a", "b"][..], 0));
+        let (dest, skipped) = jump_from(
+            &mut back,
+            &mut forward,
+            Some((true, first.0, first.1)),
+            false,
+            1,
+        )
+        .unwrap();
+        assert_eq!(
+            (dest, skipped.len(), &back[..], forward.len()),
+            ("x", 0, &["a", "b"][..], 0)
+        );
     }
 
     #[test]
     fn a_question_is_not_asked_for_a_load_given_up() {
         // Superseded before the second question: no listing, so no question, and the first answer stands.
         let target = Target::Name(std::env::temp_dir().to_string_lossy().into_owned());
-        assert!(ask_again(target.clone(), 0, || false), "a folder that lists, asked again");
-        assert!(!ask_again(target, 0, || true), "given up: not listed, not asked");
+        assert!(
+            ask_again(target.clone(), 0, || false),
+            "a folder that lists, asked again"
+        );
+        assert!(
+            !ask_again(target, 0, || true),
+            "given up: not listed, not asked"
+        );
     }
 
     #[test]
     fn a_load_turns_slow_after_a_second_and_is_told_once() {
-        let mut l = Loading { name: "x".into(), parsing: r"\\h\x".into(), since: Instant::now(), history: History::Push, said: false, step: None };
+        let mut l = Loading {
+            name: "x".into(),
+            parsing: r"\\h\x".into(),
+            since: Instant::now(),
+            history: History::Push,
+            said: false,
+            step: None,
+        };
         assert!(!l.slow() && !l.tell_now(), "a quick load says nothing");
         l.since = Instant::now().checked_sub(SLOW_DELAY).unwrap();
         assert!(l.slow() && l.tell_now());
@@ -2745,7 +3837,10 @@ mod tests {
 
     #[test]
     fn history_menu_rows() {
-        assert_eq!(history_entries(&["A", "R&D"]), [(1, "R&&D".to_string()), (2, "A".to_string())]);
+        assert_eq!(
+            history_entries(&["A", "R&D"]),
+            [(1, "R&&D".to_string()), (2, "A".to_string())]
+        );
         assert_eq!(history_entries(&["x"; 20]).len(), 16);
     }
 
@@ -2759,7 +3854,13 @@ mod tests {
 
     #[test]
     fn a_folder_that_is_gone_leaves_for_its_nearest_parent_and_a_sleeping_share_stays() {
-        let world = |map: &'static [(&'static str, Found)]| move |p: &str| map.iter().find(|(k, _)| k.eq_ignore_ascii_case(p.trim_end_matches('\\'))).map_or(Found::Missing, |(_, f)| *f);
+        let world = |map: &'static [(&'static str, Found)]| {
+            move |p: &str| {
+                map.iter()
+                    .find(|(k, _)| k.eq_ignore_ascii_case(p.trim_end_matches('\\')))
+                    .map_or(Found::Missing, |(_, f)| *f)
+            }
+        };
         // Deleted, or renamed elsewhere: the nearest parent that is there.
         let w = world(&[(r"C:\w", Found::Folder), (r"C:", Found::Folder)]);
         assert_eq!(gone_to(r"C:\w\a\b", w), Some(r"C:\w".into()));
@@ -2767,25 +3868,47 @@ mod tests {
         assert_eq!(gone_to(r"C:\w", w), None);
         let w = world(&[(r"C:\w\x", Found::Other), (r"C:\w", Found::Folder)]);
         assert_eq!(gone_to(r"C:\w\x", w), None, "access denied is not gone");
-        assert_eq!(gone_to(r"C:\w\x\a", w), None, "inside an archive: a file above it");
+        assert_eq!(
+            gone_to(r"C:\w\x\a", w),
+            None,
+            "inside an archive: a file above it"
+        );
         // Its drive removed: This PC.
         let w = world(&[(r"E:\w", Found::NoDrive), (r"E:", Found::NoDrive)]);
         assert_eq!(gone_to(r"E:\w", w), Some(ui::THIS_PC.into()));
         let w = world(&[]);
-        assert_eq!(gone_to(r"E:\w\a", w), Some(ui::THIS_PC.into()), "nothing on the way answers that it is there");
+        assert_eq!(
+            gone_to(r"E:\w\a", w),
+            Some(ui::THIS_PC.into()),
+            "nothing on the way answers that it is there"
+        );
         // A share: its folder deleted while the share answers goes up; a share that does not answer stays.
         let w = world(&[(r"\\srv\share", Found::Folder)]);
         assert_eq!(gone_to(r"\\srv\share\a\b", w), Some(r"\\srv\share\".into()));
-        let w = world(&[(r"\\srv\share\a\b", Found::Other), (r"\\srv\share\a", Found::Other), (r"\\srv\share", Found::Other)]);
+        let w = world(&[
+            (r"\\srv\share\a\b", Found::Other),
+            (r"\\srv\share\a", Found::Other),
+            (r"\\srv\share", Found::Other),
+        ]);
         assert_eq!(gone_to(r"\\srv\share\a\b", w), None, "asleep or slow");
         let w = world(&[(r"\\srv\share", Found::Other)]);
-        assert_eq!(gone_to(r"\\srv\share\a\b", w), None, "gone below a share that does not answer: not judged");
+        assert_eq!(
+            gone_to(r"\\srv\share\a\b", w),
+            None,
+            "gone below a share that does not answer: not judged"
+        );
         // The real machine: a folder that is there, one that is not, and a drive letter with nothing behind it.
         let tmp = std::env::temp_dir();
         assert_eq!(found(&tmp.display().to_string()), Found::Folder);
-        assert_eq!(found(&tmp.join("rexplorer-no-such-folder").display().to_string()), Found::Missing);
+        assert_eq!(
+            found(&tmp.join("rexplorer-no-such-folder").display().to_string()),
+            Found::Missing
+        );
         let missing = tmp.join("rexplorer-no-such-folder");
-        assert_eq!(gone_to(&missing.join("a").display().to_string(), found), missing.parent().map(|p| p.display().to_string()));
+        assert_eq!(
+            gone_to(&missing.join("a").display().to_string(), found),
+            missing.parent().map(|p| p.display().to_string())
+        );
     }
 
     #[test]
@@ -2793,13 +3916,25 @@ mod tests {
         let _com = ComInit::sta();
         let (name, parsing) = destination(&Target::Name(format!("shell:{HOME}")));
         assert_eq!(parsing, HOME);
-        assert!(!name.is_empty() && !name.starts_with("shell:"), "the shell's (localized) name: {name:?}");
+        assert!(
+            !name.is_empty() && !name.starts_with("shell:"),
+            "the shell's (localized) name: {name:?}"
+        );
         let pc = ShellFolder::parse("shell:MyComputerFolder").unwrap();
-        assert_eq!(destination(&Target::Pidl(pc.pidl.clone())), (pc.name.clone(), pc.parsing_name.clone()));
+        assert_eq!(
+            destination(&Target::Pidl(pc.pidl.clone())),
+            (pc.name.clone(), pc.parsing_name.clone())
+        );
         // Search results no longer kept go back to the folder searched.
-        assert_eq!(destination(&Target::Search(9, pc.pidl.clone())), (pc.name.clone(), pc.parsing_name.clone()));
+        assert_eq!(
+            destination(&Target::Search(9, pc.pidl.clone())),
+            (pc.name.clone(), pc.parsing_name.clone())
+        );
         let typed = r"C:\x\a.rar\docs".to_string();
-        assert_eq!(destination(&Target::Name(typed.clone())), (typed.clone(), typed));
+        assert_eq!(
+            destination(&Target::Name(typed.clone())),
+            (typed.clone(), typed)
+        );
         let bad = "shell:NoSuchFolder".to_string();
         assert_eq!(destination(&Target::Name(bad.clone())), (bad.clone(), bad));
     }
@@ -2812,9 +3947,16 @@ mod tests {
             _ => None,
         };
         assert_eq!(expand_env("%TEMP%", get), r"C:\T");
-        assert_eq!(expand_env(r"%userprofile%\Documents", get), r"C:\Users\u\Documents");
+        assert_eq!(
+            expand_env(r"%userprofile%\Documents", get),
+            r"C:\Users\u\Documents"
+        );
         assert_eq!(expand_env(r"%TEMP%\%USERPROFILE%", get), r"C:\T\C:\Users\u");
-        assert_eq!(expand_env(r"%NOPE%\x", get), r"%NOPE%\x", "unknown names stay");
+        assert_eq!(
+            expand_env(r"%NOPE%\x", get),
+            r"%NOPE%\x",
+            "unknown names stay"
+        );
         assert_eq!(expand_env("100% sure", get), "100% sure");
         assert_eq!(expand_env("a%%b", get), "a%%b");
         assert_eq!(expand_env(r"C:\plain", get), r"C:\plain");
@@ -2822,8 +3964,14 @@ mod tests {
 
     #[test]
     fn home_falls_back_to_this_pc_and_nothing_else_does() {
-        assert_eq!(fallback_of(settings::HOME_START), Some("shell:MyComputerFolder"));
-        assert_eq!(fallback_of(&settings::HOME_START.to_ascii_lowercase()), Some("shell:MyComputerFolder"));
+        assert_eq!(
+            fallback_of(settings::HOME_START),
+            Some("shell:MyComputerFolder")
+        );
+        assert_eq!(
+            fallback_of(&settings::HOME_START.to_ascii_lowercase()),
+            Some("shell:MyComputerFolder")
+        );
         for other in [r"C:\", "shell:MyComputerFolder", HOME, r"\\server\share"] {
             assert_eq!(fallback_of(other), None, "{other}");
         }
@@ -2835,21 +3983,30 @@ mod tests {
         let unc = r"\\10.255.255.1\share\folder".to_string();
         let t = Instant::now();
         assert_eq!(destination(&Target::Name(unc.clone())), (unc.clone(), unc));
-        assert!(t.elapsed() < Duration::from_millis(200), "{:?}", t.elapsed());
+        assert!(
+            t.elapsed() < Duration::from_millis(200),
+            "{:?}",
+            t.elapsed()
+        );
     }
 
     #[test]
     fn a_zip_opened_as_a_folder_is_no_folder_for_apply_to_folders() {
         let _com = ComInit::sta();
-        let dir = std::env::temp_dir().join(format!("rexplorer-nav-fsfolder-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("rexplorer-nav-fsfolder-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let zip = dir.join("e.zip");
         std::fs::write(&zip, [b"PK\x05\x06".as_slice(), &[0u8; 18]].concat()).unwrap();
-        let is = |p: &std::path::Path| is_fs_folder(&ShellFolder::parse(&p.display().to_string()).unwrap());
+        let is = |p: &std::path::Path| {
+            is_fs_folder(&ShellFolder::parse(&p.display().to_string()).unwrap())
+        };
         let got = (is(&dir), is(&zip), is(std::path::Path::new("C:\\")));
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(got, (true, false, true));
-        assert!(!is_fs_folder(&ShellFolder::parse("shell:MyComputerFolder").unwrap()));
+        assert!(!is_fs_folder(
+            &ShellFolder::parse("shell:MyComputerFolder").unwrap()
+        ));
     }
 
     #[test]
@@ -2861,8 +4018,17 @@ mod tests {
     }
 
     fn shell_listing(dir: &std::path::Path, sort: (u32, bool)) -> Listing {
-        match load(Target::Name(dir.display().to_string()), (true, true), Some((sort.0, sort.1, None)), &[], &|| false) {
-            Ok(Loaded { source: Source::Shell(l), .. }) => l,
+        match load(
+            Target::Name(dir.display().to_string()),
+            (true, true),
+            Some((sort.0, sort.1, None)),
+            &[],
+            &|| false,
+        ) {
+            Ok(Loaded {
+                source: Source::Shell(l),
+                ..
+            }) => l,
             _ => panic!("a shell listing"),
         }
     }
@@ -2870,19 +4036,64 @@ mod tests {
     #[test]
     fn this_pc_with_no_memory_opens_in_tiles_grouped_with_counts() {
         let _com = ComInit::mta();
-        let loaded = load(Target::Name("shell:MyComputerFolder".into()), (false, false), None, &[], &|| false);
-        let Ok(Loaded { source: Source::Shell(l), .. }) = loaded else { panic!("This PC lists") };
+        let loaded = load(
+            Target::Name("shell:MyComputerFolder".into()),
+            (false, false),
+            None,
+            &[],
+            &|| false,
+        );
+        let Ok(Loaded {
+            source: Source::Shell(l),
+            ..
+        }) = loaded
+        else {
+            panic!("This PC lists")
+        };
         assert!(matches!(l.view, Some(views::View::Tiles)));
         assert!(l.group.is_some(), "grouped by item type");
         // The count is added once, in the header, by the code every grouping shares.
         let header = l.header(0).unwrap_or_default();
-        assert!(header.starts_with(&format!("{} (", tr("group.pc.devices"))) && header.ends_with(')') && header.matches('(').count() == 1, "{header}");
-        assert!(l.groups.first().is_some_and(|g| g.0 == tr("group.pc.devices") && g.1 == 0), "{:?}", l.groups);
+        assert!(
+            header.starts_with(&format!("{} (", tr("group.pc.devices")))
+                && header.ends_with(')')
+                && header.matches('(').count() == 1,
+            "{header}"
+        );
+        assert!(
+            l.groups.first().is_some_and(|g| g.0 == tr("group.pc.devices") && g.1 == 0),
+            "{:?}",
+            l.groups
+        );
         // What the user chose for the folder wins.
-        let kept = [(l.folder.parsing_name.clone(), session::FolderView { view: "details".into(), sort: (0, false), group: None, cols: Vec::new() })];
-        let loaded = load(Target::Name("shell:MyComputerFolder".into()), (false, false), None, &kept, &|| false);
-        let Ok(Loaded { source: Source::Shell(l), .. }) = loaded else { panic!("This PC lists") };
-        assert!(matches!(l.view, Some(views::View::Details)) && l.group.is_none() && l.groups.is_empty());
+        let kept = [(
+            l.folder.parsing_name.clone(),
+            session::FolderView {
+                view: "details".into(),
+                sort: (0, false),
+                group: None,
+                cols: Vec::new(),
+            },
+        )];
+        let loaded = load(
+            Target::Name("shell:MyComputerFolder".into()),
+            (false, false),
+            None,
+            &kept,
+            &|| false,
+        );
+        let Ok(Loaded {
+            source: Source::Shell(l),
+            ..
+        }) = loaded
+        else {
+            panic!("This PC lists")
+        };
+        assert!(
+            matches!(l.view, Some(views::View::Details))
+                && l.group.is_none()
+                && l.groups.is_empty()
+        );
     }
 
     #[test]
@@ -2893,30 +4104,70 @@ mod tests {
         for n in ["c.txt", "a.txt", "b.txt"] {
             std::fs::write(dir.join(n), b"x").unwrap();
         }
-        let names = |l: &Listing| l.items.iter().map(|i| i.display_name().trim_end_matches(".txt").to_string()).collect::<Vec<_>>();
+        let names = |l: &Listing| {
+            l.items
+                .iter()
+                .map(|i| i.display_name().trim_end_matches(".txt").to_string())
+                .collect::<Vec<_>>()
+        };
         let l = shell_listing(&dir, (0, false));
-        assert_eq!(names(&l), ["sub", "a", "b", "c"], "folders first, then by name");
-        assert_eq!(l.icons, vec![ICON_UNKNOWN; 4], "no icon is looked up before the folder shows");
-        assert_eq!(names(&shell_listing(&dir, (0, true))), ["c", "b", "a", "sub"]);
+        assert_eq!(
+            names(&l),
+            ["sub", "a", "b", "c"],
+            "folders first, then by name"
+        );
+        assert_eq!(
+            l.icons,
+            vec![ICON_UNKNOWN; 4],
+            "no icon is looked up before the folder shows"
+        );
+        assert_eq!(
+            names(&shell_listing(&dir, (0, true))),
+            ["c", "b", "a", "sub"]
+        );
 
         let src = Source::Shell(l);
-        let Source::Shell(l) = &src else { unreachable!() };
-        assert!(l.cells.iter().all(|row| row.get().is_none()), "rows wait until asked for");
+        let Source::Shell(l) = &src else {
+            unreachable!()
+        };
+        assert!(
+            l.cells.iter().all(|row| row.get().is_none()),
+            "rows wait until asked for"
+        );
         let name = src.text(1, 0);
         assert_eq!(src.text(1, 0), name);
         assert_eq!(l.cells[1].get().unwrap()[0].get(), Some(&name));
-        assert!(l.cells[1].get().unwrap().get(1).is_none_or(|c| c.get().is_none()), "other cells wait until asked for");
+        assert!(
+            l.cells[1].get().unwrap().get(1).is_none_or(|c| c.get().is_none()),
+            "other cells wait until asked for"
+        );
         assert!(l.cells[2].get().is_none(), "other rows too");
         assert_eq!(src.text(9, 0), "");
         let mut src = src;
-        let Source::Shell(l) = &mut src else { unreachable!() };
+        let Source::Shell(l) = &mut src else {
+            unreachable!()
+        };
         l.icons[1] = 42;
         l.sort_desc = true;
         unsafe { sort_listing(l) };
         assert!(l.cells[1].get().is_none(), "sorting moves the rows");
         let unknown = l.icons.iter().filter(|&&i| i == ICON_UNKNOWN).count();
-        assert_eq!((names(l)[2].as_str(), l.icons[2], unknown), ("a", 42, 3), "a keeps its icon");
-        assert!(load(Target::Name(dir.display().to_string()), (true, true), Some((0, false, None)), &[], &|| true).is_err(), "superseded");
+        assert_eq!(
+            (names(l)[2].as_str(), l.icons[2], unknown),
+            ("a", 42, 3),
+            "a keeps its icon"
+        );
+        assert!(
+            load(
+                Target::Name(dir.display().to_string()),
+                (true, true),
+                Some((0, false, None)),
+                &[],
+                &|| true
+            )
+            .is_err(),
+            "superseded"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -2924,24 +4175,59 @@ mod tests {
     fn pictures_folders_open_in_large_icons_and_every_other_folder_as_before() {
         let roots = [r"C:\Users\x\Pictures".to_string(), r"D:\Videos\".to_string()];
         let view = |p: &str| default_view(p, &roots);
-        for inside in [r"C:\Users\x\Pictures", r"c:\users\X\PICTURES\", r"C:\Users\x\Pictures\2024\Trip", r"D:\Videos", r"d:\videos\clips"] {
+        for inside in [
+            r"C:\Users\x\Pictures",
+            r"c:\users\X\PICTURES\",
+            r"C:\Users\x\Pictures\2024\Trip",
+            r"D:\Videos",
+            r"d:\videos\clips",
+        ] {
             assert_eq!(view(inside), Some(views::View::Icons), "{inside}");
         }
-        for outside in [r"C:\Users\x\Pictures2", r"C:\Users\x", r"C:\Users\x\Documents\Pictures", r"D:\Videos2\a", r"E:\", ""] {
+        for outside in [
+            r"C:\Users\x\Pictures2",
+            r"C:\Users\x",
+            r"C:\Users\x\Documents\Pictures",
+            r"D:\Videos2\a",
+            r"E:\",
+            "",
+        ] {
             assert_eq!(view(outside), None, "{outside}");
         }
-        assert_eq!((kind_of(r"C:\Users\x\Pictures\a", &roots), kind_of(r"C:\Windows", &roots)), (FolderKind::Pictures, FolderKind::General));
+        assert_eq!(
+            (
+                kind_of(r"C:\Users\x\Pictures\a", &roots),
+                kind_of(r"C:\Windows", &roots)
+            ),
+            (FolderKind::Pictures, FolderKind::General)
+        );
         assert_eq!(view(r"C:\Users\x\Pictures"), Some(views::View::Icons));
-        assert_eq!(default_view(r"C:\Users\x\Pictures", &[]), None, "no known folders, no default");
+        assert_eq!(
+            default_view(r"C:\Users\x\Pictures", &[]),
+            None,
+            "no known folders, no default"
+        );
         assert_ne!(FolderKind::Pictures.key(), FolderKind::General.key());
     }
 
     #[test]
     fn the_title_shows_the_full_path_only_for_file_system_folders_when_asked() {
-        assert_eq!(window_title(false, "Docs", r"C:\Users\x\Docs"), "Docs - rexplorer");
-        assert_eq!(window_title(true, "Docs", r"C:\Users\x\Docs"), r"C:\Users\x\Docs - rexplorer");
-        assert_eq!(window_title(true, "Share", r"\\srv\share\a"), r"\\srv\share\a - rexplorer");
-        assert_eq!(window_title(true, "This PC", "::{20D04FE0-3AEA-1069-A2D8-08002B30309D}"), "This PC - rexplorer");
+        assert_eq!(
+            window_title(false, "Docs", r"C:\Users\x\Docs"),
+            "Docs - rexplorer"
+        );
+        assert_eq!(
+            window_title(true, "Docs", r"C:\Users\x\Docs"),
+            r"C:\Users\x\Docs - rexplorer"
+        );
+        assert_eq!(
+            window_title(true, "Share", r"\\srv\share\a"),
+            r"\\srv\share\a - rexplorer"
+        );
+        assert_eq!(
+            window_title(true, "This PC", "::{20D04FE0-3AEA-1069-A2D8-08002B30309D}"),
+            "This PC - rexplorer"
+        );
         assert_eq!(window_title(true, "Search: x", ""), "Search: x - rexplorer");
     }
 
@@ -2949,24 +4235,68 @@ mod tests {
     fn default_sort_is_name_except_downloads_newest_first() {
         let _com = ComInit::mta();
         let l = shell_listing(&std::env::temp_dir(), (0, false));
-        let date = l.columns.iter().find(|c| c.kind == SHCOLSTATE_TYPE_DATE).expect("a date column").index;
-        assert_eq!(default_sort(&std::env::temp_dir().display().to_string(), &l.columns), (0, false, None));
+        let date = l
+            .columns
+            .iter()
+            .find(|c| c.kind == SHCOLSTATE_TYPE_DATE)
+            .expect("a date column")
+            .index;
+        assert_eq!(
+            default_sort(&std::env::temp_dir().display().to_string(), &l.columns),
+            (0, false, None)
+        );
         let dl = panes::known_folder(&FOLDERID_Downloads).unwrap();
-        let everywhere = [(session::DEFAULT_GENERAL.to_string(), session::FolderView { view: "tiles".into(), sort: (0, false), group: None, cols: Vec::new() })];
-        let view = |p: &str| match load(Target::Name(p.into()), (false, false), None, &everywhere, &|| false) {
-            Ok(Loaded { source: Source::Shell(l), .. }) => (l.view, l.sort_desc),
+        let everywhere = [(
+            session::DEFAULT_GENERAL.to_string(),
+            session::FolderView {
+                view: "tiles".into(),
+                sort: (0, false),
+                group: None,
+                cols: Vec::new(),
+            },
+        )];
+        let view = |p: &str| match load(
+            Target::Name(p.into()),
+            (false, false),
+            None,
+            &everywhere,
+            &|| false,
+        ) {
+            Ok(Loaded {
+                source: Source::Shell(l),
+                ..
+            }) => (l.view, l.sort_desc),
             _ => panic!("{p} lists"),
         };
-        assert_eq!(view(&std::env::temp_dir().display().to_string()), (Some(views::View::Tiles), false), "Apply to Folders reaches a folder with no memory");
+        assert_eq!(
+            view(&std::env::temp_dir().display().to_string()),
+            (Some(views::View::Tiles), false),
+            "Apply to Folders reaches a folder with no memory"
+        );
         assert_eq!(view(&dl), (None, true), "but not Downloads");
         assert_eq!(default_sort(&dl, &l.columns), (date, true, Some(date)));
-        assert_eq!(default_sort(&format!("{}\\", dl.to_uppercase()), &l.columns), (date, true, Some(date)), "case and trailing backslash");
+        assert_eq!(
+            default_sort(&format!("{}\\", dl.to_uppercase()), &l.columns),
+            (date, true, Some(date)),
+            "case and trailing backslash"
+        );
     }
 
     /// Days since 1601-01-01 of a date, as Windows counts them (independent of `civil`).
     fn day(y: u16, m: u16, d: u16) -> i64 {
         let mut ft = FILETIME::default();
-        unsafe { SystemTimeToFileTime(&SYSTEMTIME { wYear: y, wMonth: m, wDay: d, ..Default::default() }, &mut ft) }.unwrap();
+        unsafe {
+            SystemTimeToFileTime(
+                &SYSTEMTIME {
+                    wYear: y,
+                    wMonth: m,
+                    wDay: d,
+                    ..Default::default()
+                },
+                &mut ft,
+            )
+        }
+        .unwrap();
         ((ft.dwHighDateTime as i64) << 32 | ft.dwLowDateTime as i64) / 864_000_000_000
     }
 
@@ -2974,7 +4304,16 @@ mod tests {
     fn civil_epoch_is_monday_1601() {
         assert_eq!((day(1601, 1, 1), civil(0)), (0, (1601, 1, 1)));
         assert_eq!(day(2026, 10, 12) % 7, 0, "a Monday");
-        for (y, m, d) in [(1601, 12, 31), (1700, 3, 1), (1900, 2, 28), (2000, 2, 29), (2024, 12, 31), (2026, 10, 13), (2028, 2, 29), (2100, 3, 1)] {
+        for (y, m, d) in [
+            (1601, 12, 31),
+            (1700, 3, 1),
+            (1900, 2, 28),
+            (2000, 2, 29),
+            (2024, 12, 31),
+            (2026, 10, 13),
+            (2028, 2, 29),
+            (2100, 3, 1),
+        ] {
             assert_eq!(civil(day(y, m, d)), (y as i64, m as i64, d as i64));
         }
     }
@@ -3026,10 +4365,16 @@ mod tests {
         let names = |rows: &[(&'static str, usize)]| rows.iter().map(|r| r.0).collect::<Vec<_>>();
         // The shell's order (folders F first) with each row's group rank; newest first is the lowest rank first.
         let mut rows = vec![("F1", 2), ("F2", 1), ("a", 1), ("b", 2), ("c", 8), ("d", 2)];
-        assert_eq!(group_rows(&mut rows, |r| r.1, true), [(1, 0), (2, 2), (8, 5)]);
+        assert_eq!(
+            group_rows(&mut rows, |r| r.1, true),
+            [(1, 0), (2, 2), (8, 5)]
+        );
         assert_eq!(names(&rows), ["F2", "a", "F1", "b", "d", "c"]);
         let mut rows = vec![("F1", 2), ("F2", 1), ("c", 8), ("b", 2), ("a", 1)];
-        assert_eq!(group_rows(&mut rows, |r| r.1, false), [(8, 0), (2, 1), (1, 3)]);
+        assert_eq!(
+            group_rows(&mut rows, |r| r.1, false),
+            [(8, 0), (2, 1), (1, 3)]
+        );
         assert_eq!(names(&rows), ["c", "F1", "b", "F2", "a"]);
         assert!(group_rows(&mut Vec::<u8>::new(), |_| 0, true).is_empty());
     }
@@ -3037,44 +4382,87 @@ mod tests {
     #[test]
     fn group_headers_count_their_rows_once() {
         assert_eq!(group_header("Today", 0, 4), "Today (4)");
-        assert_eq!(group_header("Large (128 MB - 1 GB)", 4, 5), "Large (128 MB - 1 GB) (1)", "a label with its own brackets");
+        assert_eq!(
+            group_header("Large (128 MB - 1 GB)", 4, 5),
+            "Large (128 MB - 1 GB) (1)",
+            "a label with its own brackets"
+        );
     }
 
     #[test]
     fn rows_in_a_folded_group() {
-        let groups = vec![("Today".to_string(), 0), ("Last week".to_string(), 4), ("Long ago".to_string(), 6)];
+        let groups = vec![
+            ("Today".to_string(), 0),
+            ("Last week".to_string(), 4),
+            ("Long ago".to_string(), 6),
+        ];
         let folded: std::collections::HashSet<String> = ["Last week".to_string()].into();
         let rows: Vec<bool> = (0..9).map(|r| in_folded(&groups, &folded, r)).collect();
-        assert_eq!(rows, [false, false, false, false, true, true, false, false, false]);
-        assert!(!in_folded(&groups, &Default::default(), 4), "nothing folded");
+        assert_eq!(
+            rows,
+            [false, false, false, false, true, true, false, false, false]
+        );
+        assert!(
+            !in_folded(&groups, &Default::default(), 4),
+            "nothing folded"
+        );
         assert!(!in_folded(&[], &folded, 0), "no groups");
     }
 
     /// Two filtered columns' ranks and labels: column 7 by letter, column 9 by size class.
     fn ranked() -> Vec<(Vec<usize>, Vec<String>)> {
         let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
-        vec![(vec![0, 1, 0, 2, 1], s(&["A", "B", "C"])), (vec![0, 0, 1, 1, 1], s(&["Big", "Small"]))]
+        vec![
+            (vec![0, 1, 0, 2, 1], s(&["A", "B", "C"])),
+            (vec![0, 0, 1, 1, 1], s(&["Big", "Small"])),
+        ]
     }
 
     #[test]
     fn filters_split_the_items_by_their_labels() {
-        let f = |col: u32, labels: &[&str]| (col, labels.iter().map(|x| x.to_string()).collect::<Vec<_>>());
+        let f = |col: u32, labels: &[&str]| {
+            (
+                col,
+                labels.iter().map(|x| x.to_string()).collect::<Vec<_>>(),
+            )
+        };
         let ranked = ranked();
         // One column: items 0 and 2 are "A".
-        assert_eq!(resolve_filters(&[f(7, &["A"])], &ranked[..1], 5), [true, false, true, false, false]);
+        assert_eq!(
+            resolve_filters(&[f(7, &["A"])], &ranked[..1], 5),
+            [true, false, true, false, false]
+        );
         // Two labels of a column pass either; two columns must both pass.
-        assert_eq!(resolve_filters(&[f(7, &["A", "C"])], &ranked[..1], 5), [true, false, true, true, false]);
-        assert_eq!(resolve_filters(&[f(7, &["A", "B"]), f(9, &["Small"])], &ranked, 5), [false, false, true, false, true], "A or B, and Small");
+        assert_eq!(
+            resolve_filters(&[f(7, &["A", "C"])], &ranked[..1], 5),
+            [true, false, true, true, false]
+        );
+        assert_eq!(
+            resolve_filters(&[f(7, &["A", "B"]), f(9, &["Small"])], &ranked, 5),
+            [false, false, true, false, true],
+            "A or B, and Small"
+        );
     }
 
     #[test]
     fn a_label_that_no_longer_exists_only_stops_matching() {
-        let f = |col: u32, labels: &[&str]| (col, labels.iter().map(|x| x.to_string()).collect::<Vec<_>>());
+        let f = |col: u32, labels: &[&str]| {
+            (
+                col,
+                labels.iter().map(|x| x.to_string()).collect::<Vec<_>>(),
+            )
+        };
         let ranked = ranked();
         // "Z" is no column value now: it matches nothing, "B" still does.
-        assert_eq!(resolve_filters(&[f(7, &["Z", "B"])], &ranked[..1], 5), [false, true, false, false, true]);
+        assert_eq!(
+            resolve_filters(&[f(7, &["Z", "B"])], &ranked[..1], 5),
+            [false, true, false, false, true]
+        );
         // Every item that passed is gone (deleted): the filter still holds the others back, the list is empty.
-        assert_eq!(resolve_filters(&[f(7, &["Z"]), f(9, &["Big"])], &ranked, 5), [false; 5]);
+        assert_eq!(
+            resolve_filters(&[f(7, &["Z"]), f(9, &["Big"])], &ranked, 5),
+            [false; 5]
+        );
         // Cleared: no filters, all pass.
         assert_eq!(resolve_filters(&[], &[], 3), [true; 3]);
     }
@@ -3082,21 +4470,38 @@ mod tests {
     #[test]
     fn a_filter_offers_each_label_present_in_rank_order_up_to_200() {
         let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
-        assert_eq!(present_labels(&[2, 0, 2, 0], &s(&["New", "Mid", "Old"])), ["New", "Old"], "Mid has no item");
+        assert_eq!(
+            present_labels(&[2, 0, 2, 0], &s(&["New", "Mid", "Old"])),
+            ["New", "Old"],
+            "Mid has no item"
+        );
         assert!(present_labels(&[], &s(&["a"])).is_empty());
         let table: Vec<String> = (0..300).map(|i| format!("t{i:03}")).collect();
         let ranks: Vec<usize> = (0..300).rev().collect();
         let all = present_labels(&ranks, &table);
-        assert_eq!((all.len(), all[0].as_str(), all[199].as_str()), (200, "t000", "t199"));
+        assert_eq!(
+            (all.len(), all[0].as_str(), all[199].as_str()),
+            (200, "t000", "t199")
+        );
     }
 
     #[test]
     fn a_column_the_menu_lacks_is_asked_for_by_its_index() {
         // The layout of a folder (or a type default) holds a "More..." column, 41; 0 and the menu's own are not extra.
-        assert_eq!(extra_wanted(&[0, 1, 2, 3], &[(0, 300), (41, 0), (2, 80), (41, 0), (55, 0)]), [41, 41, 55]);
+        assert_eq!(
+            extra_wanted(
+                &[0, 1, 2, 3],
+                &[(0, 300), (41, 0), (2, 80), (41, 0), (55, 0)]
+            ),
+            [41, 41, 55]
+        );
         assert!(extra_wanted(&[0, 1], &[(0, 0), (1, 0)]).is_empty());
         // chosen_columns keeps it once the folder has offered it.
-        assert_eq!(chosen_columns(&[0, 1, 2, 3, 41], &[(41, 0), (2, 0), (55, 0)]), [0, 41, 2], "55 is offered by no one");
+        assert_eq!(
+            chosen_columns(&[0, 1, 2, 3, 41], &[(41, 0), (2, 0), (55, 0)]),
+            [0, 41, 2],
+            "55 is offered by no one"
+        );
     }
 
     #[test]
@@ -3109,21 +4514,48 @@ mod tests {
         }
         let mut l = shell_listing(&dir, (0, false));
         let type_col = panes::size_and_type_columns(&l.folder.folder).1.expect("a type column");
-        let txt = l.items.iter().find(|i| i.file_name() == "a.txt").map(|i| i.detail(type_col)).unwrap();
+        let txt = l
+            .items
+            .iter()
+            .find(|i| i.file_name() == "a.txt")
+            .map(|i| i.detail(type_col))
+            .unwrap();
         let offered = unsafe { filter_values(&l, type_col) };
-        assert!(offered.len() == 3 && offered.contains(&txt), "folder, text and Markdown: {offered:?}");
+        assert!(
+            offered.len() == 3 && offered.contains(&txt),
+            "folder, text and Markdown: {offered:?}"
+        );
         l.filters = vec![(type_col, vec![txt.clone()])];
         unsafe { apply_filters(&mut l) };
         let names = |l: &Listing| l.items.iter().map(|i| i.file_name()).collect::<Vec<_>>();
-        assert_eq!((names(&l), l.held.len(), l.icons.len(), l.cells.len()), (vec!["a.txt".to_string(), "b.txt".to_string()], 2, 2, 2));
-        assert_eq!(unsafe { filter_values(&l, type_col) }, offered, "the values count what is held back too");
+        assert_eq!(
+            (names(&l), l.held.len(), l.icons.len(), l.cells.len()),
+            (vec!["a.txt".to_string(), "b.txt".to_string()], 2, 2, 2)
+        );
+        assert_eq!(
+            unsafe { filter_values(&l, type_col) },
+            offered,
+            "the values count what is held back too"
+        );
         // The same filters again change nothing; another label brings the Markdown file in.
         unsafe { apply_filters(&mut l) };
         assert_eq!((l.items.len(), l.held.len()), (2, 2));
-        let md = l.held.iter().find(|i| i.file_name() == "c.md").map(|i| i.detail(type_col)).unwrap();
+        let md = l
+            .held
+            .iter()
+            .find(|i| i.file_name() == "c.md")
+            .map(|i| i.detail(type_col))
+            .unwrap();
         l.filters = vec![(type_col, vec![txt.clone(), md])];
         unsafe { apply_filters(&mut l) };
-        assert_eq!((names(&l), l.held.len()), (vec!["a.txt".to_string(), "b.txt".to_string(), "c.md".to_string()], 1), "sorted again, the folder held back");
+        assert_eq!(
+            (names(&l), l.held.len()),
+            (
+                vec!["a.txt".to_string(), "b.txt".to_string(), "c.md".to_string()],
+                1
+            ),
+            "sorted again, the folder held back"
+        );
         // A label no item has stays a filter and holds every item back ("0 of 4 items"); clearing brings everything back.
         l.filters = vec![(type_col, vec!["No such type".to_string()])];
         unsafe { apply_filters(&mut l) };
@@ -3144,20 +4576,37 @@ mod tests {
 
     #[test]
     fn chosen_columns_keep_name_first() {
-        assert_eq!(chosen_columns(&[0, 1, 2, 3, 4, 10], &[(3, 0), (0, 0), (2, 0), (99, 0), (3, 0)]), [0, 3, 2]);
+        assert_eq!(
+            chosen_columns(
+                &[0, 1, 2, 3, 4, 10],
+                &[(3, 0), (0, 0), (2, 0), (99, 0), (3, 0)]
+            ),
+            [0, 3, 2]
+        );
         assert_eq!(chosen_columns(&[0, 1], &[]), [0]);
     }
 
     #[test]
-    fn default_columns_shrink_in_priority_order() {
-        assert_eq!(detail_widths(724, false, [0; 3]), [282, 80, 186, 176]);
-        assert_eq!(detail_widths(650, false, [0; 3]), [282, 80, 128, 160]);
-        assert_eq!(detail_widths(560, false, [0; 3]), [208, 80, 128, 144]);
-        assert_eq!(detail_widths(200, true, [0; 3])[0], 200);
-        assert_eq!(detail_widths(800, true, [0; 3])[0], 480);
-        // A long translated heading takes its room from the name, so the four still fill the list exactly.
-        let w = detail_widths(724, false, [0, 0, 200]);
-        assert_eq!((w, w.iter().sum::<i32>()), ([258, 80, 186, 200], 724));
+    fn default_columns_come_from_the_solver() {
+        // The widths `defaults` applies are the solver's column solution: Name grows
+        // first, slack past max stays neutral, narrow hides Type then Modified.
+        let density = crate::layout::Density::Balanced;
+        let spacing = crate::layout::spacing(1024, 13.0, 0, density);
+        let m = crate::layout::Measurements {
+            name: Some(180),
+            kind: Some(90),
+            date: Some(110),
+            size: Some(60),
+        };
+        let wide = crate::layout::columns(826, 13.0, &spacing, &m);
+        assert!(
+            wide.width_of(crate::layout::ColumnId::Name)
+                > wide.width_of(crate::layout::ColumnId::Type)
+        );
+        assert!(wide.row_width <= 826);
+        let narrow = crate::layout::columns(300, 13.0, &spacing, &m);
+        assert_eq!(narrow.width_of(crate::layout::ColumnId::Type), 0);
+        assert!(narrow.width_of(crate::layout::ColumnId::Name) > 0);
     }
 
     #[test]
@@ -3197,7 +4646,13 @@ mod tests {
 
     #[test]
     fn name_groups() {
-        for (n, g) in [("alpha", "A"), ("Ébène", "É"), ("42.txt", "0 - 9"), ("_x", "Other"), ("", "Other")] {
+        for (n, g) in [
+            ("alpha", "A"),
+            ("Ébène", "É"),
+            ("42.txt", "0 - 9"),
+            ("_x", "Other"),
+            ("", "Other"),
+        ] {
             assert_eq!(name_group(n), g, "{n}");
         }
     }
@@ -3205,7 +4660,13 @@ mod tests {
     #[test]
     fn text_ranks_put_unspecified_last() {
         let s = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        assert_eq!(text_ranks(s(&["Text Document", "", "JPEG image", "Text Document"])), (vec![1, 2, 0, 1], s(&["JPEG image", "Text Document", "Unspecified"])));
+        assert_eq!(
+            text_ranks(s(&["Text Document", "", "JPEG image", "Text Document"])),
+            (
+                vec![1, 2, 0, 1],
+                s(&["JPEG image", "Text Document", "Unspecified"])
+            )
+        );
     }
 
     #[test]
@@ -3226,13 +4687,35 @@ mod tests {
             std::fs::write(dir.join(n), b"x").unwrap();
         }
         let old = std::time::SystemTime::now() - Duration::from_secs(800 * 86_400);
-        std::fs::File::options().write(true).open(dir.join("old.txt")).unwrap().set_modified(old).unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(dir.join("old.txt"))
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
         let probe = shell_listing(&dir, (0, false));
-        let date = probe.columns.iter().find(|c| c.kind == SHCOLSTATE_TYPE_DATE).expect("a date column").index;
+        let date = probe
+            .columns
+            .iter()
+            .find(|c| c.kind == SHCOLSTATE_TYPE_DATE)
+            .expect("a date column")
+            .index;
         let size = panes::size_and_type_columns(&probe.folder.folder).0.unwrap();
-        let get = |sort| match load(Target::Name(dir.display().to_string()), (true, true), Some(sort), &[], &|| false) {
-            Ok(Loaded { source: Source::Shell(l), .. }) => (
-                l.items.iter().map(|i| i.display_name().trim_end_matches(".txt").to_string()).collect::<Vec<_>>(),
+        let get = |sort| match load(
+            Target::Name(dir.display().to_string()),
+            (true, true),
+            Some(sort),
+            &[],
+            &|| false,
+        ) {
+            Ok(Loaded {
+                source: Source::Shell(l),
+                ..
+            }) => (
+                l.items
+                    .iter()
+                    .map(|i| i.display_name().trim_end_matches(".txt").to_string())
+                    .collect::<Vec<_>>(),
                 l.groups.into_iter().collect::<Vec<_>>(),
             ),
             _ => panic!("a shell listing"),
@@ -3243,29 +4726,77 @@ mod tests {
         let by_size = get((size, true, Some(size)));
         let _ = std::fs::remove_dir_all(&dir);
         let at = |g: &[(String, usize)]| g.iter().map(|(l, f)| (l.clone(), *f)).collect::<Vec<_>>();
-        let want = |v: &[(&str, usize)]| v.iter().map(|(l, f)| (l.to_string(), *f)).collect::<Vec<_>>();
-        assert_eq!(by_date.0, ["new", "sub", "old"], "the folder stays in its group");
-        assert_eq!(at(&by_date.1), want(&[("Today", 0), ("A long time ago", 2)]));
+        let want =
+            |v: &[(&str, usize)]| v.iter().map(|(l, f)| (l.to_string(), *f)).collect::<Vec<_>>();
+        assert_eq!(
+            by_date.0,
+            ["new", "sub", "old"],
+            "the folder stays in its group"
+        );
+        assert_eq!(
+            at(&by_date.1),
+            want(&[("Today", 0), ("A long time ago", 2)])
+        );
         assert!(none.is_empty(), "off");
         assert_eq!(by_name.0, ["new", "old", "sub"]);
         assert_eq!(at(&by_name.1), want(&[("N", 0), ("O", 1), ("S", 2)]));
-        assert_eq!(at(&by_size.1), want(&[("Tiny (0 - 16 KB)", 0), ("Unspecified", 2)]));
+        assert_eq!(
+            at(&by_size.1),
+            want(&[("Tiny (0 - 16 KB)", 0), ("Unspecified", 2)])
+        );
     }
 
     #[test]
     fn selection_matches_exact_first_then_ascii_case_insensitively() {
         let s = |v: &[&str]| v.iter().map(|p| p.to_string()).collect::<Vec<_>>();
         let names = s(&["C:\\a.txt", "c:\\b.txt"]);
-        let parsing = ["C:\\a.txt", "c:\\x", "c:\\b.txt", "never"].into_iter().enumerate().map(|(i, p)| {
-            assert!(i < 3, "read past the last exact match");
-            p.to_string()
-        });
+        let parsing =
+            ["C:\\a.txt", "c:\\x", "c:\\b.txt", "never"]
+                .into_iter()
+                .enumerate()
+                .map(|(i, p)| {
+                    assert!(i < 3, "read past the last exact match");
+                    p.to_string()
+                });
         assert_eq!(selection_matches(&names, parsing), [0, 2]);
-        assert_eq!(selection_matches(&s(&["C:\\a.txt"]), s(&["C:\\A.txt", "C:\\a.txt"]).into_iter()), [1], "the exact one wins in a case-sensitive folder");
-        assert_eq!(selection_matches(&s(&["C:\\a.txt"]), s(&["C:\\A.txt"]).into_iter()), [0], "a rename that only changed case still reselects");
-        assert_eq!(selection_matches(&s(&["C:\\a.txt", "C:\\A.txt"]), s(&["C:\\a.txt"]).into_iter()), [0], "an item already hit is not taken twice");
-        assert_eq!(selection_matches(&s(&["C:\\A.txt", "c:\\B.TXT"]), s(&["c:\\a.TXT", "c:\\x", "C:\\b.txt"]).into_iter()), [0, 2]);
-        assert!(selection_matches(&["É".to_string()], ["é".to_string()].into_iter()).is_empty(), "ASCII only, as eq_ignore_ascii_case");
-        assert!(selection_matches(&[], std::iter::once_with(|| -> String { panic!("no names, nothing to parse") })).is_empty());
+        assert_eq!(
+            selection_matches(
+                &s(&["C:\\a.txt"]),
+                s(&["C:\\A.txt", "C:\\a.txt"]).into_iter()
+            ),
+            [1],
+            "the exact one wins in a case-sensitive folder"
+        );
+        assert_eq!(
+            selection_matches(&s(&["C:\\a.txt"]), s(&["C:\\A.txt"]).into_iter()),
+            [0],
+            "a rename that only changed case still reselects"
+        );
+        assert_eq!(
+            selection_matches(
+                &s(&["C:\\a.txt", "C:\\A.txt"]),
+                s(&["C:\\a.txt"]).into_iter()
+            ),
+            [0],
+            "an item already hit is not taken twice"
+        );
+        assert_eq!(
+            selection_matches(
+                &s(&["C:\\A.txt", "c:\\B.TXT"]),
+                s(&["c:\\a.TXT", "c:\\x", "C:\\b.txt"]).into_iter()
+            ),
+            [0, 2]
+        );
+        assert!(
+            selection_matches(&["É".to_string()], ["é".to_string()].into_iter()).is_empty(),
+            "ASCII only, as eq_ignore_ascii_case"
+        );
+        assert!(
+            selection_matches(
+                &[],
+                std::iter::once_with(|| -> String { panic!("no names, nothing to parse") })
+            )
+            .is_empty()
+        );
     }
 }

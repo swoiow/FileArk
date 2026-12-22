@@ -1,24 +1,36 @@
 //! The ListView: virtual items, sorting, shell context menus, keys, rename and middle-click.
 
-use super::*;
-use windows::Win32::Foundation::COLORREF;
+use std::cell::{Cell, RefCell};
+
+use rexplorer_core::dragdrop;
+use rexplorer_core::i18n::{tr, trf};
+use rexplorer_core::undo::{self, Op};
+use windows::Win32::Foundation::{COLORREF, E_NOINTERFACE, E_NOTIMPL, POINTL, S_OK};
 use windows::Win32::Graphics::Gdi::{
-    CreateSolidBrush, DT_CENTER, DT_END_ELLIPSIS, DT_NOPREFIX, DT_RIGHT, DT_SINGLELINE, DT_VCENTER, DrawTextW, FillRect, SelectObject, SetBkMode,
-    SetTextColor, TRANSPARENT,
+    ClientToScreen,
+    CreateSolidBrush,
+    DT_CENTER,
+    DT_END_ELLIPSIS,
+    DT_NOPREFIX,
+    DT_RIGHT,
+    DT_SINGLELINE,
+    DT_VCENTER,
+    DrawTextW,
+    FillRect,
+    ScreenToClient,
+    SelectObject,
+    SetBkMode,
+    SetTextColor,
+    TRANSPARENT,
 };
+use windows::Win32::System::Com::IDataObject;
+use windows::Win32::System::Ole::IDropTarget;
+use windows::core::{AgileReference, GUID, HRESULT, IUnknown, Interface};
+
+use super::*;
 use crate::nav::{self, cur, listing, open_in_background, sort_listing, source};
 use crate::source::Source;
 use crate::ui::Entry;
-use rexplorer_core::dragdrop;
-use rexplorer_core::undo::{self, Op};
-use std::cell::{Cell, RefCell};
-use windows::Win32::Foundation::{E_NOINTERFACE, E_NOTIMPL, POINTL, S_OK};
-use windows::Win32::Graphics::Gdi::{ClientToScreen, ScreenToClient};
-use windows::Win32::System::Com::IDataObject;
-use windows::Win32::System::Ole::IDropTarget;
-use windows::core::{GUID, HRESULT, IUnknown, Interface};
-
-use rexplorer_core::i18n::{tr, trf};
 
 pub(crate) unsafe fn on_notify(app: *mut App, lparam: LPARAM) -> LRESULT {
     let hdr = &*(lparam.0 as *const NMHDR);
@@ -28,9 +40,22 @@ pub(crate) unsafe fn on_notify(app: *mut App, lparam: LPARAM) -> LRESULT {
     // that list would pull it straight back.
     // An empty list asks for its empty text as it paints (LVN_GETEMPTYMARKUP), then sends LVN_FIRST - 61 (not in the
     // headers; seen right after it, 2026-12-21): a second list painted before its listing lands took the focus at start.
-    let passive = matches!(hdr.code, LVN_GETDISPINFOW | LVN_ODCACHEHINT | NM_CUSTOMDRAW | LVN_GETINFOTIPW | LVN_GETEMPTYMARKUP)
-        || hdr.code == LVN_FIRST.wrapping_sub(61);
-    let echo = matches!(hdr.code, NM_KILLFOCUS | NM_SETFOCUS | LVN_ITEMCHANGED | LVN_ITEMCHANGING | LVN_ODSTATECHANGED | LVN_HOTTRACK | NM_HOVER | NM_RELEASEDCAPTURE | LVN_DELETEALLITEMS);
+    let passive = matches!(
+        hdr.code,
+        LVN_GETDISPINFOW | LVN_ODCACHEHINT | NM_CUSTOMDRAW | LVN_GETINFOTIPW | LVN_GETEMPTYMARKUP
+    ) || hdr.code == LVN_FIRST.wrapping_sub(61);
+    let echo = matches!(
+        hdr.code,
+        NM_KILLFOCUS
+            | NM_SETFOCUS
+            | LVN_ITEMCHANGED
+            | LVN_ITEMCHANGING
+            | LVN_ODSTATECHANGED
+            | LVN_HOTTRACK
+            | NM_HOVER
+            | NM_RELEASEDCAPTURE
+            | LVN_DELETEALLITEMS
+    );
     if !passive && hdr.hwndFrom != (*app).list && (echo || !dual::focus_list(app, hdr.hwndFrom)) {
         return match hdr.code {
             LVN_BEGINLABELEDITW | NM_RCLICK => LRESULT(1),
@@ -48,19 +73,47 @@ pub(crate) unsafe fn on_notify(app: *mut App, lparam: LPARAM) -> LRESULT {
         // A click on a row's check box toggles its selection: a row is checked while it is selected.
         NM_CLICK if (*app).profile.item_checkboxes => {
             let nm = &*(lparam.0 as *const NMITEMACTIVATE);
-            let mut hit = LVHITTESTINFO { pt: nm.ptAction, ..Default::default() };
-            SendMessageW((*app).list, LVM_HITTEST, None, Some(LPARAM(&mut hit as *mut _ as isize)));
+            let mut hit = LVHITTESTINFO {
+                pt: nm.ptAction,
+                ..Default::default()
+            };
+            SendMessageW(
+                (*app).list,
+                LVM_HITTEST,
+                None,
+                Some(LPARAM(&mut hit as *mut _ as isize)),
+            );
             if hit.iItem >= 0 && hit.flags.0 & LVHT_ONITEMSTATEICON.0 != 0 {
                 let i = hit.iItem as usize;
-                let selected = SendMessageW((*app).list, LVM_GETITEMSTATE, Some(WPARAM(i)), Some(LPARAM(LVIS_SELECTED.0 as isize))).0 != 0;
-                set_item_state((*app).list, i, LIST_VIEW_ITEM_STATE_FLAGS(if selected { 0 } else { LVIS_SELECTED.0 }), LVIS_SELECTED);
+                let selected = SendMessageW(
+                    (*app).list,
+                    LVM_GETITEMSTATE,
+                    Some(WPARAM(i)),
+                    Some(LPARAM(LVIS_SELECTED.0 as isize)),
+                )
+                .0 != 0;
+                set_item_state(
+                    (*app).list,
+                    i,
+                    LIST_VIEW_ITEM_STATE_FLAGS(if selected { 0 } else { LVIS_SELECTED.0 }),
+                    LVIS_SELECTED,
+                );
             }
         }
         LVN_GETINFOTIPW => {
             let tip = &mut *(lparam.0 as *mut NMLVGETINFOTIPW);
             TIP_ROW.store(tip.iItem, std::sync::atomic::Ordering::Relaxed);
             if let Some(mut p) = dual::pane_of(app, hdr.hwndFrom) {
-                copy_text(&info_tip(app, &mut p, tip.iItem, tip.dwFlags.0 & LVGIT_UNFOLDED.0 == 0), tip.pszText, tip.cchTextMax);
+                copy_text(
+                    &info_tip(
+                        app,
+                        &mut p,
+                        tip.iItem,
+                        tip.dwFlags.0 & LVGIT_UNFOLDED.0 == 0,
+                    ),
+                    tip.pszText,
+                    tip.cchTextMax,
+                );
             }
         }
         LVN_COLUMNCLICK => {
@@ -75,7 +128,10 @@ pub(crate) unsafe fn on_notify(app: *mut App, lparam: LPARAM) -> LRESULT {
         }
         LVN_ITEMCHANGED | LVN_ODSTATECHANGED => {
             // Only the user's own pick keeps the search: not a selection the program restores (tab switch, reload).
-            if hdr.code == LVN_ITEMCHANGED && (*(lparam.0 as *const NMLISTVIEW)).uNewState & LVIS_SELECTED.0 != 0 && USER_INPUT.get() {
+            if hdr.code == LVN_ITEMCHANGED
+                && (*(lparam.0 as *const NMLISTVIEW)).uNewState & LVIS_SELECTED.0 != 0
+                && USER_INPUT.get()
+            {
                 source::keep_shown_search(app);
             }
             unselect_folded(app);
@@ -90,8 +146,12 @@ pub(crate) unsafe fn on_notify(app: *mut App, lparam: LPARAM) -> LRESULT {
         }
         LVN_BEGINDRAG | LVN_BEGINRDRAG => begin_drag(app),
         NM_CUSTOMDRAW => {
-            let Some(mut p) = dual::pane_of(app, hdr.hwndFrom) else { return LRESULT(0) };
-            return LRESULT(draw_item(app, &mut p, &mut *(lparam.0 as *mut NMLVCUSTOMDRAW)) as isize);
+            let Some(mut p) = dual::pane_of(app, hdr.hwndFrom) else {
+                return LRESULT(0);
+            };
+            return LRESULT(
+                draw_item(app, &mut p, &mut *(lparam.0 as *mut NMLVCUSTOMDRAW)) as isize,
+            );
         }
         NM_RCLICK => {
             let nm = &*(lparam.0 as *const NMITEMACTIVATE);
@@ -112,13 +172,25 @@ pub(crate) unsafe fn on_notify(app: *mut App, lparam: LPARAM) -> LRESULT {
             if let Some(Source::Sftp(_)) = source(app) {
                 return LRESULT(0);
             }
-            let Some(item) = editable_item(app, i) else { return LRESULT(1) };
+            let Some(item) = editable_item(app, i) else {
+                return LRESULT(1);
+            };
             // The rows to rename with it are read now: a click away changes the selection before the commit arrives.
-            let rows = if many { selected_indices((*app).list) } else { Vec::new() };
-            let others = selected_paths(app, &rows).filter(|_| rows.len() > 1 && rows.contains(&i)).map_or_else(Vec::new, |paths| {
-                paths.into_iter().zip(&rows).filter(|&(_, &r)| r != i).map(|(p, _)| p).collect()
+            let rows = if many {
+                selected_indices((*app).list)
+            } else {
+                Vec::new()
+            };
+            let others = selected_paths(app, &rows)
+                .filter(|_| rows.len() > 1 && rows.contains(&i))
+                .map_or_else(Vec::new, |paths| {
+                    paths.into_iter().zip(&rows).filter(|&(_, &r)| r != i).map(|(p, _)| p).collect()
+                });
+            (*app).renaming = Some(Renaming {
+                item: item.parsing_name(),
+                others,
+                ext: source::shown_ext(&item),
             });
-            (*app).renaming = Some(Renaming { item: item.parsing_name(), others, ext: source::shown_ext(&item) });
             if let Some(n) = source::rename_stem(&item) {
                 select_stem_later((*app).list, n);
             }
@@ -128,7 +200,11 @@ pub(crate) unsafe fn on_notify(app: *mut App, lparam: LPARAM) -> LRESULT {
             let di = &*(lparam.0 as *const NMLVDISPINFOW);
             if let Some(Source::Sftp(_)) = source(app) {
                 if !di.item.pszText.is_null() {
-                    crate::sftp_view::rename(app, di.item.iItem as usize, &di.item.pszText.to_string().unwrap_or_default());
+                    crate::sftp_view::rename(
+                        app,
+                        di.item.iItem as usize,
+                        &di.item.pszText.to_string().unwrap_or_default(),
+                    );
                 }
                 return LRESULT(0);
             }
@@ -137,7 +213,9 @@ pub(crate) unsafe fn on_notify(app: *mut App, lparam: LPARAM) -> LRESULT {
         LVN_ODFINDITEMW => {
             // Type-to-select: a virtual list holds no text, so it asks us. 0 would mean "item 0 matches".
             let nm = &*(lparam.0 as *const NMLVFINDITEMW);
-            let Some(s) = source(app) else { return LRESULT(-1) };
+            let Some(s) = source(app) else {
+                return LRESULT(-1);
+            };
             if !nm.lvfi.flags.contains(LVFI_STRING) || nm.lvfi.psz.is_null() {
                 return LRESULT(-1);
             }
@@ -145,7 +223,11 @@ pub(crate) unsafe fn on_notify(app: *mut App, lparam: LPARAM) -> LRESULT {
             let wrap = nm.lvfi.flags.contains(LVFI_WRAP);
             // A row inside a folded group is not there to land on.
             let found = find_prefix(s.len(), nm.iStart.max(0) as usize, wrap, &needle, |i| {
-                if listing(app).is_some_and(|l| l.is_folded(i)) { String::new() } else { source::row_text(app, i, 0) }
+                if listing(app).is_some_and(|l| l.is_folded(i)) {
+                    String::new()
+                } else {
+                    source::row_text(app, i, 0)
+                }
             });
             return LRESULT(found.map_or(-1, |i| i as isize));
         }
@@ -168,28 +250,50 @@ pub(crate) unsafe fn forget_tip_in(app: *mut App, p: &mut dual::PaneRef) {
         return;
     }
     let mut text: Vec<u16> = info_tip(app, p, row, false).encode_utf16().chain([0]).collect();
-    let set = LVSETINFOTIP { cbSize: size_of::<LVSETINFOTIP>() as u32, pszText: PWSTR(text.as_mut_ptr()), iItem: row, iSubItem: 0, ..Default::default() };
-    SendMessageW(p.list, LVM_SETINFOTIP, None, Some(LPARAM(&set as *const _ as isize)));
+    let set = LVSETINFOTIP {
+        cbSize: size_of::<LVSETINFOTIP>() as u32,
+        pszText: PWSTR(text.as_mut_ptr()),
+        iItem: row,
+        iSubItem: 0,
+        ..Default::default()
+    };
+    SendMessageW(
+        p.list,
+        LVM_SETINFOTIP,
+        None,
+        Some(LPARAM(&set as *const _ as isize)),
+    );
 }
 
 /// The tip text of a list row: its full name when the list shows it cut off, then Type, Size and Date modified (the
 /// source's own columns, so the shell's titles), one per line. Read from the cells the row already has or the shell's
 /// column text, never from the file; empty for a row that is gone.
 unsafe fn info_tip(app: *mut App, p: &mut dual::PaneRef, row: i32, folded: bool) -> String {
-    let Some(s) = nav::source_of(app, p.tab) else { return String::new() };
-    let Ok(i) = usize::try_from(row) else { return String::new() };
+    let Some(s) = nav::source_of(app, p.tab) else {
+        return String::new();
+    };
+    let Ok(i) = usize::try_from(row) else {
+        return String::new();
+    };
     if i >= s.len() {
         return String::new();
     }
     let cols = s.columns();
     // Shell columns by their property (`tip_columns`); the archive and search columns by position.
     let positions = match &s {
-        Source::Shell(l) => tip_columns(&l.folder).map(|k| k.and_then(|k| l.columns.iter().position(|c| c.index == k))),
+        Source::Shell(l) => tip_columns(&l.folder)
+            .map(|k| k.and_then(|k| l.columns.iter().position(|c| c.index == k))),
         _ => [Some(2), Some(3), Some(1)],
     };
     let positions: Vec<usize> = positions.into_iter().flatten().collect();
-    let fields: Vec<(String, String)> = positions.into_iter().filter_map(|k| cols.get(k).map(|c| (c.title.clone(), source::row_text_in(app, p, i, k)))).collect();
-    let text = tip_text(folded.then(|| source::row_text_in(app, p, i, 0)).as_deref(), &fields);
+    let fields: Vec<(String, String)> = positions
+        .into_iter()
+        .filter_map(|k| cols.get(k).map(|c| (c.title.clone(), source::row_text_in(app, p, i, k))))
+        .collect();
+    let text = tip_text(
+        folded.then(|| source::row_text_in(app, p, i, 0)).as_deref(),
+        &fields,
+    );
     // A folder compare shown: what this row is against the other pane, with both sides' size and time.
     match crate::compare_view::tip(app, p, i) {
         Some(c) if text.is_empty() => c,
@@ -203,15 +307,24 @@ unsafe fn info_tip(app: *mut App, p: &mut dual::PaneRef, row: i32, folded: bool)
 fn tip_columns(folder: &ShellFolder) -> [Option<u32>; 3] {
     const STORAGE: GUID = GUID::from_u128(0xB725F130_47EF_101A_A5F1_02608C9EEBAC);
     const SUMMARY: GUID = GUID::from_u128(0x28636AA6_953D_11D2_B5D6_00C04FD918D0);
-    let keys: Vec<(u32, (GUID, u32))> = (0..128).map_while(|c| folder.column_key(c).map(|k| (c, (k.fmtid, k.pid)))).collect();
+    let keys: Vec<(u32, (GUID, u32))> = (0..128)
+        .map_while(|c| folder.column_key(c).map(|k| (c, (k.fmtid, k.pid))))
+        .collect();
     let find = |want: &[(GUID, u32)]| keys.iter().find(|(_, k)| want.contains(k)).map(|(c, _)| *c);
     // Type is (SUMMARY, 11) in a file system folder and System.ItemTypeText (STORAGE, 4) in a ZIP folder (measured).
-    [find(&[(SUMMARY, 11), (STORAGE, 4)]), find(&[(STORAGE, 12)]), find(&[(STORAGE, 14)])]
+    [
+        find(&[(SUMMARY, 11), (STORAGE, 4)]),
+        find(&[(STORAGE, 12)]),
+        find(&[(STORAGE, 14)]),
+    ]
 }
 
 /// The name (when given), then each field with a value as `Title: value` on its own line.
 fn tip_text(name: Option<&str>, fields: &[(String, String)]) -> String {
-    let lines = name.into_iter().map(str::to_string).chain(fields.iter().filter(|(_, v)| !v.is_empty()).map(|(t, v)| format!("{t}: {v}")));
+    let lines = name
+        .into_iter()
+        .map(str::to_string)
+        .chain(fields.iter().filter(|(_, v)| !v.is_empty()).map(|(t, v)| format!("{t}: {v}")));
     lines.collect::<Vec<_>>().join("\n")
 }
 
@@ -226,8 +339,16 @@ pub(crate) unsafe fn select_stem_later(list: HWND, n: usize) {
 const STEM_ID: usize = 0x57E;
 
 /// One-shot: turns the first EM_SETSEL(0, -1) into (0, n), and goes away at that or at the first user input.
-unsafe extern "system" fn stem_subclass(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM, _id: usize, n: usize) -> LRESULT {
-    let select_all = msg == EM_SETSEL && wparam.0 == 0 && (lparam.0 == -1 || lparam.0 as u32 == u32::MAX);
+unsafe extern "system" fn stem_subclass(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    _id: usize,
+    n: usize,
+) -> LRESULT {
+    let select_all =
+        msg == EM_SETSEL && wparam.0 == 0 && (lparam.0 == -1 || lparam.0 as u32 == u32::MAX);
     if select_all || matches!(msg, WM_KEYDOWN | WM_CHAR | WM_LBUTTONDOWN) {
         let _ = windows::Win32::UI::Shell::RemoveWindowSubclass(hwnd, Some(stem_subclass), STEM_ID);
     }
@@ -237,10 +358,18 @@ unsafe extern "system" fn stem_subclass(hwnd: HWND, msg: u32, wparam: WPARAM, lp
     DefSubclassProc(hwnd, msg, wparam, lparam)
 }
 
-pub(crate) fn find_prefix(n: usize, start: usize, wrap: bool, needle: &str, name: impl Fn(usize) -> String) -> Option<usize> {
+pub(crate) fn find_prefix(
+    n: usize,
+    start: usize,
+    wrap: bool,
+    needle: &str,
+    name: impl Fn(usize) -> String,
+) -> Option<usize> {
     let start = start.min(n);
     let needle = needle.to_lowercase();
-    (start..n).chain(if wrap { 0..start } else { 0..0 }).find(|&i| name(i).to_lowercase().starts_with(&needle))
+    (start..n)
+        .chain(if wrap { 0..start } else { 0..0 })
+        .find(|&i| name(i).to_lowercase().starts_with(&needle))
 }
 
 /// Type-ahead for panes that take WM_CHAR themselves: (the new typed buffer, the text to look for), the needle empty
@@ -250,21 +379,33 @@ pub(crate) fn type_ahead(buf: &str, last_ms: u32, now_ms: u32, ch: char) -> (Str
     if ch.is_control() || ch == ' ' {
         return (buf.to_string(), String::new());
     }
-    let mut typed = if now_ms.wrapping_sub(last_ms) > 1000 { String::new() } else { buf.to_string() };
+    let mut typed = if now_ms.wrapping_sub(last_ms) > 1000 {
+        String::new()
+    } else {
+        buf.to_string()
+    };
     typed.push(ch);
-    let needle = if typed.chars().all(|c| c == ch) { ch.to_string() } else { typed.clone() };
+    let needle = if typed.chars().all(|c| c == ch) {
+        ch.to_string()
+    } else {
+        typed.clone()
+    };
     (typed, needle)
 }
 
 /// Whether row `i` is a file on the clipboard's cut; free while nothing is cut.
 /// Whether row `i` of tab `t` is a file on the clipboard's cut; free while nothing is cut.
 unsafe fn is_cut(app: *mut App, t: usize, i: usize) -> bool {
-    !(*app).cut.is_empty() && nav::listing_of(app, t).and_then(|l| l.items.get(i)).is_some_and(|it| (*app).cut.contains(&it.parsing_name().to_lowercase()))
+    !(*app).cut.is_empty()
+        && nav::listing_of(app, t)
+            .and_then(|l| l.items.get(i))
+            .is_some_and(|it| (*app).cut.contains(&it.parsing_name().to_lowercase()))
 }
 
 /// WM_CLIPBOARDUPDATE: re-reads which files a cut put on the clipboard and repaints when that changed.
 pub(crate) unsafe fn refresh_cut(app: *mut App) {
-    let cut: std::collections::HashSet<String> = dragdrop::clipboard_cut_paths().iter().map(|p| p.to_lowercase()).collect();
+    let cut: std::collections::HashSet<String> =
+        dragdrop::clipboard_cut_paths().iter().map(|p| p.to_lowercase()).collect();
     if cut != (*app).cut {
         (*app).cut = cut;
         let _ = InvalidateRect(Some((*app).list), None, false);
@@ -273,19 +414,33 @@ pub(crate) unsafe fn refresh_cut(app: *mut App) {
 
 unsafe fn fill_dispinfo(app: *mut App, p: &mut dual::PaneRef, item: &mut LVITEMW) {
     let i = item.iItem as usize;
-    if item.mask.contains(LVIF_STATE) && item.iSubItem == 0 && item.stateMask.0 & LVIS_CUT.0 != 0 && is_cut(app, p.tab, i) {
+    if item.mask.contains(LVIF_STATE)
+        && item.iSubItem == 0
+        && item.stateMask.0 & LVIS_CUT.0 != 0
+        && is_cut(app, p.tab, i)
+    {
         item.state = LIST_VIEW_ITEM_STATE_FLAGS(item.state.0 | LVIS_CUT.0);
     }
     // With check boxes a row is checked while it is selected.
     if item.mask.contains(LVIF_STATE) && item.iSubItem == 0 && (*app).profile.item_checkboxes {
-        let selected = SendMessageW(p.list, LVM_GETITEMSTATE, Some(WPARAM(i)), Some(LPARAM(LVIS_SELECTED.0 as isize))).0 != 0;
-        item.state = LIST_VIEW_ITEM_STATE_FLAGS((item.state.0 & !LVIS_STATEIMAGEMASK.0) | (if selected { 2 } else { 1 }) << 12);
+        let selected = SendMessageW(
+            p.list,
+            LVM_GETITEMSTATE,
+            Some(WPARAM(i)),
+            Some(LPARAM(LVIS_SELECTED.0 as isize)),
+        )
+        .0 != 0;
+        item.state = LIST_VIEW_ITEM_STATE_FLAGS(
+            (item.state.0 & !LVIS_STATEIMAGEMASK.0) | (if selected { 2 } else { 1 }) << 12,
+        );
     }
     let icon_view = p.views.view.px() > 0;
     if item.mask.contains(LVIF_IMAGE) && item.iSubItem == 0 && icon_view {
         item.iImage = views::image(app, p, i);
     }
-    let Some(s) = nav::source_of(app, p.tab) else { return };
+    let Some(s) = nav::source_of(app, p.tab) else {
+        return;
+    };
     if i >= s.len() {
         return;
     }
@@ -293,7 +448,11 @@ unsafe fn fill_dispinfo(app: *mut App, p: &mut dual::PaneRef, item: &mut LVITEMW
         put_tile_columns(item, &views::tile_columns(p.views.view, s.column_count()));
     }
     if item.mask.contains(LVIF_TEXT) {
-        copy_text(&source::row_text_in(app, p, i, item.iSubItem as usize), item.pszText, item.cchTextMax);
+        copy_text(
+            &source::row_text_in(app, p, i, item.iSubItem as usize),
+            item.pszText,
+            item.cchTextMax,
+        );
     }
     if item.mask.contains(LVIF_IMAGE) && item.iSubItem == 0 && !icon_view {
         let icon = source::small_icon(app, p, i);
@@ -335,23 +494,35 @@ unsafe fn on_column_click(app: *mut App, sub: usize) {
         let _ = InvalidateRect(Some((*app).list), None, true);
         return set_sort_arrow(app);
     }
-    let Some(Source::Shell(l)) = &cur(app).source else { return };
-    let Some(col) = l.columns.get(sub) else { return };
+    let Some(Source::Shell(l)) = &cur(app).source else {
+        return;
+    };
+    let Some(col) = l.columns.get(sub) else {
+        return;
+    };
     if crate::own_cols::is_own(col.index) {
         let _ = MessageBeep(MB_OK);
         return;
     }
-    let desc = if col.index == l.sort_col { !l.sort_desc } else { col.descending_first() };
+    let desc = if col.index == l.sort_col {
+        !l.sort_desc
+    } else {
+        col.descending_first()
+    };
     sort_by(app, col.index, desc);
 }
 
 /// Sorts the active shell listing by shell column `col` (the header click, the command bar's Sort menu).
 pub(crate) unsafe fn sort_by(app: *mut App, col: u32, desc: bool) {
     let list = (*app).list;
-    let Some(Source::Shell(l)) = &mut cur(app).source else { return };
+    let Some(Source::Shell(l)) = &mut cur(app).source else {
+        return;
+    };
     // The list keeps selection and focus per row position: carry them over to the same items. The sort moves the
     // items but not their PIDLs, so a PIDL's address is the item's identity (exact, unlike a case-folded name).
-    let carry = snapshot(list, l.items.len(), |i| l.items.get(i).map(|it| it.pidl.as_ptr() as usize));
+    let carry = snapshot(list, l.items.len(), |i| {
+        l.items.get(i).map(|it| it.pidl.as_ptr() as usize)
+    });
     l.sort_col = col;
     l.sort_desc = desc;
     sort_listing(l);
@@ -359,7 +530,11 @@ pub(crate) unsafe fn sort_by(app: *mut App, col: u32, desc: bool) {
     set_groups(app, true);
     // Icon views keep images per row position: drop them, or thumbnails stay where their files were.
     views::reset(app, l.items.len());
-    restore(list, &carry, l.items.iter().map(|it| it.pidl.as_ptr() as usize));
+    restore(
+        list,
+        &carry,
+        l.items.iter().map(|it| it.pidl.as_ptr() as usize),
+    );
     let _ = InvalidateRect(Some(list), None, true);
     set_sort_arrow(app);
     nav::remember_folder(app);
@@ -375,19 +550,42 @@ pub(crate) struct Carry {
 /// The list keeps selection and focus per row position: `key` names the item at a position, and `restore` puts the
 /// state back on the same keys. `n` is the row count.
 pub(crate) unsafe fn snapshot(list: HWND, n: usize, key: impl Fn(usize) -> Option<usize>) -> Carry {
-    let focus = SendMessageW(list, LVM_GETNEXTITEM, Some(WPARAM(usize::MAX)), Some(LPARAM(LVNI_FOCUSED as isize))).0;
+    let focus = SendMessageW(
+        list,
+        LVM_GETNEXTITEM,
+        Some(WPARAM(usize::MAX)),
+        Some(LPARAM(LVNI_FOCUSED as isize)),
+    )
+    .0;
     // Ctrl+A then sort: every row stays selected whatever the order, so only the focus moves (collecting and
     // re-setting each row costs 0.15 s per 20k rows).
     let all = SendMessageW(list, LVM_GETSELECTEDCOUNT, None, None).0 as usize == n;
-    let selected = if all { Default::default() } else { selected_indices(list).into_iter().filter_map(&key).collect() };
-    Carry { all, selected, focused: usize::try_from(focus).ok().and_then(key) }
+    let selected = if all {
+        Default::default()
+    } else {
+        selected_indices(list).into_iter().filter_map(&key).collect()
+    };
+    Carry {
+        all,
+        selected,
+        focused: usize::try_from(focus).ok().and_then(key),
+    }
 }
 
 /// Puts the snapshot's state on the rows whose keys (in the new order) it names; the Shift+click anchor follows the
 /// focused item, and that row stays in view.
 pub(crate) unsafe fn restore(list: HWND, c: &Carry, keys: impl Iterator<Item = usize>) {
-    let mask = if c.all { LVIS_FOCUSED.0 } else { LVIS_SELECTED.0 | LVIS_FOCUSED.0 };
-    set_item_state(list, usize::MAX, LIST_VIEW_ITEM_STATE_FLAGS(0), LIST_VIEW_ITEM_STATE_FLAGS(mask));
+    let mask = if c.all {
+        LVIS_FOCUSED.0
+    } else {
+        LVIS_SELECTED.0 | LVIS_FOCUSED.0
+    };
+    set_item_state(
+        list,
+        usize::MAX,
+        LIST_VIEW_ITEM_STATE_FLAGS(0),
+        LIST_VIEW_ITEM_STATE_FLAGS(mask),
+    );
     let mut row = None;
     for (i, p) in keys.enumerate() {
         if !c.all && c.selected.contains(&p) {
@@ -410,18 +608,35 @@ pub(crate) unsafe fn set_sort_arrow(app: *mut App) {
     let sorted = match source(app) {
         Some(Source::Search(s)) => s.sort,
         Some(Source::Sftp(v)) => Some(v.sort),
-        _ => listing(app).and_then(|l| l.columns.iter().position(|c| c.index == l.sort_col).map(|p| (p, l.sort_desc))),
+        _ => listing(app).and_then(|l| {
+            l.columns.iter().position(|c| c.index == l.sort_col).map(|p| (p, l.sort_desc))
+        }),
     };
     let n = SendMessageW(header, HDM_GETITEMCOUNT, None, None).0.max(0) as usize;
     for i in 0..n {
-        let mut hi = HDITEMW { mask: HDI_FORMAT, ..Default::default() };
-        SendMessageW(header, HDM_GETITEMW, Some(WPARAM(i)), Some(LPARAM(&mut hi as *mut _ as isize)));
+        let mut hi = HDITEMW {
+            mask: HDI_FORMAT,
+            ..Default::default()
+        };
+        SendMessageW(
+            header,
+            HDM_GETITEMW,
+            Some(WPARAM(i)),
+            Some(LPARAM(&mut hi as *mut _ as isize)),
+        );
         hi.fmt.0 &= !(HDF_SORTUP.0 | HDF_SORTDOWN.0);
         match sorted {
-            Some((p, desc)) if p == i => hi.fmt.0 |= if desc { HDF_SORTDOWN.0 } else { HDF_SORTUP.0 },
+            Some((p, desc)) if p == i => {
+                hi.fmt.0 |= if desc { HDF_SORTDOWN.0 } else { HDF_SORTUP.0 }
+            }
             _ => {}
         }
-        SendMessageW(header, HDM_SETITEMW, Some(WPARAM(i)), Some(LPARAM(&hi as *const _ as isize)));
+        SendMessageW(
+            header,
+            HDM_SETITEMW,
+            Some(WPARAM(i)),
+            Some(LPARAM(&hi as *const _ as isize)),
+        );
     }
 }
 
@@ -434,7 +649,10 @@ pub(crate) unsafe fn set_groups(app: *mut App, on: bool) {
     let shown = shown_groups(app).filter(|g| on && !g.0.is_empty());
     // The callback is set only while groups show: left set without them, comctl32 (CLVItemStore::OnGetItem) reads a
     // group that is not there once the item count changes. Without it the list refuses groups (-1).
-    let Some((groups, rows)) = shown.filter(|_| set_callback(app, true) && SendMessageW(list, LVM_ENABLEGROUPVIEW, Some(WPARAM(1)), None).0 >= 0) else {
+    let Some((groups, rows)) = shown.filter(|_| {
+        set_callback(app, true)
+            && SendMessageW(list, LVM_ENABLEGROUPVIEW, Some(WPARAM(1)), None).0 >= 0
+    }) else {
         SendMessageW(list, LVM_ENABLEGROUPVIEW, Some(WPARAM(0)), None);
         set_callback(app, false);
         return;
@@ -444,12 +662,25 @@ pub(crate) unsafe fn set_groups(app: *mut App, on: bool) {
     let folds = listing(app).map(|l| &l.folded);
     for (id, (label, first)) in groups.iter().enumerate() {
         let end = groups.get(id + 1).map_or(rows, |g| g.1);
-        let mut header: Vec<u16> = nav::group_header(label, *first, end).encode_utf16().chain([0]).collect();
-        let fold = if folds.is_some_and(|f| f.contains(label)) { LVGS_COLLAPSED.0 } else { 0 };
-        let collapsible = if folds.is_some() { LVGS_COLLAPSIBLE.0 } else { 0 };
+        let mut header: Vec<u16> =
+            nav::group_header(label, *first, end).encode_utf16().chain([0]).collect();
+        let fold = if folds.is_some_and(|f| f.contains(label)) {
+            LVGS_COLLAPSED.0
+        } else {
+            0
+        };
+        let collapsible = if folds.is_some() {
+            LVGS_COLLAPSIBLE.0
+        } else {
+            0
+        };
         let g = LVGROUP {
             cbSize: size_of::<LVGROUP>() as u32,
-            mask: LVGF_HEADER | LVGF_GROUPID | LVGF_ITEMS | LVGF_STATE | if tall { LVGF_TITLEIMAGE } else { LVGF_NONE },
+            mask: LVGF_HEADER
+                | LVGF_GROUPID
+                | LVGF_ITEMS
+                | LVGF_STATE
+                | if tall { LVGF_TITLEIMAGE } else { LVGF_NONE },
             pszHeader: PWSTR(header.as_mut_ptr()),
             iTitleImage: 0,
             iGroupId: id as i32,
@@ -458,7 +689,12 @@ pub(crate) unsafe fn set_groups(app: *mut App, on: bool) {
             stateMask: LIST_VIEW_GROUP_STATE_FLAGS(LVGS_COLLAPSIBLE.0 | LVGS_COLLAPSED.0),
             ..Default::default()
         };
-        SendMessageW(list, LVM_INSERTGROUP, Some(WPARAM(usize::MAX)), Some(LPARAM(&g as *const _ as isize)));
+        SendMessageW(
+            list,
+            LVM_INSERTGROUP,
+            Some(WPARAM(usize::MAX)),
+            Some(LPARAM(&g as *const _ as isize)),
+        );
     }
 }
 
@@ -467,19 +703,41 @@ pub(crate) unsafe fn set_groups(app: *mut App, on: bool) {
 /// header, so the image never shows. At 100 % nothing changes. True when the groups must name the image.
 unsafe fn set_group_band(list: HWND) -> bool {
     use windows::Win32::Graphics::Gdi::{GetDC, GetTextMetricsW, ReleaseDC, TEXTMETRICW};
-    use windows::Win32::UI::Controls::{ILC_COLOR32, ImageList_Create, ImageList_Destroy, LVSIL_GROUPHEADER};
+    use windows::Win32::UI::Controls::{
+        ILC_COLOR32,
+        ImageList_Create,
+        ImageList_Destroy,
+        LVSIL_GROUPHEADER,
+    };
     let mut band = HIMAGELIST::default();
     if theme::text_scale() > 100 {
         let dc = GetDC(Some(list));
         let font = SendMessageW(list, WM_GETFONT, None, None).0;
-        let old = SelectObject(dc, windows::Win32::Graphics::Gdi::HGDIOBJ(font as *mut c_void));
+        let old = SelectObject(
+            dc,
+            windows::Win32::Graphics::Gdi::HGDIOBJ(font as *mut c_void),
+        );
         let mut tm = TEXTMETRICW::default();
         let _ = GetTextMetricsW(dc, &mut tm);
         SelectObject(dc, old);
         ReleaseDC(Some(list), dc);
-        band = ImageList_Create(1, tm.tmHeight + 8 * GetDpiForWindow(list) as i32 / 96, ILC_COLOR32, 0, 1);
+        band = ImageList_Create(
+            1,
+            tm.tmHeight + 8 * GetDpiForWindow(list) as i32 / 96,
+            ILC_COLOR32,
+            0,
+            1,
+        );
     }
-    let old = HIMAGELIST(SendMessageW(list, LVM_SETIMAGELIST, Some(WPARAM(LVSIL_GROUPHEADER as usize)), Some(LPARAM(band.0))).0);
+    let old = HIMAGELIST(
+        SendMessageW(
+            list,
+            LVM_SETIMAGELIST,
+            Some(WPARAM(LVSIL_GROUPHEADER as usize)),
+            Some(LPARAM(band.0)),
+        )
+        .0,
+    );
     if !old.is_invalid() && old != band {
         let _ = ImageList_Destroy(Some(old));
     }
@@ -501,7 +759,12 @@ pub(crate) unsafe fn refresh_group_band(app: *mut App) {
             iTitleImage: if tall { 0 } else { -1 },
             ..Default::default()
         };
-        SendMessageW(list, LVM_SETGROUPINFO, Some(WPARAM(id)), Some(LPARAM(&g as *const _ as isize)));
+        SendMessageW(
+            list,
+            LVM_SETGROUPINFO,
+            Some(WPARAM(id)),
+            Some(LPARAM(&g as *const _ as isize)),
+        );
     }
 }
 
@@ -510,15 +773,29 @@ pub(crate) unsafe fn refresh_group_band(app: *mut App) {
 unsafe fn set_callback(app: *mut App, on: bool) -> bool {
     const IID_ILISTVIEW: GUID = GUID::from_u128(0xE5B16AF2_3990_4681_A609_1F060CD14269); // Windows 7 and later
     let mut lv: *mut c_void = std::ptr::null_mut();
-    SendMessageW((*app).list, LVM_FIRST + 189, Some(WPARAM(&IID_ILISTVIEW as *const GUID as usize)), Some(LPARAM(&mut lv as *mut _ as isize)));
+    SendMessageW(
+        (*app).list,
+        LVM_FIRST + 189,
+        Some(WPARAM(&IID_ILISTVIEW as *const GUID as usize)),
+        Some(LPARAM(&mut lv as *mut _ as isize)),
+    );
     if lv.is_null() {
         return false;
     }
     let lv = IUnknown::from_raw(lv);
     // IListView::SetOwnerDataCallback: vtable slot 112 (IUnknown 3, IOleWindow 2, then 107 methods before it).
     let slot = (*(lv.as_raw() as *const *const *const c_void)).add(112).read();
-    let set: unsafe extern "system" fn(*mut c_void, *mut c_void) -> HRESULT = std::mem::transmute(slot);
-    let cb = if on { Box::into_raw(Box::new(Groups { vtbl: &GROUPS_VTBL, refs: Cell::new(1), app })) } else { std::ptr::null_mut() };
+    let set: unsafe extern "system" fn(*mut c_void, *mut c_void) -> HRESULT =
+        std::mem::transmute(slot);
+    let cb = if on {
+        Box::into_raw(Box::new(Groups {
+            vtbl: &GROUPS_VTBL,
+            refs: Cell::new(1),
+            app,
+        }))
+    } else {
+        std::ptr::null_mut()
+    };
     let ok = set(lv.as_raw(), cb.cast()).is_ok();
     // The list keeps its own reference (and releases it when the callback is replaced or cleared).
     if on {
@@ -538,7 +815,8 @@ struct Groups {
 
 #[repr(C)]
 struct GroupsVtbl {
-    query_interface: unsafe extern "system" fn(*mut Groups, *const GUID, *mut *mut c_void) -> HRESULT,
+    query_interface:
+        unsafe extern "system" fn(*mut Groups, *const GUID, *mut *mut c_void) -> HRESULT,
     add_ref: unsafe extern "system" fn(*mut Groups) -> u32,
     release: unsafe extern "system" fn(*mut Groups) -> u32,
     get_item_position: unsafe extern "system" fn(*mut Groups, i32, *mut POINT) -> HRESULT,
@@ -561,9 +839,18 @@ static GROUPS_VTBL: GroupsVtbl = GroupsVtbl {
     on_cache_hint: groups_cache_hint,
 };
 
-unsafe extern "system" fn groups_query(this: *mut Groups, iid: *const GUID, out: *mut *mut c_void) -> HRESULT {
-    let ok = *iid == IUnknown::IID || *iid == GUID::from_u128(0x44C09D56_8D3B_419D_A462_7B956B105B47);
-    *out = if ok { this.cast() } else { std::ptr::null_mut() };
+unsafe extern "system" fn groups_query(
+    this: *mut Groups,
+    iid: *const GUID,
+    out: *mut *mut c_void,
+) -> HRESULT {
+    let ok =
+        *iid == IUnknown::IID || *iid == GUID::from_u128(0x44C09D56_8D3B_419D_A462_7B956B105B47);
+    *out = if ok {
+        this.cast()
+    } else {
+        std::ptr::null_mut()
+    };
     if !ok {
         return E_NOINTERFACE;
     }
@@ -594,13 +881,23 @@ unsafe extern "system" fn groups_set_position(_: *mut Groups, _: i32, _: POINT) 
 }
 
 /// The row of item `n` of group `g`.
-unsafe extern "system" fn groups_item_in_group(this: *mut Groups, g: i32, n: i32, row: *mut i32) -> HRESULT {
+unsafe extern "system" fn groups_item_in_group(
+    this: *mut Groups,
+    g: i32,
+    n: i32,
+    row: *mut i32,
+) -> HRESULT {
     *row = group_runs((*this).app).get(g as usize).map_or(0, |r| r.1 as i32) + n;
     S_OK
 }
 
 /// The group of `row` (each row is in one group).
-unsafe extern "system" fn groups_item_group(this: *mut Groups, row: i32, _occurrence: i32, g: *mut i32) -> HRESULT {
+unsafe extern "system" fn groups_item_group(
+    this: *mut Groups,
+    row: i32,
+    _occurrence: i32,
+    g: *mut i32,
+) -> HRESULT {
     *g = group_runs((*this).app).partition_point(|r| r.1 as i32 <= row).saturating_sub(1) as i32;
     S_OK
 }
@@ -610,7 +907,11 @@ unsafe extern "system" fn groups_item_group_count(_: *mut Groups, _: i32, n: *mu
     S_OK
 }
 
-unsafe extern "system" fn groups_cache_hint(_: *mut Groups, _: LVITEMINDEX, _: LVITEMINDEX) -> HRESULT {
+unsafe extern "system" fn groups_cache_hint(
+    _: *mut Groups,
+    _: LVITEMINDEX,
+    _: LVITEMINDEX,
+) -> HRESULT {
     S_OK
 }
 
@@ -646,7 +947,11 @@ pub(crate) unsafe fn begin_drag(app: *mut App) {
         }
         // Rows come from many folders: by parsing name, through a shell item array.
         Some(Source::Search(s)) => {
-            let paths: Vec<String> = sel.iter().filter_map(|&i| s.rows.get(i)).map(|r| r.item.parsing_name()).collect();
+            let paths: Vec<String> = sel
+                .iter()
+                .filter_map(|&i| s.rows.get(i))
+                .map(|r| r.item.parsing_name())
+                .collect();
             if paths.is_empty() {
                 return;
             }
@@ -654,7 +959,8 @@ pub(crate) unsafe fn begin_drag(app: *mut App) {
         }
         // RAR members are extracted first (a password is asked for if needed) and offered as copies of those files.
         Some(Source::Archive(a)) => {
-            let picked: Vec<rexplorer_core::archive::Entry> = sel.iter().filter_map(|&i| a.rows.get(i)).cloned().collect();
+            let picked: Vec<rexplorer_core::archive::Entry> =
+                sel.iter().filter_map(|&i| a.rows.get(i)).cloned().collect();
             if picked.is_empty() {
                 return;
             }
@@ -675,7 +981,11 @@ pub(crate) unsafe fn begin_drag(app: *mut App) {
             match dragdrop::data_object_of_paths(&strings) {
                 Ok(d) => {
                     crate::watchdog::modal(); // the drag runs its own loop until the drop
-                    if let Err(e) = dragdrop::drag_with(&d, ui::view_hwnd(app), windows::Win32::System::Ole::DROPEFFECT_COPY) {
+                    if let Err(e) = dragdrop::drag_with(
+                        &d,
+                        ui::view_hwnd(app),
+                        windows::Win32::System::Ole::DROPEFFECT_COPY,
+                    ) {
                         message((*app).hwnd, &trf("err.drag", &[("error", &e)]));
                     }
                 }
@@ -695,7 +1005,8 @@ pub(crate) unsafe fn begin_drag(app: *mut App) {
     };
     use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON};
     // Physical buttons: a button already up when the loop starts makes it drop at once where the pointer is.
-    let button_down = GetAsyncKeyState(VK_LBUTTON.0 as i32) < 0 || GetAsyncKeyState(VK_RBUTTON.0 as i32) < 0;
+    let button_down =
+        GetAsyncKeyState(VK_LBUTTON.0 as i32) < 0 || GetAsyncKeyState(VK_RBUTTON.0 as i32) < 0;
     let start = std::time::Instant::now();
     let r = {
         // Home answers the shell's request for the drag image only inside this call.
@@ -704,7 +1015,12 @@ pub(crate) unsafe fn begin_drag(app: *mut App) {
         dragdrop::drag(&d, ui::view_hwnd(app))
     };
     // Every drag that moved nothing is logged, so the next live run can say why a target never got it.
-    if let Some(note) = dragdrop::drag_note(&r, dragdrop::performed_effect(&d), button_down, start.elapsed().as_millis()) {
+    if let Some(note) = dragdrop::drag_note(
+        &r,
+        dragdrop::performed_effect(&d),
+        button_down,
+        start.elapsed().as_millis(),
+    ) {
         rexplorer_core::crash::log(&note);
     }
     // A refused or cancelled drop is a success code (Ok, effect NONE) and shows nothing, as in Explorer.
@@ -717,8 +1033,17 @@ pub(crate) unsafe fn begin_drag(app: *mut App) {
 unsafe fn row_at(list: HWND, pt: POINTL) -> isize {
     let mut p = POINT { x: pt.x, y: pt.y };
     let _ = ScreenToClient(list, &mut p);
-    let mut ht = LVHITTESTINFO { pt: p, ..Default::default() };
-    SendMessageW(list, LVM_HITTEST, None, Some(LPARAM(&mut ht as *mut _ as isize))).0
+    let mut ht = LVHITTESTINFO {
+        pt: p,
+        ..Default::default()
+    };
+    SendMessageW(
+        list,
+        LVM_HITTEST,
+        None,
+        Some(LPARAM(&mut ht as *mut _ as isize)),
+    )
+    .0
 }
 
 /// A paste or drop of `sources` into `dest`, read before the shell runs it (see `undo::plan_transfer`).
@@ -727,7 +1052,11 @@ pub(crate) fn plan_transfer(sources: &[String], dest: &str) -> Vec<undo::Sent> {
         return Vec::new();
     }
     let temp = std::env::temp_dir().to_string_lossy().to_lowercase();
-    let sources: Vec<String> = sources.iter().filter(|s| !extracted_for_transfer(&s.to_lowercase(), &temp)).cloned().collect();
+    let sources: Vec<String> = sources
+        .iter()
+        .filter(|s| !extracted_for_transfer(&s.to_lowercase(), &temp))
+        .cloned()
+        .collect();
     undo::plan_transfer(&sources, dest)
 }
 
@@ -735,10 +1064,20 @@ pub(crate) fn plan_transfer(sources: &[String], dest: &str) -> Vec<undo::Sent> {
 /// folders): once cleaned up, undo would take the copy for a move and put it back there. Other files under %TEMP%
 /// are ordinary files. Both arguments lowercase.
 fn extracted_for_transfer(path: &str, temp: &str) -> bool {
-    let Some(rest) = path.strip_prefix(temp.trim_end_matches('\\')).and_then(|r| r.strip_prefix('\\')) else { return false };
+    let Some(rest) = path
+        .strip_prefix(temp.trim_end_matches('\\'))
+        .and_then(|r| r.strip_prefix('\\'))
+    else {
+        return false;
+    };
     let top = rest.split('\\').next().unwrap_or("");
-    let zip = top.strip_prefix("temp").and_then(|t| t.split_once('_')).is_some_and(|(n, _)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
-    zip || top.starts_with("rexplorer-archive") || top.starts_with("rexplorer-show-") || top.starts_with("rexplorer-sftp-")
+    let zip = top
+        .strip_prefix("temp")
+        .and_then(|t| t.split_once('_'))
+        .is_some_and(|(n, _)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+    zip || top.starts_with("rexplorer-archive")
+        || top.starts_with("rexplorer-show-")
+        || top.starts_with("rexplorer-sftp-")
 }
 
 /// Marks folder row `row` (None: none) as where a drag would drop; the rows that change are drawn again.
@@ -748,10 +1087,17 @@ pub(crate) unsafe fn set_drop_row(app: *mut App, row: Option<usize>) {
 
 /// `set_drop_row` for the pane of `list`.
 unsafe fn set_drop_row_of(app: *mut App, list: HWND, row: Option<usize>) {
-    let Some(p) = dual::pane_of(app, list) else { return };
+    let Some(p) = dual::pane_of(app, list) else {
+        return;
+    };
     let old = std::mem::replace(&mut p.view.drop_row, row);
     for i in [old, row].into_iter().flatten().filter(|_| old != row) {
-        SendMessageW(list, LVM_REDRAWITEMS, Some(WPARAM(i)), Some(LPARAM(i as isize)));
+        SendMessageW(
+            list,
+            LVM_REDRAWITEMS,
+            Some(WPARAM(i)),
+            Some(LPARAM(i as isize)),
+        );
     }
 }
 
@@ -768,23 +1114,48 @@ thread_local! {
 unsafe fn drop_hook(app: *mut App, list: HWND, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     use windows::Win32::System::Ole::{DROPEFFECT_COPY, DROPEFFECT_LINK, DROPEFFECT_MOVE};
     use windows::Win32::System::SystemServices::{MK_LBUTTON, MODIFIERKEYS_FLAGS};
-    let slot = |d: &Vec<(HWND, Option<IDropTarget>, Option<IDataObject>)>| d.iter().find(|s| s.0 == list).map(|s| (s.1.clone(), s.2.clone()));
-    let set_data = |data: Option<IDataObject>| LIST_DROP.with_borrow_mut(|d| d.iter_mut().filter(|s| s.0 == list).for_each(|s| s.2 = data.clone()));
-    let Some((target, data)) = LIST_DROP.with_borrow(slot) else { return LRESULT(-1) };
-    let Some(target) = target else { return LRESULT(-1) };
-    let Some(tab) = dual::pane_of(app, list).map(|p| p.tab) else { return LRESULT(-1) };
-    let pt = POINTL { x: lparam.0 as i16 as i32, y: (lparam.0 >> 16) as i16 as i32 };
+    let slot = |d: &Vec<(HWND, Option<IDropTarget>, Option<IDataObject>)>| {
+        d.iter().find(|s| s.0 == list).map(|s| (s.1.clone(), s.2.clone()))
+    };
+    let set_data = |data: Option<IDataObject>| {
+        LIST_DROP.with_borrow_mut(|d| {
+            d.iter_mut().filter(|s| s.0 == list).for_each(|s| s.2 = data.clone())
+        })
+    };
+    let Some((target, data)) = LIST_DROP.with_borrow(slot) else {
+        return LRESULT(-1);
+    };
+    let Some(target) = target else {
+        return LRESULT(-1);
+    };
+    let Some(tab) = dual::pane_of(app, list).map(|p| p.tab) else {
+        return LRESULT(-1);
+    };
+    let pt = POINTL {
+        x: lparam.0 as i16 as i32,
+        y: (lparam.0 >> 16) as i16 as i32,
+    };
     let keys = MODIFIERKEYS_FLAGS(MK_LBUTTON.0);
     let mut effect = DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK;
     match wparam.0 {
         0 => match data {
-            Some(_) => LRESULT(target.DragOver(keys, pt, &mut effect).map_or(-1, |_| effect.0 as isize)),
+            Some(_) => {
+                LRESULT(target.DragOver(keys, pt, &mut effect).map_or(-1, |_| effect.0 as isize))
+            }
             None => {
-                let Some(l) = nav::listing_of(app, tab) else { return LRESULT(-1) };
-                let Some(file) = l.items.iter().find(|i| !i.is_folder()) else { return LRESULT(-1) };
-                let Ok(d) = dragdrop::data_object(&l.folder, &[file], (*app).hwnd) else { return LRESULT(-1) };
+                let Some(l) = nav::listing_of(app, tab) else {
+                    return LRESULT(-1);
+                };
+                let Some(file) = l.items.iter().find(|i| !i.is_folder()) else {
+                    return LRESULT(-1);
+                };
+                let Ok(d) = dragdrop::data_object(&l.folder, &[file], (*app).hwnd) else {
+                    return LRESULT(-1);
+                };
                 set_data(Some(d.clone()));
-                LRESULT(target.DragEnter(&d, keys, pt, &mut effect).map_or(-1, |_| effect.0 as isize))
+                LRESULT(
+                    target.DragEnter(&d, keys, pt, &mut effect).map_or(-1, |_| effect.0 as isize),
+                )
             }
         },
         1 => {
@@ -792,7 +1163,11 @@ unsafe fn drop_hook(app: *mut App, list: HWND, wparam: WPARAM, lparam: LPARAM) -
             let _ = target.DragLeave();
             LRESULT(0)
         }
-        _ => LRESULT(dual::pane_of(app, list).and_then(|p| p.view.drop_row).map_or(0, |r| r as isize + 1)),
+        _ => LRESULT(
+            dual::pane_of(app, list)
+                .and_then(|p| p.view.drop_row)
+                .map_or(0, |r| r as isize + 1),
+        ),
     }
 }
 
@@ -800,31 +1175,49 @@ unsafe fn drop_hook(app: *mut App, list: HWND, wparam: WPARAM, lparam: LPARAM) -
 /// by its list at drag time (a drag from the other pane keeps the focus there).
 pub(crate) unsafe fn register_drop(app: *mut App, list: HWND) {
     let ptr = app as usize;
-    let tab_of = move |app: *mut App| unsafe { dual::pane_of(app, list).map(|p| p.tab) };
+    // The callbacks must be Send + Sync (0.101's implement objects): the handle travels as an integer,
+    // the cached target as an agile reference, shared state behind Arc<Mutex<..>>.
+    let lh = list.0 as isize;
+    let tab_of =
+        move |app: *mut App| unsafe { dual::pane_of(app, HWND(lh as *mut c_void)).map(|p| p.tab) };
     // The forwarder re-enters a target only when pick returns a different object, so reuse it per (listing, item).
     #[allow(clippy::type_complexity)] // a local drop-target cache, named once here
-    let last: std::rc::Rc<RefCell<Option<((String, Option<String>), IDropTarget)>>> = Default::default();
+    let last: std::sync::Arc<
+        std::sync::Mutex<Option<((String, Option<String>), AgileReference<IDropTarget>)>>,
+    > = Default::default();
     let cache = last.clone();
     let pick = move |pt: POINTL| -> Option<IDropTarget> {
         let app = ptr as *mut App;
         unsafe {
             let hwnd = (*app).hwnd;
             let l = nav::listing_of(app, tab_of(app)?)?;
-            let i = row_at(list, pt);
-            let folder_item = usize::try_from(i).ok().and_then(|i| l.items.get(i)).filter(|it| it.is_folder());
+            let i = row_at(HWND(lh as *mut c_void), pt);
+            let folder_item =
+                usize::try_from(i).ok().and_then(|i| l.items.get(i)).filter(|it| it.is_folder());
             // By parsing names, the item's too: a PIDL's address can be reused by a later folder's allocation, and a
             // reload, sort or filter during the drag puts another item at the row.
-            let key = (l.folder.parsing_name.clone(), folder_item.map(|it| it.parsing_name()));
-            if let Some((k, t)) = &*last.borrow()
-                && *k == key {
-                    return Some(t.clone());
+            let key = (
+                l.folder.parsing_name.clone(),
+                folder_item.map(|it| it.parsing_name()),
+            );
+            if let Some((k, t)) = &*rexplorer_core::com::lock(&last)
+                && *k == key
+            {
+                let resolved = t.resolve();
+                if let Err(e) = &resolved {
+                    rexplorer_core::diag::event(
+                        "com-resolve-failed",
+                        format!("drop target hresult={:#010x}", e.code().0),
+                    );
                 }
+                return resolved.ok();
+            }
             let target = match folder_item {
                 Some(it) => dragdrop::item_drop_target(&l.folder, it, hwnd),
                 None => dragdrop::folder_drop_target(&l.folder, hwnd),
             }
             .ok()?;
-            *last.borrow_mut() = Some((key, target.clone()));
+            *rexplorer_core::com::lock(&last) = AgileReference::new(&target).ok().map(|t| (key, t));
             Some(target)
         }
     };
@@ -832,7 +1225,7 @@ pub(crate) unsafe fn register_drop(app: *mut App, list: HWND) {
     let on_drop = move |pt: POINTL, data: &IDataObject| unsafe {
         let app = ptr as *mut App;
         let l = nav::listing_of(app, tab_of(app)?)?;
-        let dest = usize::try_from(row_at(list, pt))
+        let dest = usize::try_from(row_at(HWND(lh as *mut c_void), pt))
             .ok()
             .and_then(|i| l.items.get(i))
             .filter(|it| it.is_folder())
@@ -840,22 +1233,32 @@ pub(crate) unsafe fn register_drop(app: *mut App, list: HWND) {
         Some(record_drop(ptr, data, dest))
     };
     // The rows move under the pointer: the target kept for the old row is dropped with the scroll.
-    let scroll = edge_scroller(list, move || list_scroll_area(list), move || GetWindowLongPtrW(list, GWL_STYLE) as u32 & WS_HSCROLL.0 != 0, move |dx, dy| unsafe {
+    let scroll = edge_scroller(list, move || unsafe { list_scroll_area(HWND(lh as *mut c_void)) }, move || unsafe { GetWindowLongPtrW(HWND(lh as *mut c_void), GWL_STYLE) } as u32 & WS_HSCROLL.0 != 0, move |dx, dy| unsafe {
+        let list = HWND(lh as *mut c_void);
         let mut r = RECT::default();
         let top = SendMessageW(list, LVM_GETTOPINDEX, None, None).0;
         SendMessageW(list, LVM_GETITEMRECT, Some(WPARAM(top.max(0) as usize)), Some(LPARAM(&mut r as *mut _ as isize)));
         let row = (r.bottom - r.top).max(16);
         SendMessageW(list, LVM_SCROLL, Some(WPARAM((dx * row) as usize)), Some(LPARAM((dy * row) as isize)));
-        *cache.borrow_mut() = None;
+        *rexplorer_core::com::lock(&cache) = None;
     });
     // The folder row the forwarder's target is for; the folder itself (a drop on blank space or a file) is not marked.
     let mark = move |pt: Option<POINTL>| unsafe {
         let app = ptr as *mut App;
         let l = tab_of(app).and_then(|t| nav::listing_of(app, t));
-        let row = pt.and_then(|pt| usize::try_from(row_at(list, pt)).ok()).filter(|&i| l.and_then(|l| l.items.get(i)).is_some_and(|it| it.is_folder()));
-        set_drop_row_of(app, list, row);
+        let row = pt
+            .and_then(|pt| usize::try_from(row_at(HWND(lh as *mut c_void), pt)).ok())
+            .filter(|&i| l.and_then(|l| l.items.get(i)).is_some_and(|it| it.is_folder()));
+        set_drop_row_of(app, HWND(lh as *mut c_void), row);
     };
-    let target = dragdrop::register_scrolling(list, Box::new(pick), Some(Box::new(on_drop)), Some(scroll), Some(Box::new(mark))).ok();
+    let target = dragdrop::register_scrolling(
+        list,
+        Box::new(pick),
+        Some(Box::new(on_drop)),
+        Some(scroll),
+        Some(Box::new(mark)),
+    )
+    .ok();
     LIST_DROP.with_borrow_mut(|s| s.push((list, target, None)));
 }
 
@@ -865,7 +1268,10 @@ unsafe fn list_scroll_area(list: HWND) -> RECT {
     let header = HWND(SendMessageW(list, LVM_GETHEADER, None, None).0 as *mut c_void);
     let mut h = RECT::default();
     if IsWindowVisible(header).as_bool() && GetWindowRect(header, &mut h).is_ok() {
-        let mut corner = POINT { x: h.left, y: h.bottom };
+        let mut corner = POINT {
+            x: h.left,
+            y: h.bottom,
+        };
         let _ = ScreenToClient(list, &mut corner);
         r.top = r.top.max(corner.y);
     }
@@ -874,18 +1280,37 @@ unsafe fn list_scroll_area(list: HWND) -> RECT {
 
 /// The auto scroll of a drop target on `window` (`dragdrop::AutoScroll`): zones along the edges of `area` (client
 /// coordinates), sideways only while `horizontal` says the window can; `scroll(columns, rows)` moves it.
-pub(crate) fn edge_scroller(window: HWND, area: impl Fn() -> RECT + 'static, horizontal: impl Fn() -> bool + 'static, scroll: impl Fn(i32, i32) + 'static) -> dragdrop::AutoScroll {
-    let state = RefCell::new((dragdrop::EdgeScroll::default(), dragdrop::EdgeScroll::default()));
-    let scroll = std::rc::Rc::new(scroll);
+pub(crate) fn edge_scroller(
+    window: HWND,
+    area: impl Fn() -> RECT + Send + Sync + 'static,
+    horizontal: impl Fn() -> bool + Send + Sync + 'static,
+    scroll: impl Fn(i32, i32) + Send + Sync + 'static,
+) -> dragdrop::AutoScroll {
+    // Send + Sync throughout (0.101's implement objects): state behind a Mutex, the handle as an integer.
+    let state = std::sync::Mutex::new((
+        dragdrop::EdgeScroll::default(),
+        dragdrop::EdgeScroll::default(),
+    ));
+    let scroll = std::sync::Arc::new(scroll);
+    let wh = window.0 as isize;
     Box::new(move |pt| unsafe {
+        let window = HWND(wh as *mut c_void);
         let mut p = POINT { x: pt.x, y: pt.y };
         let _ = ScreenToClient(window, &mut p);
         let (a, dpi, now) = (area(), GetDpiForWindow(window), std::time::Instant::now());
-        let mut s = state.borrow_mut();
+        let mut s = rexplorer_core::com::lock(&state);
         let dy = s.0.step(dragdrop::edge_zone(p.y - a.top, a.bottom - a.top, dpi), now);
-        let dx = s.1.step(if horizontal() { dragdrop::edge_zone(p.x - a.left, a.right - a.left, dpi) } else { 0 }, now);
+        let dx = s.1.step(
+            if horizontal() {
+                dragdrop::edge_zone(p.x - a.left, a.right - a.left, dpi)
+            } else {
+                0
+            },
+            now,
+        );
         let scroll = scroll.clone();
-        (dx != 0 || dy != 0).then(|| Box::new(move || scroll(dx, dy)) as Box<dyn FnOnce()>)
+        (dx != 0 || dy != 0)
+            .then(|| Box::new(move || scroll(dx, dy)) as Box<dyn FnOnce() + Send + Sync>)
     })
 }
 
@@ -893,13 +1318,20 @@ pub(crate) fn edge_scroller(window: HWND, area: impl Fn() -> RECT + 'static, hor
 /// copies and moves as a transfer, shortcuts ("Create shortcuts here", Alt or a system folder) as the .lnk files
 /// that appeared. A drop that did nothing (refused, cancelled, its right-drag menu dismissed) gives an empty entry,
 /// which is not recorded.
-pub(crate) fn plan_drop(data: &IDataObject, dest: String) -> impl FnOnce(windows::Win32::System::Ole::DROPEFFECT) -> Op + use<> {
+pub(crate) fn plan_drop(
+    data: &IDataObject,
+    dest: String,
+) -> impl FnOnce(windows::Win32::System::Ole::DROPEFFECT) -> Op + use<> {
     let pairs = plan_transfer(&dragdrop::hdrop_paths(data), &dest);
     let links = shortcut_names(&dest);
     move |effect| drop_entry(effect, pairs, || new_shortcuts(&dest, &links))
 }
 
-fn drop_entry(effect: windows::Win32::System::Ole::DROPEFFECT, pairs: Vec<undo::Sent>, links: impl FnOnce() -> Vec<String>) -> Op {
+fn drop_entry(
+    effect: windows::Win32::System::Ole::DROPEFFECT,
+    pairs: Vec<undo::Sent>,
+    links: impl FnOnce() -> Vec<String>,
+) -> Op {
     use windows::Win32::System::Ole::{DROPEFFECT_LINK, DROPEFFECT_NONE};
     if effect == DROPEFFECT_NONE {
         Op::Transfer(Vec::new())
@@ -918,13 +1350,22 @@ pub(crate) fn record_drop(app: usize, data: &IDataObject, dest: String) -> dragd
 
 /// The .lnk file names in `dir`.
 fn shortcut_names(dir: &str) -> std::collections::HashSet<String> {
-    let Ok(rd) = std::fs::read_dir(dir) else { return Default::default() };
-    rd.filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.to_lowercase().ends_with(".lnk")).collect()
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return Default::default();
+    };
+    rd.filter_map(|e| e.ok())
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| n.to_lowercase().ends_with(".lnk"))
+        .collect()
 }
 
 /// Full paths of the .lnk files in `dir` that `before` did not list.
 fn new_shortcuts(dir: &str, before: &std::collections::HashSet<String>) -> Vec<String> {
-    let mut v: Vec<String> = shortcut_names(dir).into_iter().filter(|n| !before.contains(n)).map(|n| std::path::Path::new(dir).join(n).to_string_lossy().into_owned()).collect();
+    let mut v: Vec<String> = shortcut_names(dir)
+        .into_iter()
+        .filter(|n| !before.contains(n))
+        .map(|n| std::path::Path::new(dir).join(n).to_string_lossy().into_owned())
+        .collect();
     v.sort();
     v
 }
@@ -933,36 +1374,68 @@ fn new_shortcuts(dir: &str, before: &std::collections::HashSet<String>) -> Vec<S
 /// where it is. One shell target per key, failures included, kept while the pointer stays on it.
 /// `scroll` moves the window by rows while a drag rests at its top or bottom edge; `mark` shows where a drag would drop
 /// (the screen point whose target takes it, None for none).
-pub(crate) unsafe fn register_folder_drop(app: *mut App, window: HWND, scroll: Option<fn(HWND, i32)>, mark: Option<fn(HWND, Option<POINT>)>, at: impl Fn(*mut App, POINTL) -> Option<(String, nav::Target)> + 'static) {
+pub(crate) unsafe fn register_folder_drop(
+    app: *mut App,
+    window: HWND,
+    scroll: Option<fn(HWND, i32)>,
+    mark: Option<fn(HWND, Option<POINT>)>,
+    at: impl Fn(*mut App, POINTL) -> Option<(String, nav::Target)> + Send + Sync + 'static,
+) {
     let ptr = app as usize;
     // A key that does not resolve is cached too, or ShellFolder::parse would run on every DragOver.
+    // Arc<Mutex<..>> and agile references: the callbacks must be Send + Sync for 0.101's implement objects.
     #[allow(clippy::type_complexity)] // a local drop-target cache, named once here
-    let last: std::rc::Rc<RefCell<Option<(String, Option<IDropTarget>)>>> = Default::default();
+    let last: std::sync::Arc<
+        std::sync::Mutex<Option<(String, Option<AgileReference<IDropTarget>>)>>,
+    > = Default::default();
     let seen = last.clone();
     let pick = move |pt: POINTL| -> Option<IDropTarget> {
         let app = ptr as *mut App;
         let (key, target) = at(app, pt)?;
-        if let Some((k, t)) = &*last.borrow()
-            && *k == key {
-                return t.clone();
-            }
+        if let Some((k, t)) = &*rexplorer_core::com::lock(&last)
+            && *k == key
+        {
+            return t.as_ref().and_then(|t| t.resolve().ok());
+        }
         let pidl = match target {
             nav::Target::Pidl(p) | nav::Target::Search(_, p) => Some(p),
             nav::Target::Name(n) => rexplorer_core::ShellFolder::parse(&n).ok().map(|f| f.pidl),
         };
         let t = pidl.and_then(|p| unsafe { dragdrop::pidl_drop_target(&p, (*app).hwnd) }.ok());
-        *last.borrow_mut() = Some((key, t.clone()));
+        *rexplorer_core::com::lock(&last) =
+            Some((key, t.as_ref().and_then(|t| AgileReference::new(t).ok())));
         t
     };
     // The forwarder calls this only while a target is current, which is the one picked for the last key.
     let on_drop = move |_: POINTL, data: &IDataObject| {
-        let dest = seen.borrow().as_ref().map(|(k, _)| k.clone())?;
+        let dest = rexplorer_core::com::lock(&seen).as_ref().map(|(k, _)| k.clone())?;
         // A Home tile can be a file: a drop on it opens the file with the dropped items and copies nothing.
         std::path::Path::new(&dest).is_dir().then(|| record_drop(ptr, data, dest))
     };
-    let scroll = scroll.map(|f| edge_scroller(window, move || unsafe { window_client(window) }, || false, move |_, dy| f(window, dy)));
-    let mark = mark.map(|f| Box::new(move |pt: Option<POINTL>| f(window, pt.map(|p| POINT { x: p.x, y: p.y }))) as dragdrop::Mark);
-    let _ = dragdrop::register_scrolling(window, Box::new(pick), Some(Box::new(on_drop)), scroll, mark);
+    let wh = window.0 as isize;
+    let scroll = scroll.map(|f| {
+        edge_scroller(
+            window,
+            move || unsafe { window_client(HWND(wh as *mut c_void)) },
+            || false,
+            move |_, dy| f(HWND(wh as *mut c_void), dy),
+        )
+    });
+    let mark = mark.map(|f| {
+        Box::new(move |pt: Option<POINTL>| {
+            f(
+                HWND(wh as *mut c_void),
+                pt.map(|p| POINT { x: p.x, y: p.y }),
+            )
+        }) as dragdrop::Mark
+    });
+    let _ = dragdrop::register_scrolling(
+        window,
+        Box::new(pick),
+        Some(Box::new(on_drop)),
+        scroll,
+        mark,
+    );
 }
 
 unsafe fn window_client(window: HWND) -> RECT {
@@ -973,36 +1446,63 @@ unsafe fn window_client(window: HWND) -> RECT {
 
 /// Scrolls the sidebar by `rows` the way its mouse wheel does (one notch is three rows).
 fn scroll_sidebar(window: HWND, rows: i32) {
-    unsafe { SendMessageW(window, WM_MOUSEWHEEL, Some(WPARAM(((-rows * 40) as i16 as u16 as usize) << 16)), Some(LPARAM(0))) };
+    unsafe {
+        SendMessageW(
+            window,
+            WM_MOUSEWHEEL,
+            Some(WPARAM(((-rows * 40) as i16 as u16 as usize) << 16)),
+            Some(LPARAM(0)),
+        )
+    };
 }
 
 /// Scrolls the Home page by `rows` as its scroll bar's line buttons do.
 fn scroll_home(window: HWND, rows: i32) {
     let cmd = if rows < 0 { SB_LINEUP } else { SB_LINEDOWN };
     for _ in 0..rows.abs() {
-        unsafe { SendMessageW(window, WM_VSCROLL, Some(WPARAM(cmd.0 as usize)), Some(LPARAM(0))) };
+        unsafe {
+            SendMessageW(
+                window,
+                WM_VSCROLL,
+                Some(WPARAM(cmd.0 as usize)),
+                Some(LPARAM(0)),
+            )
+        };
     }
 }
 
 /// Drop targets on the sidebar rows, the crumbs, the tabs and the Home tiles.
 #[allow(clippy::needless_borrow)] // the explicit borrow of a raw-pointer field silences rustc's dangerous_implicit_autorefs
 pub(crate) unsafe fn register_folder_drops(app: *mut App) {
-    register_folder_drop(app, (*app).sidebar, Some(scroll_sidebar), Some(sidebar::drag_mark), |app, pt| unsafe {
-        let s = (*app).sidebar;
-        // A bookmark that has not answered takes no drop: asking it for a target would hold the window up.
-        let row = sidebar::row_at_screen(s, pt.x, pt.y).filter(|&i| !sidebar::is_plain(s, i))?;
-        let t = sidebar::target(s, row);
-        (!t.is_empty()).then(|| (t.clone(), nav::Target::Name(t)))
-    });
-    register_folder_drop(app, (*app).crumbs, None, Some(breadcrumb::drag_mark), |app, pt| unsafe {
-        // The bar shows the destination while loading (as CN_CRUMB ignores clicks then).
-        if cur(app).loading.is_some() {
-            return None;
-        }
-        let c = cur(app).crumbs.get(breadcrumb::crumb_at_screen((*app).crumbs, pt.x, pt.y)?)?;
-        // Archive crumbs have no pidl: no drop.
-        Some((c.parsing.clone(), nav::Target::Pidl(c.pidl.clone()?)))
-    });
+    register_folder_drop(
+        app,
+        (*app).sidebar,
+        Some(scroll_sidebar),
+        Some(sidebar::drag_mark),
+        |app, pt| unsafe {
+            let s = (*app).sidebar;
+            // A bookmark that has not answered takes no drop: asking it for a target would hold the window up.
+            let row =
+                sidebar::row_at_screen(s, pt.x, pt.y).filter(|&i| !sidebar::is_plain(s, i))?;
+            let t = sidebar::target(s, row);
+            (!t.is_empty()).then(|| (t.clone(), nav::Target::Name(t)))
+        },
+    );
+    register_folder_drop(
+        app,
+        (*app).crumbs,
+        None,
+        Some(breadcrumb::drag_mark),
+        |app, pt| unsafe {
+            // The bar shows the destination while loading (as CN_CRUMB ignores clicks then).
+            if cur(app).loading.is_some() {
+                return None;
+            }
+            let c = cur(app).crumbs.get(breadcrumb::crumb_at_screen((*app).crumbs, pt.x, pt.y)?)?;
+            // Archive crumbs have no pidl: no drop.
+            Some((c.parsing.clone(), nav::Target::Pidl(c.pidl.clone()?)))
+        },
+    );
     register_folder_drop(app, (*app).strip, None, None, |app, pt| unsafe {
         let hit = tabs::tab_at_screen((*app).strip, pt.x, pt.y);
         tabs::drag_hover((*app).strip, hit);
@@ -1013,11 +1513,17 @@ pub(crate) unsafe fn register_folder_drops(app: *mut App) {
             _ => None,
         }
     });
-    register_folder_drop(app, (*app).home, Some(scroll_home), Some(home::drag_mark), |app, pt| unsafe {
-        // The tile's parsing name, not Entry::abs (a child of the virtual Home folder).
-        let key = home::tile_key_at_screen((*app).home, pt.x, pt.y)?;
-        Some((key.clone(), nav::Target::Name(key)))
-    });
+    register_folder_drop(
+        app,
+        (*app).home,
+        Some(scroll_home),
+        Some(home::drag_mark),
+        |app, pt| unsafe {
+            // The tile's parsing name, not Entry::abs (a child of the virtual Home folder).
+            let key = home::tile_key_at_screen((*app).home, pt.x, pt.y)?;
+            Some((key.clone(), nav::Target::Name(key)))
+        },
+    );
 }
 
 /// Screen point for a keyboard-opened menu: under the focused item's label when it is in view, else the list's
@@ -1025,12 +1531,29 @@ pub(crate) unsafe fn register_folder_drops(app: *mut App) {
 unsafe fn menu_point(list: HWND, item: Option<usize>) -> POINT {
     let mut client = RECT::default();
     let _ = GetClientRect(list, &mut client);
-    let mut r = RECT { left: LVIR_LABEL as i32, ..Default::default() };
-    let labelled = item.is_some_and(|i| SendMessageW(list, LVM_GETITEMRECT, Some(WPARAM(i)), Some(LPARAM(&mut r as *mut _ as isize))).0 != 0);
+    let mut r = RECT {
+        left: LVIR_LABEL as i32,
+        ..Default::default()
+    };
+    let labelled = item.is_some_and(|i| {
+        SendMessageW(
+            list,
+            LVM_GETITEMRECT,
+            Some(WPARAM(i)),
+            Some(LPARAM(&mut r as *mut _ as isize)),
+        )
+        .0 != 0
+    });
     let mut pt = if labelled && r.bottom > client.top && r.top < client.bottom {
-        POINT { x: r.left, y: r.bottom.min(client.bottom) }
+        POINT {
+            x: r.left,
+            y: r.bottom.min(client.bottom),
+        }
     } else {
-        POINT { x: client.left, y: client.top }
+        POINT {
+            x: client.left,
+            y: client.top,
+        }
     };
     let _ = ClientToScreen(list, &mut pt);
     pt
@@ -1069,7 +1592,11 @@ pub(crate) unsafe fn show_menu(app: *mut App, on_item: bool, at: Option<POINT>) 
     let Some(mut menu) = menu else { return };
     let home = listing(app).is_some_and(nav::is_home);
     // A folder's own tab and window: the sidebar's entries and functions; the shell's would start explorer.exe.
-    let opens = if on_item { folder_targets(app, &sel) } else { Vec::new() };
+    let opens = if on_item {
+        folder_targets(app, &sel)
+    } else {
+        Vec::new()
+    };
     let (tab_entry, window_entry) = folder_entries(opens.len());
     if tab_entry {
         menu.add_after_open(OPEN_TAB, tr("side.open_tab"));
@@ -1082,21 +1609,37 @@ pub(crate) unsafe fn show_menu(app: *mut App, on_item: bool, at: Option<POINT>) 
             menu.hide_verb(verb);
         }
     }
-    let location = if on_item { location_target(app, &sel, home) } else { None };
+    let location = if on_item {
+        location_target(app, &sel, home)
+    } else {
+        None
+    };
     if location.is_some() {
         menu.add_after_open(OPEN_LOCATION, tr("menu.list.open_location"));
     }
-    let folders = listing(app).is_some_and(|l| sel.iter().filter_map(|&i| l.items.get(i)).any(|i| i.is_folder()));
+    let folders = listing(app)
+        .is_some_and(|l| sel.iter().filter_map(|&i| l.items.get(i)).any(|i| i.is_folder()));
     // On Home a selection with a pinned folder offers Unpin; frequent folders offer Pin.
     let pinned = home
         && listing(app).is_some_and(|l| {
             let tiles = l.home.as_ref().map_or(&[][..], |c| &c.tiles[..]);
-            let pinned_key = |k: &str| tiles.iter().any(|t| t.pinned && t.key.eq_ignore_ascii_case(k));
-            sel.iter().filter_map(|&i| l.items.get(i)).any(|i| i.is_folder() && pinned_key(&i.parsing_name()))
+            let pinned_key =
+                |k: &str| tiles.iter().any(|t| t.pinned && t.key.eq_ignore_ascii_case(k));
+            sel.iter()
+                .filter_map(|&i| l.items.get(i))
+                .any(|i| i.is_folder() && pinned_key(&i.parsing_name()))
         });
     // Pinning applies to the current folder (background) or to selected folders of a shell listing.
     // Our own entry above the shell's in the list's context menu; Unpin on the Home page's folders.
-    let pin = if pinned { Entry::new(CMD_PIN as usize, tr("menu.list.unpin_home"), 0xE77A) } else { Entry::new(CMD_PIN as usize, &ui::hinted("menu.more.pin_home", "Ctrl+D"), 0xE718) };
+    let pin = if pinned {
+        Entry::new(CMD_PIN as usize, tr("menu.list.unpin_home"), 0xE77A)
+    } else {
+        Entry::new(
+            CMD_PIN as usize,
+            &ui::hinted("menu.more.pin_home", "Ctrl+D"),
+            0xE718,
+        )
+    };
     let mut own: Vec<Entry> = match (home, on_item) {
         (true, true) if folders => vec![pin],
         (true, _) => Vec::new(),
@@ -1104,15 +1647,31 @@ pub(crate) unsafe fn show_menu(app: *mut App, on_item: bool, at: Option<POINT>) 
         _ => Vec::new(),
     };
     if on_item && several_to_rename(app).is_some() {
-        own.push(Entry::new(CMD_RENAME_SEVERAL as usize, &ui::hinted("menu.list.rename_several", "Shift+F2"), 0xE8AC));
+        own.push(Entry::new(
+            CMD_RENAME_SEVERAL as usize,
+            &ui::hinted("menu.list.rename_several", "Shift+F2"),
+            0xE8AC,
+        ));
     }
     if on_item && !home && crate::own_cols::can_copy(app) {
-        own.push(Entry::new(CMD_COPY_SHA256 as usize, tr("menu.list.copy_sha256"), 0xE8C8));
+        own.push(Entry::new(
+            CMD_COPY_SHA256 as usize,
+            tr("menu.list.copy_sha256"),
+            0xE8C8,
+        ));
     }
     if on_item && !home && crate::tags::selection(app).is_some() {
-        own.push(Entry::new(CMD_TAGS as usize, &ui::hinted("menu.list.tags", "Ctrl+Shift+T"), 0xE8EC));
+        own.push(Entry::new(
+            CMD_TAGS as usize,
+            &ui::hinted("menu.list.tags", "Ctrl+Shift+T"),
+            0xE8EC,
+        ));
         if crate::tags::can_remove(app) {
-            own.push(Entry::new(CMD_REMOVE_TAGS as usize, tr("menu.list.remove_tags"), 0xE894));
+            own.push(Entry::new(
+                CMD_REMOVE_TAGS as usize,
+                tr("menu.list.remove_tags"),
+                0xE894,
+            ));
         }
     }
     // The background menu starts as Explorer's does: View, Sort by | Refresh, Paste (and our pin), then the shell's.
@@ -1125,17 +1684,44 @@ pub(crate) unsafe fn show_menu(app: *mut App, on_item: bool, at: Option<POINT>) 
                 Entry::submenu(tr("menu.list.view"), 0xE8A9, &ve, &vc, VIEW_BASE),
                 Entry::submenu(tr("menu.list.sort_by"), 0xE8CB, &se, &sc, SORT_BASE),
                 Entry::sep(),
-                Entry::new(CMD_REFRESH as usize, &ui::hinted("menu.list.refresh", "F5"), 0xE72C),
-                Entry::new(CMD_PASTE as usize, &ui::hinted("menu.list.paste", "Ctrl+V"), 0xE77F).enabled(commands::clipboard_has_files()),
-                Entry::new(CMD_PASTE_SHORTCUT as usize, tr("menu.list.paste_shortcut"), 0).enabled(commands::clipboard_has_files()),
+                Entry::new(
+                    CMD_REFRESH as usize,
+                    &ui::hinted("menu.list.refresh", "F5"),
+                    0xE72C,
+                ),
+                Entry::new(
+                    CMD_PASTE as usize,
+                    &ui::hinted("menu.list.paste", "Ctrl+V"),
+                    0xE77F,
+                )
+                .enabled(commands::clipboard_has_files()),
+                Entry::new(
+                    CMD_PASTE_SHORTCUT as usize,
+                    tr("menu.list.paste_shortcut"),
+                    0,
+                )
+                .enabled(commands::clipboard_has_files()),
             ],
         );
         menu.hide_verb("paste");
         menu.hide_verb("pastelink");
     }
     // A program: Explorer's "Run as administrator" (the shell's runas verb) as our entry, with its shield.
-    if on_item && !home && let [i] = sel[..] && listing(app).and_then(|l| l.items.get(i)).is_some_and(|it| runs_elevated(&it.file_name())) {
-        own.insert(0, Entry::new(CMD_RUN_AS as usize, &ui::hinted("menu.list.run_as_admin", "Ctrl+Shift+Enter"), 0xEA18));
+    if on_item
+        && !home
+        && let [i] = sel[..]
+        && listing(app)
+            .and_then(|l| l.items.get(i))
+            .is_some_and(|it| runs_elevated(&it.file_name()))
+    {
+        own.insert(
+            0,
+            Entry::new(
+                CMD_RUN_AS as usize,
+                &ui::hinted("menu.list.run_as_admin", "Ctrl+Shift+Enter"),
+                0xEA18,
+            ),
+        );
         menu.hide_verb("runas");
     }
     // Our pin entry stands for the shell's own, which would show the same words twice.
@@ -1144,7 +1730,11 @@ pub(crate) unsafe fn show_menu(app: *mut App, on_item: bool, at: Option<POINT>) 
     }
     // The bin's background menu holds Empty and Properties; Restore all items is ours, unless the shell lists one.
     if !on_item && bin_has_items(app) && !menu.has_verb("undelete") {
-        own.push(Entry::new(CMD_RESTORE_ALL as usize, tr("menu.more.restore_all"), 0xE777));
+        own.push(Entry::new(
+            CMD_RESTORE_ALL as usize,
+            tr("menu.more.restore_all"),
+            0xE777,
+        ));
     }
     if !own.is_empty() {
         own.push(Entry::sep());
@@ -1157,10 +1747,17 @@ pub(crate) unsafe fn show_menu(app: *mut App, on_item: bool, at: Option<POINT>) 
         (false, _) => Some(l.folder.parsing_name.clone()),
     });
     // Reading the folder can hang on a slow share: only when there is something to paste.
-    let paste_pairs = paste_dest.filter(|_| commands::clipboard_has_files()).map(|d| plan_transfer(&dragdrop::clipboard_paths(), &d)).unwrap_or_default();
+    let paste_pairs = paste_dest
+        .filter(|_| commands::clipboard_has_files())
+        .map(|d| plan_transfer(&dragdrop::clipboard_paths(), &d))
+        .unwrap_or_default();
     // What New will be told apart from: the menu pumps messages, and the change watch may reload the listing with the
     // new item before the pick returns.
-    let before = if on_item { None } else { commands::names_now(app) };
+    let before = if on_item {
+        None
+    } else {
+        commands::names_now(app)
+    };
     let picked = track_menu(app, menu, &own, pt);
     match picked {
         Ok(Picked::Rename) => begin_rename(app),
@@ -1180,7 +1777,11 @@ pub(crate) unsafe fn show_menu(app: *mut App, on_item: bool, at: Option<POINT>) 
             }
         }
         Ok(Picked::Own(_)) if home => {
-            verb_on_selection(app, if pinned { "unpinfromhome" } else { "pintohome" }, false);
+            verb_on_selection(
+                app,
+                if pinned { "unpinfromhome" } else { "pintohome" },
+                false,
+            );
             panes::sidebar_changed(app);
             SetTimer(Some(hwnd), TIMER_REFRESH, 300, None);
         }
@@ -1216,7 +1817,12 @@ pub(crate) unsafe fn show_menu(app: *mut App, on_item: bool, at: Option<POINT>) 
 
 /// Shows the shell's `menu` with `own` entries above it at `pt` and runs a shell command picked. The menu stays in
 /// `active_menu` meanwhile: a command may still be running (InvokeCommand pumps) after the pick.
-pub(crate) unsafe fn track_menu(app: *mut App, menu: ContextMenu, own: &[Entry], pt: POINT) -> Result<Picked> {
+pub(crate) unsafe fn track_menu(
+    app: *mut App,
+    menu: ContextMenu,
+    own: &[Entry],
+    pt: POINT,
+) -> Result<Picked> {
     let hwnd = (*app).hwnd;
     let mut bitmaps = Vec::new();
     let hmenu = ui::build_menu(hwnd, own, &mut bitmaps);
@@ -1226,7 +1832,9 @@ pub(crate) unsafe fn track_menu(app: *mut App, menu: ContextMenu, own: &[Entry],
     let picked = (*app)
         .active_menu
         .as_ref()
-        .map_or(Err(windows::Win32::Foundation::E_UNEXPECTED.into()), |m| m.show_in(hwnd, hmenu, at, pt.x, pt.y, extended));
+        .map_or(Err(windows::Win32::Foundation::E_UNEXPECTED.into()), |m| {
+            m.show_in(hwnd, hmenu, at, pt.x, pt.y, extended)
+        });
     (*app).active_menu = None;
     let _ = DestroyMenu(hmenu);
     for b in bitmaps {
@@ -1246,13 +1854,24 @@ const RECYCLE_BIN: &str = "::{645FF040-5081-101B-9F08-00AA002F954E}";
 
 /// What "Restore all items" acts on: when the Recycle Bin is the folder shown, every item of it, the `shown` rows and
 /// those a filter holds back (`held`); elsewhere nothing.
-fn restore_all_items<'a>(folder: &str, shown: &'a [ShellItem], held: &'a [ShellItem]) -> Vec<&'a ShellItem> {
-    if folder.eq_ignore_ascii_case(RECYCLE_BIN) { shown.iter().chain(held).collect() } else { Vec::new() }
+fn restore_all_items<'a>(
+    folder: &str,
+    shown: &'a [ShellItem],
+    held: &'a [ShellItem],
+) -> Vec<&'a ShellItem> {
+    if folder.eq_ignore_ascii_case(RECYCLE_BIN) {
+        shown.iter().chain(held).collect()
+    } else {
+        Vec::new()
+    }
 }
 
 /// The Recycle Bin is open, loaded and not empty (what its background menu and More offer "Restore all items" for).
 pub(crate) unsafe fn bin_has_items(app: *mut App) -> bool {
-    cur(app).loading.is_none() && listing(app).is_some_and(|l| !restore_all_items(&l.folder.parsing_name, &l.items, &l.held).is_empty())
+    cur(app).loading.is_none()
+        && listing(app).is_some_and(|l| {
+            !restore_all_items(&l.folder.parsing_name, &l.items, &l.held).is_empty()
+        })
 }
 
 /// Restore all items: the shell's own `undelete` on every item of the open Recycle Bin, as Windows does it (no
@@ -1260,7 +1879,18 @@ pub(crate) unsafe fn bin_has_items(app: *mut App) -> bool {
 pub(crate) unsafe fn restore_all(app: *mut App) {
     let hwnd = (*app).hwnd;
     // The menu holds its own references: the listing is let go before invoke_verb pumps messages (a reload may replace it).
-    let menu = if bin_has_items(app) { listing(app).and_then(|l| ContextMenu::for_items(&l.folder, &restore_all_items(&l.folder.parsing_name, &l.items, &l.held), hwnd).ok()) } else { None };
+    let menu = if bin_has_items(app) {
+        listing(app).and_then(|l| {
+            ContextMenu::for_items(
+                &l.folder,
+                &restore_all_items(&l.folder.parsing_name, &l.items, &l.held),
+                hwnd,
+            )
+            .ok()
+        })
+    } else {
+        None
+    };
     let done = menu.is_some_and(|m| m.invoke_verb(hwnd, "undelete", false).is_ok());
     if done {
         SetTimer(Some(hwnd), TIMER_REFRESH, 300, None);
@@ -1289,8 +1919,14 @@ unsafe fn folder_targets(app: *mut App, rows: &[usize]) -> Vec<String> {
         return Vec::new();
     }
     let names: Option<Vec<String>> = match source(app) {
-        Some(Source::Shell(l)) => rows.iter().map(|&i| l.items.get(i).filter(|it| it.is_folder()).map(|it| it.parsing_name())).collect(),
-        Some(Source::Search(s)) => rows.iter().map(|&i| s.rows.get(i).filter(|r| r.is_folder).map(|r| r.item.parsing_name())).collect(),
+        Some(Source::Shell(l)) => rows
+            .iter()
+            .map(|&i| l.items.get(i).filter(|it| it.is_folder()).map(|it| it.parsing_name()))
+            .collect(),
+        Some(Source::Search(s)) => rows
+            .iter()
+            .map(|&i| s.rows.get(i).filter(|r| r.is_folder).map(|r| r.item.parsing_name()))
+            .collect(),
         _ => None,
     };
     openable_folders(names)
@@ -1299,7 +1935,9 @@ unsafe fn folder_targets(app: *mut App, rows: &[usize]) -> Vec<String> {
 /// The folders `names` (None: not all folders) when every one opens in a tab: none is nameless or a Recycle Bin item
 /// (a deleted folder is restored, not browsed into a new tab).
 fn openable_folders(names: Option<Vec<String>>) -> Vec<String> {
-    names.filter(|n| n.iter().all(|p| !p.is_empty() && !rexplorer_core::menu::in_recycle_bin(p))).unwrap_or_default()
+    names
+        .filter(|n| n.iter().all(|p| !p.is_empty() && !rexplorer_core::menu::in_recycle_bin(p)))
+        .unwrap_or_default()
 }
 
 /// Whether the menu of `rows` offers "Open file location" for the item at `path`: one search result, or one file of
@@ -1309,15 +1947,26 @@ fn openable_folders(names: Option<Vec<String>>) -> Vec<String> {
 /// with nothing selected.
 fn offers_location(rows: usize, path: &str, folder: bool, home: bool) -> bool {
     let parent = std::path::Path::new(path).parent().is_some_and(|p| !p.as_os_str().is_empty());
-    rows == 1 && ui::is_fs_path(path) && parent && !path.to_lowercase().ends_with(".lnk") && !(home && folder)
-        && !std::path::Path::new(path).ancestors().skip(1).any(|a| a.extension().is_some() && a.is_file())
+    rows == 1
+        && ui::is_fs_path(path)
+        && parent
+        && !path.to_lowercase().ends_with(".lnk")
+        && !(home && folder)
+        && !std::path::Path::new(path)
+            .ancestors()
+            .skip(1)
+            .any(|a| a.extension().is_some() && a.is_file())
 }
 
 /// The path "Open file location" would show in the menu of the selected `rows`.
 unsafe fn location_target(app: *mut App, rows: &[usize], home: bool) -> Option<String> {
     let (path, folder) = match source(app)? {
-        Source::Search(s) => s.rows.get(*rows.first()?).map(|r| (r.item.parsing_name(), r.is_folder))?,
-        Source::Shell(l) if home => l.items.get(*rows.first()?).map(|i| (i.parsing_name(), i.is_folder()))?,
+        Source::Search(s) => {
+            s.rows.get(*rows.first()?).map(|r| (r.item.parsing_name(), r.is_folder))?
+        }
+        Source::Shell(l) if home => {
+            l.items.get(*rows.first()?).map(|i| (i.parsing_name(), i.is_folder()))?
+        }
         _ => return None,
     };
     offers_location(rows.len(), &path, folder, home).then_some(path)
@@ -1326,7 +1975,11 @@ unsafe fn location_target(app: *mut App, rows: &[usize], home: bool) -> Option<S
 /// Opens the folder that holds `path` in the active tab with the item selected and in view (what `--select` does in a
 /// new tab); Back returns to where the menu was opened.
 unsafe fn open_location(app: *mut App, path: &str) {
-    let Some(parent) = std::path::Path::new(path).parent().map(|p| p.to_string_lossy().into_owned()) else { return };
+    let Some(parent) =
+        std::path::Path::new(path).parent().map(|p| p.to_string_lossy().into_owned())
+    else {
+        return;
+    };
     cur(app).select_after = vec![path.to_string()];
     nav::go(app, nav::Target::Name(parent), nav::History::Push);
 }
@@ -1335,13 +1988,30 @@ unsafe fn open_location(app: *mut App, path: &str) {
 unsafe fn home_menu(app: *mut App, pt: POINT) {
     let p = &(*app).profile;
     let entries = [
-        Entry::new(CMD_REFRESH as usize, &ui::hinted("menu.list.refresh", "F5"), 0xE72C),
+        Entry::new(
+            CMD_REFRESH as usize,
+            &ui::hinted("menu.list.refresh", "F5"),
+            0xE72C,
+        ),
         Entry::sep(),
-        Entry { checked: p.show_recent, ..Entry::new(HOME_RECENT, tr("menu.list.show_recent"), 0) },
-        Entry { checked: p.show_frequent, ..Entry::new(HOME_FREQUENT, tr("menu.list.show_frequent"), 0) },
-        Entry { checked: p.show_cloud_files, ..Entry::new(HOME_CLOUD, tr("menu.list.show_cloud"), 0) },
+        Entry {
+            checked: p.show_recent,
+            ..Entry::new(HOME_RECENT, tr("menu.list.show_recent"), 0)
+        },
+        Entry {
+            checked: p.show_frequent,
+            ..Entry::new(HOME_FREQUENT, tr("menu.list.show_frequent"), 0)
+        },
+        Entry {
+            checked: p.show_cloud_files,
+            ..Entry::new(HOME_CLOUD, tr("menu.list.show_cloud"), 0)
+        },
         Entry::sep(),
-        Entry::new(CMD_FOLDER_OPTIONS as usize, tr("menu.more.folder_options"), 0xE713),
+        Entry::new(
+            CMD_FOLDER_OPTIONS as usize,
+            tr("menu.more.folder_options"),
+            0xE713,
+        ),
     ];
     match ui::pick_entries(app, &entries, pt.x, pt.y) {
         Some(HOME_RECENT) => folder_options::toggle(app, true),
@@ -1371,7 +2041,8 @@ pub(crate) unsafe fn pin_to_home(app: *mut App) {
             let (parent, item) = ShellFolder::split_pidl(&l.folder.pidl)?;
             return ContextMenu::for_items(&parent, &[&item], hwnd).ok();
         }
-        let folders: Vec<&ShellItem> = sel.iter().filter_map(|&i| l.items.get(i)).filter(|i| i.is_folder()).collect();
+        let folders: Vec<&ShellItem> =
+            sel.iter().filter_map(|&i| l.items.get(i)).filter(|i| i.is_folder()).collect();
         if folders.is_empty() {
             return None;
         }
@@ -1404,12 +2075,26 @@ unsafe fn draw_skeleton(app: *mut App, list: HWND, hdc: HDC) {
         let n = SendMessageW(header, HDM_GETITEMCOUNT, None, None).0.max(0) as usize;
         for i in 0..n.min(3) {
             let mut r = RECT::default();
-            SendMessageW(header, HDM_GETITEMRECT, Some(WPARAM(i)), Some(LPARAM(&mut r as *mut _ as isize)));
+            SendMessageW(
+                header,
+                HDM_GETITEMRECT,
+                Some(WPARAM(i)),
+                Some(LPARAM(&mut r as *mut _ as isize)),
+            );
             cols.push(r);
         }
     }
     // Contrast: a steady system-color bar, no pulse.
-    let color = t.contrast.map_or_else(|| theme::blend(t.selection, t.surface, if (*app).pulse { 0.75 } else { 0.5 }), |c| c.gray);
+    let color = t.contrast.map_or_else(
+        || {
+            theme::blend(
+                t.selection,
+                t.surface,
+                if (*app).pulse { 0.75 } else { 0.5 },
+            )
+        },
+        |c| c.gray,
+    );
     let (row, pad) = (sc(28), sc(12));
     // Name bar up to the second column; detail bars at the second and third (or at 55% / 75% without a header).
     let name_right = cols.get(1).map_or(w, |c| c.left - pad);
@@ -1419,12 +2104,27 @@ unsafe fn draw_skeleton(app: *mut App, list: HWND, hdc: HDC) {
     };
     for r in 0..8 {
         let cy = top + r * row + row / 2;
-        let bar = |left: i32, right: i32, h: i32| RECT { left, top: cy - h / 2, right: right.max(left), bottom: cy + h / 2 };
+        let bar = |left: i32, right: i32, h: i32| RECT {
+            left,
+            top: cy - h / 2,
+            right: right.max(left),
+            bottom: cy + h / 2,
+        };
         theme::fill_round(hdc, &bar(pad, pad + sc(16), sc(16)), color, sc(4));
         let x = pad + sc(28);
-        theme::fill_round(hdc, &bar(x, (x + w * 40 / 100).min(name_right), sc(10)), color, sc(10));
+        theme::fill_round(
+            hdc,
+            &bar(x, (x + w * 40 / 100).min(name_right), sc(10)),
+            color,
+            sc(10),
+        );
         for &(left, right) in &details {
-            theme::fill_round(hdc, &bar(left, (left + w * 15 / 100).min(right), sc(10)), color, sc(10));
+            theme::fill_round(
+                hdc,
+                &bar(left, (left + w * 15 / 100).min(right), sc(10)),
+                color,
+                sc(10),
+            );
         }
     }
 }
@@ -1436,7 +2136,14 @@ pub(crate) unsafe fn on_key(app: *mut App, key: VIRTUAL_KEY) {
     match key {
         // Windows 11 Explorer: Backspace goes Back (Alt+Up goes up).
         VK_BACK => nav::go_back(app),
-        VK_F2 if matches!(source(app), Some(Source::Shell(_) | Source::Search(_) | Source::Archive(_) | Source::Sftp(_))) => begin_rename(app),
+        VK_F2
+            if matches!(
+                source(app),
+                Some(Source::Shell(_) | Source::Search(_) | Source::Archive(_) | Source::Sftp(_))
+            ) =>
+        {
+            begin_rename(app)
+        }
         VK_DELETE => verb_on_selection(app, "delete", shift),
         VK_C if ctrl && !shift => verb_on_selection(app, "copy", false),
         VK_X if ctrl => verb_on_selection(app, "cut", false),
@@ -1448,7 +2155,14 @@ pub(crate) unsafe fn on_key(app: *mut App, key: VIRTUAL_KEY) {
 
 /// File types Explorer offers "Run as administrator" on (their classes carry the runas verb).
 fn runs_elevated(name: &str) -> bool {
-    std::path::Path::new(name).extension().and_then(|e| e.to_str()).is_some_and(|e| ["exe", "bat", "cmd", "com", "msi", "msc"].iter().any(|x| e.eq_ignore_ascii_case(x)))
+    std::path::Path::new(name)
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| {
+            ["exe", "bat", "cmd", "com", "msi", "msc"]
+                .iter()
+                .any(|x| e.eq_ignore_ascii_case(x))
+        })
 }
 
 /// Ctrl+Shift+Enter and the menu entry: the shell's runas verb on the one selected program; beeps otherwise.
@@ -1480,14 +2194,24 @@ fn quoted_paths(paths: &[String]) -> String {
 pub(crate) unsafe fn copy_as_path(app: *mut App) {
     let rows = selected_indices((*app).list);
     let names: Vec<String> = match source(app) {
-        Some(Source::Shell(l)) if !rows.is_empty() => rows.iter().filter_map(|&i| l.items.get(i)).map(|it| it.parsing_name()).collect(),
-        Some(Source::Search(s)) if !rows.is_empty() => rows.iter().filter_map(|&i| s.rows.get(i)).map(|r| r.item.parsing_name()).collect(),
+        Some(Source::Shell(l)) if !rows.is_empty() => rows
+            .iter()
+            .filter_map(|&i| l.items.get(i))
+            .map(|it| it.parsing_name())
+            .collect(),
+        Some(Source::Search(s)) if !rows.is_empty() => rows
+            .iter()
+            .filter_map(|&i| s.rows.get(i))
+            .map(|r| r.item.parsing_name())
+            .collect(),
         Some(src) => vec![src.parsing_name()],
         None => Vec::new(),
     };
     // shortcut: Home's recent files without a path-shaped parsing name are skipped (beep); no core accessor for SIGDN_FILESYSPATH.
-    let paths: Vec<String> = names.into_iter().filter(|p| ui::is_fs_path(p) && pastable(p)).collect();
-    if paths.is_empty() || dragdrop::set_clipboard_text((*app).hwnd, &quoted_paths(&paths)).is_err() {
+    let paths: Vec<String> =
+        names.into_iter().filter(|p| ui::is_fs_path(p) && pastable(p)).collect();
+    if paths.is_empty() || dragdrop::set_clipboard_text((*app).hwnd, &quoted_paths(&paths)).is_err()
+    {
         let _ = MessageBeep(MB_OK);
     }
 }
@@ -1511,7 +2235,12 @@ unsafe fn fit(app: *mut App, only: Option<usize>) {
     let header = HWND(SendMessageW((*app).list, LVM_GETHEADER, None, None).0 as *mut c_void);
     let n = SendMessageW(header, HDM_GETITEMCOUNT, None, None).0.max(0) as usize;
     for i in (0..n).filter(|&i| only.is_none_or(|p| p == i)) {
-        SendMessageW((*app).list, LVM_SETCOLUMNWIDTH, Some(WPARAM(i)), Some(LPARAM(LVSCW_AUTOSIZE as isize)));
+        SendMessageW(
+            (*app).list,
+            LVM_SETCOLUMNWIDTH,
+            Some(WPARAM(i)),
+            Some(LPARAM(LVSCW_AUTOSIZE as isize)),
+        );
     }
     SetTimer(Some((*app).hwnd), crate::TIMER_COLUMNS, 100, None);
 }
@@ -1520,7 +2249,8 @@ unsafe fn fit(app: *mut App, only: Option<usize>) {
 pub(crate) unsafe fn cancel_cut(app: *mut App) {
     // The cached set may be older than the clipboard: never empty something copied elsewhere a moment ago.
     refresh_cut(app);
-    let shown = listing(app).is_some_and(|l| (0..l.items.len()).any(|i| is_cut(app, (*app).active, i)));
+    let shown =
+        listing(app).is_some_and(|l| (0..l.items.len()).any(|i| is_cut(app, (*app).active, i)));
     if shown {
         dragdrop::clear_clipboard((*app).hwnd);
         refresh_cut(app);
@@ -1531,9 +2261,13 @@ pub(crate) unsafe fn cancel_cut(app: *mut App) {
 /// Copy and Cut in a file system folder, without the shell's verb (`dragdrop::to_clipboard`). False when it does not
 /// apply or failed: the caller runs the verb instead.
 unsafe fn to_clipboard(app: *mut App, rows: &[usize], cut: bool) -> bool {
-    let Some(Source::Shell(l)) = source(app) else { return false };
+    let Some(Source::Shell(l)) = source(app) else {
+        return false;
+    };
     let items: Vec<&ShellItem> = rows.iter().filter_map(|&i| l.items.get(i)).collect();
-    !items.is_empty() && std::path::Path::new(&l.folder.parsing_name).is_absolute() && dragdrop::to_clipboard(&l.folder, &items, (*app).hwnd, cut).is_ok()
+    !items.is_empty()
+        && std::path::Path::new(&l.folder.parsing_name).is_absolute()
+        && dragdrop::to_clipboard(&l.folder, &items, (*app).hwnd, cut).is_ok()
 }
 
 pub(crate) unsafe fn selection_menu(app: *mut App, rows: &[usize]) -> Option<ContextMenu> {
@@ -1556,22 +2290,36 @@ pub(crate) unsafe fn selection_menu(app: *mut App, rows: &[usize]) -> Option<Con
 /// checked: Ctrl+A in a huge folder would ask every item.
 pub(crate) unsafe fn can_delete(app: *mut App, rows: &[usize]) -> bool {
     use windows::Win32::System::SystemServices::{SFGAO_CANDELETE, SFGAO_FILESYSTEM};
-    let Some(Source::Shell(l)) = source(app) else { return true };
+    let Some(Source::Shell(l)) = source(app) else {
+        return true;
+    };
     if std::path::Path::new(&l.folder.parsing_name).is_absolute() {
         return true;
     }
     let mask = SFGAO_CANDELETE.0 | SFGAO_FILESYSTEM.0;
-    rows.iter().filter_map(|&i| l.items.get(i)).all(|it| it.attributes(mask) & mask != 0)
+    rows.iter()
+        .filter_map(|&i| l.items.get(i))
+        .all(|it| it.attributes(mask) & mask != 0)
 }
 
 /// File system paths of the selected rows, or None when a row is not a plain file or folder: a shell listing of a
 /// real directory other than Home (one check, not one per row), or search results with drive or UNC paths.
 pub(crate) unsafe fn selected_paths(app: *mut App, rows: &[usize]) -> Option<Vec<String>> {
     let paths: Vec<String> = match source(app)? {
-        Source::Shell(l) if !nav::is_home(l) && std::path::Path::new(&l.folder.parsing_name).is_dir() => {
-            rows.iter().filter_map(|&i| l.items.get(i)).map(|it| it.parsing_name()).collect()
+        Source::Shell(l)
+            if !nav::is_home(l) && std::path::Path::new(&l.folder.parsing_name).is_dir() =>
+        {
+            rows.iter()
+                .filter_map(|&i| l.items.get(i))
+                .map(|it| it.parsing_name())
+                .collect()
         }
-        Source::Search(s) => rows.iter().filter_map(|&i| s.rows.get(i)).map(|r| r.item.parsing_name()).filter(|p| ui::is_fs_path(p)).collect(),
+        Source::Search(s) => rows
+            .iter()
+            .filter_map(|&i| s.rows.get(i))
+            .map(|r| r.item.parsing_name())
+            .filter(|p| ui::is_fs_path(p))
+            .collect(),
         _ => return None,
     };
     (paths.len() == rows.len() && !paths.is_empty()).then_some(paths)
@@ -1580,10 +2328,17 @@ pub(crate) unsafe fn selected_paths(app: *mut App, rows: &[usize]) -> Option<Vec
 /// On Home, the keys of the selected rows the shell cannot delete (cloud files: shared with the user, recent on another
 /// device) and the other `rows`; None elsewhere, or when one of them is a tile (only rows can be taken off Home).
 unsafe fn home_cloud(app: *mut App, rows: &[usize]) -> Option<(Vec<String>, Vec<usize>)> {
-    let Some(Source::Shell(l)) = source(app) else { return None };
+    let Some(Source::Shell(l)) = source(app) else {
+        return None;
+    };
     let page = l.home.as_ref().filter(|_| nav::is_home(l))?;
-    let (rest, cloud): (Vec<usize>, Vec<usize>) = rows.iter().partition(|&&i| can_delete(app, &[i]));
-    let keys: Vec<String> = cloud.iter().filter_map(|&i| l.items.get(i)).map(|it| it.parsing_name()).collect();
+    let (rest, cloud): (Vec<usize>, Vec<usize>) =
+        rows.iter().partition(|&&i| can_delete(app, &[i]));
+    let keys: Vec<String> = cloud
+        .iter()
+        .filter_map(|&i| l.items.get(i))
+        .map(|it| it.parsing_name())
+        .collect();
     let on_page = |k: &String| page.rows.iter().any(|e| e.key.eq_ignore_ascii_case(k));
     (keys.len() == cloud.len() && keys.iter().all(on_page)).then_some((keys, rest))
 }
@@ -1628,18 +2383,24 @@ unsafe fn verb_on_rows(app: *mut App, verb: &str, shift: bool, rows: &[usize]) {
     let hwnd = (*app).hwnd;
     // Every delete of the selection (key, menu, command bar, palette) comes here: the reload after it selects the next row.
     let deleting = (verb == "delete").then(|| nav::delete_starts(app, rows));
-    let picks = if verb == "delete" { source::search_picks(app, rows) } else { Vec::new() };
+    let picks = if verb == "delete" {
+        source::search_picks(app, rows)
+    } else {
+        Vec::new()
+    };
     // To the Recycle Bin through IFileOperation, so Ctrl+Z can restore it; Shift+Delete, Home and virtual items keep the shell's verb.
-    if verb == "delete" && !shift
-        && let Some(paths) = selected_paths(app, rows) {
-            let done = undo::recycle(hwnd, &paths, false);
-            (*app).undo.record(Op::Recycled(done));
-            if let Some(id) = &deleting {
-                nav::delete_over(app, id);
-            }
-            source::prune_search(app, &picks);
-            return;
+    if verb == "delete"
+        && !shift
+        && let Some(paths) = selected_paths(app, rows)
+    {
+        let done = undo::recycle(hwnd, &paths, false);
+        (*app).undo.record(Op::Recycled(done));
+        if let Some(id) = &deleting {
+            nav::delete_over(app, id);
         }
+        source::prune_search(app, &picks);
+        return;
+    }
     if matches!(verb, "copy" | "cut") && to_clipboard(app, rows, verb == "cut") {
         return;
     }
@@ -1676,13 +2437,19 @@ pub(crate) unsafe fn verb_on_background(app: *mut App, verb: &str) {
         } else {
             Vec::new()
         };
-        let builtin = (verb == "paste" && std::path::Path::new(&l.folder.parsing_name).is_absolute()).then(|| ContextMenu::builtin(&l.folder, &[], hwnd));
-        (builtin.unwrap_or_else(|| ContextMenu::for_background(&l.folder, hwnd)), pairs)
+        let builtin = (verb == "paste"
+            && std::path::Path::new(&l.folder.parsing_name).is_absolute())
+        .then(|| ContextMenu::builtin(&l.folder, &[], hwnd));
+        (
+            builtin.unwrap_or_else(|| ContextMenu::for_background(&l.folder, hwnd)),
+            pairs,
+        )
     };
     if let Ok(menu) = menu
-        && menu.invoke_verb(hwnd, verb, false).is_ok() {
-            (*app).undo.record(Op::Transfer(pairs));
-        }
+        && menu.invoke_verb(hwnd, verb, false).is_ok()
+    {
+        (*app).undo.record(Op::Transfer(pairs));
+    }
 }
 
 /// Paste shortcut: the shell makes and names (localized, numbered) a .lnk per clipboard item in this folder; in a
@@ -1690,9 +2457,12 @@ pub(crate) unsafe fn verb_on_background(app: *mut App, verb: &str) {
 pub(crate) unsafe fn paste_shortcut(app: *mut App) {
     let made = {
         let Some(l) = listing(app) else { return };
-        let dir = std::path::Path::new(&l.folder.parsing_name).is_absolute().then(|| l.folder.parsing_name.clone());
+        let dir = std::path::Path::new(&l.folder.parsing_name)
+            .is_absolute()
+            .then(|| l.folder.parsing_name.clone());
         let before = dir.as_deref().map(shortcut_names);
-        dragdrop::paste_link(&l.folder, (*app).hwnd).map(|()| dir.zip(before).map(|(d, b)| new_shortcuts(&d, &b)))
+        dragdrop::paste_link(&l.folder, (*app).hwnd)
+            .map(|()| dir.zip(before).map(|(d, b)| new_shortcuts(&d, &b)))
     };
     match made {
         Ok(Some(made)) => (*app).undo.record(Op::created(made)),
@@ -1746,14 +2516,30 @@ pub(crate) unsafe fn undo_step(app: *mut App, redo: bool) {
 /// F2: edits the focused item's name in place (in the list, or on the Home page when it shows).
 pub(crate) unsafe fn begin_rename(app: *mut App) {
     let list = (*app).list;
-    let i = SendMessageW(list, LVM_GETNEXTITEM, Some(WPARAM(usize::MAX)), Some(LPARAM(LVNI_FOCUSED as isize))).0;
+    let i = SendMessageW(
+        list,
+        LVM_GETNEXTITEM,
+        Some(WPARAM(usize::MAX)),
+        Some(LPARAM(LVNI_FOCUSED as isize)),
+    )
+    .0;
     if i >= 0 && matches!(source(app), Some(Source::Archive(_))) {
         // unrar only reads archives and rexplorer never rewrites them; say so instead of doing nothing.
         let t = HSTRING::from(tr("err.archive_readonly"));
-        MessageBoxW(Some((*app).hwnd), PCWSTR(t.as_ptr()), w!("rexplorer"), crate::rtl::message_box() | MB_OK | MB_ICONINFORMATION);
+        MessageBoxW(
+            Some((*app).hwnd),
+            PCWSTR(t.as_ptr()),
+            w!("rexplorer"),
+            crate::rtl::message_box() | MB_OK | MB_ICONINFORMATION,
+        );
         return;
     }
-    if i < 0 || !matches!(source(app), Some(Source::Shell(_) | Source::Search(_) | Source::Sftp(_))) {
+    if i < 0
+        || !matches!(
+            source(app),
+            Some(Source::Shell(_) | Source::Search(_) | Source::Sftp(_))
+        )
+    {
         return;
     }
     if IsWindowVisible((*app).home).as_bool() {
@@ -1787,7 +2573,12 @@ pub(crate) unsafe fn invert_selection(app: *mut App) {
 /// More > Select all / Select none: every row of the list selected, or none.
 pub(crate) unsafe fn select_all(app: *mut App, on: bool) {
     if !IsWindowVisible((*app).home).as_bool() {
-        set_item_state((*app).list, usize::MAX, LIST_VIEW_ITEM_STATE_FLAGS(if on { LVIS_SELECTED.0 } else { 0 }), LVIS_SELECTED);
+        set_item_state(
+            (*app).list,
+            usize::MAX,
+            LIST_VIEW_ITEM_STATE_FLAGS(if on { LVIS_SELECTED.0 } else { 0 }),
+            LVIS_SELECTED,
+        );
     }
 }
 
@@ -1816,7 +2607,9 @@ pub(crate) struct Renaming {
 pub(crate) fn typed_stem<'a>(typed: &'a str, ext: &str) -> &'a str {
     let at = typed.len().saturating_sub(ext.len());
     match typed.get(at..) {
-        Some(tail) if !ext.is_empty() && at > 0 && tail.to_lowercase() == ext.to_lowercase() => &typed[..at],
+        Some(tail) if !ext.is_empty() && at > 0 && tail.to_lowercase() == ext.to_lowercase() => {
+            &typed[..at]
+        }
         _ => typed,
     }
 }
@@ -1830,7 +2623,9 @@ unsafe fn on_end_edit(app: *mut App, item: &LVITEMW) {
     // dropped when that item is gone (the folder changed under the edit).
     let n = source(app).map_or(0, |s| s.len());
     let Some(opened) = opened else { return };
-    let row = edit_row(&opened.item, item.iItem as usize, n, |i| editable_item(app, i).map(|it| it.parsing_name()));
+    let row = edit_row(&opened.item, item.iItem as usize, n, |i| {
+        editable_item(app, i).map(|it| it.parsing_name())
+    });
     let typed = item.pszText.to_string().unwrap_or_default();
     match row {
         Some(i) if opened.others.is_empty() => rename_item(app, i, &typed, true),
@@ -1841,7 +2636,12 @@ unsafe fn on_end_edit(app: *mut App, item: &LVITEMW) {
 
 /// The row now holding the item a label edit was opened on (`opened`, a parsing name): `index` when it still does,
 /// else wherever that item is among the `n` rows, None when it is gone.
-pub(crate) fn edit_row(opened: &str, index: usize, n: usize, name: impl Fn(usize) -> Option<String>) -> Option<usize> {
+pub(crate) fn edit_row(
+    opened: &str,
+    index: usize,
+    n: usize,
+    name: impl Fn(usize) -> Option<String>,
+) -> Option<usize> {
     // Nothing remembered: an item without a parsing name would match it, and the commit would rename that item.
     if opened.is_empty() {
         return None;
@@ -1861,7 +2661,11 @@ pub(crate) unsafe fn rename_item(app: *mut App, index: usize, name: &str, cell: 
     };
     if let Some(mut target) = target {
         // Home tiles edit the display name; the list edits its Name column, which Show file extensions may change.
-        let (shown, suffix) = if cell { source::name_cell(&target) } else { (target.display_name(), None) };
+        let (shown, suffix) = if cell {
+            source::name_cell(&target)
+        } else {
+            (target.display_name(), None)
+        };
         if !name.is_empty() && name != shown {
             let before = target.parsing_name();
             let done = match suffix {
@@ -1885,20 +2689,29 @@ unsafe fn write_back(app: *mut App, before: &str, index: usize, done: bool, targ
     // again by the old name, and nothing is written back when it is gone.
     // Search results are updated in place: a refresh would run the search again.
     if let Some(Source::Search(s)) = &mut cur(app).source {
-        let row = edit_row(before, index, s.rows.len(), |i| s.rows.get(i).map(|r| r.item.parsing_name()));
+        let row = edit_row(before, index, s.rows.len(), |i| {
+            s.rows.get(i).map(|r| r.item.parsing_name())
+        });
         if let (true, Some(i)) = (done, row) {
             let r = &mut s.rows[i];
             r.name = source::name_cell(&target).0;
             r.item = target;
             s.icons[i] = ICON_UNKNOWN;
-            SendMessageW((*app).list, LVM_REDRAWITEMS, Some(WPARAM(i)), Some(LPARAM(i as isize)));
+            SendMessageW(
+                (*app).list,
+                LVM_REDRAWITEMS,
+                Some(WPARAM(i)),
+                Some(LPARAM(i as isize)),
+            );
         }
         return;
     }
     // The row asks the shell for its text again instead of showing the old name from the cache. The reload
     // waits while a Tab-chained edit is open, so the row takes the renamed item now (Shift+Tab edits it).
     if let Some(Source::Shell(l)) = &mut cur(app).source
-        && let Some(i) = edit_row(before, index, l.items.len(), |i| l.items.get(i).map(|it| it.parsing_name()))
+        && let Some(i) = edit_row(before, index, l.items.len(), |i| {
+            l.items.get(i).map(|it| it.parsing_name())
+        })
     {
         if let Some(row) = l.cells.get_mut(i) {
             row.take();
@@ -1913,13 +2726,24 @@ unsafe fn write_back(app: *mut App, before: &str, index: usize, done: bool, targ
 /// A label edit committed on one of several selected items: all of them take `typed` as a stem, numbered, each
 /// keeping its own extension, in one undo entry.
 unsafe fn rename_many(app: *mut App, index: usize, typed: &str, r: &Renaming) {
-    let Some(edited) = editable_item(app, index) else { return };
+    let Some(edited) = editable_item(app, index) else {
+        return;
+    };
     if typed.trim().is_empty() || typed == source::name_cell(&edited).0 {
         return;
     }
-    let items: Vec<(String, bool)> = std::iter::once(&r.item).chain(&r.others).map(|p| (p.clone(), std::path::Path::new(p).is_dir())).collect();
+    let items: Vec<(String, bool)> = std::iter::once(&r.item)
+        .chain(&r.others)
+        .map(|p| (p.clone(), std::path::Path::new(p).is_dir()))
+        .collect();
     let taken = |dir: &str| -> std::collections::HashSet<String> {
-        std::fs::read_dir(dir).map(|rd| rd.filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().to_lowercase()).collect()).unwrap_or_default()
+        std::fs::read_dir(dir)
+            .map(|rd| {
+                rd.filter_map(|e| e.ok())
+                    .map(|e| e.file_name().to_string_lossy().to_lowercase())
+                    .collect()
+            })
+            .unwrap_or_default()
     };
     let names = undo::rename_names(&items, typed_stem(typed, &r.ext), taken);
     // Not a file name: the edited item alone, so the shell refuses it with its own dialog and nothing moves.
@@ -1929,7 +2753,11 @@ unsafe fn rename_many(app: *mut App, index: usize, typed: &str, r: &Renaming) {
     let plan: Vec<(String, String)> = items
         .into_iter()
         .zip(names)
-        .filter(|((p, _), n)| std::path::Path::new(p).file_name().is_none_or(|f| f.to_string_lossy() != n.as_str()))
+        .filter(|((p, _), n)| {
+            std::path::Path::new(p)
+                .file_name()
+                .is_none_or(|f| f.to_string_lossy() != n.as_str())
+        })
         .map(|((p, _), n)| (p, n))
         .collect();
     // The shell pumps messages while it runs: no borrow of the listing is held, and the rows are found again after.
@@ -1944,20 +2772,42 @@ unsafe fn renamed(app: *mut App, out: undo::Renamed, done: usize, count: usize) 
     crate::tags::moved(app, &crate::tags::moves_of(&out.ops));
     (*app).undo.record_all(out.ops);
     let hints: std::collections::HashMap<String, usize> = match source(app) {
-        Some(Source::Shell(l)) => l.items.iter().enumerate().map(|(i, it)| (it.parsing_name().to_lowercase(), i)).collect(),
-        Some(Source::Search(s)) => s.rows.iter().enumerate().map(|(i, r)| (r.item.parsing_name().to_lowercase(), i)).collect(),
+        Some(Source::Shell(l)) => l
+            .items
+            .iter()
+            .enumerate()
+            .map(|(i, it)| (it.parsing_name().to_lowercase(), i))
+            .collect(),
+        Some(Source::Search(s)) => s
+            .rows
+            .iter()
+            .enumerate()
+            .map(|(i, r)| (r.item.parsing_name().to_lowercase(), i))
+            .collect(),
         _ => Default::default(),
     };
     // Each folder opened once: a whole path parsed per item kept the window from answering for seconds.
     let mut folders = undo::Folders::new();
     for (from, to) in &out.done {
         if let Some(item) = undo::item_in(&mut folders, to) {
-            write_back(app, from, hints.get(&from.to_lowercase()).copied().unwrap_or(usize::MAX), true, item);
+            write_back(
+                app,
+                from,
+                hints.get(&from.to_lowercase()).copied().unwrap_or(usize::MAX),
+                true,
+                item,
+            );
         }
     }
     if let Some(e) = &out.why {
         let (done, count) = (done.to_string(), count.to_string());
-        message((*app).hwnd, &trf("err.rename_many", &[("done", &done), ("count", &count), ("error", &e.message())]));
+        message(
+            (*app).hwnd,
+            &trf(
+                "err.rename_many",
+                &[("done", &done), ("count", &count), ("error", &e.message())],
+            ),
+        );
     }
 }
 
@@ -1969,8 +2819,16 @@ pub(crate) unsafe fn several_to_rename(app: *mut App) -> Option<Vec<(String, boo
         return None;
     }
     let items: Vec<(String, bool)> = match source(app)? {
-        Source::Shell(l) if !nav::is_home(l) => rows.iter().filter_map(|&i| l.items.get(i)).map(|it| (it.parsing_name(), it.is_folder())).collect(),
-        Source::Search(s) => rows.iter().filter_map(|&i| s.rows.get(i)).map(|r| (r.item.parsing_name(), r.is_folder)).collect(),
+        Source::Shell(l) if !nav::is_home(l) => rows
+            .iter()
+            .filter_map(|&i| l.items.get(i))
+            .map(|it| (it.parsing_name(), it.is_folder()))
+            .collect(),
+        Source::Search(s) => rows
+            .iter()
+            .filter_map(|&i| s.rows.get(i))
+            .map(|r| (r.item.parsing_name(), r.is_folder))
+            .collect(),
         _ => return None,
     };
     // No disk access: this runs as a menu opens, and a selection on a share would stall it.
@@ -1985,12 +2843,19 @@ pub(crate) unsafe fn rename_several(app: *mut App) {
         let _ = MessageBeep(MB_OK);
         return;
     };
-    let Some(plan) = crate::rename_dialog::run((*app).hwnd, &(*app).theme, &items) else { return };
+    let Some(plan) = crate::rename_dialog::run((*app).hwnd, &(*app).theme, &items) else {
+        return;
+    };
     let out = undo::rename_steps((*app).hwnd, &plan, false);
     // Where each item ended: its planned name, a number the shell added to a name taken since the preview, or a
     // temporary name when the renames stopped halfway (Ctrl+Z puts those back too).
     let leaf = |p: &str| rexplorer_core::rename::split_path(p).0.to_string();
-    let planned = |f: &str| plan.iter().find(|(p, _)| p.eq_ignore_ascii_case(f)).map(|(_, n)| n.clone()).unwrap_or_default();
+    let planned = |f: &str| {
+        plan.iter()
+            .find(|(p, _)| p.eq_ignore_ascii_case(f))
+            .map(|(_, n)| n.clone())
+            .unwrap_or_default()
+    };
     let (mut done, mut moved, mut stuck) = (0, 0, 0);
     for (f, to) in &out.done {
         match leaf(to) {
@@ -2005,9 +2870,15 @@ pub(crate) unsafe fn rename_several(app: *mut App) {
     }
     renamed(app, out, done, plan.len());
     if stuck > 0 {
-        message((*app).hwnd, &trf("err.rename_several_stuck", &[("count", &stuck)]));
+        message(
+            (*app).hwnd,
+            &trf("err.rename_several_stuck", &[("count", &stuck)]),
+        );
     } else if moved > 0 {
-        message((*app).hwnd, &trf("err.rename_several_moved", &[("count", &moved)]));
+        message(
+            (*app).hwnd,
+            &trf("err.rename_several_moved", &[("count", &moved)]),
+        );
     }
 }
 
@@ -2016,7 +2887,11 @@ pub(crate) unsafe fn rename_several(app: *mut App) {
 unsafe fn draw_item(app: *mut App, p: &mut dual::PaneRef, cd: &mut NMLVCUSTOMDRAW) -> u32 {
     // A group's stages carry its id in dwItemSpec, not a row.
     if cd.dwItemType == LVCDI_GROUP {
-        return if cd.nmcd.dwDrawStage == CDDS_PREPAINT { draw_group(app, p, cd) } else { CDRF_DODEFAULT };
+        return if cd.nmcd.dwDrawStage == CDDS_PREPAINT {
+            draw_group(app, p, cd)
+        } else {
+            CDRF_DODEFAULT
+        };
     }
     match cd.nmcd.dwDrawStage {
         CDDS_PREPAINT => {
@@ -2038,7 +2913,13 @@ unsafe fn draw_item(app: *mut App, p: &mut dual::PaneRef, cd: &mut NMLVCUSTOMDRA
         CDDS_ITEMPREPAINT => {
             let (list, t) = (p.list, &(*app).theme);
             let i = cd.nmcd.dwItemSpec;
-            let state = SendMessageW(list, LVM_GETITEMSTATE, Some(WPARAM(i)), Some(LPARAM((LVIS_SELECTED.0 | LVIS_FOCUSED.0) as isize))).0 as u32;
+            let state = SendMessageW(
+                list,
+                LVM_GETITEMSTATE,
+                Some(WPARAM(i)),
+                Some(LPARAM((LVIS_SELECTED.0 | LVIS_FOCUSED.0) as isize)),
+            )
+            .0 as u32;
             // The folder a drag would drop into looks selected, as in Explorer (the hover is too faint in dark themes).
             let selected = state & LVIS_SELECTED.0 != 0 || p.view.drop_row == Some(i);
             let hot = cd.nmcd.uItemState.0 & CDIS_HOT.0 != 0;
@@ -2047,10 +2928,22 @@ unsafe fn draw_item(app: *mut App, p: &mut dual::PaneRef, cd: &mut NMLVCUSTOMDRA
             // (the system's focus-cue state, as for every other control).
             let focused = state & LVIS_FOCUSED.0 != 0 && GetFocus() == list;
             let focus = t.contrast.is_some() && focused;
-            let ring = t.contrast.is_none() && focused && SendMessageW(list, WM_QUERYUISTATE, None, None).0 as u32 & UISF_HIDEFOCUS == 0;
+            let ring = t.contrast.is_none()
+                && focused
+                && SendMessageW(list, WM_QUERYUISTATE, None, None).0 as u32 & UISF_HIDEFOCUS == 0;
             // A folder compare's mark (none in contrast themes, where the Compare column's text says it).
-            let tint = if selected || hot { None } else { crate::compare_view::tint(app, p, i) };
-            let fill = if selected { t.selection } else if hot { theme::hover(t) } else { tint.unwrap_or(t.surface) };
+            let tint = if selected || hot {
+                None
+            } else {
+                crate::compare_view::tint(app, p, i)
+            };
+            let fill = if selected {
+                t.selection
+            } else if hot {
+                theme::hover(t)
+            } else {
+                tint.unwrap_or(t.surface)
+            };
             if selected || hot || focus || ring || tint.is_some() {
                 // nmcd.rc is the item's rect; asking the list for it here (LVM_GETITEMRECT) stops it drawing the item.
                 let r = cd.nmcd.rc;
@@ -2060,8 +2953,17 @@ unsafe fn draw_item(app: *mut App, p: &mut dual::PaneRef, cd: &mut NMLVCUSTOMDRA
                 let (m, v) = (4 * dpi / 96, dpi / 96);
                 // A details row spans the visible width, whatever the columns add up to.
                 let details = p.views.view == views::View::Details;
-                let (left, right) = if details { (client.left, client.right) } else { (r.left, r.right) };
-                let pill = RECT { left: left + m, top: r.top + v, right: right - m, bottom: r.bottom - v };
+                let (left, right) = if details {
+                    (client.left, client.right)
+                } else {
+                    (r.left, r.right)
+                };
+                let pill = RECT {
+                    left: left + m,
+                    top: r.top + v,
+                    right: right - m,
+                    bottom: r.bottom - v,
+                };
                 if selected || hot || tint.is_some() {
                     theme::fill_round(cd.nmcd.hdc, &pill, fill, 6 * dpi / 96);
                 }
@@ -2071,7 +2973,11 @@ unsafe fn draw_item(app: *mut App, p: &mut dual::PaneRef, cd: &mut NMLVCUSTOMDRA
                 // The selection's own mark, apart from its fill: an accent stripe in the leading gutter of a details
                 // row, inside the leading edge of an icon.
                 if selected {
-                    let x = if details { left + (m - 3 * dpi / 96).max(0) / 2 } else { pill.left + 2 * dpi / 96 };
+                    let x = if details {
+                        left + (m - 3 * dpi / 96).max(0) / 2
+                    } else {
+                        pill.left + 2 * dpi / 96
+                    };
                     theme::selection_mark(cd.nmcd.hdc, x, pill.top, pill.bottom, t, dpi as u32);
                 }
                 if focus {
@@ -2086,15 +2992,28 @@ unsafe fn draw_item(app: *mut App, p: &mut dual::PaneRef, cd: &mut NMLVCUSTOMDRA
             p.view.dim_row = dim.then_some(i);
             SEL_ROW.set(selected.then_some((list.0 as isize, i)));
             let ink = if dim { t.secondary_text } else { t.text };
-            cd.clrText = COLORREF(if selected { theme::on_selection(t, ink) } else { ink });
+            cd.clrText = COLORREF(if selected {
+                theme::on_selection(t, ink)
+            } else {
+                ink
+            });
             cd.clrTextBk = COLORREF(CLR_NONE as u32);
             // A drive of This PC in Tiles gets its free-space bar once the item is drawn.
             let names = (*app).profile.show_extensions && p.views.view == views::View::Details;
             LABEL_COLORS.set(names.then_some((p.list.0 as isize, i, fill, cd.clrText.0)));
-            CDRF_NEWFONT | CDRF_NOTIFYSUBITEMDRAW | if names || crate::places::has_bar(app, p, i) { CDRF_NOTIFYPOSTPAINT } else { 0 }
+            CDRF_NEWFONT
+                | CDRF_NOTIFYSUBITEMDRAW
+                | if names || crate::places::has_bar(app, p, i) {
+                    CDRF_NOTIFYPOSTPAINT
+                } else {
+                    0
+                }
         }
         CDDS_ITEMPOSTPAINT => {
-            if let Some((_, i, bg, fg)) = LABEL_COLORS.take().filter(|(list, row, ..)| *list == p.list.0 as isize && *row == cd.nmcd.dwItemSpec) {
+            if let Some((_, i, bg, fg)) = LABEL_COLORS
+                .take()
+                .filter(|(list, row, ..)| *list == p.list.0 as isize && *row == cd.nmcd.dwItemSpec)
+            {
                 draw_filename(app, p, cd.nmcd.hdc, i, bg, fg);
             } else {
                 crate::places::draw_bar(app, p, cd);
@@ -2111,15 +3030,30 @@ unsafe fn draw_item(app: *mut App, p: &mut dual::PaneRef, cd: &mut NMLVCUSTOMDRA
             // The row's selection, as its item stage found it (no query per cell).
             let selected = SEL_ROW.get() == Some((p.list.0 as isize, cd.nmcd.dwItemSpec));
             // Names in the text colour, other columns in the secondary one, a selected row's all in the text colour.
-            let ink = if p.view.dim_row == Some(cd.nmcd.dwItemSpec) || (cd.iSubItem > 0 && !selected) { t.secondary_text } else { t.text };
-            cd.clrText = COLORREF(if selected { theme::on_selection(t, ink) } else { ink });
+            let ink =
+                if p.view.dim_row == Some(cd.nmcd.dwItemSpec) || (cd.iSubItem > 0 && !selected) {
+                    t.secondary_text
+                } else {
+                    t.text
+                };
+            cd.clrText = COLORREF(if selected {
+                theme::on_selection(t, ink)
+            } else {
+                ink
+            });
             cd.clrTextBk = COLORREF(CLR_NONE as u32);
             if cd.iSubItem > 0 {
                 let font = SendMessageW(p.list, WM_GETFONT, None, None).0;
-                windows::Win32::Graphics::Gdi::SelectObject(cd.nmcd.hdc, windows::Win32::Graphics::Gdi::HGDIOBJ(font as *mut c_void));
+                windows::Win32::Graphics::Gdi::SelectObject(
+                    cd.nmcd.hdc,
+                    windows::Win32::Graphics::Gdi::HGDIOBJ(font as *mut c_void),
+                );
             }
             // A search's Folder column keeps the end of the path that tells two folders apart.
-            if cd.iSubItem == 1 && p.views.view == views::View::Details && matches!(nav::source_of(app, p.tab), Some(Source::Search(_))) {
+            if cd.iSubItem == 1
+                && p.views.view == views::View::Details
+                && matches!(nav::source_of(app, p.tab), Some(Source::Search(_)))
+            {
                 draw_folder_cell(p.list, cd);
                 return CDRF_SKIPDEFAULT;
             }
@@ -2149,9 +3083,19 @@ fn fit_filename(name: &str, fits: impl Fn(&str) -> bool) -> Option<String> {
 
 unsafe fn draw_filename(app: *mut App, p: &mut dual::PaneRef, dc: HDC, i: usize, bg: u32, fg: u32) {
     let list = p.list;
-    let mut r = RECT { left: LVIR_LABEL as i32, ..Default::default() };
+    let mut r = RECT {
+        left: LVIR_LABEL as i32,
+        ..Default::default()
+    };
     if SendMessageW(list, LVM_GETEDITCONTROL, None, None).0 != 0
-        || SendMessageW(list, LVM_GETSUBITEMRECT, Some(WPARAM(i)), Some(LPARAM(&mut r as *mut _ as isize))).0 == 0 {
+        || SendMessageW(
+            list,
+            LVM_GETSUBITEMRECT,
+            Some(WPARAM(i)),
+            Some(LPARAM(&mut r as *mut _ as isize)),
+        )
+        .0 == 0
+    {
         return;
     }
     let name = source::row_text_in(app, p, i, 0);
@@ -2161,7 +3105,11 @@ unsafe fn draw_filename(app: *mut App, p: &mut dual::PaneRef, dc: HDC, i: usize,
     r.bottom -= inset;
     let fits = |s: &str| {
         let mut size = windows::Win32::Foundation::SIZE::default();
-        let _ = windows::Win32::Graphics::Gdi::GetTextExtentPoint32W(dc, &s.encode_utf16().collect::<Vec<_>>(), &mut size);
+        let _ = windows::Win32::Graphics::Gdi::GetTextExtentPoint32W(
+            dc,
+            &s.encode_utf16().collect::<Vec<_>>(),
+            &mut size,
+        );
         size.cx <= r.right - r.left - inset
     };
     if let Some(short) = fit_filename(&name, fits) {
@@ -2178,11 +3126,36 @@ unsafe fn draw_filename(app: *mut App, p: &mut dual::PaneRef, dc: HDC, i: usize,
 /// Where a row's name starts in its first column, from the column's edge: the first row's label against its bounds,
 /// else 6 px plus a small icon and 4.
 unsafe fn name_offset(list: HWND, dpi: i32) -> i32 {
-    let (mut b, mut l) = (RECT { left: LVIR_BOUNDS as i32, ..Default::default() }, RECT { left: LVIR_LABEL as i32, ..Default::default() });
+    let (mut b, mut l) = (
+        RECT {
+            left: LVIR_BOUNDS as i32,
+            ..Default::default()
+        },
+        RECT {
+            left: LVIR_LABEL as i32,
+            ..Default::default()
+        },
+    );
     let got = SendMessageW(list, LVM_GETITEMCOUNT, None, None).0 > 0
-        && SendMessageW(list, LVM_GETSUBITEMRECT, Some(WPARAM(0)), Some(LPARAM(&mut b as *mut RECT as isize))).0 != 0
-        && SendMessageW(list, LVM_GETSUBITEMRECT, Some(WPARAM(0)), Some(LPARAM(&mut l as *mut RECT as isize))).0 != 0;
-    if got && l.left > b.left { l.left - b.left } else { (6 + 16 + 4) * dpi / 96 }
+        && SendMessageW(
+            list,
+            LVM_GETSUBITEMRECT,
+            Some(WPARAM(0)),
+            Some(LPARAM(&mut b as *mut RECT as isize)),
+        )
+        .0 != 0
+        && SendMessageW(
+            list,
+            LVM_GETSUBITEMRECT,
+            Some(WPARAM(0)),
+            Some(LPARAM(&mut l as *mut RECT as isize)),
+        )
+        .0 != 0;
+    if got && l.left > b.left {
+        l.left - b.left
+    } else {
+        (6 + 16 + 4) * dpi / 96
+    }
 }
 
 /// A search row's Folder cell: the whole path when it fits, else its deepest whole folders after "…\\", the root in
@@ -2190,12 +3163,27 @@ unsafe fn name_offset(list: HWND, dpi: i32) -> i32 {
 /// and accessible value keep the path.
 unsafe fn draw_folder_cell(list: HWND, cd: &NMLVCUSTOMDRAW) {
     let mut buf = [0u16; 1024];
-    let mut item = LVITEMW { iSubItem: 1, pszText: PWSTR(buf.as_mut_ptr()), cchTextMax: buf.len() as i32, ..Default::default() };
-    let n = SendMessageW(list, LVM_GETITEMTEXTW, Some(WPARAM(cd.nmcd.dwItemSpec)), Some(LPARAM(&mut item as *mut _ as isize))).0 as usize;
+    let mut item = LVITEMW {
+        iSubItem: 1,
+        pszText: PWSTR(buf.as_mut_ptr()),
+        cchTextMax: buf.len() as i32,
+        ..Default::default()
+    };
+    let n = SendMessageW(
+        list,
+        LVM_GETITEMTEXTW,
+        Some(WPARAM(cd.nmcd.dwItemSpec)),
+        Some(LPARAM(&mut item as *mut _ as isize)),
+    )
+    .0 as usize;
     let path = String::from_utf16_lossy(&buf[..n.min(buf.len())]);
     let dc = cd.nmcd.hdc;
     let inset = 6 * GetDpiForWindow(list) as i32 / 96;
-    let mut r = RECT { left: cd.nmcd.rc.left + inset, right: cd.nmcd.rc.right - inset, ..cd.nmcd.rc };
+    let mut r = RECT {
+        left: cd.nmcd.rc.left + inset,
+        right: cd.nmcd.rc.right - inset,
+        ..cd.nmcd.rc
+    };
     let room = r.right - r.left;
     let fits = |s: &str| {
         let w: Vec<u16> = s.encode_utf16().collect();
@@ -2205,7 +3193,12 @@ unsafe fn draw_folder_cell(list: HWND, cd: &NMLVCUSTOMDRAW) {
     };
     SetBkMode(dc, TRANSPARENT);
     SetTextColor(dc, cd.clrText);
-    theme::draw_text(dc, &fit_path(&path, fits), &mut r, DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
+    theme::draw_text(
+        dc,
+        &fit_path(&path, fits),
+        &mut r,
+        DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX,
+    );
 }
 
 /// `path` shortened from its start to what `fits` accepts (see `draw_folder_cell`).
@@ -2222,20 +3215,32 @@ pub(crate) fn fit_path(path: &str, fits: impl Fn(&str) -> bool) -> String {
         let plain = format!("\u{2026}\\{tail}");
         if fits(&plain) {
             let rooted = format!("{}\\\u{2026}\\{tail}", segs[0]);
-            return if k > 1 && fits(&rooted) { rooted } else { plain };
+            return if k > 1 && fits(&rooted) {
+                rooted
+            } else {
+                plain
+            };
         }
     }
     // Not even the last folder fits: its end does.
-    let last: Vec<char> = segs.iter().rev().find(|s| !s.is_empty()).unwrap_or(&path).chars().collect();
-    (0..last.len()).map(|i| format!("\u{2026}{}", last[i..].iter().collect::<String>())).find(|s| fits(s)).unwrap_or_default()
+    let last: Vec<char> =
+        segs.iter().rev().find(|s| !s.is_empty()).unwrap_or(&path).chars().collect();
+    (0..last.len())
+        .map(|i| format!("\u{2026}{}", last[i..].iter().collect::<String>()))
+        .find(|s| fits(s))
+        .unwrap_or_default()
 }
 
 /// A date group's header band (rcText): its label in the theme's text colour over a thin rule. The system draws
 /// it for a light background whatever the theme.
 unsafe fn draw_group(app: *mut App, p: &dual::PaneRef, cd: &NMLVCUSTOMDRAW) -> u32 {
     let id = cd.nmcd.dwItemSpec;
-    let Some((groups, rows)) = shown_groups_of(app, p.tab) else { return CDRF_DODEFAULT };
-    let Some((label, first)) = groups.get(id) else { return CDRF_DODEFAULT };
+    let Some((groups, rows)) = shown_groups_of(app, p.tab) else {
+        return CDRF_DODEFAULT;
+    };
+    let Some((label, first)) = groups.get(id) else {
+        return CDRF_DODEFAULT;
+    };
     let header = nav::group_header(label, *first, groups.get(id + 1).map_or(rows, |g| g.1));
     // None: a duplicate search's set, which does not fold and has no chevron.
     let folded = nav::listing_of(app, p.tab).map(|l| l.folded.contains(label));
@@ -2251,17 +3256,46 @@ unsafe fn draw_group(app: *mut App, p: &dual::PaneRef, cd: &NMLVCUSTOMDRAW) -> u
     SetTextColor(dc, COLORREF(t.secondary_text));
     if let Some(folded) = folded {
         let mut glyph = [crate::rtl::glyph(if folded { '\u{E76C}' } else { '\u{E70D}' }) as u16];
-        DrawTextW(dc, &mut glyph, &mut RECT { left: chevron.0, right: chevron.1, ..r }, DT_SINGLELINE | DT_VCENTER | DT_CENTER | DT_NOPREFIX);
+        DrawTextW(
+            dc,
+            &mut glyph,
+            &mut RECT {
+                left: chevron.0,
+                right: chevron.1,
+                ..r
+            },
+            DT_SINGLELINE | DT_VCENTER | DT_CENTER | DT_NOPREFIX,
+        );
     }
     SelectObject(dc, old);
     let _ = DeleteObject(icons.into());
     let font = SendMessageW(list, WM_GETFONT, None, None).0;
-    let old = SelectObject(dc, windows::Win32::Graphics::Gdi::HGDIOBJ(font as *mut c_void));
+    let old = SelectObject(
+        dc,
+        windows::Win32::Graphics::Gdi::HGDIOBJ(font as *mut c_void),
+    );
     SetTextColor(dc, COLORREF(t.text));
-    crate::theme::draw_text(dc, &header, &mut RECT { left: chevron.1 + pad / 2, ..r }, DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX);
+    crate::theme::draw_text(
+        dc,
+        &header,
+        &mut RECT {
+            left: chevron.1 + pad / 2,
+            ..r
+        },
+        DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX,
+    );
     SelectObject(dc, old);
     let b = CreateSolidBrush(COLORREF(t.border));
-    FillRect(dc, &RECT { left: r.left + pad, top: r.bottom - dpi / 96, right: r.right - pad, bottom: r.bottom }, b);
+    FillRect(
+        dc,
+        &RECT {
+            left: r.left + pad,
+            top: r.bottom - dpi / 96,
+            right: r.right - pad,
+            bottom: r.bottom,
+        },
+        b,
+    );
     let _ = DeleteObject(b.into());
     CDRF_SKIPDEFAULT
 }
@@ -2283,16 +3317,29 @@ fn filter_zone(item_left: i32, item_right: i32, dpi: i32) -> Option<(i32, i32)> 
 pub(crate) unsafe fn refilter(app: *mut App, change: impl FnOnce(&mut nav::Listing)) {
     let list = (*app).list;
     set_groups(app, false);
-    let Some(Source::Shell(l)) = &mut cur(app).source else { return set_groups(app, true) };
+    let Some(Source::Shell(l)) = &mut cur(app).source else {
+        return set_groups(app, true);
+    };
     // The count changes: no "everything is selected" shortcut (a row index may mean another item afterwards).
-    let carry = snapshot(list, usize::MAX, |i| l.items.get(i).map(|it| it.pidl.as_ptr() as usize));
+    let carry = snapshot(list, usize::MAX, |i| {
+        l.items.get(i).map(|it| it.pidl.as_ptr() as usize)
+    });
     change(l);
     nav::apply_filters(l);
     let n = l.items.len();
     views::reset(app, n);
-    SendMessageW(list, LVM_SETITEMCOUNT, Some(WPARAM(n)), Some(LPARAM(LVSICF_NOSCROLL as isize)));
+    SendMessageW(
+        list,
+        LVM_SETITEMCOUNT,
+        Some(WPARAM(n)),
+        Some(LPARAM(LVSICF_NOSCROLL as isize)),
+    );
     set_groups(app, true);
-    restore(list, &carry, l.items.iter().map(|it| it.pidl.as_ptr() as usize));
+    restore(
+        list,
+        &carry,
+        l.items.iter().map(|it| it.pidl.as_ptr() as usize),
+    );
     let _ = InvalidateRect(Some(list), None, true);
     let header = HWND(SendMessageW(list, LVM_GETHEADER, None, None).0 as *mut c_void);
     let _ = InvalidateRect(Some(header), None, false);
@@ -2317,13 +3364,25 @@ pub(crate) unsafe fn set_filter(app: *mut App, col: u32, labels: Vec<String>) {
 fn value_entry(v: &str) -> String {
     const MAX: usize = 60;
     let c: Vec<char> = v.chars().collect();
-    let shown = if c.len() > MAX { format!("{}\u{2026}{}", c[..MAX / 2].iter().collect::<String>(), c[c.len() - (MAX / 2 - 1)..].iter().collect::<String>()) } else { v.to_string() };
+    let shown = if c.len() > MAX {
+        format!(
+            "{}\u{2026}{}",
+            c[..MAX / 2].iter().collect::<String>(),
+            c[c.len() - (MAX / 2 - 1)..].iter().collect::<String>()
+        )
+    } else {
+        v.to_string()
+    };
     shown.replace('&', "&&")
 }
 
 /// `labels` with `value` taken out when it is in, else put in.
 fn toggled_label(labels: &[String], value: &str) -> Vec<String> {
-    if labels.iter().any(|l| l == value) { labels.iter().filter(|l| *l != value).cloned().collect() } else { labels.iter().cloned().chain([value.to_string()]).collect() }
+    if labels.iter().any(|l| l == value) {
+        labels.iter().filter(|l| *l != value).cloned().collect()
+    } else {
+        labels.iter().cloned().chain([value.to_string()]).collect()
+    }
 }
 
 /// The values of column `col`'s filter at screen point (x, y), the labels that pass checked: a pick checks or unchecks
@@ -2332,20 +3391,35 @@ pub(crate) unsafe fn filter_menu(app: *mut App, col: u32, x: i32, y: i32) {
     if cur(app).loading.is_some() {
         return;
     }
-    let Some(folder) = listing(app).filter(|l| nav::filterable(l)).map(|l| l.folder.parsing_name.clone()) else { return };
+    let Some(folder) = listing(app)
+        .filter(|l| nav::filterable(l))
+        .map(|l| l.folder.parsing_name.clone())
+    else {
+        return;
+    };
     loop {
         // The menu pumps messages: a navigation that finished meanwhile shows another folder.
-        let Some(l) = listing(app).filter(|l| l.folder.parsing_name == folder) else { return };
+        let Some(l) = listing(app).filter(|l| l.folder.parsing_name == folder) else {
+            return;
+        };
         let values = nav::filter_values(l, col);
-        let on: Vec<String> = l.filters.iter().find(|f| f.0 == col).map(|f| f.1.clone()).unwrap_or_default();
-        let mut entries: Vec<(usize, String)> = values.iter().enumerate().map(|(i, v)| (i + 1, value_entry(v))).collect();
-        let checked: Vec<usize> = values.iter().enumerate().filter(|(_, v)| on.contains(v)).map(|(i, _)| i + 1).collect();
+        let on: Vec<String> =
+            l.filters.iter().find(|f| f.0 == col).map(|f| f.1.clone()).unwrap_or_default();
+        let mut entries: Vec<(usize, String)> =
+            values.iter().enumerate().map(|(i, v)| (i + 1, value_entry(v))).collect();
+        let checked: Vec<usize> = values
+            .iter()
+            .enumerate()
+            .filter(|(_, v)| on.contains(v))
+            .map(|(i, _)| i + 1)
+            .collect();
         // A filter whose items are all gone still has its "Clear filter".
         if entries.is_empty() && on.is_empty() {
             return;
         }
         if !on.is_empty() {
-            entries.extend([(0, String::new()), (FILTER_CLEAR, tr("menu.filter.clear").to_string())]);
+            entries
+                .extend([(0, String::new()), (FILTER_CLEAR, tr("menu.filter.clear").to_string())]);
         }
         let picked = ui::popup(app, &entries, &checked, x, y);
         if picked == 0 || !listing(app).is_some_and(|l| l.folder.parsing_name == folder) {
@@ -2363,13 +3437,38 @@ pub(crate) unsafe fn filter_menu(app: *mut App, col: u32, x: i32, y: i32) {
 /// The filter of header position `pos` at the header item's lower edge (a mirrored header's menu opens from its
 /// reading start).
 pub(crate) unsafe fn header_filter_menu(app: *mut App, header: HWND, pos: usize) {
-    let Some(col) = listing(app).and_then(|l| l.columns.get(pos)).map(|c| c.index).filter(|&c| !crate::own_cols::is_own(c)) else { return };
+    let Some(col) = listing(app)
+        .and_then(|l| l.columns.get(pos))
+        .map(|c| c.index)
+        .filter(|&c| !crate::own_cols::is_own(c))
+    else {
+        return;
+    };
     let mut r = RECT::default();
-    SendMessageW(header, HDM_GETITEMRECT, Some(WPARAM(pos)), Some(LPARAM(&mut r as *mut _ as isize)));
+    SendMessageW(
+        header,
+        HDM_GETITEMRECT,
+        Some(WPARAM(pos)),
+        Some(LPARAM(&mut r as *mut _ as isize)),
+    );
     // Both corners, as a mirrored header's client x runs the other way.
-    let mut p = [POINT { x: r.left, y: r.bottom }, POINT { x: r.right, y: r.bottom }];
+    let mut p = [
+        POINT {
+            x: r.left,
+            y: r.bottom,
+        },
+        POINT {
+            x: r.right,
+            y: r.bottom,
+        },
+    ];
     windows::Win32::Graphics::Gdi::MapWindowPoints(Some(header), None, &mut p);
-    let below = RECT { left: p[0].x.min(p[1].x), right: p[0].x.max(p[1].x), top: p[0].y, bottom: p[0].y };
+    let below = RECT {
+        left: p[0].x.min(p[1].x),
+        right: p[0].x.max(p[1].x),
+        top: p[0].y,
+        bottom: p[0].y,
+    };
     filter_menu(app, col, crate::rtl::menu_x(&below), below.bottom);
 }
 
@@ -2378,7 +3477,9 @@ pub(crate) unsafe fn header_filter_menu(app: *mut App, header: HWND, pos: usize)
 pub(crate) unsafe fn filter_by(app: *mut App, pos: usize, fallback: (i32, i32)) {
     let list = (*app).list;
     let header = HWND(SendMessageW(list, LVM_GETHEADER, None, None).0 as *mut c_void);
-    let shown = (*app).views.view == views::View::Details && IsWindowVisible(header).as_bool() && SendMessageW(header, HDM_GETITEMCOUNT, None, None).0 as usize > pos;
+    let shown = (*app).views.view == views::View::Details
+        && IsWindowVisible(header).as_bool()
+        && SendMessageW(header, HDM_GETITEMCOUNT, None, None).0 as usize > pos;
     if shown {
         header_filter_menu(app, header, pos);
     } else if let Some(col) = listing(app).and_then(|l| l.columns.get(pos)).map(|c| c.index) {
@@ -2401,7 +3502,15 @@ unsafe fn group_hook(app: *mut App, msg: u32, wparam: WPARAM) -> LRESULT {
             LRESULT(isize::from(!was))
         }
         (0x61, folded) => {
-            let list_says = SendMessageW(list, LVM_GETGROUPSTATE, Some(wparam), Some(LPARAM(LVGS_COLLAPSED.0 as isize))).0 as u32 & LVGS_COLLAPSED.0 != 0;
+            let list_says = SendMessageW(
+                list,
+                LVM_GETGROUPSTATE,
+                Some(wparam),
+                Some(LPARAM(LVGS_COLLAPSED.0 as isize)),
+            )
+            .0 as u32
+                & LVGS_COLLAPSED.0
+                != 0;
             LRESULT(isize::from(list_says) | isize::from(folded == Some(true)) << 1)
         }
         (0x62, Some(_)) => group_header_rect(list, id).map_or(LRESULT(-1), |r| {
@@ -2414,8 +3523,18 @@ unsafe fn group_hook(app: *mut App, msg: u32, wparam: WPARAM) -> LRESULT {
 
 /// Group `id`'s header rectangle in the list's client coordinates.
 unsafe fn group_header_rect(list: HWND, id: usize) -> Option<RECT> {
-    let mut r = RECT { top: LVGGR_HEADER as i32, ..Default::default() };
-    (SendMessageW(list, LVM_GETGROUPRECT, Some(WPARAM(id)), Some(LPARAM(&mut r as *mut _ as isize))).0 != 0).then_some(r)
+    let mut r = RECT {
+        top: LVGGR_HEADER as i32,
+        ..Default::default()
+    };
+    (SendMessageW(
+        list,
+        LVM_GETGROUPRECT,
+        Some(WPARAM(id)),
+        Some(LPARAM(&mut r as *mut _ as isize)),
+    )
+    .0 != 0)
+        .then_some(r)
 }
 
 /// The x span of the chevron drawn in a group header that starts at `left`.
@@ -2425,7 +3544,10 @@ fn group_chevron(left: i32, dpi: i32) -> (i32, i32) {
 
 /// Where a click folds the group whose header is `r`: the chevron and a little around it.
 fn chevron_zone(r: &RECT, dpi: i32) -> RECT {
-    RECT { right: r.left + group_chevron(0, dpi).1 + 6 * dpi / 96, ..*r }
+    RECT {
+        right: r.left + group_chevron(0, dpi).1 + 6 * dpi / 96,
+        ..*r
+    }
 }
 
 /// A click on a chevron is in progress: its button release is swallowed too.
@@ -2435,7 +3557,10 @@ static FOLD_CLICK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool
 unsafe fn chevron_hit(app: *mut App, pt: POINT) -> Option<usize> {
     let list = (*app).list;
     let dpi = theme::text_dpi(GetDpiForWindow(list)) as i32;
-    let hit = |r: &RECT| (chevron_zone(r, dpi).left..chevron_zone(r, dpi).right).contains(&pt.x) && (r.top..r.bottom).contains(&pt.y);
+    let hit = |r: &RECT| {
+        (chevron_zone(r, dpi).left..chevron_zone(r, dpi).right).contains(&pt.x)
+            && (r.top..r.bottom).contains(&pt.y)
+    };
     (0..listing(app)?.groups.len()).find(|&id| group_header_rect(list, id).is_some_and(|r| hit(&r)))
 }
 
@@ -2445,7 +3570,11 @@ fn group_named(groups: &[(String, usize)], label: &str) -> Option<usize> {
 }
 
 /// The rows of group `id` of `groups` (label, first row) over `len` rows.
-pub(crate) fn group_span(groups: &[(String, usize)], len: usize, id: usize) -> std::ops::Range<usize> {
+pub(crate) fn group_span(
+    groups: &[(String, usize)],
+    len: usize,
+    id: usize,
+) -> std::ops::Range<usize> {
     groups.get(id).map_or(0..0, |g| g.1..groups.get(id + 1).map_or(len, |n| n.1))
 }
 
@@ -2458,7 +3587,10 @@ static UNSELECTING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBoo
 /// stays one message there.
 unsafe fn unselect_folded(app: *mut App) {
     let spans: Vec<std::ops::Range<usize>> = match listing(app) {
-        Some(l) if !l.folded.is_empty() => (0..l.groups.len()).filter(|&id| l.folded.contains(&l.groups[id].0)).map(|id| group_span(&l.groups, l.items.len(), id)).collect(),
+        Some(l) if !l.folded.is_empty() => (0..l.groups.len())
+            .filter(|&id| l.folded.contains(&l.groups[id].0))
+            .map(|id| group_span(&l.groups, l.items.len(), id))
+            .collect(),
         _ => return,
     };
     if UNSELECTING.swap(true, std::sync::atomic::Ordering::Relaxed) {
@@ -2468,33 +3600,62 @@ unsafe fn unselect_folded(app: *mut App) {
     for rows in spans {
         let mut i = rows.start as isize - 1;
         loop {
-            i = SendMessageW(list, LVM_GETNEXTITEM, Some(WPARAM(i as usize)), Some(LPARAM(LVNI_SELECTED as isize))).0;
+            i = SendMessageW(
+                list,
+                LVM_GETNEXTITEM,
+                Some(WPARAM(i as usize)),
+                Some(LPARAM(LVNI_SELECTED as isize)),
+            )
+            .0;
             if i < 0 || i as usize >= rows.end {
                 break;
             }
-            set_item_state(list, i as usize, LIST_VIEW_ITEM_STATE_FLAGS(0), LVIS_SELECTED);
+            set_item_state(
+                list,
+                i as usize,
+                LIST_VIEW_ITEM_STATE_FLAGS(0),
+                LVIS_SELECTED,
+            );
         }
     }
     UNSELECTING.store(false, std::sync::atomic::Ordering::Relaxed);
 }
 
 /// The first row of the first group after `id` that is not folded.
-fn next_open_row(groups: &[(String, usize)], folded: &std::collections::HashSet<String>, id: usize) -> Option<usize> {
+fn next_open_row(
+    groups: &[(String, usize)],
+    folded: &std::collections::HashSet<String>,
+    id: usize,
+) -> Option<usize> {
     groups.iter().skip(id + 1).find(|g| !folded.contains(&g.0)).map(|g| g.1)
 }
 
 /// Folds or unfolds group `id` of the active listing: the list's state and the listing's own record of it. Folding takes
 /// the group's rows out of the selection (rows nobody can see must not be acted on) and moves the focus off them.
 pub(crate) unsafe fn set_folded(app: *mut App, id: usize, fold: bool) {
-    let Some(Source::Shell(l)) = &mut cur(app).source else { return };
-    let Some((label, _)) = l.groups.get(id) else { return };
-    if fold { l.folded.insert(label.clone()) } else { l.folded.remove(label) };
+    let Some(Source::Shell(l)) = &mut cur(app).source else {
+        return;
+    };
+    let Some((label, _)) = l.groups.get(id) else {
+        return;
+    };
+    if fold {
+        l.folded.insert(label.clone())
+    } else {
+        l.folded.remove(label)
+    };
     let rows = group_span(&l.groups, l.items.len(), id);
     let next = next_open_row(&l.groups, &l.folded, id);
     let list = (*app).list;
     if fold {
         unselect_folded(app);
-        let focus = SendMessageW(list, LVM_GETNEXTITEM, Some(WPARAM(usize::MAX)), Some(LPARAM(LVNI_FOCUSED as isize))).0;
+        let focus = SendMessageW(
+            list,
+            LVM_GETNEXTITEM,
+            Some(WPARAM(usize::MAX)),
+            Some(LPARAM(LVNI_FOCUSED as isize)),
+        )
+        .0;
         if let Some(f) = usize::try_from(focus).ok().filter(|f| rows.contains(f)) {
             match next {
                 Some(n) => set_item_state(list, n, LVIS_FOCUSED, LVIS_FOCUSED),
@@ -2509,7 +3670,12 @@ pub(crate) unsafe fn set_folded(app: *mut App, id: usize, fold: bool) {
         stateMask: LVGS_COLLAPSED,
         ..Default::default()
     };
-    SendMessageW(list, LVM_SETGROUPINFO, Some(WPARAM(id)), Some(LPARAM(&g as *const _ as isize)));
+    SendMessageW(
+        list,
+        LVM_SETGROUPINFO,
+        Some(WPARAM(id)),
+        Some(LPARAM(&g as *const _ as isize)),
+    );
     ui::update_status(app);
 }
 
@@ -2523,22 +3689,37 @@ pub(crate) unsafe fn fold_all(app: *mut App, fold: bool) {
 /// The group whose header band holds the list's client point `pt`.
 unsafe fn group_at(app: *mut App, pt: POINT) -> Option<usize> {
     let list = (*app).list;
-    (0..listing(app)?.groups.len()).find(|&id| group_header_rect(list, id).is_some_and(|r| (r.left..r.right).contains(&pt.x) && (r.top..r.bottom).contains(&pt.y)))
+    (0..listing(app)?.groups.len()).find(|&id| {
+        group_header_rect(list, id)
+            .is_some_and(|r| (r.left..r.right).contains(&pt.x) && (r.top..r.bottom).contains(&pt.y))
+    })
 }
 
 /// The menu of a right click on group `id`'s header, at the screen point `at`.
 unsafe fn group_menu(app: *mut App, id: usize, at: POINT) {
-    let Some(label) = listing(app).and_then(|l| l.groups.get(id)).map(|g| g.0.clone()) else { return };
+    let Some(label) = listing(app).and_then(|l| l.groups.get(id)).map(|g| g.0.clone()) else {
+        return;
+    };
     let folded = listing(app).is_some_and(|l| l.folded.contains(&label));
     let entries = [
-        (1, tr(if folded { "menu.group.expand" } else { "menu.group.collapse" }).to_string()),
+        (
+            1,
+            tr(if folded {
+                "menu.group.expand"
+            } else {
+                "menu.group.collapse"
+            })
+            .to_string(),
+        ),
         (0, String::new()),
         (2, tr("menu.sort.collapse_all").to_string()),
         (3, tr("menu.sort.expand_all").to_string()),
     ];
     let picked = ui::popup(app, &entries, &[], at.x, at.y);
     // The menu pumps messages: a reload meanwhile may have renumbered the groups, so the label finds the group again.
-    let Some(id) = listing(app).and_then(|l| group_named(&l.groups, &label)) else { return };
+    let Some(id) = listing(app).and_then(|l| group_named(&l.groups, &label)) else {
+        return;
+    };
     match picked {
         1 => set_folded(app, id, !folded),
         2 => fold_all(app, true),
@@ -2558,13 +3739,21 @@ const HEADER_HOT: PCWSTR = w!("RexHeaderHot");
 /// The header item a hit test names as hovered: + 1, or 0 for none (empty space right of the last column).
 fn hot_slot(flags: u32, item: i32) -> usize {
     use windows::Win32::UI::Controls::HHT_NOWHERE;
-    if item < 0 || flags & HHT_NOWHERE.0 != 0 { 0 } else { item as usize + 1 }
+    if item < 0 || flags & HHT_NOWHERE.0 != 0 {
+        0
+    } else {
+        item as usize + 1
+    }
 }
 
 unsafe fn set_header_hot(hwnd: HWND, slot: usize) {
     use windows::Win32::UI::WindowsAndMessaging::{GetPropW, SetPropW};
     if GetPropW(hwnd, HEADER_HOT).0 as usize != slot {
-        let _ = SetPropW(hwnd, HEADER_HOT, Some(windows::Win32::Foundation::HANDLE(slot as *mut c_void)));
+        let _ = SetPropW(
+            hwnd,
+            HEADER_HOT,
+            Some(windows::Win32::Foundation::HANDLE(slot as *mut c_void)),
+        );
         let _ = InvalidateRect(Some(hwnd), None, false);
     }
 }
@@ -2572,38 +3761,90 @@ unsafe fn set_header_hot(hwnd: HWND, slot: usize) {
 /// The header position whose filter zone the client point in `lparam` is in, where a click opens the filter instead of
 /// sorting; None off a filterable shell listing, on a divider (resizing wins) or in a column too narrow for the zone.
 unsafe fn filter_zone_at(app: *mut App, header: HWND, lparam: LPARAM) -> Option<usize> {
-    use windows::Win32::UI::Controls::{HDHITTESTINFO, HDM_HITTEST, HHT_ONDIVIDER, HHT_ONDIVOPEN, HHT_ONHEADER};
+    use windows::Win32::UI::Controls::{
+        HDHITTESTINFO,
+        HDM_HITTEST,
+        HHT_ONDIVIDER,
+        HHT_ONDIVOPEN,
+        HHT_ONHEADER,
+    };
     let l = listing(app).filter(|l| nav::filterable(l) && cur(app).loading.is_none())?;
-    let pt = POINT { x: lparam.0 as i16 as i32, y: (lparam.0 >> 16) as i16 as i32 };
-    let mut ht = HDHITTESTINFO { pt, ..Default::default() };
-    SendMessageW(header, HDM_HITTEST, None, Some(LPARAM(&mut ht as *mut _ as isize)));
+    let pt = POINT {
+        x: lparam.0 as i16 as i32,
+        y: (lparam.0 >> 16) as i16 as i32,
+    };
+    let mut ht = HDHITTESTINFO {
+        pt,
+        ..Default::default()
+    };
+    SendMessageW(
+        header,
+        HDM_HITTEST,
+        None,
+        Some(LPARAM(&mut ht as *mut _ as isize)),
+    );
     if ht.flags.0 & HHT_ONHEADER.0 == 0 || ht.flags.0 & (HHT_ONDIVIDER.0 | HHT_ONDIVOPEN.0) != 0 {
         return None;
     }
     let pos = usize::try_from(ht.iItem).ok().filter(|&p| p < l.columns.len())?;
     let mut r = RECT::default();
-    SendMessageW(header, HDM_GETITEMRECT, Some(WPARAM(pos)), Some(LPARAM(&mut r as *mut _ as isize)));
+    SendMessageW(
+        header,
+        HDM_GETITEMRECT,
+        Some(WPARAM(pos)),
+        Some(LPARAM(&mut r as *mut _ as isize)),
+    );
     let (from, to) = filter_zone(r.left, r.right, GetDpiForWindow(header) as i32)?;
     (from..to).contains(&pt.x).then_some(pos)
 }
 
-pub(crate) unsafe extern "system" fn header_subclass(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM, _id: usize, data: usize) -> LRESULT {
+pub(crate) unsafe extern "system" fn header_subclass(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    _id: usize,
+    data: usize,
+) -> LRESULT {
     use windows::Win32::UI::Controls::{HDHITTESTINFO, HDM_HITTEST, WM_MOUSELEAVE};
-    use windows::Win32::UI::Input::KeyboardAndMouse::{TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent};
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        TME_LEAVE,
+        TRACKMOUSEEVENT,
+        TrackMouseEvent,
+    };
     use windows::Win32::UI::WindowsAndMessaging::RemovePropW;
     let _enter = dual::Enter::new(data as *mut App);
     // Gate 1 for the column header: its pane is focused before a click sorts, filters or resizes, so the column change
     // is saved for that pane's folder.
     let list = GetParent(hwnd).unwrap_or_default();
-    if matches!(msg, WM_LBUTTONDOWN | WM_LBUTTONDBLCLK | WM_RBUTTONDOWN) && list != (*(data as *mut App)).list && !dual::focus_list(data as *mut App, list) {
+    if matches!(msg, WM_LBUTTONDOWN | WM_LBUTTONDBLCLK | WM_RBUTTONDOWN)
+        && list != (*(data as *mut App)).list
+        && !dual::focus_list(data as *mut App, list)
+    {
         return LRESULT(0);
     }
     match msg {
         WM_MOUSEMOVE => {
-            let mut ht = HDHITTESTINFO { pt: POINT { x: lparam.0 as i16 as i32, y: (lparam.0 >> 16) as i16 as i32 }, ..Default::default() };
-            SendMessageW(hwnd, HDM_HITTEST, None, Some(LPARAM(&mut ht as *mut _ as isize)));
+            let mut ht = HDHITTESTINFO {
+                pt: POINT {
+                    x: lparam.0 as i16 as i32,
+                    y: (lparam.0 >> 16) as i16 as i32,
+                },
+                ..Default::default()
+            };
+            SendMessageW(
+                hwnd,
+                HDM_HITTEST,
+                None,
+                Some(LPARAM(&mut ht as *mut _ as isize)),
+            );
             set_header_hot(hwnd, hot_slot(ht.flags.0, ht.iItem));
-            let mut tme = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: hwnd, dwHoverTime: 0 };
+            let mut tme = TRACKMOUSEEVENT {
+                cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                dwFlags: TME_LEAVE,
+                hwndTrack: hwnd,
+                dwHoverTime: 0,
+            };
             let _ = TrackMouseEvent(&mut tme);
         }
         WM_MOUSELEAVE => set_header_hot(hwnd, 0),
@@ -2643,7 +3884,12 @@ unsafe fn semibold(font: HFONT) -> HFONT {
         return HFONT(bold as *mut c_void);
     }
     let mut lf = windows::Win32::Graphics::Gdi::LOGFONTW::default();
-    if windows::Win32::Graphics::Gdi::GetObjectW(font.into(), size_of::<windows::Win32::Graphics::Gdi::LOGFONTW>() as i32, Some(&mut lf as *mut _ as *mut c_void)) == 0 {
+    if windows::Win32::Graphics::Gdi::GetObjectW(
+        font.into(),
+        size_of::<windows::Win32::Graphics::Gdi::LOGFONTW>() as i32,
+        Some(&mut lf as *mut _ as *mut c_void),
+    ) == 0
+    {
         return font;
     }
     lf.lfWeight = 600;
@@ -2670,19 +3916,41 @@ impl Drop for UserInput {
 }
 
 /// Middle-click support (the ListView ignores the middle button), the flat header and the card's rounded corners.
-pub(crate) unsafe extern "system" fn subclass(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM, _id: usize, data: usize) -> LRESULT {
+pub(crate) unsafe extern "system" fn subclass(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    _id: usize,
+    data: usize,
+) -> LRESULT {
     let _enter = dual::Enter::new(data as *mut App);
-    let input = (WM_KEYFIRST..=WM_KEYLAST).contains(&msg) || ((WM_MOUSEFIRST..=WM_MOUSELAST).contains(&msg) && msg != WM_MOUSEMOVE);
+    let input = (WM_KEYFIRST..=WM_KEYLAST).contains(&msg)
+        || ((WM_MOUSEFIRST..=WM_MOUSELAST).contains(&msg) && msg != WM_MOUSEMOVE);
     let _user = input.then(|| UserInput(USER_INPUT.replace(true)));
     // Only the header's custom draw; the label tooltip sends NM_CUSTOMDRAW too.
-    if msg == WM_NOTIFY && (*(lparam.0 as *const NMHDR)).code == NM_CUSTOMDRAW
-        && (*(lparam.0 as *const NMHDR)).hwndFrom.0 == SendMessageW(hwnd, LVM_GETHEADER, None, None).0 as *mut _
+    if msg == WM_NOTIFY
+        && (*(lparam.0 as *const NMHDR)).code == NM_CUSTOMDRAW
+        && (*(lparam.0 as *const NMHDR)).hwndFrom.0
+            == SendMessageW(hwnd, LVM_GETHEADER, None, None).0 as *mut _
     {
-        return LRESULT(draw_header(data as *mut App, hwnd, &*(lparam.0 as *const NMCUSTOMDRAW)) as isize);
+        return LRESULT(
+            draw_header(data as *mut App, hwnd, &*(lparam.0 as *const NMCUSTOMDRAW)) as isize,
+        );
     }
     // Gate 1: a press or the focus in the other pane's list moves the focus to that pane before the list acts on it.
     if hwnd != (*(data as *mut App)).list {
-        if matches!(msg, WM_SETFOCUS | WM_LBUTTONDOWN | WM_LBUTTONDBLCLK | WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_MBUTTONUP | WM_CONTEXTMENU | WM_MOUSEWHEEL) {
+        if matches!(
+            msg,
+            WM_SETFOCUS
+                | WM_LBUTTONDOWN
+                | WM_LBUTTONDBLCLK
+                | WM_RBUTTONDOWN
+                | WM_MBUTTONDOWN
+                | WM_MBUTTONUP
+                | WM_CONTEXTMENU
+                | WM_MOUSEWHEEL
+        ) {
             dual::focus_list(data as *mut App, hwnd);
         }
         // Still the other pane's (a handler below is pumping): only the list's own handling and our passive hooks.
@@ -2693,8 +3961,15 @@ pub(crate) unsafe extern "system" fn subclass(hwnd: HWND, msg: u32, wparam: WPAR
     // The user finished resizing or dragging a column: read the header a moment later, once it has applied the change.
     if msg == WM_NOTIFY {
         let nm = &*(lparam.0 as *const NMHDR);
-        if matches!(nm.code, HDN_ENDTRACKW | HDN_ENDDRAG | HDN_DIVIDERDBLCLICKW) && nm.hwndFrom.0 as usize == SendMessageW(hwnd, LVM_GETHEADER, None, None).0 as usize {
-            SetTimer(Some((*(data as *mut App)).hwnd), crate::TIMER_COLUMNS, 100, None);
+        if matches!(nm.code, HDN_ENDTRACKW | HDN_ENDDRAG | HDN_DIVIDERDBLCLICKW)
+            && nm.hwndFrom.0 as usize == SendMessageW(hwnd, LVM_GETHEADER, None, None).0 as usize
+        {
+            SetTimer(
+                Some((*(data as *mut App)).hwnd),
+                crate::TIMER_COLUMNS,
+                100,
+                None,
+            );
         }
     }
     if (WM_APP + 0x60..=WM_APP + 0x62).contains(&msg) {
@@ -2704,12 +3979,27 @@ pub(crate) unsafe extern "system" fn subclass(hwnd: HWND, msg: u32, wparam: WPAR
         return drop_hook(data as *mut App, hwnd, wparam, lparam);
     }
     // The marked row moves away from the pointer; the next DragOver marks the one under it.
-    if matches!(msg, WM_VSCROLL | WM_HSCROLL | WM_MOUSEWHEEL | WM_MOUSEHWHEEL | LVM_SCROLL) {
+    if matches!(
+        msg,
+        WM_VSCROLL | WM_HSCROLL | WM_MOUSEWHEEL | WM_MOUSEHWHEEL | LVM_SCROLL
+    ) {
         set_drop_row(data as *mut App, None);
     }
     if msg == WM_MBUTTONUP {
-        let mut ht = LVHITTESTINFO { pt: POINT { x: lparam.0 as i16 as i32, y: (lparam.0 >> 16) as i16 as i32 }, ..Default::default() };
-        let i = SendMessageW(hwnd, LVM_HITTEST, None, Some(LPARAM(&mut ht as *mut _ as isize))).0;
+        let mut ht = LVHITTESTINFO {
+            pt: POINT {
+                x: lparam.0 as i16 as i32,
+                y: (lparam.0 >> 16) as i16 as i32,
+            },
+            ..Default::default()
+        };
+        let i = SendMessageW(
+            hwnd,
+            LVM_HITTEST,
+            None,
+            Some(LPARAM(&mut ht as *mut _ as isize)),
+        )
+        .0;
         if i >= 0 {
             open_in_background(data as *mut App, i as usize);
         }
@@ -2717,15 +4007,35 @@ pub(crate) unsafe extern "system" fn subclass(hwnd: HWND, msg: u32, wparam: WPAR
     }
     let app = data as *mut App;
     // A right click on the header: the column chooser (the header is the wParam, the point is in screen coordinates).
-    if msg == WM_CONTEXTMENU && wparam.0 != 0 && wparam.0 == SendMessageW(hwnd, LVM_GETHEADER, None, None).0 as usize {
+    if msg == WM_CONTEXTMENU
+        && wparam.0 != 0
+        && wparam.0 == SendMessageW(hwnd, LVM_GETHEADER, None, None).0 as usize
+    {
         crate::commands::column_menu(app, lparam.0 as i16 as i32, (lparam.0 >> 16) as i16 as i32);
         return LRESULT(0);
     }
     // Shift+F10 and the Menu key (a right click arrives as NM_RCLICK instead).
     if msg == WM_CONTEXTMENU && lparam.0 as i32 == -1 {
-        let focus = SendMessageW(hwnd, LVM_GETNEXTITEM, Some(WPARAM(usize::MAX)), Some(LPARAM(LVNI_FOCUSED as isize))).0;
-        let on_item = focus >= 0 && SendMessageW(hwnd, LVM_GETITEMSTATE, Some(WPARAM(focus as usize)), Some(LPARAM(LVIS_SELECTED.0 as isize))).0 != 0;
-        show_menu(app, on_item, Some(menu_point(hwnd, on_item.then_some(focus as usize))));
+        let focus = SendMessageW(
+            hwnd,
+            LVM_GETNEXTITEM,
+            Some(WPARAM(usize::MAX)),
+            Some(LPARAM(LVNI_FOCUSED as isize)),
+        )
+        .0;
+        let on_item = focus >= 0
+            && SendMessageW(
+                hwnd,
+                LVM_GETITEMSTATE,
+                Some(WPARAM(focus as usize)),
+                Some(LPARAM(LVIS_SELECTED.0 as isize)),
+            )
+            .0 != 0;
+        show_menu(
+            app,
+            on_item,
+            Some(menu_point(hwnd, on_item.then_some(focus as usize))),
+        );
         return LRESULT(0);
     }
     // Explorer box-selects when a drag starts on an unselected row's other columns (a selected row drags from any
@@ -2737,7 +4047,12 @@ pub(crate) unsafe extern "system" fn subclass(hwnd: HWND, msg: u32, wparam: WPAR
     let full = LVS_EX_FULLROWSELECT as usize;
     if msg == WM_TIMER && wparam.0 == MARQUEE_TIMER {
         let _ = KillTimer(Some(hwnd), MARQUEE_TIMER);
-        SendMessageW(hwnd, LVM_SETEXTENDEDLISTVIEWSTYLE, Some(WPARAM(full)), Some(LPARAM(full as isize)));
+        SendMessageW(
+            hwnd,
+            LVM_SETEXTENDEDLISTVIEWSTYLE,
+            Some(WPARAM(full)),
+            Some(LPARAM(full as isize)),
+        );
         return LRESULT(0);
     }
     // A click on a group header's chevron folds the group; nothing else of the header is a button (the list's own
@@ -2748,7 +4063,10 @@ pub(crate) unsafe extern "system" fn subclass(hwnd: HWND, msg: u32, wparam: WPAR
     // A double click anywhere on the header band folds or unfolds the group too, through the listing: comctl32 would fold
     // it on its own, unknown to the listing. On the chevron the press before it already folded: the pair ends where two
     // clicks would, as in Explorer.
-    let pt = POINT { x: lparam.0 as i16 as i32, y: (lparam.0 >> 16) as i16 as i32 };
+    let pt = POINT {
+        x: lparam.0 as i16 as i32,
+        y: (lparam.0 >> 16) as i16 as i32,
+    };
     let fold_at = match msg {
         WM_LBUTTONDOWN => chevron_hit(app, pt),
         WM_LBUTTONDBLCLK => group_at(app, pt),
@@ -2763,7 +4081,10 @@ pub(crate) unsafe extern "system" fn subclass(hwnd: HWND, msg: u32, wparam: WPAR
     // A right click on a group's header band (not only its chevron) has its own menu; the list sends no NM_RCLICK there,
     // so it would open nothing, or the folder's menu. Every other empty spot keeps the folder's menu.
     if matches!(msg, WM_RBUTTONDOWN | WM_RBUTTONUP) {
-        let mut pt = POINT { x: lparam.0 as i16 as i32, y: (lparam.0 >> 16) as i16 as i32 };
+        let mut pt = POINT {
+            x: lparam.0 as i16 as i32,
+            y: (lparam.0 >> 16) as i16 as i32,
+        };
         if let Some(id) = group_at(app, pt) {
             if msg == WM_RBUTTONUP {
                 let _ = ClientToScreen(hwnd, &mut pt);
@@ -2777,16 +4098,44 @@ pub(crate) unsafe extern "system" fn subclass(hwnd: HWND, msg: u32, wparam: WPAR
         return LRESULT(0);
     }
     if msg == WM_LBUTTONDOWN && (*app).views.view == views::View::Details {
-        let pt = POINT { x: lparam.0 as i16 as i32, y: (lparam.0 >> 16) as i16 as i32 };
-        let mut ht = LVHITTESTINFO { pt, ..Default::default() };
-        SendMessageW(hwnd, LVM_SUBITEMHITTEST, None, Some(LPARAM(&mut ht as *mut _ as isize)));
-        let selected = ht.iItem >= 0 && SendMessageW(hwnd, LVM_GETITEMSTATE, Some(WPARAM(ht.iItem as usize)), Some(LPARAM(LVIS_SELECTED.0 as isize))).0 != 0;
+        let pt = POINT {
+            x: lparam.0 as i16 as i32,
+            y: (lparam.0 >> 16) as i16 as i32,
+        };
+        let mut ht = LVHITTESTINFO {
+            pt,
+            ..Default::default()
+        };
+        SendMessageW(
+            hwnd,
+            LVM_SUBITEMHITTEST,
+            None,
+            Some(LPARAM(&mut ht as *mut _ as isize)),
+        );
+        let selected = ht.iItem >= 0
+            && SendMessageW(
+                hwnd,
+                LVM_GETITEMSTATE,
+                Some(WPARAM(ht.iItem as usize)),
+                Some(LPARAM(LVIS_SELECTED.0 as isize)),
+            )
+            .0 != 0;
         if ht.iItem >= 0 && ht.iSubItem > 0 && !selected {
-            SendMessageW(hwnd, LVM_SETEXTENDEDLISTVIEWSTYLE, Some(WPARAM(full)), Some(LPARAM(0)));
+            SendMessageW(
+                hwnd,
+                LVM_SETEXTENDEDLISTVIEWSTYLE,
+                Some(WPARAM(full)),
+                Some(LPARAM(0)),
+            );
             SetTimer(Some(hwnd), MARQUEE_TIMER, 1, None);
             let r = DefSubclassProc(hwnd, msg, wparam, lparam);
             let _ = KillTimer(Some(hwnd), MARQUEE_TIMER);
-            SendMessageW(hwnd, LVM_SETEXTENDEDLISTVIEWSTYLE, Some(WPARAM(full)), Some(LPARAM(full as isize)));
+            SendMessageW(
+                hwnd,
+                LVM_SETEXTENDEDLISTVIEWSTYLE,
+                Some(WPARAM(full)),
+                Some(LPARAM(full as isize)),
+            );
             // Where the button came up: the last message the ListView's mouse loop took.
             let up = GetMessagePos();
             let mut down = pt;
@@ -2798,19 +4147,51 @@ pub(crate) unsafe extern "system" fn subclass(hwnd: HWND, msg: u32, wparam: WPAR
             }
             // The ListView's click handling waits for a button-up; the first pass took the real one.
             let mut queued = MSG::default();
-            if !PeekMessageW(&mut queued, Some(hwnd), WM_LBUTTONUP, WM_LBUTTONUP, PM_NOREMOVE).as_bool() {
-                let _ = PostMessageW(Some(hwnd), WM_LBUTTONUP, WPARAM(wparam.0 & !(windows::Win32::System::SystemServices::MK_LBUTTON.0 as usize)), lparam);
+            if !PeekMessageW(
+                &mut queued,
+                Some(hwnd),
+                WM_LBUTTONUP,
+                WM_LBUTTONUP,
+                PM_NOREMOVE,
+            )
+            .as_bool()
+            {
+                let _ = PostMessageW(
+                    Some(hwnd),
+                    WM_LBUTTONUP,
+                    WPARAM(
+                        wparam.0 & !(windows::Win32::System::SystemServices::MK_LBUTTON.0 as usize),
+                    ),
+                    lparam,
+                );
             }
             return DefSubclassProc(hwnd, msg, wparam, lparam);
         }
     }
     if msg == WM_MOUSEMOVE {
         if !(*app).panes.hover_tracking {
-            let mut tme = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: hwnd, dwHoverTime: 0 };
+            let mut tme = TRACKMOUSEEVENT {
+                cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                dwFlags: TME_LEAVE,
+                hwndTrack: hwnd,
+                dwHoverTime: 0,
+            };
             (*app).panes.hover_tracking = TrackMouseEvent(&mut tme).is_ok();
         }
-        let mut ht = LVHITTESTINFO { pt: POINT { x: lparam.0 as i16 as i32, y: (lparam.0 >> 16) as i16 as i32 }, ..Default::default() };
-        let i = SendMessageW(hwnd, LVM_HITTEST, None, Some(LPARAM(&mut ht as *mut _ as isize))).0;
+        let mut ht = LVHITTESTINFO {
+            pt: POINT {
+                x: lparam.0 as i16 as i32,
+                y: (lparam.0 >> 16) as i16 as i32,
+            },
+            ..Default::default()
+        };
+        let i = SendMessageW(
+            hwnd,
+            LVM_HITTEST,
+            None,
+            Some(LPARAM(&mut ht as *mut _ as isize)),
+        )
+        .0;
         crate::panes::set_hover(app, usize::try_from(i).ok());
     } else if msg == WM_MOUSELEAVE {
         (*app).panes.hover_tracking = false;
@@ -2832,11 +4213,20 @@ pub(crate) unsafe extern "system" fn subclass(hwnd: HWND, msg: u32, wparam: WPAR
 
 /// A message for the other pane's list while it cannot become the focused one: its drop hook and drop mark, else the
 /// ListView's own handling.
-unsafe fn other_list_message(app: *mut App, hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+unsafe fn other_list_message(
+    app: *mut App,
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
     if msg == WM_APP + 0x63 {
         return drop_hook(app, hwnd, wparam, lparam);
     }
-    if matches!(msg, WM_VSCROLL | WM_HSCROLL | WM_MOUSEWHEEL | WM_MOUSEHWHEEL | LVM_SCROLL) {
+    if matches!(
+        msg,
+        WM_VSCROLL | WM_HSCROLL | WM_MOUSEWHEEL | WM_MOUSEHWHEEL | LVM_SCROLL
+    ) {
         set_drop_row_of(app, hwnd, None);
     }
     let r = DefSubclassProc(hwnd, msg, wparam, lparam);
@@ -2863,36 +4253,83 @@ unsafe fn draw_header(app: *mut App, list: HWND, nm: &NMCUSTOMDRAW) -> u32 {
         CDDS_ITEMPREPAINT => {
             let r = nm.rc;
             fill(&r, t.surface);
-            let hot = windows::Win32::UI::WindowsAndMessaging::GetPropW(header, HEADER_HOT).0 as usize == nm.dwItemSpec + 1 || nm.uItemState.0 & CDIS_HOT.0 != 0;
+            let hot = windows::Win32::UI::WindowsAndMessaging::GetPropW(header, HEADER_HOT).0
+                as usize
+                == nm.dwItemSpec + 1
+                || nm.uItemState.0 & CDIS_HOT.0 != 0;
             if hot {
                 let m = 4 * dpi / 96;
-                let hr = RECT { left: r.left + m, top: r.top + m, right: r.right - m, bottom: r.bottom - m };
+                let hr = RECT {
+                    left: r.left + m,
+                    top: r.top + m,
+                    right: r.right - m,
+                    bottom: r.bottom - m,
+                };
                 theme::fill_round(nm.hdc, &hr, theme::hover(t), 6 * dpi / 96);
                 theme::hot_outline(nm.hdc, &hr, t, 6 * dpi / 96, dpi as u32);
             }
             let mut buf = [0u16; 260];
-            let mut hi = HDITEMW { mask: HDI_TEXT | HDI_FORMAT, pszText: PWSTR(buf.as_mut_ptr()), cchTextMax: buf.len() as i32, ..Default::default() };
-            SendMessageW(header, HDM_GETITEMW, Some(WPARAM(nm.dwItemSpec)), Some(LPARAM(&mut hi as *mut _ as isize)));
+            let mut hi = HDITEMW {
+                mask: HDI_TEXT | HDI_FORMAT,
+                pszText: PWSTR(buf.as_mut_ptr()),
+                cchTextMax: buf.len() as i32,
+                ..Default::default()
+            };
+            SendMessageW(
+                header,
+                HDM_GETITEMW,
+                Some(WPARAM(nm.dwItemSpec)),
+                Some(LPARAM(&mut hi as *mut _ as isize)),
+            );
             let len = buf.iter().position(|&c| c == 0).unwrap_or(0);
             SetBkMode(nm.hdc, TRANSPARENT);
             let sorted = hi.fmt.0 & (HDF_SORTUP.0 | HDF_SORTDOWN.0) != 0;
-            SetTextColor(nm.hdc, COLORREF(if sorted { t.text } else { t.secondary_text }));
+            SetTextColor(
+                nm.hdc,
+                COLORREF(if sorted { t.text } else { t.secondary_text }),
+            );
             let lfont = HFONT(SendMessageW(list, WM_GETFONT, None, None).0 as *mut c_void);
             let old_font = SelectObject(nm.hdc, semibold(lfont).into());
             let p = 6 * dpi / 96;
             // The filter's glyph at the trailing edge: always on a filtered column, on a hovered one where a click
             // would open the filter (`filter_zone`).
-            let filter_glyph = dual::pane_of(app, list).and_then(|p| nav::listing_of(app, p.tab)).filter(|l| nav::filterable(l)).and_then(|l| {
-                let filtered = l.columns.get(nm.dwItemSpec).is_some_and(|c| l.filters.iter().any(|f| f.0 == c.index));
-                let own = l.columns.get(nm.dwItemSpec).is_some_and(|c| crate::own_cols::is_own(c.index));
-                if filtered { Some('\u{E71C}') } else { (hot && !own && filter_zone(r.left, r.right, dpi).is_some()).then_some('\u{E70D}') }
-            });
-            let room = if filter_glyph.is_some() { 20 * dpi / 96 } else { 0 };
+            let filter_glyph = dual::pane_of(app, list)
+                .and_then(|p| nav::listing_of(app, p.tab))
+                .filter(|l| nav::filterable(l))
+                .and_then(|l| {
+                    let filtered = l
+                        .columns
+                        .get(nm.dwItemSpec)
+                        .is_some_and(|c| l.filters.iter().any(|f| f.0 == c.index));
+                    let own = l
+                        .columns
+                        .get(nm.dwItemSpec)
+                        .is_some_and(|c| crate::own_cols::is_own(c.index));
+                    if filtered {
+                        Some('\u{E71C}')
+                    } else {
+                        (hot && !own && filter_zone(r.left, r.right, dpi).is_some())
+                            .then_some('\u{E70D}')
+                    }
+                });
+            let room = if filter_glyph.is_some() {
+                20 * dpi / 96
+            } else {
+                0
+            };
             // The first heading starts where the names do, past the icon (and the check box).
-            let lead = if nm.dwItemSpec == 0 { name_offset(list, dpi) } else { p };
+            let lead = if nm.dwItemSpec == 0 {
+                name_offset(list, dpi)
+            } else {
+                p
+            };
             let right_aligned = hi.fmt.0 & HDF_RIGHT.0 != 0;
             let slot = if sorted { 14 * dpi / 96 } else { 0 };
-            let mut tr = RECT { left: r.left + lead, right: (r.right - p - room).max(r.left + lead), ..r };
+            let mut tr = RECT {
+                left: r.left + lead,
+                right: (r.right - p - room).max(r.left + lead),
+                ..r
+            };
             // The sort mark's slot is kept before the title is shortened: after a leading-aligned title, before a
             // trailing-aligned one.
             if right_aligned {
@@ -2900,29 +4337,75 @@ unsafe fn draw_header(app: *mut App, list: HWND, nm: &NMCUSTOMDRAW) -> u32 {
             } else {
                 tr.right = (tr.right - slot).max(tr.left);
             }
-            let align = if right_aligned { DT_RIGHT } else { Default::default() };
-            let f = crate::rtl::text(nm.hdc, &buf[..len], DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX | align);
-            let mut measured = RECT { left: 0, top: 0, right: tr.right - tr.left, bottom: 0 };
-            DrawTextW(nm.hdc, &mut buf[..len], &mut measured, f | windows::Win32::Graphics::Gdi::DT_CALCRECT);
+            let align = if right_aligned {
+                DT_RIGHT
+            } else {
+                Default::default()
+            };
+            let f = crate::rtl::text(
+                nm.hdc,
+                &buf[..len],
+                DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX | align,
+            );
+            let mut measured = RECT {
+                left: 0,
+                top: 0,
+                right: tr.right - tr.left,
+                bottom: 0,
+            };
+            DrawTextW(
+                nm.hdc,
+                &mut buf[..len],
+                &mut measured,
+                f | windows::Win32::Graphics::Gdi::DT_CALCRECT,
+            );
             DrawTextW(nm.hdc, &mut buf[..len], &mut tr, f);
             SelectObject(nm.hdc, old_font);
             if sorted {
                 let w = (measured.right - measured.left).min(tr.right - tr.left);
-                let gl = if right_aligned { tr.right - w - slot } else { tr.left + w + 6 * dpi / 96 };
-                let mut glyph = [if hi.fmt.0 & HDF_SORTUP.0 != 0 { 0xE70E } else { 0xE70D }];
+                let gl = if right_aligned {
+                    tr.right - w - slot
+                } else {
+                    tr.left + w + 6 * dpi / 96
+                };
+                let mut glyph = [if hi.fmt.0 & HDF_SORTUP.0 != 0 {
+                    0xE70E
+                } else {
+                    0xE70D
+                }];
                 let font = theme::icon_font(dpi as u32, 10);
                 let old = SelectObject(nm.hdc, font.into());
                 SetTextColor(nm.hdc, COLORREF(t.accent));
-                let mut gr = RECT { left: gl, right: gl + slot - 4 * dpi / 96 * i32::from(right_aligned), ..r };
-                DrawTextW(nm.hdc, &mut glyph, &mut gr, DT_SINGLELINE | DT_VCENTER | DT_CENTER | DT_NOPREFIX);
+                let mut gr = RECT {
+                    left: gl,
+                    right: gl + slot - 4 * dpi / 96 * i32::from(right_aligned),
+                    ..r
+                };
+                DrawTextW(
+                    nm.hdc,
+                    &mut glyph,
+                    &mut gr,
+                    DT_SINGLELINE | DT_VCENTER | DT_CENTER | DT_NOPREFIX,
+                );
                 SelectObject(nm.hdc, old);
                 let _ = DeleteObject(font.into());
             }
             if let Some(g) = filter_glyph {
                 let font = theme::icon_font(dpi as u32, 10);
                 let old = SelectObject(nm.hdc, font.into());
-                let zone = RECT { left: (r.right - 20 * dpi / 96).max(r.left), ..r };
-                DrawTextW(nm.hdc, &mut [g as u16], &mut RECT { right: zone.right - 2 * dpi / 96, ..zone }, DT_SINGLELINE | DT_VCENTER | DT_CENTER | DT_NOPREFIX);
+                let zone = RECT {
+                    left: (r.right - 20 * dpi / 96).max(r.left),
+                    ..r
+                };
+                DrawTextW(
+                    nm.hdc,
+                    &mut [g as u16],
+                    &mut RECT {
+                        right: zone.right - 2 * dpi / 96,
+                        ..zone
+                    },
+                    DT_SINGLELINE | DT_VCENTER | DT_CENTER | DT_NOPREFIX,
+                );
                 SelectObject(nm.hdc, old);
                 let _ = DeleteObject(font.into());
             }
@@ -2934,10 +4417,21 @@ unsafe fn draw_header(app: *mut App, list: HWND, nm: &NMCUSTOMDRAW) -> u32 {
             let mut right = 0;
             for i in 0..n {
                 let mut r = RECT::default();
-                SendMessageW(header, HDM_GETITEMRECT, Some(WPARAM(i)), Some(LPARAM(&mut r as *mut _ as isize)));
+                SendMessageW(
+                    header,
+                    HDM_GETITEMRECT,
+                    Some(WPARAM(i)),
+                    Some(LPARAM(&mut r as *mut _ as isize)),
+                );
                 right = right.max(r.right);
             }
-            fill(&RECT { left: right, ..nm.rc }, t.surface);
+            fill(
+                &RECT {
+                    left: right,
+                    ..nm.rc
+                },
+                t.surface,
+            );
             // The header covers the card's top corners.
             if let Ok(list) = GetParent(header) {
                 theme::paint_card_corners(list, header, nm.hdc, t.background);
@@ -2952,7 +4446,13 @@ pub(crate) unsafe fn selected_indices(list: HWND) -> Vec<usize> {
     let mut out = Vec::new();
     let mut i: isize = -1;
     loop {
-        i = SendMessageW(list, LVM_GETNEXTITEM, Some(WPARAM(i as usize)), Some(LPARAM(LVNI_SELECTED as isize))).0;
+        i = SendMessageW(
+            list,
+            LVM_GETNEXTITEM,
+            Some(WPARAM(i as usize)),
+            Some(LPARAM(LVNI_SELECTED as isize)),
+        )
+        .0;
         if i < 0 {
             break;
         }
@@ -2962,9 +4462,23 @@ pub(crate) unsafe fn selected_indices(list: HWND) -> Vec<usize> {
 }
 
 /// `index == usize::MAX` applies to every item.
-pub(crate) unsafe fn set_item_state(list: HWND, index: usize, state: LIST_VIEW_ITEM_STATE_FLAGS, mask: LIST_VIEW_ITEM_STATE_FLAGS) {
-    let lvi = LVITEMW { state, stateMask: mask, ..Default::default() };
-    SendMessageW(list, LVM_SETITEMSTATE, Some(WPARAM(index)), Some(LPARAM(&lvi as *const _ as isize)));
+pub(crate) unsafe fn set_item_state(
+    list: HWND,
+    index: usize,
+    state: LIST_VIEW_ITEM_STATE_FLAGS,
+    mask: LIST_VIEW_ITEM_STATE_FLAGS,
+) {
+    let lvi = LVITEMW {
+        state,
+        stateMask: mask,
+        ..Default::default()
+    };
+    SendMessageW(
+        list,
+        LVM_SETITEMSTATE,
+        Some(WPARAM(index)),
+        Some(LPARAM(&lvi as *const _ as isize)),
+    );
 }
 
 /// The row Explorer selects after a delete: the one that took the first deleted row's place, or the last row.
@@ -3002,10 +4516,16 @@ mod tests {
     #[test]
     fn long_names_keep_the_extension_and_the_last_four_characters() {
         let fits = |s: &str| s.chars().count() <= 12;
-        assert_eq!(fit_filename("project-2345.txt", fits).as_deref(), Some("pro\u{2026}2345.txt"));
+        assert_eq!(
+            fit_filename("project-2345.txt", fits).as_deref(),
+            Some("pro\u{2026}2345.txt")
+        );
         assert_eq!(fit_filename(".profile", fits), None);
         assert_eq!(fit_filename("short.txt", fits), None);
-        assert_eq!(fit_filename("abcd-1234.extension", fits).as_deref(), Some("\u{2026}4.extension"));
+        assert_eq!(
+            fit_filename("abcd-1234.extension", fits).as_deref(),
+            Some("\u{2026}4.extension")
+        );
         assert!(fit_filename("مجلد-12345678.pdf", fits).is_some_and(|s| s.ends_with("5678.pdf")));
     }
 
@@ -3014,13 +4534,24 @@ mod tests {
         let fits = |n: usize| move |s: &str| s.chars().count() <= n;
         let p = r"C:\Users\me\Project\Atlas";
         assert_eq!(fit_path(p, fits(80)), p, "fits whole");
-        assert_eq!(fit_path(p, fits(19)), "\u{2026}\\me\\Project\\Atlas", "the most whole folders first");
-        assert_eq!(fit_path(p, fits(21)), "C:\\\u{2026}\\me\\Project\\Atlas", "then the root, when it fits too");
+        assert_eq!(
+            fit_path(p, fits(19)),
+            "\u{2026}\\me\\Project\\Atlas",
+            "the most whole folders first"
+        );
+        assert_eq!(
+            fit_path(p, fits(21)),
+            "C:\\\u{2026}\\me\\Project\\Atlas",
+            "then the root, when it fits too"
+        );
         assert_eq!(fit_path(p, fits(16)), "\u{2026}\\Project\\Atlas");
         assert_eq!(fit_path(p, fits(8)), "\u{2026}\\Atlas");
         assert_eq!(fit_path(p, fits(4)), "\u{2026}las", "the last folder's end");
         // Two copies in different folders stay apart.
-        assert_ne!(fit_path(r"C:\Users\me\Project\Atlas", fits(10)), fit_path(r"C:\Users\me\Project\Exports", fits(10)));
+        assert_ne!(
+            fit_path(r"C:\Users\me\Project\Atlas", fits(10)),
+            fit_path(r"C:\Users\me\Project\Exports", fits(10))
+        );
         // Arabic names keep whole characters.
         assert_eq!(fit_path("C:\\مجلد\\ملفات", fits(7)), "\u{2026}\\ملفات");
         assert_eq!(fit_path("", fits(0)), "");
@@ -3028,13 +4559,36 @@ mod tests {
 
     #[test]
     fn folding_a_group_moves_the_focus_to_the_next_open_one() {
-        let groups: Vec<(String, usize)> = [("A", 0), ("B", 3), ("C", 5), ("D", 9)].iter().map(|&(l, r)| (l.to_string(), r)).collect();
-        let folded = |l: &[&str]| l.iter().map(|s| s.to_string()).collect::<std::collections::HashSet<String>>();
-        assert_eq!([group_span(&groups, 12, 0), group_span(&groups, 12, 3), group_span(&groups, 12, 4)], [0..3, 9..12, 0..0]);
+        let groups: Vec<(String, usize)> = [("A", 0), ("B", 3), ("C", 5), ("D", 9)]
+            .iter()
+            .map(|&(l, r)| (l.to_string(), r))
+            .collect();
+        let folded = |l: &[&str]| {
+            l.iter().map(|s| s.to_string()).collect::<std::collections::HashSet<String>>()
+        };
+        assert_eq!(
+            [
+                group_span(&groups, 12, 0),
+                group_span(&groups, 12, 3),
+                group_span(&groups, 12, 4)
+            ],
+            [0..3, 9..12, 0..0]
+        );
         assert_eq!(next_open_row(&groups, &folded(&["A"]), 0), Some(3));
-        assert_eq!(next_open_row(&groups, &folded(&["A", "B"]), 0), Some(5), "a folded group is skipped");
-        assert_eq!(next_open_row(&groups, &folded(&["A", "B", "C", "D"]), 0), None);
-        assert_eq!(next_open_row(&groups, &folded(&[]), 3), None, "none after the last");
+        assert_eq!(
+            next_open_row(&groups, &folded(&["A", "B"]), 0),
+            Some(5),
+            "a folded group is skipped"
+        );
+        assert_eq!(
+            next_open_row(&groups, &folded(&["A", "B", "C", "D"]), 0),
+            None
+        );
+        assert_eq!(
+            next_open_row(&groups, &folded(&[]), 3),
+            None,
+            "none after the last"
+        );
         // A reload while the group's menu was open put a new group first: the menu's pick finds its group by label.
         let reloaded = [("New".to_string(), 0), ("A".to_string(), 1), ("B".to_string(), 4)];
         assert_eq!(group_named(&reloaded, "A"), Some(1));
@@ -3043,44 +4597,90 @@ mod tests {
 
     #[test]
     fn open_file_location_is_for_one_file_that_is_not_a_shortcut() {
-        assert!(offers_location(1, r"C:\docs\a.txt", false, false), "a search result");
-        assert!(offers_location(1, r"C:\docs\sub", true, false), "a folder found by a search");
-        assert!(offers_location(1, r"\\srv\share\a.txt", false, true), "a recent file");
-        assert!(!offers_location(2, r"C:\docs\a.txt", false, false), "several items");
-        assert!(!offers_location(1, r"C:\docs\a.LNK", false, false), "the shell has its own entry for a shortcut");
-        assert!(!offers_location(1, r"C:\docs\sub", true, true), "a folder of Home opens as it is");
+        assert!(
+            offers_location(1, r"C:\docs\a.txt", false, false),
+            "a search result"
+        );
+        assert!(
+            offers_location(1, r"C:\docs\sub", true, false),
+            "a folder found by a search"
+        );
+        assert!(
+            offers_location(1, r"\\srv\share\a.txt", false, true),
+            "a recent file"
+        );
+        assert!(
+            !offers_location(2, r"C:\docs\a.txt", false, false),
+            "several items"
+        );
+        assert!(
+            !offers_location(1, r"C:\docs\a.LNK", false, false),
+            "the shell has its own entry for a shortcut"
+        );
+        assert!(
+            !offers_location(1, r"C:\docs\sub", true, true),
+            "a folder of Home opens as it is"
+        );
         assert!(!offers_location(1, "C:\\", false, false), "no parent");
-        assert!(!offers_location(1, "::{645FF040-5081-101B-9F08-00AA002F954E}", false, true), "not a file system item");
-        let rar = std::env::temp_dir().join(format!("rexplorer-location-{}.rar", std::process::id()));
+        assert!(
+            !offers_location(1, "::{645FF040-5081-101B-9F08-00AA002F954E}", false, true),
+            "not a file system item"
+        );
+        let rar =
+            std::env::temp_dir().join(format!("rexplorer-location-{}.rar", std::process::id()));
         std::fs::write(&rar, b"x").unwrap();
         let inside = format!("{}\\inner\\a.txt", rar.display());
-        assert!(!offers_location(1, &inside, false, false), "a member of an archive found by a search");
-        assert!(offers_location(1, &rar.display().to_string(), false, false), "the archive itself");
+        assert!(
+            !offers_location(1, &inside, false, false),
+            "a member of an archive found by a search"
+        );
+        assert!(
+            offers_location(1, &rar.display().to_string(), false, false),
+            "the archive itself"
+        );
         let _ = std::fs::remove_file(&rar);
     }
 
     #[test]
     fn restore_all_takes_every_item_of_the_bin_with_those_a_filter_holds_back() {
         let _com = ComInit::mta();
-        let dir = std::env::temp_dir().join(format!("rexplorer-restore-all-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("rexplorer-restore-all-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         for n in ["a.txt", "b.md", "c.md"] {
             std::fs::write(dir.join(n), b"x").unwrap();
         }
         let items = ShellFolder::parse(&dir.display().to_string()).unwrap().enumerate().unwrap();
         let (shown, held) = items.split_at(1);
-        assert_eq!(restore_all_items(RECYCLE_BIN, shown, held).len(), 3, "a filter on: the held items too");
-        assert_eq!(restore_all_items(&RECYCLE_BIN.to_lowercase(), &[], held).len(), 2, "every row filtered out: still offered");
-        assert!(restore_all_items(RECYCLE_BIN, &[], &[]).is_empty(), "an empty bin");
-        assert!(restore_all_items("C:/Users/u/Documents", shown, held).is_empty(), "another folder");
-        assert!(restore_all_items("::{20D04FE0-3AEA-1069-A2D8-08002B30309D}", shown, held).is_empty());
+        assert_eq!(
+            restore_all_items(RECYCLE_BIN, shown, held).len(),
+            3,
+            "a filter on: the held items too"
+        );
+        assert_eq!(
+            restore_all_items(&RECYCLE_BIN.to_lowercase(), &[], held).len(),
+            2,
+            "every row filtered out: still offered"
+        );
+        assert!(
+            restore_all_items(RECYCLE_BIN, &[], &[]).is_empty(),
+            "an empty bin"
+        );
+        assert!(
+            restore_all_items("C:/Users/u/Documents", shown, held).is_empty(),
+            "another folder"
+        );
+        assert!(
+            restore_all_items("::{20D04FE0-3AEA-1069-A2D8-08002B30309D}", shown, held).is_empty()
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn the_tip_finds_type_size_and_date_by_property_in_a_zip_too() {
         let _com = ComInit::sta();
-        let dir = std::env::temp_dir().join(format!("rexplorer-tip-columns-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("rexplorer-tip-columns-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         // An empty .zip: the end-of-central-directory record alone.
         let zip = dir.join("e.zip");
@@ -3088,9 +4688,16 @@ mod tests {
         let fs = tip_columns(&ShellFolder::parse(&dir.display().to_string()).unwrap());
         let zipped = tip_columns(&ShellFolder::parse(&zip.display().to_string()).unwrap());
         let _ = std::fs::remove_dir_all(&dir);
-        assert_eq!(fs, [Some(2), Some(1), Some(3)], "a file system folder: Type, Size, Date modified");
+        assert_eq!(
+            fs,
+            [Some(2), Some(1), Some(3)],
+            "a file system folder: Type, Size, Date modified"
+        );
         // Windows 11's ZIP folder: 1 Type, 2 Compressed size, 3 Password protected, 5 Size, 7 Date modified (measured).
-        assert!(zipped.iter().all(Option::is_some) && zipped[1] != Some(2) && zipped[2] != Some(3), "{zipped:?}");
+        assert!(
+            zipped.iter().all(Option::is_some) && zipped[1] != Some(2) && zipped[2] != Some(3),
+            "{zipped:?}"
+        );
     }
 
     #[test]
@@ -3101,7 +4708,11 @@ mod tests {
         let e = value_entry(&long);
         assert_eq!(e.chars().count(), 60, "{e}");
         assert!(e.starts_with("aaa") && e.ends_with("zzz") && e.contains('\u{2026}'));
-        assert_eq!(value_entry(&"é".repeat(60)), "é".repeat(60), "60 characters fit, whatever their bytes");
+        assert_eq!(
+            value_entry(&"é".repeat(60)),
+            "é".repeat(60),
+            "60 characters fit, whatever their bytes"
+        );
     }
 
     #[test]
@@ -3109,13 +4720,20 @@ mod tests {
         let v = |n: &[&str]| Some(n.iter().map(|s| s.to_string()).collect::<Vec<_>>());
         assert_eq!(openable_folders(v(&[r"C:\a", r"C:\b"])).len(), 2);
         assert!(openable_folders(v(&[r"C:\$Recycle.Bin\S-1-5-21-1-2-3-1001\$RAB12CD"])).is_empty());
-        assert!(openable_folders(v(&[r"C:\a", r"D:\$RECYCLE.BIN\S-1-5-21-1-2-3-1001\$R1"])).is_empty(), "one bin item in the selection");
+        assert!(
+            openable_folders(v(&[r"C:\a", r"D:\$RECYCLE.BIN\S-1-5-21-1-2-3-1001\$R1"])).is_empty(),
+            "one bin item in the selection"
+        );
         assert!(openable_folders(v(&[""])).is_empty() && openable_folders(None).is_empty());
     }
 
     #[test]
     fn a_folders_menu_offers_a_tab_and_for_one_folder_a_window() {
-        assert_eq!(folder_entries(0), (false, false), "a file, or a mix, or nothing");
+        assert_eq!(
+            folder_entries(0),
+            (false, false),
+            "a file, or a mix, or nothing"
+        );
         assert_eq!(folder_entries(1), (true, true));
         assert_eq!(folder_entries(2), (true, false));
         assert_eq!(folder_entries(40), (true, false));
@@ -3124,38 +4742,98 @@ mod tests {
 
     #[test]
     fn a_tip_has_the_name_only_when_cut_off_then_one_titled_line_per_value() {
-        let fields = [("Type".to_string(), "Text Document".to_string()), ("Size".to_string(), String::new()), ("Date modified".to_string(), "1/2/2026".to_string())];
-        assert_eq!(tip_text(None, &fields), "Type: Text Document\nDate modified: 1/2/2026");
-        assert_eq!(tip_text(Some("a long name.txt"), &fields), "a long name.txt\nType: Text Document\nDate modified: 1/2/2026");
+        let fields = [
+            ("Type".to_string(), "Text Document".to_string()),
+            ("Size".to_string(), String::new()),
+            ("Date modified".to_string(), "1/2/2026".to_string()),
+        ];
+        assert_eq!(
+            tip_text(None, &fields),
+            "Type: Text Document\nDate modified: 1/2/2026"
+        );
+        assert_eq!(
+            tip_text(Some("a long name.txt"), &fields),
+            "a long name.txt\nType: Text Document\nDate modified: 1/2/2026"
+        );
         assert_eq!(tip_text(None, &[]), "", "an invalid row has no tip");
     }
 
     #[test]
     fn a_rename_commit_follows_the_item_not_the_row() {
-        let rows = |names: &'static [&'static str]| move |i: usize| names.get(i).map(|s| s.to_string());
-        assert_eq!(edit_row(r"C:\b\x.txt", 1, 3, rows(&[r"C:\b\a", r"C:\b\x.txt", r"C:\b\z"])), Some(1));
-        assert_eq!(edit_row(r"C:\b\x.txt", 1, 3, rows(&[r"C:\b\new", r"C:\b\a", r"C:\b\x.txt"])), Some(2), "moved");
+        let rows =
+            |names: &'static [&'static str]| move |i: usize| names.get(i).map(|s| s.to_string());
+        assert_eq!(
+            edit_row(
+                r"C:\b\x.txt",
+                1,
+                3,
+                rows(&[r"C:\b\a", r"C:\b\x.txt", r"C:\b\z"])
+            ),
+            Some(1)
+        );
+        assert_eq!(
+            edit_row(
+                r"C:\b\x.txt",
+                1,
+                3,
+                rows(&[r"C:\b\new", r"C:\b\a", r"C:\b\x.txt"])
+            ),
+            Some(2),
+            "moved"
+        );
         // The window went Back to another folder: its row 1 is someone else's file.
-        assert_eq!(edit_row(r"C:\b\x.txt", 1, 3, rows(&[r"C:\a\1", r"C:\a\2", r"C:\a\3"])), None);
+        assert_eq!(
+            edit_row(
+                r"C:\b\x.txt",
+                1,
+                3,
+                rows(&[r"C:\a\1", r"C:\a\2", r"C:\a\3"])
+            ),
+            None
+        );
         assert_eq!(edit_row(r"C:\b\x.txt", 5, 0, rows(&[])), None);
-        assert_eq!(edit_row("", 1, 3, rows(&[r"C:\b\a", "", r"C:\b\z"])), None, "an empty name matches nothing");
+        assert_eq!(
+            edit_row("", 1, 3, rows(&[r"C:\b\a", "", r"C:\b\z"])),
+            None,
+            "an empty name matches nothing"
+        );
     }
 
     #[test]
     fn typed_stem_drops_only_the_items_own_extension() {
         assert_eq!(typed_stem("new.txt", ".txt"), "new");
         assert_eq!(typed_stem("new.TXT", ".txt"), "new", "case aside");
-        assert_eq!(typed_stem("v1.2", ".txt"), "v1.2", "another dot is part of the stem");
-        assert_eq!(typed_stem("new.jpg", ".txt"), "new.jpg", "not the item's extension");
-        assert_eq!(typed_stem("new.txt", ""), "new.txt", "a folder, or a hidden extension");
+        assert_eq!(
+            typed_stem("v1.2", ".txt"),
+            "v1.2",
+            "another dot is part of the stem"
+        );
+        assert_eq!(
+            typed_stem("new.jpg", ".txt"),
+            "new.jpg",
+            "not the item's extension"
+        );
+        assert_eq!(
+            typed_stem("new.txt", ""),
+            "new.txt",
+            "a folder, or a hidden extension"
+        );
         assert_eq!(typed_stem(".txt", ".txt"), ".txt", "never an empty stem");
         assert_eq!(typed_stem("é", ".txt"), "é");
     }
 
     #[test]
     fn after_a_delete_the_next_row_takes_the_selection() {
-        assert_eq!(row_after_delete(2, 5), Some(2), "the row that moved up into the deleted one's place");
-        assert_eq!(row_after_delete(4, 4), Some(3), "the last row was deleted: the new last row");
+        assert_eq!(
+            row_after_delete(2, 5),
+            Some(2),
+            "the row that moved up into the deleted one's place"
+        );
+        assert_eq!(
+            row_after_delete(4, 4),
+            Some(3),
+            "the last row was deleted: the new last row"
+        );
         assert_eq!(row_after_delete(9, 3), Some(2));
         assert_eq!(row_after_delete(0, 0), None, "nothing left");
     }
@@ -3171,7 +4849,10 @@ mod tests {
         assert_eq!(before.len(), 1);
         std::fs::write(dir.join("a.txt - Shortcut.lnk"), b"x").unwrap();
         std::fs::write(dir.join("b.txt"), b"x").unwrap();
-        assert_eq!(new_shortcuts(&d, &before), [dir.join("a.txt - Shortcut.lnk").to_string_lossy().into_owned()]);
+        assert_eq!(
+            new_shortcuts(&d, &before),
+            [dir.join("a.txt - Shortcut.lnk").to_string_lossy().into_owned()]
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -3181,11 +4862,23 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("rexplorer-dropentry-{}", std::process::id()));
         std::fs::create_dir_all(dir.join("dst")).unwrap();
         std::fs::write(dir.join("a.txt"), b"x").unwrap();
-        let plan = || undo::plan_transfer(&[dir.join("a.txt").to_string_lossy().into_owned()], &dir.join("dst").to_string_lossy());
+        let plan = || {
+            undo::plan_transfer(
+                &[dir.join("a.txt").to_string_lossy().into_owned()],
+                &dir.join("dst").to_string_lossy(),
+            )
+        };
         assert_eq!(plan().len(), 1);
-        assert_eq!(drop_entry(DROPEFFECT_NONE, plan(), Vec::new), Op::Transfer(Vec::new()));
+        assert_eq!(
+            drop_entry(DROPEFFECT_NONE, plan(), Vec::new),
+            Op::Transfer(Vec::new())
+        );
         for e in [DROPEFFECT_COPY, DROPEFFECT_MOVE] {
-            assert_eq!(drop_entry(e, plan(), Vec::new), Op::Transfer(plan()), "{e:?}");
+            assert_eq!(
+                drop_entry(e, plan(), Vec::new),
+                Op::Transfer(plan()),
+                "{e:?}"
+            );
         }
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -3193,22 +4886,56 @@ mod tests {
     #[test]
     fn only_archive_extractions_in_temp_skip_undo() {
         let t = r"c:\users\u\appdata\local\temp\";
-        assert!(extracted_for_transfer(r"c:\users\u\appdata\local\temp\temp1_photos.zip\a.jpg", t));
-        assert!(extracted_for_transfer(r"c:\users\u\appdata\local\temp\temp12_x.zip\d\b.txt", t));
-        assert!(extracted_for_transfer(r"c:\users\u\appdata\local\temp\rexplorer-archive\a.txt", t));
-        assert!(extracted_for_transfer(r"c:\users\u\appdata\local\temp\rexplorer-show-42\a.txt", t));
-        assert!(extracted_for_transfer(r"c:\users\u\appdata\local\temp\rexplorer-sftp-42-0123456789abcdef\sftp-copy-0\a.txt", t));
-        assert!(!extracted_for_transfer(r"c:\users\u\appdata\local\temp\work\a.txt", t), "an ordinary folder in %TEMP%");
-        assert!(!extracted_for_transfer(r"c:\users\u\appdata\local\temp\template_x\a.txt", t));
-        assert!(!extracted_for_transfer(r"c:\users\u\appdata\local\temp\temp_\a.txt", t));
-        assert!(!extracted_for_transfer(r"d:\data\temp1_a.zip\a.txt", t), "outside %TEMP%");
-        assert!(!extracted_for_transfer(r"c:\users\u\appdata\local\tempx\temp1_a.zip\a.txt", r"c:\users\u\appdata\local\temp"));
+        assert!(extracted_for_transfer(
+            r"c:\users\u\appdata\local\temp\temp1_photos.zip\a.jpg",
+            t
+        ));
+        assert!(extracted_for_transfer(
+            r"c:\users\u\appdata\local\temp\temp12_x.zip\d\b.txt",
+            t
+        ));
+        assert!(extracted_for_transfer(
+            r"c:\users\u\appdata\local\temp\rexplorer-archive\a.txt",
+            t
+        ));
+        assert!(extracted_for_transfer(
+            r"c:\users\u\appdata\local\temp\rexplorer-show-42\a.txt",
+            t
+        ));
+        assert!(extracted_for_transfer(
+            r"c:\users\u\appdata\local\temp\rexplorer-sftp-42-0123456789abcdef\sftp-copy-0\a.txt",
+            t
+        ));
+        assert!(
+            !extracted_for_transfer(r"c:\users\u\appdata\local\temp\work\a.txt", t),
+            "an ordinary folder in %TEMP%"
+        );
+        assert!(!extracted_for_transfer(
+            r"c:\users\u\appdata\local\temp\template_x\a.txt",
+            t
+        ));
+        assert!(!extracted_for_transfer(
+            r"c:\users\u\appdata\local\temp\temp_\a.txt",
+            t
+        ));
+        assert!(
+            !extracted_for_transfer(r"d:\data\temp1_a.zip\a.txt", t),
+            "outside %TEMP%"
+        );
+        assert!(!extracted_for_transfer(
+            r"c:\users\u\appdata\local\tempx\temp1_a.zip\a.txt",
+            r"c:\users\u\appdata\local\temp"
+        ));
     }
 
     #[test]
     fn the_filter_zone_is_the_last_20_px_of_a_column_of_48_or_more() {
         assert_eq!(filter_zone(100, 300, 96), Some((280, 300)));
-        assert_eq!(filter_zone(100, 148, 96), Some((128, 148)), "48 px is wide enough");
+        assert_eq!(
+            filter_zone(100, 148, 96),
+            Some((128, 148)),
+            "48 px is wide enough"
+        );
         assert_eq!(filter_zone(100, 147, 96), None, "47 is not");
         // At 150 % the zone and the least width scale.
         assert_eq!(filter_zone(0, 200, 144), Some((170, 200)));
@@ -3220,11 +4947,20 @@ mod tests {
 
     #[test]
     fn a_chevron_click_zone_spans_the_header_height() {
-        let r = RECT { left: 0, top: 40, right: 725, bottom: 66 };
+        let r = RECT {
+            left: 0,
+            top: 40,
+            right: 725,
+            bottom: 66,
+        };
         let z = chevron_zone(&r, 96);
         assert_eq!((z.top, z.bottom, z.left), (40, 66, 0));
         let (from, to) = group_chevron(0, 96);
-        assert!(z.right > to && from > 0, "the zone holds the chevron: {from}..{to} in {}", z.right);
+        assert!(
+            z.right > to && from > 0,
+            "the zone holds the chevron: {from}..{to} in {}",
+            z.right
+        );
         assert!(chevron_zone(&r, 192).right > 2 * to - 2);
     }
 
@@ -3234,7 +4970,10 @@ mod tests {
         assert_eq!(toggled_label(&[], "A"), ["A"]);
         assert_eq!(toggled_label(&s(&["A"]), "B"), ["A", "B"]);
         assert_eq!(toggled_label(&s(&["A", "B"]), "A"), ["B"]);
-        assert!(toggled_label(&s(&["A"]), "A").is_empty(), "the last one off: no filter");
+        assert!(
+            toggled_label(&s(&["A"]), "A").is_empty(),
+            "the last one off: no filter"
+        );
     }
 
     #[test]
@@ -3246,7 +4985,12 @@ mod tests {
         assert_eq!(hot_slot(HHT_ONHEADER.0, -1), 0);
     }
 
-    unsafe extern "system" fn rename_parent(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    unsafe extern "system" fn rename_parent(
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
         if msg == WM_NOTIFY && (*(lparam.0 as *const NMHDR)).code == LVN_BEGINLABELEDITW {
             select_stem_later((*(lparam.0 as *const NMHDR)).hwndFrom, 6);
             return LRESULT(0);
@@ -3260,7 +5004,10 @@ mod tests {
             return LRESULT(0);
         }
         // What on_notify would take for a right click on the list itself.
-        if msg == WM_NOTIFY && (*(lparam.0 as *const NMHDR)).code == NM_RCLICK && GetParent((*(lparam.0 as *const NMHDR)).hwndFrom) == Ok(hwnd) {
+        if msg == WM_NOTIFY
+            && (*(lparam.0 as *const NMHDR)).code == NM_RCLICK
+            && GetParent((*(lparam.0 as *const NMHDR)).hwndFrom) == Ok(hwnd)
+        {
             LIST_RCLICKS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
         DefWindowProcW(hwnd, msg, wparam, lparam)
@@ -3269,13 +5016,56 @@ mod tests {
     /// A hidden parent with a virtual report-view ListView (one column, one row) in it.
     unsafe fn test_list(class: PCWSTR) -> (HWND, HWND) {
         let hinst = GetModuleHandleW(None).unwrap().into();
-        let wc = WNDCLASSW { lpfnWndProc: Some(rename_parent), hInstance: hinst, lpszClassName: class, ..Default::default() };
+        let wc = WNDCLASSW {
+            lpfnWndProc: Some(rename_parent),
+            hInstance: hinst,
+            lpszClassName: class,
+            ..Default::default()
+        };
         RegisterClassW(&wc);
-        let parent = CreateWindowExW(WINDOW_EX_STYLE(0), class, PCWSTR::null(), WS_OVERLAPPEDWINDOW, 0, 0, 400, 300, None, None, Some(hinst), None).unwrap();
-        let style = WS_CHILD | WS_VISIBLE | WINDOW_STYLE(LVS_REPORT | LVS_EDITLABELS | LVS_OWNERDATA);
-        let list = CreateWindowExW(WINDOW_EX_STYLE(0), WC_LISTVIEWW, PCWSTR::null(), style, 0, 0, 400, 300, Some(parent), None, Some(hinst), None).unwrap();
-        let col = LVCOLUMNW { mask: LVCF_WIDTH, cx: 200, ..Default::default() };
-        SendMessageW(list, LVM_INSERTCOLUMNW, Some(WPARAM(0)), Some(LPARAM(&col as *const _ as isize)));
+        let parent = CreateWindowExW(
+            WINDOW_EX_STYLE(0),
+            class,
+            PCWSTR::null(),
+            WS_OVERLAPPEDWINDOW,
+            0,
+            0,
+            400,
+            300,
+            None,
+            None,
+            Some(hinst),
+            None,
+        )
+        .unwrap();
+        let style =
+            WS_CHILD | WS_VISIBLE | WINDOW_STYLE(LVS_REPORT | LVS_EDITLABELS | LVS_OWNERDATA);
+        let list = CreateWindowExW(
+            WINDOW_EX_STYLE(0),
+            WC_LISTVIEWW,
+            PCWSTR::null(),
+            style,
+            0,
+            0,
+            400,
+            300,
+            Some(parent),
+            None,
+            Some(hinst),
+            None,
+        )
+        .unwrap();
+        let col = LVCOLUMNW {
+            mask: LVCF_WIDTH,
+            cx: 200,
+            ..Default::default()
+        };
+        SendMessageW(
+            list,
+            LVM_INSERTCOLUMNW,
+            Some(WPARAM(0)),
+            Some(LPARAM(&col as *const _ as isize)),
+        );
         SendMessageW(list, LVM_SETITEMCOUNT, Some(WPARAM(1)), None);
         (parent, list)
     }
@@ -3283,8 +5073,17 @@ mod tests {
     static HEADER_MENUS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     static LIST_RCLICKS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
-    unsafe extern "system" fn count_header_menus(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM, _: usize, _: usize) -> LRESULT {
-        if msg == WM_CONTEXTMENU && wparam.0 == SendMessageW(hwnd, LVM_GETHEADER, None, None).0 as usize {
+    unsafe extern "system" fn count_header_menus(
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+        _: usize,
+        _: usize,
+    ) -> LRESULT {
+        if msg == WM_CONTEXTMENU
+            && wparam.0 == SendMessageW(hwnd, LVM_GETHEADER, None, None).0 as usize
+        {
             HEADER_MENUS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             return LRESULT(0);
         }
@@ -3307,7 +5106,11 @@ mod tests {
                 DispatchMessageW(&msg);
             }
             assert_eq!(HEADER_MENUS.load(std::sync::atomic::Ordering::Relaxed), 1);
-            assert_eq!(LIST_RCLICKS.load(std::sync::atomic::Ordering::Relaxed), 0, "no item menu as well");
+            assert_eq!(
+                LIST_RCLICKS.load(std::sync::atomic::Ordering::Relaxed),
+                0,
+                "no item menu as well"
+            );
             let _ = DestroyWindow(parent);
         }
     }
@@ -3318,14 +5121,21 @@ mod tests {
     fn rename_selects_the_stem_not_the_extension() {
         unsafe {
             let (parent, list) = test_list(w!("RexRenameTestParent"));
-            for view in [LV_VIEW_DETAILS, LV_VIEW_ICON, LV_VIEW_SMALLICON, LV_VIEW_LIST, LV_VIEW_TILE] {
+            for view in
+                [LV_VIEW_DETAILS, LV_VIEW_ICON, LV_VIEW_SMALLICON, LV_VIEW_LIST, LV_VIEW_TILE]
+            {
                 SendMessageW(list, LVM_SETVIEW, Some(WPARAM(view as usize)), None);
                 // A foreground change anywhere on the desktop (another test process, the user) takes the focus, and
                 // the list then closes its edit: that run says nothing about the selection, so it is run again.
                 let sel = (0..5).find_map(|_| {
                     let _ = SetFocus(Some(list));
-                    let edit = HWND(SendMessageW(list, LVM_EDITLABELW, Some(WPARAM(0)), None).0 as *mut c_void);
-                    assert!(!edit.is_invalid(), "view {view}: the list opened its label edit");
+                    let edit = HWND(
+                        SendMessageW(list, LVM_EDITLABELW, Some(WPARAM(0)), None).0 as *mut c_void,
+                    );
+                    assert!(
+                        !edit.is_invalid(),
+                        "view {view}: the list opened its label edit"
+                    );
                     let mut msg = MSG::default();
                     while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
                         let _ = TranslateMessage(&msg);
@@ -3335,7 +5145,12 @@ mod tests {
                         return None;
                     }
                     let (mut a, mut b) = (0u32, 0u32);
-                    SendMessageW(edit, EM_GETSEL, Some(WPARAM(&mut a as *mut u32 as usize)), Some(LPARAM(&mut b as *mut u32 as isize)));
+                    SendMessageW(
+                        edit,
+                        EM_GETSEL,
+                        Some(WPARAM(&mut a as *mut u32 as usize)),
+                        Some(LPARAM(&mut b as *mut u32 as isize)),
+                    );
                     SendMessageW(list, LVM_CANCELEDITLABEL, None, None);
                     Some((a, b))
                 });
@@ -3349,29 +5164,65 @@ mod tests {
     fn tile_columns_written_into_the_item() {
         let mut cols = [99u32; 20];
         let mut fmts = [99i32; 20];
-        let mut item = LVITEMW { mask: LVIF_COLUMNS | LVIF_COLFMT, puColumns: cols.as_mut_ptr(), piColFmt: fmts.as_mut_ptr() as *mut _, ..Default::default() };
+        let mut item = LVITEMW {
+            mask: LVIF_COLUMNS | LVIF_COLFMT,
+            puColumns: cols.as_mut_ptr(),
+            piColFmt: fmts.as_mut_ptr() as *mut _,
+            ..Default::default()
+        };
         put_tile_columns(&mut item, &[1, 2, 3]);
-        assert_eq!((item.cColumns, cols[..4].to_vec(), fmts[..4].to_vec()), (3, vec![1, 2, 3, 99], vec![0, 0, 0, 99]));
+        assert_eq!(
+            (item.cColumns, cols[..4].to_vec(), fmts[..4].to_vec()),
+            (3, vec![1, 2, 3, 99], vec![0, 0, 0, 99])
+        );
         fmts = [99; 20];
-        let mut only = LVITEMW { mask: LVIF_COLUMNS, puColumns: cols.as_mut_ptr(), piColFmt: fmts.as_mut_ptr() as *mut _, ..Default::default() };
+        let mut only = LVITEMW {
+            mask: LVIF_COLUMNS,
+            puColumns: cols.as_mut_ptr(),
+            piColFmt: fmts.as_mut_ptr() as *mut _,
+            ..Default::default()
+        };
         put_tile_columns(&mut only, &[1]);
-        assert_eq!((only.cColumns, fmts[0]), (1, 99), "formats untouched without LVIF_COLFMT");
-        let mut none = LVITEMW { mask: LVIF_COLUMNS | LVIF_COLFMT, cColumns: 5, ..Default::default() };
+        assert_eq!(
+            (only.cColumns, fmts[0]),
+            (1, 99),
+            "formats untouched without LVIF_COLFMT"
+        );
+        let mut none = LVITEMW {
+            mask: LVIF_COLUMNS | LVIF_COLFMT,
+            cColumns: 5,
+            ..Default::default()
+        };
         put_tile_columns(&mut none, &[1, 2]);
         assert_eq!(none.cColumns, 0);
     }
 
-    static TILE_COLUMN_ASKS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    static TILE_COLUMN_ASKS: std::sync::atomic::AtomicUsize =
+        std::sync::atomic::AtomicUsize::new(0);
 
     /// A virtual list's parent that answers like fill_dispinfo: the texts, and one extra tile line on request.
-    unsafe extern "system" fn tile_parent(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    unsafe extern "system" fn tile_parent(
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
         if msg == WM_NOTIFY && (*(lparam.0 as *const NMHDR)).code == LVN_GETDISPINFOW {
             let item = &mut (*(lparam.0 as *mut NMLVDISPINFOW)).item;
             if item.mask.contains(LVIF_TEXT) {
-                copy_text(if item.iSubItem == 0 { "report.txt" } else { "Text document" }, item.pszText, item.cchTextMax);
+                copy_text(
+                    if item.iSubItem == 0 {
+                        "report.txt"
+                    } else {
+                        "Text document"
+                    },
+                    item.pszText,
+                    item.cchTextMax,
+                );
             }
             if item.mask.contains(LVIF_COLUMNS) && item.iSubItem == 0 {
-                TILE_COLUMN_ASKS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);                put_tile_columns(item, &[1]);
+                TILE_COLUMN_ASKS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                put_tile_columns(item, &[1]);
             }
             return LRESULT(0);
         }
@@ -3381,15 +5232,26 @@ mod tests {
     /// Activates a Common Controls 6 context for this thread (the test exe has no manifest: comctl32 5.82). libtest
     /// runs each test on its own thread, so a context left active by a failed assert ends with that thread.
     unsafe fn activate_v6() -> (windows::Win32::Foundation::HANDLE, usize) {
-        use windows::Win32::System::ApplicationInstallationAndServicing::{ACTCTXW, ActivateActCtx, CreateActCtxW};
-        let path = std::env::temp_dir().join(format!("rexplorer-cc6-test-{}.manifest", std::process::id()));
+        use windows::Win32::System::ApplicationInstallationAndServicing::{
+            ACTCTXW,
+            ActivateActCtx,
+            CreateActCtxW,
+        };
+        let path = std::env::temp_dir().join(format!(
+            "rexplorer-cc6-test-{}.manifest",
+            std::process::id()
+        ));
         std::fs::write(
             &path,
             r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0"><dependency><dependentAssembly><assemblyIdentity type="win32" name="Microsoft.Windows.Common-Controls" version="6.0.0.0" processorArchitecture="*" publicKeyToken="6595b64144ccf1df" language="*"/></dependentAssembly></dependency></assembly>"#,
         )
         .unwrap();
         let wide: Vec<u16> = path.to_string_lossy().encode_utf16().chain([0]).collect();
-        let ctx = ACTCTXW { cbSize: size_of::<ACTCTXW>() as u32, lpSource: PCWSTR(wide.as_ptr()), ..Default::default() };
+        let ctx = ACTCTXW {
+            cbSize: size_of::<ACTCTXW>() as u32,
+            lpSource: PCWSTR(wide.as_ptr()),
+            ..Default::default()
+        };
         let h = CreateActCtxW(&ctx);
         let _ = std::fs::remove_file(&path); // read once, at creation
         let h = h.expect("activation context");
@@ -3402,22 +5264,79 @@ mod tests {
     /// Proves a virtual (owner-data) tile is asked for its extra lines, which Tiles and Content rely on.
     #[test]
     fn owner_data_tile_view_asks_for_columns() {
-        use windows::Win32::Graphics::Gdi::{CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, GetDC, ReleaseDC, SelectObject};
-        use windows::Win32::System::ApplicationInstallationAndServicing::{DeactivateActCtx, ReleaseActCtx};
+        use windows::Win32::Graphics::Gdi::{
+            CreateCompatibleBitmap,
+            CreateCompatibleDC,
+            DeleteDC,
+            GetDC,
+            ReleaseDC,
+            SelectObject,
+        };
+        use windows::Win32::System::ApplicationInstallationAndServicing::{
+            DeactivateActCtx,
+            ReleaseActCtx,
+        };
         unsafe {
             let (ctx, cookie) = activate_v6();
             let hinst = GetModuleHandleW(None).unwrap().into();
             let class = w!("RexTileTestParent");
-            RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(tile_parent), hInstance: hinst, lpszClassName: class, ..Default::default() });
-            let parent = CreateWindowExW(WINDOW_EX_STYLE(0), class, PCWSTR::null(), WS_OVERLAPPEDWINDOW, 0, 0, 400, 300, None, None, Some(hinst), None).unwrap();
+            RegisterClassW(&WNDCLASSW {
+                lpfnWndProc: Some(tile_parent),
+                hInstance: hinst,
+                lpszClassName: class,
+                ..Default::default()
+            });
+            let parent = CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                class,
+                PCWSTR::null(),
+                WS_OVERLAPPEDWINDOW,
+                0,
+                0,
+                400,
+                300,
+                None,
+                None,
+                Some(hinst),
+                None,
+            )
+            .unwrap();
             let style = WS_CHILD | WS_VISIBLE | WINDOW_STYLE(LVS_REPORT | LVS_OWNERDATA);
-            let list = CreateWindowExW(WINDOW_EX_STYLE(0), WC_LISTVIEWW, PCWSTR::null(), style, 0, 0, 400, 300, Some(parent), None, Some(hinst), None).unwrap();
+            let list = CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                WC_LISTVIEWW,
+                PCWSTR::null(),
+                style,
+                0,
+                0,
+                400,
+                300,
+                Some(parent),
+                None,
+                Some(hinst),
+                None,
+            )
+            .unwrap();
             for i in 0..2 {
-                let col = LVCOLUMNW { mask: LVCF_WIDTH, cx: 200, iSubItem: i, ..Default::default() };
-                SendMessageW(list, LVM_INSERTCOLUMNW, Some(WPARAM(i as usize)), Some(LPARAM(&col as *const _ as isize)));
+                let col = LVCOLUMNW {
+                    mask: LVCF_WIDTH,
+                    cx: 200,
+                    iSubItem: i,
+                    ..Default::default()
+                };
+                SendMessageW(
+                    list,
+                    LVM_INSERTCOLUMNW,
+                    Some(WPARAM(i as usize)),
+                    Some(LPARAM(&col as *const _ as isize)),
+                );
             }
             SendMessageW(list, LVM_SETITEMCOUNT, Some(WPARAM(3)), None);
-            assert_eq!(SendMessageW(list, 0x2008, None, None).0, 6, "CCM_GETVERSION: comctl32 6");
+            assert_eq!(
+                SendMessageW(list, 0x2008, None, None).0,
+                6,
+                "CCM_GETVERSION: comctl32 6"
+            );
             let info = LVTILEVIEWINFO {
                 cbSize: size_of::<LVTILEVIEWINFO>() as u32,
                 dwMask: LVTVIM_COLUMNS,
@@ -3425,19 +5344,35 @@ mod tests {
                 cLines: 1,
                 ..Default::default()
             };
-            SendMessageW(list, LVM_SETTILEVIEWINFO, None, Some(LPARAM(&info as *const _ as isize)));
+            SendMessageW(
+                list,
+                LVM_SETTILEVIEWINFO,
+                None,
+                Some(LPARAM(&info as *const _ as isize)),
+            );
             SendMessageW(list, LVM_SETVIEW, Some(WPARAM(LV_VIEW_TILE as usize)), None);
-            assert_eq!(SendMessageW(list, LVM_GETVIEW, None, None).0 as u32, LV_VIEW_TILE);
+            assert_eq!(
+                SendMessageW(list, LVM_GETVIEW, None, None).0 as u32,
+                LV_VIEW_TILE
+            );
             let screen = GetDC(None);
             let dc = CreateCompatibleDC(Some(screen));
             let bmp = CreateCompatibleBitmap(screen, 400, 300);
             let old = SelectObject(dc, bmp.into());
-            SendMessageW(list, WM_PRINTCLIENT, Some(WPARAM(dc.0 as usize)), Some(LPARAM((PRF_CLIENT | PRF_ERASEBKGND) as isize)));
+            SendMessageW(
+                list,
+                WM_PRINTCLIENT,
+                Some(WPARAM(dc.0 as usize)),
+                Some(LPARAM((PRF_CLIENT | PRF_ERASEBKGND) as isize)),
+            );
             SelectObject(dc, old);
             let _ = DeleteObject(bmp.into());
             let _ = DeleteDC(dc);
             ReleaseDC(None, screen);
-            assert!(TILE_COLUMN_ASKS.load(std::sync::atomic::Ordering::Relaxed) > 0, "the tile asked for its extra lines");
+            assert!(
+                TILE_COLUMN_ASKS.load(std::sync::atomic::Ordering::Relaxed) > 0,
+                "the tile asked for its extra lines"
+            );
             let _ = DestroyWindow(parent);
             let _ = DeactivateActCtx(0, cookie);
             ReleaseActCtx(ctx);
@@ -3448,12 +5383,45 @@ mod tests {
     fn stem_subclass_rewrites_the_first_select_all() {
         unsafe {
             let hinst = GetModuleHandleW(None).unwrap().into();
-            let parent = CreateWindowExW(WINDOW_EX_STYLE(0), w!("STATIC"), PCWSTR::null(), WS_OVERLAPPEDWINDOW, 0, 0, 200, 100, None, None, Some(hinst), None).unwrap();
-            let edit = CreateWindowExW(WINDOW_EX_STYLE(0), WC_EDITW, w!("report.txt"), WS_CHILD, 0, 0, 100, 20, Some(parent), None, Some(hinst), None).unwrap();
+            let parent = CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                w!("STATIC"),
+                PCWSTR::null(),
+                WS_OVERLAPPEDWINDOW,
+                0,
+                0,
+                200,
+                100,
+                None,
+                None,
+                Some(hinst),
+                None,
+            )
+            .unwrap();
+            let edit = CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                WC_EDITW,
+                w!("report.txt"),
+                WS_CHILD,
+                0,
+                0,
+                100,
+                20,
+                Some(parent),
+                None,
+                Some(hinst),
+                None,
+            )
+            .unwrap();
             let _ = SetWindowSubclass(edit, Some(stem_subclass), STEM_ID, 6);
             let sel = || {
                 let (mut a, mut b) = (0u32, 0u32);
-                SendMessageW(edit, EM_GETSEL, Some(WPARAM(&mut a as *mut u32 as usize)), Some(LPARAM(&mut b as *mut u32 as isize)));
+                SendMessageW(
+                    edit,
+                    EM_GETSEL,
+                    Some(WPARAM(&mut a as *mut u32 as usize)),
+                    Some(LPARAM(&mut b as *mut u32 as isize)),
+                );
                 (a, b)
             };
             SendMessageW(edit, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(-1)));
@@ -3473,9 +5441,23 @@ mod tests {
             set_item_state(list, 2, LVIS_FOCUSED, LVIS_FOCUSED);
             let carry = snapshot(list, 3, |i| Some(10 + i));
             restore(list, &carry, [12, 11, 10].into_iter());
-            let state = |i: usize, m: LIST_VIEW_ITEM_STATE_FLAGS| SendMessageW(list, LVM_GETITEMSTATE, Some(WPARAM(i)), Some(LPARAM(m.0 as isize))).0 != 0;
-            assert!(state(2, LVIS_SELECTED) && !state(0, LVIS_SELECTED), "row 0 moved to row 2 and stays selected");
-            assert!(state(0, LVIS_FOCUSED), "row 2 moved to row 0 and keeps the focus");
+            let state = |i: usize, m: LIST_VIEW_ITEM_STATE_FLAGS| {
+                SendMessageW(
+                    list,
+                    LVM_GETITEMSTATE,
+                    Some(WPARAM(i)),
+                    Some(LPARAM(m.0 as isize)),
+                )
+                .0 != 0
+            };
+            assert!(
+                state(2, LVIS_SELECTED) && !state(0, LVIS_SELECTED),
+                "row 0 moved to row 2 and stays selected"
+            );
+            assert!(
+                state(0, LVIS_FOCUSED),
+                "row 2 moved to row 0 and keeps the focus"
+            );
             let _ = DestroyWindow(parent);
         }
     }
@@ -3495,12 +5477,30 @@ mod tests {
     fn type_ahead_rules() {
         let s = |t: (String, String)| (t.0, t.1);
         assert_eq!(s(type_ahead("", 0, 5000, 'a')), ("a".into(), "a".into()));
-        assert_eq!(s(type_ahead("a", 5000, 5300, 'b')), ("ab".into(), "ab".into()));
-        assert_eq!(s(type_ahead("a", 5000, 5300, 'a')), ("aa".into(), "a".into()));
-        assert_eq!(s(type_ahead("ab", 5000, 6200, 'c')), ("c".into(), "c".into()));
-        assert_eq!(s(type_ahead("a", u32::MAX - 100, 200, 'b')), ("ab".into(), "ab".into()));
-        assert_eq!(s(type_ahead("ab", 5000, 5100, ' ')), ("ab".into(), String::new()));
-        assert_eq!(s(type_ahead("ab", 5000, 5100, '\u{8}')), ("ab".into(), String::new()));
+        assert_eq!(
+            s(type_ahead("a", 5000, 5300, 'b')),
+            ("ab".into(), "ab".into())
+        );
+        assert_eq!(
+            s(type_ahead("a", 5000, 5300, 'a')),
+            ("aa".into(), "a".into())
+        );
+        assert_eq!(
+            s(type_ahead("ab", 5000, 6200, 'c')),
+            ("c".into(), "c".into())
+        );
+        assert_eq!(
+            s(type_ahead("a", u32::MAX - 100, 200, 'b')),
+            ("ab".into(), "ab".into())
+        );
+        assert_eq!(
+            s(type_ahead("ab", 5000, 5100, ' ')),
+            ("ab".into(), String::new())
+        );
+        assert_eq!(
+            s(type_ahead("ab", 5000, 5100, '\u{8}')),
+            ("ab".into(), String::new())
+        );
     }
 
     #[test]
@@ -3515,7 +5515,10 @@ mod tests {
 
     #[test]
     fn quoted_paths_joins_lines() {
-        assert_eq!(quoted_paths(&["C:\\a b.txt".to_string(), "\\\\srv\\s\\x".to_string()]), "\"C:\\a b.txt\"\r\n\"\\\\srv\\s\\x\"");
+        assert_eq!(
+            quoted_paths(&["C:\\a b.txt".to_string(), "\\\\srv\\s\\x".to_string()]),
+            "\"C:\\a b.txt\"\r\n\"\\\\srv\\s\\x\""
+        );
         assert_eq!(quoted_paths(&[]), "");
         assert_eq!(quoted_paths(&["C:\\one".to_string()]), "\"C:\\one\"");
     }

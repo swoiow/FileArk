@@ -8,10 +8,12 @@
 //! Work that puts a load into the other pane (`lend`) runs the focused-pane code with the funnel lent to that pane for
 //! the call; meanwhile the window refuses pane commands, defers worker results and timers, and drops clicks on its
 //! bars (`main::wndproc`), so nothing the user does lands on the lent pane.
-use super::*;
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use rexplorer_core::i18n::{tr, trf, trn};
 use rexplorer_core::undo;
-use std::sync::atomic::{AtomicBool, Ordering};
+
+use super::*;
 
 /// Which list. Never "left" or "right": the window mirrors in right-to-left languages, so the first pane is on the
 /// right there. Text says "first pane" and "second pane".
@@ -101,7 +103,13 @@ pub(crate) enum Gate {
 /// The one rule for the three gates (a press or focus on a list, a notification from it, a command): `depth` is how
 /// many handlers are running (more than one: a handler is pumping), `keyboard` the pane the keyboard or mouse is in,
 /// `logical` the focused pane, `window_level` a command that acts on no pane (the palette, dual pane on or off).
-pub(crate) fn gate(depth: u32, pending: Option<Side>, keyboard: Option<Side>, logical: Side, window_level: bool) -> Gate {
+pub(crate) fn gate(
+    depth: u32,
+    pending: Option<Side>,
+    keyboard: Option<Side>,
+    logical: Side,
+    window_level: bool,
+) -> Gate {
     if window_level {
         return Gate::Run;
     }
@@ -116,7 +124,13 @@ pub(crate) fn gate(depth: u32, pending: Option<Side>, keyboard: Option<Side>, lo
 }
 
 /// Swaps the focused pane's four fields with the other pane's.
-fn exchange(active: &mut usize, list: &mut HWND, views: &mut views::Views, view: &mut PaneView, d: &mut Dual) {
+fn exchange(
+    active: &mut usize,
+    list: &mut HWND,
+    views: &mut views::Views,
+    view: &mut PaneView,
+    d: &mut Dual,
+) {
     std::mem::swap(active, &mut d.other);
     std::mem::swap(list, &mut d.list);
     std::mem::swap(views, &mut d.views);
@@ -152,7 +166,12 @@ pub(crate) unsafe fn lent(app: *mut App) -> bool {
 /// The focused pane.
 pub(crate) unsafe fn focused<'a>(app: *mut App) -> PaneRef<'a> {
     let a = &mut *app;
-    PaneRef { list: a.list, tab: a.active, views: &mut a.views, view: &mut a.view }
+    PaneRef {
+        list: a.list,
+        tab: a.active,
+        views: &mut a.views,
+        view: &mut a.view,
+    }
 }
 
 /// The pane `list` belongs to; None for a window that is no shown pane's list.
@@ -161,7 +180,12 @@ pub(crate) unsafe fn pane_of<'a>(app: *mut App, list: HWND) -> Option<PaneRef<'a
         return Some(focused(app));
     }
     let d = on(app).filter(|d| d.list == list)?;
-    Some(PaneRef { list: d.list, tab: d.other, views: &mut d.views, view: &mut d.view })
+    Some(PaneRef {
+        list: d.list,
+        tab: d.other,
+        views: &mut d.views,
+        view: &mut d.view,
+    })
 }
 
 /// The panes showing tab `t`: the focused one first (both when both show it).
@@ -171,7 +195,12 @@ pub(crate) unsafe fn panes_showing<'a>(app: *mut App, t: usize) -> Vec<PaneRef<'
         v.push(focused(app));
     }
     if let Some(d) = on(app).filter(|d| d.other == t) {
-        v.push(PaneRef { list: d.list, tab: d.other, views: &mut d.views, view: &mut d.view });
+        v.push(PaneRef {
+            list: d.list,
+            tab: d.other,
+            views: &mut d.views,
+            view: &mut d.view,
+        });
     }
     v
 }
@@ -206,7 +235,11 @@ pub(crate) unsafe fn side_of(app: *mut App, list: HWND) -> Option<Side> {
 /// The first and the second list, whichever is focused.
 pub(crate) unsafe fn lists(app: *mut App) -> Option<[HWND; 2]> {
     let d = on(app)?;
-    Some(if d.focused == Side::First { [(*app).list, d.list] } else { [d.list, (*app).list] })
+    Some(if d.focused == Side::First {
+        [(*app).list, d.list]
+    } else {
+        [d.list, (*app).list]
+    })
 }
 
 /// Counts the handlers running for the main window and the lists; the outermost one, as it returns, applies a focus
@@ -225,7 +258,8 @@ impl Drop for Enter {
         let app = self.0;
         unsafe {
             if (*app).depth == 1
-                && let Some(side) = (*app).dual.as_deref_mut().filter(|d| !d.lent).and_then(|d| d.pending.take())
+                && let Some(side) =
+                    (*app).dual.as_deref_mut().filter(|d| !d.lent).and_then(|d| d.pending.take())
             {
                 focus(app, side);
             }
@@ -238,7 +272,9 @@ impl Drop for Enter {
 /// focused now. Single pane: only the first side is.
 pub(crate) unsafe fn focus(app: *mut App, side: Side) -> bool {
     let depth = (*app).depth;
-    let Some(d) = on(app) else { return side == Side::First };
+    let Some(d) = on(app) else {
+        return side == Side::First;
+    };
     let depth = if d.lent { depth.max(2) } else { depth };
     match gate(depth, None, Some(side), d.focused, false) {
         Gate::Run => {
@@ -362,7 +398,11 @@ pub(crate) unsafe fn in_other(app: *mut App, t: usize, f: impl FnOnce(*mut App))
 pub(crate) unsafe fn start(app: *mut App) {
     let s = &(*app).session;
     let remembered = s.split.is_some();
-    let (split, second, ratio) = (s.split.filter(|&t| t < (*app).tabs.len() && t != (*app).active), s.split_focus_second, s.split_ratio);
+    let (split, second, ratio) = (
+        s.split.filter(|&t| t < (*app).tabs.len() && t != (*app).active),
+        s.split_focus_second,
+        s.split_ratio,
+    );
     if !remembered && !std::env::var_os("REXPLORER_DUAL").is_some_and(|v| v == "1") {
         return;
     }
@@ -390,13 +430,19 @@ pub(crate) unsafe fn set_on(app: *mut App, want: bool) -> bool {
     if want == on(app).is_some() {
         return true;
     }
-    if want { turn_on_with(app, None) } else { turn_off(app) }
+    if want {
+        turn_on_with(app, None)
+    } else {
+        turn_off(app)
+    }
 }
 
 /// Dual mode on, the other pane showing tab `other` (None: the first tab after the active one, or a new one).
 unsafe fn turn_on_with(app: *mut App, other: Option<usize>) -> bool {
     if (*app).dual.is_none() {
-        let Ok(list) = ui::create_list(app, crate::ID_LIST2, false) else { return false };
+        let Ok(list) = ui::create_list(app, crate::ID_LIST2, false) else {
+            return false;
+        };
         (*app).dual = Some(Box::new(Dual {
             on: false,
             other: 0,
@@ -420,21 +466,36 @@ unsafe fn turn_on_with(app: *mut App, other: Option<usize>) -> bool {
         views::init(app);
         exchange_app(app);
     }
-    let Some(list) = (*app).dual.as_ref().map(|d| d.list) else { return false };
+    let Some(list) = (*app).dual.as_ref().map(|d| d.list) else {
+        return false;
+    };
     theme::apply_list(list, &(*app).theme);
     ui::sync_list_style_of(app, list);
-    SendMessageW(list, WM_SETFONT, Some(WPARAM((*app).font.0 as usize)), Some(LPARAM(1)));
+    SendMessageW(
+        list,
+        WM_SETFONT,
+        Some(WPARAM((*app).font.0 as usize)),
+        Some(LPARAM(1)),
+    );
     // The first tab after the active one; with a single tab, a new one on the same place.
     let (n, active) = ((*app).tabs.len(), (*app).active);
-    let other = match other.filter(|&t| t < n && t != active).or_else(|| (1..n).map(|k| (active + k) % n).next()) {
+    let other = match other
+        .filter(|&t| t < n && t != active)
+        .or_else(|| (1..n).map(|k| (active + k) % n).next())
+    {
         Some(t) => t,
         None => {
-            let target = nav::source(app).map_or_else(|| nav::Target::Name(nav::cur(app).name.clone()), |s| s.location());
+            let target = nav::source(app).map_or_else(
+                || nav::Target::Name(nav::cur(app).name.clone()),
+                |s| s.location(),
+            );
             nav::new_tab(app, target, false, None);
             (*app).tabs.len() - 1
         }
     };
-    let Some(d) = (*app).dual.as_deref_mut() else { return false };
+    let Some(d) = (*app).dual.as_deref_mut() else {
+        return false;
+    };
     (d.other, d.on, d.focused, d.pending) = (other, true, Side::First, None);
     let _ = ShowWindow(list, SW_SHOW);
     ui::layout(app);
@@ -448,13 +509,17 @@ unsafe fn turn_off(app: *mut App) -> bool {
     SYNC_STOP.store(true, Ordering::SeqCst);
     crate::compare_view::clear(app);
     let a = &mut *app;
-    let Some(d) = a.dual.as_deref_mut() else { return true };
+    let Some(d) = a.dual.as_deref_mut() else {
+        return true;
+    };
     if d.focused == Side::Second {
         // The second pane's tab stays the active one, shown in the first list.
         nav::save_view_state(app);
         nav::flush_columns(app);
         let a = &mut *app;
-        let Some(d) = a.dual.as_deref_mut() else { return true };
+        let Some(d) = a.dual.as_deref_mut() else {
+            return true;
+        };
         std::mem::swap(&mut a.list, &mut d.list);
         std::mem::swap(&mut a.views, &mut d.views);
         std::mem::swap(&mut a.view, &mut d.view);
@@ -465,7 +530,14 @@ unsafe fn turn_off(app: *mut App) -> bool {
         ui::layout(app);
         let tab = nav::cur(app);
         let (top, selected) = (tab.top, std::mem::take(&mut tab.selected));
-        nav::show(app, nav::Show::Restore { top, selected, columns: true });
+        nav::show(
+            app,
+            nav::Show::Restore {
+                top,
+                selected,
+                columns: true,
+            },
+        );
         let _ = SetFocus(Some(ui::view_hwnd(app)));
     } else {
         d.on = false;
@@ -484,7 +556,14 @@ pub(crate) unsafe fn show_other(app: *mut App) {
     lend(app, |app| {
         let tab = nav::cur(app);
         let (top, selected) = (tab.top, std::mem::take(&mut tab.selected));
-        nav::show(app, nav::Show::Restore { top, selected, columns: true });
+        nav::show(
+            app,
+            nav::Show::Restore {
+                top,
+                selected,
+                columns: true,
+            },
+        );
         if nav::cur(app).dirty {
             nav::refresh(app);
         }
@@ -502,8 +581,17 @@ pub(crate) unsafe fn name_lists(app: *mut App) {
     let Some(d) = on(app) else { return };
     let (focused, other) = (d.focused, d.other);
     let name = |side: Side, t: usize| {
-        let pane = tr(if side == Side::First { "dual.first_pane" } else { "dual.second_pane" });
-        let folder = (*app).tabs.as_slice().get(t).and_then(|t| t.source.as_ref()).map_or_else(String::new, |s| crate::connect::redact(&s.title()));
+        let pane = tr(if side == Side::First {
+            "dual.first_pane"
+        } else {
+            "dual.second_pane"
+        });
+        let folder = (*app)
+            .tabs
+            .as_slice()
+            .get(t)
+            .and_then(|t| t.source.as_ref())
+            .map_or_else(String::new, |s| crate::connect::redact(&s.title()));
         trf("dual.pane_name", &[("pane", &pane), ("folder", &folder)])
     };
     let _ = rexplorer_core::access::set_name((*app).list, &name(focused, (*app).active));
@@ -531,11 +619,22 @@ pub(crate) unsafe fn swap_panes(app: *mut App) -> bool {
 /// width.
 pub(crate) unsafe fn drag_to(app: *mut App, x: i32, y: i32) {
     let dpi = GetDpiForWindow((*app).hwnd) as i32;
-    let (gap, min) = (panes::SPLIT * dpi / 96, MIN_PANE * dpi / 96);
+    let (gap, min) = (
+        if (*app).panes.gap > 0 {
+            (*app).panes.gap
+        } else {
+            panes::SPLIT * dpi / 96
+        },
+        MIN_PANE * dpi / 96,
+    );
     let Some(d) = on(app) else { return };
     let [a, b] = d.rects;
     let across = d.split.bottom - d.split.top < d.split.right - d.split.left;
-    d.ratio = if across { ratio_at(a.top, b.bottom, gap, min, y) } else { ratio_at(a.left, b.right, gap, min, x) };
+    d.ratio = if across {
+        ratio_at(a.top, b.bottom, gap, min, y)
+    } else {
+        ratio_at(a.left, b.right, gap, min, x)
+    };
 }
 
 /// The second pane's share (thousandths) with the divider's middle at `at` in a span from `start` to `end`: each pane
@@ -551,7 +650,12 @@ fn ratio_at(start: i32, end: i32, gap: i32, min: i32, at: i32) -> u16 {
 pub(crate) unsafe fn widen(app: *mut App) -> bool {
     let Some(d) = on(app) else { return false };
     let r = d.ratio.clamp(100, 900) as i32;
-    let r2 = if d.focused == Side::First { r - 100 } else { r + 100 }.clamp(100, 900);
+    let r2 = if d.focused == Side::First {
+        r - 100
+    } else {
+        r + 100
+    }
+    .clamp(100, 900);
     if r2 == r {
         return false;
     }
@@ -583,7 +687,8 @@ pub(crate) struct SyncDone {
 /// WM_APP + 24..27 are this feature's (the coordinator's allotment; 1..23 and 31 are taken; 25 and 26 are
 /// compare_view.rs's).
 pub(crate) const WM_SYNC_DONE: u32 = WM_APP + 24;
-pub(crate) static SYNC_DONE: crate::mailbox::Mailbox<Box<SyncDone>> = crate::mailbox::Mailbox::new();
+pub(crate) static SYNC_DONE: crate::mailbox::Mailbox<Box<SyncDone>> =
+    crate::mailbox::Mailbox::new();
 /// A job is running: one at a time, and no undo meanwhile (its entry is recorded when it ends).
 static SYNCING: AtomicBool = AtomicBool::new(false);
 /// Set when the window closes or dual mode ends: the job refuses its next item.
@@ -628,9 +733,25 @@ pub(crate) unsafe fn to_other(app: *mut App, mv: bool) -> bool {
         return false;
     }
     let rows = list::selected_indices((*app).list);
-    let Some(paths) = list::selected_paths(app, &rows) else { return false };
-    let steps: Vec<undo::Step> =
-        paths.into_iter().map(|from| if mv { undo::Step::Move { from, into: into.clone() } } else { undo::Step::Copy { from, into: into.clone() } }).collect();
+    let Some(paths) = list::selected_paths(app, &rows) else {
+        return false;
+    };
+    let steps: Vec<undo::Step> = paths
+        .into_iter()
+        .map(|from| {
+            if mv {
+                undo::Step::Move {
+                    from,
+                    into: into.clone(),
+                }
+            } else {
+                undo::Step::Copy {
+                    from,
+                    into: into.clone(),
+                }
+            }
+        })
+        .collect();
     run_job(app, steps, false)
 }
 
@@ -650,7 +771,10 @@ pub(crate) unsafe fn run_job(app: *mut App, steps: Vec<undo::Step>, sync: bool) 
         let _running = running;
         let _com = ComInit::sta();
         let (ops, report) = undo::run_sync(HWND(hwnd as *mut c_void), &steps, Some(&SYNC_STOP));
-        if SYNC_DONE.post(hwnd, WM_SYNC_DONE, Box::new(SyncDone { ops, report, sync })).is_err() {
+        if SYNC_DONE
+            .post(hwnd, WM_SYNC_DONE, Box::new(SyncDone { ops, report, sync }))
+            .is_err()
+        {
             SYNCING.store(false, Ordering::SeqCst);
         }
     });
@@ -661,7 +785,11 @@ pub(crate) unsafe fn run_job(app: *mut App, steps: Vec<undo::Step>, sync: bool) 
 #[allow(clippy::boxed_local)] // the Box is the posted message payload
 pub(crate) unsafe fn on_sync_done(app: *mut App, done: Box<SyncDone>) {
     SYNCING.store(false, Ordering::SeqCst);
-    let SyncDone { ops, mut report, sync } = *done;
+    let SyncDone {
+        ops,
+        mut report,
+        sync,
+    } = *done;
     crate::tags::moved(app, &crate::tags::moves_of(&ops));
     (*app).undo.record_all(ops);
     // With Verify copies on, a copy is read back as after a Paste (a move is never checked).
@@ -670,7 +798,13 @@ pub(crate) unsafe fn on_sync_done(app: *mut App, done: Box<SyncDone>) {
     }
     let n = (report.copied + report.moved) as u64;
     let mut text = if sync {
-        trf("sync.done", &[("copied", &report.copied.to_string()), ("replaced", &report.replaced.to_string())])
+        trf(
+            "sync.done",
+            &[
+                ("copied", &report.copied.to_string()),
+                ("replaced", &report.replaced.to_string()),
+            ],
+        )
     } else if report.moved > 0 {
         trn("dual.moved", n)
     } else {
@@ -695,7 +829,10 @@ pub(crate) unsafe fn on_sync_done(app: *mut App, done: Box<SyncDone>) {
 /// The last job's report for the status bar, for 30 s after it ended.
 pub(crate) unsafe fn report(app: *mut App) -> Option<String> {
     let d = (*app).dual.as_deref()?;
-    d.report.as_ref().filter(|r| r.1.elapsed() < std::time::Duration::from_secs(30)).map(|r| r.0.clone())
+    d.report
+        .as_ref()
+        .filter(|r| r.1.elapsed() < std::time::Duration::from_secs(30))
+        .map(|r| r.0.clone())
 }
 
 // ---- layout and paint ----------------------------------------------------------------------------
@@ -713,35 +850,92 @@ fn caption_height(text_dpi: u32) -> i32 {
 /// Single pane: `card` itself.
 pub(crate) unsafe fn place(app: *mut App, card: RECT) -> RECT {
     let hwnd = (*app).hwnd;
-    let Some([first_list, second_list]) = lists(app) else { return card };
+    let Some([first_list, second_list]) = lists(app) else {
+        return card;
+    };
     let Some(d) = on(app) else { return card };
     let dpi = GetDpiForWindow(hwnd) as i32;
-    let (gap, min) = (panes::SPLIT * dpi / 96, MIN_PANE * dpi / 96);
+    let (gap, min) = (
+        if (*app).panes.gap > 0 {
+            (*app).panes.gap
+        } else {
+            panes::SPLIT * dpi / 96
+        },
+        MIN_PANE * dpi / 96,
+    );
     let cap = caption_height(theme::text_dpi(dpi as u32));
     let (w, h) = (card.right - card.left, card.bottom - card.top);
     let ratio = d.ratio.clamp(100, 900) as i32;
     let (first, second, split) = if w >= 2 * min + gap {
         let fw = ((w - gap) - (w - gap) * ratio / 1000).clamp(min, w - gap - min);
         let x = card.left + fw;
-        (RECT { right: x, ..card }, RECT { left: x + gap, ..card }, RECT { left: x, right: x + gap, ..card })
+        (
+            RECT { right: x, ..card },
+            RECT {
+                left: x + gap,
+                ..card
+            },
+            RECT {
+                left: x,
+                right: x + gap,
+                ..card
+            },
+        )
     } else {
         let fh = ((h - gap) - (h - gap) * ratio / 1000).clamp(0, (h - gap).max(0));
         let y = card.top + fh;
-        (RECT { bottom: y, ..card }, RECT { top: y + gap, ..card }, RECT { top: y, bottom: y + gap, ..card })
+        (
+            RECT { bottom: y, ..card },
+            RECT {
+                top: y + gap,
+                ..card
+            },
+            RECT {
+                top: y,
+                bottom: y + gap,
+                ..card
+            },
+        )
     };
     (d.rects, d.split) = ([first, second], split);
-    let body = |r: RECT| RECT { top: (r.top + cap).min(r.bottom), ..r };
+    let body = |r: RECT| RECT {
+        top: (r.top + cap).min(r.bottom),
+        ..r
+    };
     for (list, r) in [(first_list, body(first)), (second_list, body(second))] {
-        let _ = MoveWindow(list, r.left, r.top, (r.right - r.left).max(0), (r.bottom - r.top).max(0), true);
+        let _ = MoveWindow(
+            list,
+            r.left,
+            r.top,
+            (r.right - r.left).max(0),
+            (r.bottom - r.top).max(0),
+            true,
+        );
     }
     let _ = InvalidateRect(Some(hwnd), Some(&card), true);
-    body(if d.focused == Side::First { first } else { second })
+    body(if d.focused == Side::First {
+        first
+    } else {
+        second
+    })
 }
 
 /// WM_PAINT: each pane's caption (its folder's name; the focused one bold and in the accent colour, so it never relies
 /// on colour alone) and the focused list's outline.
 pub(crate) unsafe fn paint(app: *mut App, dc: windows::Win32::Graphics::Gdi::HDC) {
-    use windows::Win32::Graphics::Gdi::{CreateFontIndirectW, DT_END_ELLIPSIS, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, GetObjectW, LOGFONTW, SelectObject, SetBkMode, SetTextColor, TRANSPARENT};
+    use windows::Win32::Graphics::Gdi::{
+        CreateFontIndirectW,
+        DT_END_ELLIPSIS,
+        DT_NOPREFIX,
+        DT_SINGLELINE,
+        DT_VCENTER,
+        GetObjectW,
+        LOGFONTW,
+        SelectObject,
+        SetBkMode,
+        SetTextColor,
+        TRANSPARENT,
+    };
     let Some(d) = on(app) else { return };
     let (focused, rects, other) = (d.focused, d.rects, d.other);
     let t = &(*app).theme;
@@ -749,26 +943,61 @@ pub(crate) unsafe fn paint(app: *mut App, dc: windows::Win32::Graphics::Gdi::HDC
     let cap = caption_height(theme::text_dpi(dpi as u32));
     let font = (*app).font;
     let mut lf = LOGFONTW::default();
-    GetObjectW(font.into(), size_of::<LOGFONTW>() as i32, Some(&mut lf as *mut _ as *mut c_void));
+    GetObjectW(
+        font.into(),
+        size_of::<LOGFONTW>() as i32,
+        Some(&mut lf as *mut _ as *mut c_void),
+    );
     lf.lfWeight = 600;
     let bold = CreateFontIndirectW(&lf);
     // Contrast themes: the highlight colour, as their other focus marks.
-    let accent = if t.contrast.is_some() { t.selection } else { theme::focus_color(t, t.background) };
+    let accent = if t.contrast.is_some() {
+        t.selection
+    } else {
+        theme::focus_color(t, t.background)
+    };
     SetBkMode(dc, TRANSPARENT);
     for (i, side) in [Side::First, Side::Second].into_iter().enumerate() {
         let r = rects[i];
-        let tab = if side == focused { (*app).active } else { other };
-        let name = (*app).tabs.as_slice().get(tab).map_or_else(String::new, |t| t.source.as_ref().map_or_else(|| nav::shown_name(&t.name), |s| crate::connect::redact(&s.title())));
+        let tab = if side == focused {
+            (*app).active
+        } else {
+            other
+        };
+        let name = (*app).tabs.as_slice().get(tab).map_or_else(String::new, |t| {
+            t.source.as_ref().map_or_else(
+                || nav::shown_name(&t.name),
+                |s| crate::connect::redact(&s.title()),
+            )
+        });
         let on = side == focused;
         let old = SelectObject(dc, if on { bold.into() } else { font.into() });
-        SetTextColor(dc, windows::Win32::Foundation::COLORREF(if on { accent } else { t.secondary_text }));
+        SetTextColor(
+            dc,
+            windows::Win32::Foundation::COLORREF(if on { accent } else { t.secondary_text }),
+        );
         let pad = 8 * dpi / 96;
-        let mut text = RECT { left: r.left + pad, top: r.top, right: r.right - pad, bottom: r.top + cap };
-        theme::draw_text(dc, &name, &mut text, DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX);
+        let mut text = RECT {
+            left: r.left + pad,
+            top: r.top,
+            right: r.right - pad,
+            bottom: r.top + cap,
+        };
+        theme::draw_text(
+            dc,
+            &name,
+            &mut text,
+            DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX,
+        );
         SelectObject(dc, old);
         if on {
             let w = (2 * dpi / 96).max(2);
-            let body = RECT { left: r.left - w, top: r.top + cap - w, right: r.right + w, bottom: r.bottom + w };
+            let body = RECT {
+                left: r.left - w,
+                top: r.top + cap - w,
+                right: r.right + w,
+                bottom: r.bottom + w,
+            };
             theme::outline_round(dc, &body, accent, theme::card_radius(dpi as u32) + w, w);
         }
     }
@@ -802,30 +1031,75 @@ mod tests {
 
     #[test]
     fn focus_swap_is_an_involution() {
-        let (mut active, mut list, mut views, mut view) = (1usize, HWND(2 as *mut c_void), views::Views::new(views::View::Icons), PaneView { skeleton: true, ..Default::default() });
+        let (mut active, mut list, mut views, mut view) = (
+            1usize,
+            HWND(2 as *mut c_void),
+            views::Views::new(views::View::Icons),
+            PaneView {
+                skeleton: true,
+                ..Default::default()
+            },
+        );
         views.renew_token();
         let mut d = dual(3, 4);
         d.views.renew_token();
         let tokens = (views.token(), d.views.token());
         exchange(&mut active, &mut list, &mut views, &mut view, &mut d);
-        assert_eq!((active, list.0 as isize, d.other, d.list.0 as isize, d.focused), (4, 3, 1, 2, Side::Second));
+        assert_eq!(
+            (
+                active,
+                list.0 as isize,
+                d.other,
+                d.list.0 as isize,
+                d.focused
+            ),
+            (4, 3, 1, 2, Side::Second)
+        );
         assert_eq!((views.token(), d.views.token()), (tokens.1, tokens.0));
         assert!(!view.skeleton && d.view.skeleton);
         exchange(&mut active, &mut list, &mut views, &mut view, &mut d);
-        assert_eq!((active, list.0 as isize, d.other, d.list.0 as isize, d.focused), (1, 2, 4, 3, Side::First));
+        assert_eq!(
+            (
+                active,
+                list.0 as isize,
+                d.other,
+                d.list.0 as isize,
+                d.focused
+            ),
+            (1, 2, 4, 3, Side::First)
+        );
         assert_eq!((views.token(), d.views.token()), tokens);
         assert!(view.skeleton && !d.view.skeleton);
-        assert_eq!((views.view, d.views.view), (views::View::Icons, views::View::Details));
+        assert_eq!(
+            (views.view, d.views.view),
+            (views::View::Icons, views::View::Details)
+        );
     }
 
     #[test]
     fn divider_follows_the_pointer_and_keeps_each_pane_its_least_width() {
         // A span of 1008 px with an 8 px gap: 1000 px to share.
         assert_eq!(ratio_at(0, 1008, 8, 160, 504), 500);
-        assert_eq!(ratio_at(0, 1008, 8, 160, 304), 700, "the first pane 300 px wide");
-        assert_eq!(ratio_at(0, 1008, 8, 160, 10), 840, "the first pane keeps 160 px");
-        assert_eq!(ratio_at(0, 1008, 8, 160, 1000), 160, "and so does the second");
-        assert_eq!(ratio_at(100, 1108, 8, 160, 604), 500, "from the span's start");
+        assert_eq!(
+            ratio_at(0, 1008, 8, 160, 304),
+            700,
+            "the first pane 300 px wide"
+        );
+        assert_eq!(
+            ratio_at(0, 1008, 8, 160, 10),
+            840,
+            "the first pane keeps 160 px"
+        );
+        assert_eq!(
+            ratio_at(0, 1008, 8, 160, 1000),
+            160,
+            "and so does the second"
+        );
+        assert_eq!(
+            ratio_at(100, 1108, 8, 160, 604),
+            500,
+            "from the span's start"
+        );
         // Too small for two least widths: halves, within 100..=900.
         assert_eq!(ratio_at(0, 208, 8, 160, 0), 500);
     }
@@ -833,18 +1107,42 @@ mod tests {
     #[test]
     fn gate_defers_when_nested() {
         // A press in the other list from the message loop swaps now; inside a pump it waits.
-        assert_eq!(gate(1, None, Some(Side::Second), Side::First, false), Gate::Swap);
-        assert_eq!(gate(2, None, Some(Side::Second), Side::First, false), Gate::Defer);
-        assert_eq!(gate(3, None, Some(Side::First), Side::First, false), Gate::Run);
+        assert_eq!(
+            gate(1, None, Some(Side::Second), Side::First, false),
+            Gate::Swap
+        );
+        assert_eq!(
+            gate(2, None, Some(Side::Second), Side::First, false),
+            Gate::Defer
+        );
+        assert_eq!(
+            gate(3, None, Some(Side::First), Side::First, false),
+            Gate::Run
+        );
         // The keyboard in neither list (the address bar, a bar): the focused pane.
         assert_eq!(gate(2, None, None, Side::Second, false), Gate::Run);
     }
 
     #[test]
     fn gate_refuses_pane_command_while_pending() {
-        assert_eq!(gate(2, Some(Side::Second), Some(Side::Second), Side::First, false), Gate::Refuse);
-        assert_eq!(gate(2, Some(Side::Second), None, Side::First, false), Gate::Refuse);
+        assert_eq!(
+            gate(
+                2,
+                Some(Side::Second),
+                Some(Side::Second),
+                Side::First,
+                false
+            ),
+            Gate::Refuse
+        );
+        assert_eq!(
+            gate(2, Some(Side::Second), None, Side::First, false),
+            Gate::Refuse
+        );
         // A window-level command (the palette, dual pane on or off) still runs.
-        assert_eq!(gate(2, Some(Side::Second), Some(Side::Second), Side::First, true), Gate::Run);
+        assert_eq!(
+            gate(2, Some(Side::Second), Some(Side::Second), Side::First, true),
+            Gate::Run
+        );
     }
 }

@@ -47,7 +47,12 @@ pub struct Rules {
 
 impl Default for Rules {
     fn default() -> Rules {
-        Rules { ignore_case: true, tolerance_ticks: 2 * TICKS_PER_SECOND, by_content: false, subfolders: true }
+        Rules {
+            ignore_case: true,
+            tolerance_ticks: 2 * TICKS_PER_SECOND,
+            by_content: false,
+            subfolders: true,
+        }
     }
 }
 
@@ -79,7 +84,17 @@ fn fold(name: &str) -> String {
     let wide: Vec<u16> = name.encode_utf16().collect();
     let mut out = vec![0u16; wide.len()];
     // Upper-casing without linguistic rules keeps the length; on a failure the name stands as it is (never over-folded).
-    let n = unsafe { LCMapStringEx(LOCALE_NAME_INVARIANT, LCMAP_UPPERCASE, &wide, Some(&mut out), None, None, Default::default()) };
+    let n = unsafe {
+        LCMapStringEx(
+            LOCALE_NAME_INVARIANT,
+            LCMAP_UPPERCASE,
+            &wide,
+            Some(&mut out),
+            None,
+            None,
+            Default::default(),
+        )
+    };
     if n as usize != wide.len() || n <= 0 {
         return name.to_string();
     }
@@ -95,9 +110,20 @@ fn fold(name: &str) -> String {
 /// Matches two listings of one folder level. Matching is by name, folded as the file system folds it (`fold`); then
 /// size and modified time decide. Two folders are `Same` here: `compare` decides on their contents. Sorted by
 /// lower-cased name.
-pub fn match_level(first: &[Entry], second: &[Entry], rules: &Rules) -> Vec<(String, Option<Entry>, Option<Entry>, State)> {
-    let key = |e: &Entry| if rules.ignore_case { fold(&e.name) } else { e.name.clone() };
-    let mut by: HashMap<String, (Vec<&Entry>, Vec<&Entry>)> = HashMap::with_capacity(first.len().max(second.len()));
+pub fn match_level(
+    first: &[Entry],
+    second: &[Entry],
+    rules: &Rules,
+) -> Vec<(String, Option<Entry>, Option<Entry>, State)> {
+    let key = |e: &Entry| {
+        if rules.ignore_case {
+            fold(&e.name)
+        } else {
+            e.name.clone()
+        }
+    };
+    let mut by: HashMap<String, (Vec<&Entry>, Vec<&Entry>)> =
+        HashMap::with_capacity(first.len().max(second.len()));
     for e in first {
         by.entry(key(e)).or_default().0.push(e);
     }
@@ -108,8 +134,24 @@ pub fn match_level(first: &[Entry], second: &[Entry], rules: &Rules) -> Vec<(Str
     for (a, b) in by.into_values() {
         // Two names on one side that only differ in case (a case-sensitive folder): none of them is matched.
         if a.len() > 1 || b.len() > 1 {
-            out.extend(a.iter().map(|e| (e.name.to_lowercase(), e.name.clone(), Some((*e).clone()), None, State::Clash)));
-            out.extend(b.iter().map(|e| (e.name.to_lowercase(), e.name.clone(), None, Some((*e).clone()), State::Clash)));
+            out.extend(a.iter().map(|e| {
+                (
+                    e.name.to_lowercase(),
+                    e.name.clone(),
+                    Some((*e).clone()),
+                    None,
+                    State::Clash,
+                )
+            }));
+            out.extend(b.iter().map(|e| {
+                (
+                    e.name.to_lowercase(),
+                    e.name.clone(),
+                    None,
+                    Some((*e).clone()),
+                    State::Clash,
+                )
+            }));
             continue;
         }
         let (a, b) = (a.first().copied(), b.first().copied());
@@ -132,7 +174,11 @@ pub fn match_level(first: &[Entry], second: &[Entry], rules: &Rules) -> Vec<(Str
 /// later one newer whatever the sizes; else different sizes, or different content, make them `Different`.
 pub fn file_state(a: &Entry, b: &Entry, rules: &Rules, same_content: Option<bool>) -> State {
     if a.modified.abs_diff(b.modified) > rules.tolerance_ticks {
-        return if a.modified > b.modified { State::NewerFirst } else { State::NewerSecond };
+        return if a.modified > b.modified {
+            State::NewerFirst
+        } else {
+            State::NewerSecond
+        };
     }
     if a.size != b.size || same_content == Some(false) {
         return State::Different;
@@ -145,9 +191,16 @@ pub fn file_state(a: &Entry, b: &Entry, rules: &Rules, same_content: Option<bool
 /// `by_content`) only runs for pairs of equal size and time. Reparse points (links, junctions) are not followed.
 /// shortcut: a file being hashed is not stopped midway (`stop` is asked between files); pass the caller's AtomicBool
 /// to `hash::file` if huge files make a stop slow.
-pub fn compare(first: &Path, second: &Path, rules: &Rules, stop: &dyn Fn() -> bool) -> Option<Outcome> {
+pub fn compare(
+    first: &Path,
+    second: &Path,
+    rules: &Rules,
+    stop: &dyn Fn() -> bool,
+) -> Option<Outcome> {
     let never = std::sync::atomic::AtomicBool::new(false);
-    compare_with(first, second, rules, stop, &read_level, &|p| crate::hash::file(p, u64::MAX, &never))
+    compare_with(first, second, rules, stop, &read_level, &|p| {
+        crate::hash::file(p, u64::MAX, &never)
+    })
 }
 
 /// `compare` with the directory reader and the hasher given, so tests can count hashes and fail a read.
@@ -160,7 +213,12 @@ fn compare_with(
     hash: &dyn Fn(&Path) -> io::Result<crate::hash::Digest>,
 ) -> Option<Outcome> {
     let mut out = Outcome::default();
-    let io = Io { rules, stop, read, hash };
+    let io = Io {
+        rules,
+        stop,
+        read,
+        hash,
+    };
     io.level(first, second, "", &mut out)?;
     out.pairs.sort_by_cached_key(|p| p.rel.to_lowercase());
     for p in &out.pairs {
@@ -186,13 +244,19 @@ impl Io<'_> {
                 None
             }
         };
-        let (Some(a), Some(b)) = (read(first, out), read(second, out)) else { return Some(false) };
+        let (Some(a), Some(b)) = (read(first, out), read(second, out)) else {
+            return Some(false);
+        };
         let mut same = true;
         for (name, x, y, mut state) in match_level(&a, &b, self.rules) {
             if (self.stop)() {
                 return None;
             }
-            let path = if rel.is_empty() { name.clone() } else { format!("{rel}\\{name}") };
+            let path = if rel.is_empty() {
+                name.clone()
+            } else {
+                format!("{rel}\\{name}")
+            };
             match (&x, &y) {
                 (Some(x), Some(_)) if x.dir && state == State::Same && self.rules.subfolders => {
                     if !self.level(&first.join(&name), &second.join(&name), &path, out)? {
@@ -212,7 +276,12 @@ impl Io<'_> {
                 _ => {}
             }
             same &= state == State::Same;
-            out.pairs.push(Pair { rel: path, first: x, second: y, state });
+            out.pairs.push(Pair {
+                rel: path,
+                first: x,
+                second: y,
+                state,
+            });
         }
         Some(same)
     }
@@ -245,23 +314,56 @@ pub struct Plan {
 /// way, else skipped. `Different` files and `Clash` are skipped; a folder that is `Different` only rolls up what is
 /// below it, which is planned on its own. A folder only on one side is one step (its contents are not listed).
 pub fn plan(outcome: &Outcome, first: &Path, second: &Path, direction: Direction) -> Plan {
-    let (to_second, to_first) = (direction != Direction::SecondToFirst, direction != Direction::FirstToSecond);
-    let mut p = Plan { unread: outcome.unread.clone(), ..Plan::default() };
+    let (to_second, to_first) = (
+        direction != Direction::SecondToFirst,
+        direction != Direction::FirstToSecond,
+    );
+    let mut p = Plan {
+        unread: outcome.unread.clone(),
+        ..Plan::default()
+    };
     let s = |x: &Path| x.to_string_lossy().into_owned();
     for pair in &outcome.pairs {
         let (a, b) = (pair.first.as_ref(), pair.second.as_ref());
         // The folder an entry of this pair is in, below each root.
-        let up = |root: &Path| Path::new(&pair.rel).parent().filter(|d| !d.as_os_str().is_empty()).map_or_else(|| root.to_path_buf(), |d| root.join(d));
+        let up = |root: &Path| {
+            Path::new(&pair.rel)
+                .parent()
+                .filter(|d| !d.as_os_str().is_empty())
+                .map_or_else(|| root.to_path_buf(), |d| root.join(d))
+        };
         let (into_first, into_second) = (up(first), up(second));
         let step = match (pair.state, a, b) {
-            (State::OnlyFirst, Some(a), _) if to_second => Some((Step::Copy { from: s(&into_first.join(&a.name)), into: s(&into_second) }, a)),
-            (State::OnlySecond, _, Some(b)) if to_first => Some((Step::Copy { from: s(&into_second.join(&b.name)), into: s(&into_first) }, b)),
-            (State::NewerFirst, Some(a), Some(b)) if to_second => {
-                Some((Step::Replace { from: s(&into_first.join(&a.name)), old: s(&into_second.join(&b.name)), into: s(&into_second) }, a))
-            }
-            (State::NewerSecond, Some(a), Some(b)) if to_first => {
-                Some((Step::Replace { from: s(&into_second.join(&b.name)), old: s(&into_first.join(&a.name)), into: s(&into_first) }, b))
-            }
+            (State::OnlyFirst, Some(a), _) if to_second => Some((
+                Step::Copy {
+                    from: s(&into_first.join(&a.name)),
+                    into: s(&into_second),
+                },
+                a,
+            )),
+            (State::OnlySecond, _, Some(b)) if to_first => Some((
+                Step::Copy {
+                    from: s(&into_second.join(&b.name)),
+                    into: s(&into_first),
+                },
+                b,
+            )),
+            (State::NewerFirst, Some(a), Some(b)) if to_second => Some((
+                Step::Replace {
+                    from: s(&into_first.join(&a.name)),
+                    old: s(&into_second.join(&b.name)),
+                    into: s(&into_second),
+                },
+                a,
+            )),
+            (State::NewerSecond, Some(a), Some(b)) if to_first => Some((
+                Step::Replace {
+                    from: s(&into_second.join(&b.name)),
+                    old: s(&into_first.join(&a.name)),
+                    into: s(&into_first),
+                },
+                b,
+            )),
             (State::NewerFirst | State::NewerSecond | State::Clash, ..) => {
                 p.skipped.push((pair.rel.clone(), pair.state));
                 None
@@ -288,23 +390,39 @@ fn read_level(dir: &Path) -> io::Result<Vec<Entry>> {
         let e = e?;
         // DirEntry::metadata does not follow a link on Windows.
         let m = e.metadata()?;
-        v.push(Entry { name: e.file_name().to_string_lossy().into_owned(), dir: m.is_dir(), size: m.file_size(), modified: m.last_write_time() });
+        v.push(Entry {
+            name: e.file_name().to_string_lossy().into_owned(),
+            dir: m.is_dir(),
+            size: m.file_size(),
+            modified: m.last_write_time(),
+        });
     }
     Ok(v)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use std::cell::Cell;
     use std::path::PathBuf;
 
+    use super::*;
+
     fn file(name: &str, size: u64, secs: u64) -> Entry {
-        Entry { name: name.into(), dir: false, size, modified: secs * TICKS_PER_SECOND }
+        Entry {
+            name: name.into(),
+            dir: false,
+            size,
+            modified: secs * TICKS_PER_SECOND,
+        }
     }
 
     fn dir(name: &str) -> Entry {
-        Entry { name: name.into(), dir: true, size: 0, modified: 0 }
+        Entry {
+            name: name.into(),
+            dir: true,
+            size: 0,
+            modified: 0,
+        }
     }
 
     fn states(v: &[(String, Option<Entry>, Option<Entry>, State)]) -> Vec<(&str, State)> {
@@ -316,7 +434,8 @@ mod tests {
 
     impl Scratch {
         fn new(tag: &str) -> Scratch {
-            let p = std::env::temp_dir().join(format!("rexplorer-compare-{tag}-{}", std::process::id()));
+            let p = std::env::temp_dir()
+                .join(format!("rexplorer-compare-{tag}-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&p);
             std::fs::create_dir_all(p.join("a")).unwrap();
             std::fs::create_dir_all(p.join("b")).unwrap();
@@ -328,7 +447,8 @@ mod tests {
             std::fs::write(&p, bytes).unwrap();
             // One fixed time for every file, so only what a test changes differs.
             let f = std::fs::File::options().write(true).open(&p).unwrap();
-            f.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000)).unwrap();
+            f.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000))
+                .unwrap();
         }
     }
 
@@ -341,39 +461,85 @@ mod tests {
     #[test]
     fn matches_case_insensitive() {
         let r = Rules::default();
-        let got = match_level(&[file("Read.ME", 1, 10), file("x", 1, 10), file("X", 1, 10)], &[file("read.me", 1, 10), file("x", 1, 10)], &r);
+        let got = match_level(
+            &[file("Read.ME", 1, 10), file("x", 1, 10), file("X", 1, 10)],
+            &[file("read.me", 1, 10), file("x", 1, 10)],
+            &r,
+        );
         // One pair for the names that differ only in case; the two `x` of a case-sensitive first folder clash.
-        assert_eq!(states(&got), vec![("Read.ME", State::Same), ("X", State::Clash), ("x", State::Clash), ("x", State::Clash)]);
+        assert_eq!(
+            states(&got),
+            vec![
+                ("Read.ME", State::Same),
+                ("X", State::Clash),
+                ("x", State::Clash),
+                ("x", State::Clash)
+            ]
+        );
         let (_, a, b, _) = &got[0];
-        assert_eq!((a.as_ref().unwrap().name.as_str(), b.as_ref().unwrap().name.as_str()), ("Read.ME", "read.me"));
+        assert_eq!(
+            (
+                a.as_ref().unwrap().name.as_str(),
+                b.as_ref().unwrap().name.as_str()
+            ),
+            ("Read.ME", "read.me")
+        );
     }
 
     #[test]
     fn two_second_tolerance() {
         let r = Rules::default();
-        assert_eq!(file_state(&file("a", 5, 100), &file("a", 5, 102), &r, None), State::Same);
-        assert_eq!(file_state(&file("a", 5, 100), &file("a", 5, 103), &r, None), State::NewerSecond);
-        assert_eq!(file_state(&file("a", 5, 104), &file("a", 5, 100), &r, None), State::NewerFirst);
+        assert_eq!(
+            file_state(&file("a", 5, 100), &file("a", 5, 102), &r, None),
+            State::Same
+        );
+        assert_eq!(
+            file_state(&file("a", 5, 100), &file("a", 5, 103), &r, None),
+            State::NewerSecond
+        );
+        assert_eq!(
+            file_state(&file("a", 5, 104), &file("a", 5, 100), &r, None),
+            State::NewerFirst
+        );
     }
 
     #[test]
     fn newer_wins_over_size() {
         let r = Rules::default();
-        assert_eq!(file_state(&file("a", 1, 200), &file("a", 9_999, 100), &r, None), State::NewerFirst);
-        assert_eq!(file_state(&file("a", 9_999, 100), &file("a", 1, 200), &r, Some(false)), State::NewerSecond);
+        assert_eq!(
+            file_state(&file("a", 1, 200), &file("a", 9_999, 100), &r, None),
+            State::NewerFirst
+        );
+        assert_eq!(
+            file_state(&file("a", 9_999, 100), &file("a", 1, 200), &r, Some(false)),
+            State::NewerSecond
+        );
     }
 
     #[test]
     fn same_time_other_size_is_different() {
         let r = Rules::default();
-        assert_eq!(file_state(&file("a", 1, 100), &file("a", 2, 101), &r, None), State::Different);
-        assert_eq!(file_state(&file("a", 2, 100), &file("a", 2, 100), &r, Some(false)), State::Different);
+        assert_eq!(
+            file_state(&file("a", 1, 100), &file("a", 2, 101), &r, None),
+            State::Different
+        );
+        assert_eq!(
+            file_state(&file("a", 2, 100), &file("a", 2, 100), &r, Some(false)),
+            State::Different
+        );
     }
 
     #[test]
     fn file_vs_folder_is_clash() {
-        let got = match_level(&[file("x", 1, 1), dir("only")], &[dir("X"), file("y", 1, 1)], &Rules::default());
-        assert_eq!(states(&got), vec![("only", State::OnlyFirst), ("x", State::Clash), ("y", State::OnlySecond)]);
+        let got = match_level(
+            &[file("x", 1, 1), dir("only")],
+            &[dir("X"), file("y", 1, 1)],
+            &Rules::default(),
+        );
+        assert_eq!(
+            states(&got),
+            vec![("only", State::OnlyFirst), ("x", State::Clash), ("y", State::OnlySecond)]
+        );
     }
 
     #[test]
@@ -401,8 +567,20 @@ mod tests {
         assert_eq!(out.counts[State::Same as usize], 3);
         assert_eq!(out.counts[State::Different as usize], 3);
         // One level only: a folder pair is Same and nothing below it is listed.
-        let one = compare(&s.0.join("a"), &s.0.join("b"), &Rules { subfolders: false, ..Rules::default() }, &|| false).unwrap();
-        assert_eq!(one.pairs.iter().map(|p| (p.rel.as_str(), p.state)).collect::<Vec<_>>(), vec![("diff", State::Same), ("same", State::Same), ("top.txt", State::Same)]);
+        let one = compare(
+            &s.0.join("a"),
+            &s.0.join("b"),
+            &Rules {
+                subfolders: false,
+                ..Rules::default()
+            },
+            &|| false,
+        )
+        .unwrap();
+        assert_eq!(
+            one.pairs.iter().map(|p| (p.rel.as_str(), p.state)).collect::<Vec<_>>(),
+            vec![("diff", State::Same), ("same", State::Same), ("top.txt", State::Same)]
+        );
     }
 
     #[test]
@@ -438,10 +616,29 @@ mod tests {
             let never = std::sync::atomic::AtomicBool::new(false);
             crate::hash::file(p, u64::MAX, &never)
         };
-        let rules = Rules { by_content: true, ..Rules::default() };
-        let out = compare_with(&s.0.join("a"), &s.0.join("b"), &rules, &|| false, &read_level, &hash).unwrap();
+        let rules = Rules {
+            by_content: true,
+            ..Rules::default()
+        };
+        let out = compare_with(
+            &s.0.join("a"),
+            &s.0.join("b"),
+            &rules,
+            &|| false,
+            &read_level,
+            &hash,
+        )
+        .unwrap();
         let got: Vec<(&str, State)> = out.pairs.iter().map(|p| (p.rel.as_str(), p.state)).collect();
-        assert_eq!(got, vec![("only.txt", State::OnlyFirst), ("other.txt", State::Different), ("same.txt", State::Same), ("size.txt", State::Different)]);
+        assert_eq!(
+            got,
+            vec![
+                ("only.txt", State::OnlyFirst),
+                ("other.txt", State::Different),
+                ("same.txt", State::Same),
+                ("size.txt", State::Different)
+            ]
+        );
         let mut h = hashed.take();
         h.sort();
         assert_eq!(h, vec!["other.txt", "other.txt", "same.txt", "same.txt"]);
@@ -459,14 +656,31 @@ mod tests {
             }
             read_level(p)
         };
-        let out = compare_with(&s.0.join("a"), &s.0.join("b"), &Rules::default(), &|| false, &read, &|_: &Path| unreachable!()).unwrap();
+        let out = compare_with(
+            &s.0.join("a"),
+            &s.0.join("b"),
+            &Rules::default(),
+            &|| false,
+            &read,
+            &|_: &Path| unreachable!(),
+        )
+        .unwrap();
         assert_eq!(out.unread.len(), 1);
         assert_eq!(out.unread[0].0, "locked");
         // Nothing below the folder is listed (so nothing there can be planned), and the folder is not Same.
         let got: Vec<(&str, State)> = out.pairs.iter().map(|p| (p.rel.as_str(), p.state)).collect();
-        assert_eq!(got, vec![("fine.txt", State::OnlyFirst), ("locked", State::Different)]);
+        assert_eq!(
+            got,
+            vec![("fine.txt", State::OnlyFirst), ("locked", State::Different)]
+        );
         // A folder that cannot be read at all gives an outcome with only that.
-        let gone = compare(&s.0.join("missing"), &s.0.join("b"), &Rules::default(), &|| false).unwrap();
+        let gone = compare(
+            &s.0.join("missing"),
+            &s.0.join("b"),
+            &Rules::default(),
+            &|| false,
+        )
+        .unwrap();
         assert!(gone.pairs.is_empty());
         assert_eq!(gone.unread.len(), 1);
     }
@@ -477,15 +691,34 @@ mod tests {
         // Same size and the same time (Scratch::put), other bytes.
         s.put("a\\x.bin", b"abcd");
         s.put("b\\x.bin", b"abce");
-        let by_size = compare(&s.0.join("a"), &s.0.join("b"), &Rules::default(), &|| false).unwrap();
-        assert_eq!(by_size.pairs[0].state, State::Same, "size and time alone cannot tell");
-        let by_content = compare(&s.0.join("a"), &s.0.join("b"), &Rules { by_content: true, ..Rules::default() }, &|| false).unwrap();
+        let by_size =
+            compare(&s.0.join("a"), &s.0.join("b"), &Rules::default(), &|| false).unwrap();
+        assert_eq!(
+            by_size.pairs[0].state,
+            State::Same,
+            "size and time alone cannot tell"
+        );
+        let by_content = compare(
+            &s.0.join("a"),
+            &s.0.join("b"),
+            &Rules {
+                by_content: true,
+                ..Rules::default()
+            },
+            &|| false,
+        )
+        .unwrap();
         assert_eq!(by_content.pairs[0].state, State::Different);
         assert_eq!(by_content.counts[State::Different as usize], 1);
     }
 
     fn pair(rel: &str, a: Option<Entry>, b: Option<Entry>, state: State) -> Pair {
-        Pair { rel: rel.into(), first: a, second: b, state }
+        Pair {
+            rel: rel.into(),
+            first: a,
+            second: b,
+            state,
+        }
     }
 
     fn steps(p: &Plan) -> Vec<String> {
@@ -512,11 +745,19 @@ mod tests {
         let p = plan(&out, &a, &b, Direction::FirstToSecond);
         let (a, b) = (a.display(), b.display());
         // One step for the folder, whatever it holds; nothing for what is only in the second (it is never deleted).
-        assert_eq!(steps(&p), [format!("copy {a}\\new > {b}"), format!("copy {a}\\top.txt > {b}")]);
+        assert_eq!(
+            steps(&p),
+            [format!("copy {a}\\new > {b}"), format!("copy {a}\\top.txt > {b}")]
+        );
         assert!(p.skipped.is_empty() && p.unread.is_empty());
         assert_eq!(p.bytes, 2);
         // The other way: only mine.txt goes, into the first.
-        let back = plan(&out, &s.0.join("a"), &s.0.join("b"), Direction::SecondToFirst);
+        let back = plan(
+            &out,
+            &s.0.join("a"),
+            &s.0.join("b"),
+            Direction::SecondToFirst,
+        );
         assert_eq!(steps(&back), [format!("copy {b}\\mine.txt > {a}")]);
     }
 
@@ -528,12 +769,27 @@ mod tests {
                 pair("a.txt", f("a.txt", 1), None, State::OnlyFirst),
                 pair("b.txt", None, f("B.txt", 1), State::OnlySecond),
                 pair("d", Some(dir("d")), Some(dir("D")), State::Different),
-                pair("d\\n1.txt", f("n1.txt", 9), f("n1.txt", 1), State::NewerFirst),
-                pair("d\\n2.txt", f("n2.txt", 1), f("N2.txt", 9), State::NewerSecond),
+                pair(
+                    "d\\n1.txt",
+                    f("n1.txt", 9),
+                    f("n1.txt", 1),
+                    State::NewerFirst,
+                ),
+                pair(
+                    "d\\n2.txt",
+                    f("n2.txt", 1),
+                    f("N2.txt", 9),
+                    State::NewerSecond,
+                ),
             ],
             ..Outcome::default()
         };
-        let p = plan(&out, Path::new("C:\\one"), Path::new("C:\\two"), Direction::Both);
+        let p = plan(
+            &out,
+            Path::new("C:\\one"),
+            Path::new("C:\\two"),
+            Direction::Both,
+        );
         // Ordered by the folder written to.
         assert_eq!(
             steps(&p),
@@ -544,11 +800,26 @@ mod tests {
                 "replace C:\\two\\d\\n1.txt with C:\\one\\d\\n1.txt > C:\\two\\d",
             ]
         );
-        assert!(p.skipped.is_empty(), "the folder only rolls up: {:?}", p.skipped);
+        assert!(
+            p.skipped.is_empty(),
+            "the folder only rolls up: {:?}",
+            p.skipped
+        );
         assert_eq!(p.bytes, 20);
         // One way: the newer file on the side written to is skipped, never overwritten by the older one.
-        let one = plan(&out, Path::new("C:\\one"), Path::new("C:\\two"), Direction::FirstToSecond);
-        assert_eq!(steps(&one), ["copy C:\\one\\a.txt > C:\\two", "replace C:\\two\\d\\n1.txt with C:\\one\\d\\n1.txt > C:\\two\\d"]);
+        let one = plan(
+            &out,
+            Path::new("C:\\one"),
+            Path::new("C:\\two"),
+            Direction::FirstToSecond,
+        );
+        assert_eq!(
+            steps(&one),
+            [
+                "copy C:\\one\\a.txt > C:\\two",
+                "replace C:\\two\\d\\n1.txt with C:\\one\\d\\n1.txt > C:\\two\\d"
+            ]
+        );
         assert_eq!(one.skipped, [("d\\n2.txt".to_string(), State::NewerSecond)]);
     }
 
@@ -556,11 +827,21 @@ mod tests {
     fn plan_skips_different_and_clash() {
         let out = Outcome {
             pairs: vec![
-                pair("diff.txt", Some(file("diff.txt", 1, 5)), Some(file("diff.txt", 2, 5)), State::Different),
+                pair(
+                    "diff.txt",
+                    Some(file("diff.txt", 1, 5)),
+                    Some(file("diff.txt", 2, 5)),
+                    State::Different,
+                ),
                 pair("x", Some(file("x", 1, 5)), Some(dir("x")), State::Clash),
                 pair("y", Some(file("y", 1, 5)), None, State::Clash),
                 pair("Y", Some(file("Y", 1, 5)), None, State::Clash),
-                pair("same.txt", Some(file("same.txt", 1, 5)), Some(file("same.txt", 1, 5)), State::Same),
+                pair(
+                    "same.txt",
+                    Some(file("same.txt", 1, 5)),
+                    Some(file("same.txt", 1, 5)),
+                    State::Same,
+                ),
             ],
             unread: vec![("locked".into(), "Access is denied.".into())],
             ..Outcome::default()
@@ -569,15 +850,27 @@ mod tests {
             let p = plan(&out, Path::new("C:\\one"), Path::new("C:\\two"), d);
             assert!(p.steps.is_empty(), "{d:?}: {:?}", p.steps);
             let why: Vec<(&str, State)> = p.skipped.iter().map(|(r, s)| (r.as_str(), *s)).collect();
-            assert_eq!(why, [("diff.txt", State::Different), ("x", State::Clash), ("y", State::Clash), ("Y", State::Clash)], "{d:?}");
+            assert_eq!(
+                why,
+                [
+                    ("diff.txt", State::Different),
+                    ("x", State::Clash),
+                    ("y", State::Clash),
+                    ("Y", State::Clash)
+                ],
+                "{d:?}"
+            );
             assert_eq!(p.unread, out.unread);
         }
     }
 
     #[test]
     fn match_level_hundred_thousand_is_fast() {
-        let a: Vec<Entry> = (0..100_000).map(|i| file(&format!("File {i:06}.txt"), i, 1_000)).collect();
-        let b: Vec<Entry> = (0..100_000).map(|i| file(&format!("file {:06}.TXT", i + 500), i + 500, 1_000)).collect();
+        let a: Vec<Entry> =
+            (0..100_000).map(|i| file(&format!("File {i:06}.txt"), i, 1_000)).collect();
+        let b: Vec<Entry> = (0..100_000)
+            .map(|i| file(&format!("file {:06}.TXT", i + 500), i + 500, 1_000))
+            .collect();
         let t = std::time::Instant::now();
         let got = match_level(&a, &b, &Rules::default());
         let took = t.elapsed();
@@ -598,8 +891,15 @@ mod tests {
         s.put("a/\u{212A}.txt", b"2");
         let on_disk = std::fs::read_dir(s.0.join("a")).unwrap().count();
         assert_eq!(on_disk, 2, "the file system holds both names in one folder");
-        let got = match_level(&[file("\u{212A}.txt", 1, 100)], &[file("k.txt", 1, 10)], &Rules::default());
-        assert_eq!(states(&got), vec![("k.txt", State::OnlySecond), ("\u{212A}.txt", State::OnlyFirst)]);
+        let got = match_level(
+            &[file("\u{212A}.txt", 1, 100)],
+            &[file("k.txt", 1, 10)],
+            &Rules::default(),
+        );
+        assert_eq!(
+            states(&got),
+            vec![("k.txt", State::OnlySecond), ("\u{212A}.txt", State::OnlyFirst)]
+        );
     }
 
     /// Review of the fixes, S3: every scalar value `fold` changes, against the disk (the volume %TEMP% is on) and
@@ -609,20 +909,29 @@ mod tests {
         use windows::Win32::Globalization::CompareStringOrdinal;
         let s = Scratch::new("review2-fold");
         let dir = s.0.join("a");
-        let (mut changed, mut apart_disk, mut apart_ordinal, mut beyond_bmp) = (0, Vec::new(), Vec::new(), 0);
+        let (mut changed, mut apart_disk, mut apart_ordinal, mut beyond_bmp) =
+            (0, Vec::new(), Vec::new(), 0);
         for c in (0x80..=0x10FFFFu32).filter_map(char::from_u32) {
             if (c as u32).is_multiple_of(0x20000) {
                 eprintln!("at U+{:04X}, {changed} changed so far", c as u32);
             }
             let (name, lone) = (format!("{c}1"), c.to_string());
             let folded = fold(&name);
-            assert_eq!(fold(&lone), folded[..folded.len() - 1], "the fold of U+{:04X} depends on what follows it", c as u32);
+            assert_eq!(
+                fold(&lone),
+                folded[..folded.len() - 1],
+                "the fold of U+{:04X} depends on what follows it",
+                c as u32
+            );
             if folded == name {
                 continue;
             }
             changed += 1;
             beyond_bmp += (c as u32 > 0xFFFF) as usize;
-            let (a, b): (Vec<u16>, Vec<u16>) = (name.encode_utf16().collect(), folded.encode_utf16().collect());
+            let (a, b): (Vec<u16>, Vec<u16>) = (
+                name.encode_utf16().collect(),
+                folded.encode_utf16().collect(),
+            );
             if unsafe { CompareStringOrdinal(&a, &b, true) }.0 != 2 {
                 apart_ordinal.push(format!("U+{:04X}", c as u32));
             }
@@ -635,7 +944,13 @@ mod tests {
             let _ = std::fs::remove_dir(dir.join(&name));
             let _ = std::fs::remove_dir(dir.join(&folded));
         }
-        println!("fold changes {changed} scalar values, {beyond_bmp} beyond the BMP; apart on disk {}: {:?}; apart by ordinal {}: {:?}", apart_disk.len(), &apart_disk[..apart_disk.len().min(40)], apart_ordinal.len(), &apart_ordinal[..apart_ordinal.len().min(40)]);
+        println!(
+            "fold changes {changed} scalar values, {beyond_bmp} beyond the BMP; apart on disk {}: {:?}; apart by ordinal {}: {:?}",
+            apart_disk.len(),
+            &apart_disk[..apart_disk.len().min(40)],
+            apart_ordinal.len(),
+            &apart_ordinal[..apart_ordinal.len().min(40)]
+        );
         assert!(apart_disk.is_empty() && apart_ordinal.is_empty());
     }
 }

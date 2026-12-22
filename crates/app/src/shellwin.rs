@@ -4,10 +4,19 @@
 
 use std::cell::RefCell;
 
+use rexplorer_core::shell_windows::{Place, Registrar, same_place};
+use windows::Win32::UI::Shell::{
+    ILCombine,
+    SHGetNameFromIDList,
+    SIGDN_DESKTOPABSOLUTEPARSING,
+    SVSI_DESELECTOTHERS,
+    SVSI_ENSUREVISIBLE,
+    SVSI_FOCUSED,
+    SVSI_SELECT,
+};
+
 use super::*;
 use crate::nav::{Listing, is_home};
-use rexplorer_core::shell_windows::{Place, Registrar, same_place};
-use windows::Win32::UI::Shell::{ILCombine, SHGetNameFromIDList, SIGDN_DESKTOPABSOLUTEPARSING, SVSI_DESELECTOTHERS, SVSI_ENSUREVISIBLE, SVSI_FOCUSED, SVSI_SELECT};
 
 /// A program asked to show an item: (folder the entry was at, the item as one ID in it or None, SVSI_* flags).
 pub(crate) const WM_SHOW_ITEM: u32 = WM_APP + 19;
@@ -20,9 +29,12 @@ thread_local! {
 /// Starts the window's entry thread; the entry itself waits for the first place shown.
 pub(crate) fn start(hwnd: HWND) {
     let h = hwnd.0 as isize;
-    let reg = Registrar::start(hwnd, std::sync::Arc::new(move |folder, item, flags| {
-        let _ = SHOW_ITEM.post(h, WM_SHOW_ITEM, (folder, item, flags));
-    }));
+    let reg = Registrar::start(
+        hwnd,
+        std::sync::Arc::new(move |folder, item, flags| {
+            let _ = SHOW_ITEM.post(h, WM_SHOW_ITEM, (folder, item, flags));
+        }),
+    );
     REG.with(|r| *r.borrow_mut() = Some(reg));
 }
 
@@ -45,7 +57,10 @@ fn has_entry(shell_listing: bool, home: bool, parsing: &str) -> bool {
 pub(crate) unsafe fn follow(app: *mut App) {
     let place = match nav::source(app) {
         Some(Source::Shell(l)) if has_entry(true, is_home(l), &l.folder.parsing_name) => {
-            Some(Place { folder: l.folder.pidl.clone(), name: l.folder.name.clone() })
+            Some(Place {
+                folder: l.folder.pidl.clone(),
+                name: l.folder.name.clone(),
+            })
         }
         _ => None,
     };
@@ -62,7 +77,12 @@ pub(crate) unsafe fn follow(app: *mut App) {
 pub(crate) unsafe fn on_show_item(app: *mut App, (folder, item, flags): (Pidl, Option<Pidl>, u32)) {
     let at = |t: &Tab| matches!(&t.source, Some(Source::Shell(l)) if same_place(&l.folder.pidl, &folder));
     let tabs = &(*app).tabs;
-    let Some(t) = Some((*app).active).filter(|&a| tabs.get(a).is_some_and(at)).or_else(|| tabs.iter().position(at)) else { return };
+    let Some(t) = Some((*app).active)
+        .filter(|&a| tabs.get(a).is_some_and(at))
+        .or_else(|| tabs.iter().position(at))
+    else {
+        return;
+    };
     nav::switch_tab(app, t);
     let list = (*app).list;
     // A rename being typed would be saved half done when the list takes the focus below: another program must not do that.
@@ -72,7 +92,12 @@ pub(crate) unsafe fn on_show_item(app: *mut App, (folder, item, flags): (Pidl, O
         SendMessageW(list, LVM_CANCELEDITLABEL, None, None);
     }
     if flags & SVSI_DESELECTOTHERS.0 as u32 != 0 {
-        list::set_item_state(list, usize::MAX, LIST_VIEW_ITEM_STATE_FLAGS(0), LVIS_SELECTED);
+        list::set_item_state(
+            list,
+            usize::MAX,
+            LIST_VIEW_ITEM_STATE_FLAGS(0),
+            LVIS_SELECTED,
+        );
         cur(app).select_after.clear();
     }
     if let Some(item) = item {
@@ -82,8 +107,17 @@ pub(crate) unsafe fn on_show_item(app: *mut App, (folder, item, flags): (Pidl, O
             return;
         }
         let full = Pidl::from_raw(full);
-        let name = SHGetNameFromIDList(full.as_ptr(), SIGDN_DESKTOPABSOLUTEPARSING).map(|s| rexplorer_core::com::take_cotaskmem_string(s)).unwrap_or_default();
-        let find = |items: &[ShellItem]| nav::selection_matches(std::slice::from_ref(&name), items.iter().map(|i| i.parsing_name())).first().copied();
+        let name = SHGetNameFromIDList(full.as_ptr(), SIGDN_DESKTOPABSOLUTEPARSING)
+            .map(|s| rexplorer_core::com::take_cotaskmem_string(s))
+            .unwrap_or_default();
+        let find = |items: &[ShellItem]| {
+            nav::selection_matches(
+                std::slice::from_ref(&name),
+                items.iter().map(|i| i.parsing_name()),
+            )
+            .first()
+            .copied()
+        };
         let mut row = nav::listing(app).and_then(|l: &Listing| find(&l.items));
         // Held back by a column filter: the file asked for is worth more than the filter.
         if row.is_none() && nav::listing(app).is_some_and(|l| find(&l.held).is_some()) {
@@ -93,10 +127,17 @@ pub(crate) unsafe fn on_show_item(app: *mut App, (folder, item, flags): (Pidl, O
         match row {
             Some(i) => {
                 // A row of a folded group cannot be selected nor seen.
-                if let Some(g) = nav::listing(app).filter(|l| l.is_folded(i)).and_then(|l| (0..l.groups.len()).find(|&g| list::group_span(&l.groups, l.items.len(), g).contains(&i))) {
+                if let Some(g) = nav::listing(app).filter(|l| l.is_folded(i)).and_then(|l| {
+                    (0..l.groups.len())
+                        .find(|&g| list::group_span(&l.groups, l.items.len(), g).contains(&i))
+                }) {
                     list::set_folded(app, g, false);
                 }
-                let select = if flags & SVSI_SELECT.0 as u32 != 0 { LVIS_SELECTED } else { LIST_VIEW_ITEM_STATE_FLAGS(0) };
+                let select = if flags & SVSI_SELECT.0 as u32 != 0 {
+                    LVIS_SELECTED
+                } else {
+                    LIST_VIEW_ITEM_STATE_FLAGS(0)
+                };
                 list::set_item_state(list, i, select, LVIS_SELECTED);
                 if flags & SVSI_FOCUSED.0 as u32 != 0 {
                     list::set_item_state(list, i, LVIS_FOCUSED, LVIS_FOCUSED);
@@ -133,7 +174,10 @@ mod tests {
     #[test]
     fn only_shell_folders_other_than_home_and_ftp_get_an_entry() {
         assert!(has_entry(true, false, r"C:\Users"));
-        assert!(has_entry(true, false, "::{20D04FE0-3AEA-1069-A2D8-08002B30309D}"), "This PC");
+        assert!(
+            has_entry(true, false, "::{20D04FE0-3AEA-1069-A2D8-08002B30309D}"),
+            "This PC"
+        );
         assert!(!has_entry(true, true, nav::HOME), "Home");
         assert!(!has_entry(true, false, "ftp://example.org/pub"));
         // Search results, an archive opened inside the app, the embedded view, no place yet.

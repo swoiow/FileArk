@@ -6,8 +6,8 @@ use std::mem::size_of;
 use std::sync::Once;
 
 use rexplorer_core::access;
-use rexplorer_core::i18n::tr;
 use rexplorer_core::fuzzy::{Candidate, rank};
+use rexplorer_core::i18n::tr;
 use rexplorer_core::settings::Theme;
 use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::*;
@@ -58,7 +58,12 @@ pub struct Model {
 
 impl Model {
     pub fn new(cands: Vec<Candidate>) -> Model {
-        let mut m = Model { cands, results: Vec::new(), sel: 0, max: MAX_ROWS };
+        let mut m = Model {
+            cands,
+            results: Vec::new(),
+            sel: 0,
+            max: MAX_ROWS,
+        };
         m.set_query("");
         m
     }
@@ -107,7 +112,12 @@ fn sc(px: i32, dpi: u32) -> i32 {
 }
 
 fn height_for(rows: usize, dpi: u32) -> i32 {
-    sc(EDIT_AREA, dpi) + if rows > 0 { rows as i32 * sc(ROW_H, dpi) + sc(PAD, dpi) / 2 } else { 0 }
+    sc(EDIT_AREA, dpi)
+        + if rows > 0 {
+            rows as i32 * sc(ROW_H, dpi) + sc(PAD, dpi) / 2
+        } else {
+            0
+        }
 }
 
 /// How many result rows fit between the popup's top `y` and the work area's `bottom`.
@@ -154,7 +164,13 @@ struct State {
 
 static REGISTER: Once = Once::new();
 
-pub fn open(parent: HWND, id: usize, candidates: Vec<Candidate>, t: &Theme, font: HFONT) -> Result<HWND> {
+pub fn open(
+    parent: HWND,
+    id: usize,
+    candidates: Vec<Candidate>,
+    t: &Theme,
+    font: HFONT,
+) -> Result<HWND> {
     unsafe {
         let hinst: HINSTANCE = GetModuleHandleW(None)?.into();
         let class = w!("RexPalette");
@@ -180,7 +196,8 @@ pub fn open(parent: HWND, id: usize, candidates: Vec<Candidate>, t: &Theme, font
         let work = crate::fit::work_area(&pr);
         let wd = sc(WIDTH, dpi).min(work.right - work.left);
         let x = (pr.left + (pr.right - pr.left - wd) / 2).clamp(work.left, work.right - wd);
-        let y = (pr.top + sc(TOP_GAP, dpi)).clamp(work.top, (work.bottom - height_for(1, dpi)).max(work.top));
+        let y = (pr.top + sc(TOP_GAP, dpi))
+            .clamp(work.top, (work.bottom - height_for(1, dpi)).max(work.top));
         model.limit(rows_that_fit(y, work.bottom, dpi));
         let ht = height_for(model.results().len(), dpi);
         let mut pointer = POINT::default();
@@ -190,7 +207,13 @@ pub fn open(parent: HWND, id: usize, candidates: Vec<Candidate>, t: &Theme, font
             model,
             edit: HWND::default(),
             font,
-            colors: [t.surface, t.text, t.secondary_text, t.selection, theme::on_selection(t, t.text)],
+            colors: [
+                t.surface,
+                t.text,
+                t.secondary_text,
+                t.selection,
+                theme::on_selection(t, t.text),
+            ],
             contrast: t.contrast.is_some(),
             theme: t.clone(),
             brush: CreateSolidBrush(COLORREF(t.surface)),
@@ -233,7 +256,9 @@ pub fn open(parent: HWND, id: usize, candidates: Vec<Candidate>, t: &Theme, font
 
 /// Null unless `hwnd` is a live palette.
 unsafe fn state_of(hwnd: HWND) -> *mut State {
-    if !IsWindow(Some(hwnd)).as_bool() || GetWindowLongPtrW(hwnd, GWLP_WNDPROC) as usize != wndproc as *const () as usize {
+    if !IsWindow(Some(hwnd)).as_bool()
+        || GetWindowLongPtrW(hwnd, GWLP_WNDPROC) as usize != wndproc as *const () as usize
+    {
         return std::ptr::null_mut();
     }
     GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut State
@@ -242,7 +267,11 @@ unsafe fn state_of(hwnd: HWND) -> *mut State {
 pub fn picked(hwnd: HWND) -> Option<String> {
     unsafe {
         let st = state_of(hwnd);
-        if st.is_null() { None } else { (*st).picked.clone() }
+        if st.is_null() {
+            None
+        } else {
+            (*st).picked.clone()
+        }
     }
 }
 
@@ -271,9 +300,20 @@ pub fn close(hwnd: HWND) {
 }
 
 unsafe fn notify(hwnd: HWND, id: usize, code: u32) {
-    let nm = NmPalette { hdr: NMHDR { hwndFrom: hwnd, idFrom: id, code } };
+    let nm = NmPalette {
+        hdr: NMHDR {
+            hwndFrom: hwnd,
+            idFrom: id,
+            code,
+        },
+    };
     let parent = GetParent(hwnd).unwrap_or_default();
-    access::send_own(parent, WM_NOTIFY, WPARAM(id), LPARAM(&nm as *const _ as isize));
+    access::send_own(
+        parent,
+        WM_NOTIFY,
+        WPARAM(id),
+        LPARAM(&nm as *const _ as isize),
+    );
 }
 
 /// The parent may close us from inside the handler, so never touch `st` after notifying.
@@ -290,7 +330,9 @@ unsafe fn finish(hwnd: HWND, st: *mut State, code: u32) {
 }
 
 unsafe fn confirm(hwnd: HWND, st: *mut State) {
-    let Some(t) = (*st).model.pick().map(String::from) else { return };
+    let Some(t) = (*st).model.pick().map(String::from) else {
+        return;
+    };
     if (*st).closing {
         return;
     }
@@ -300,7 +342,15 @@ unsafe fn confirm(hwnd: HWND, st: *mut State) {
 
 unsafe fn refresh(hwnd: HWND, st: *mut State) {
     let h = height_for((*st).model.results().len(), (*st).dpi);
-    let _ = SetWindowPos(hwnd, None, 0, 0, (*st).width, h, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+    let _ = SetWindowPos(
+        hwnd,
+        None,
+        0,
+        0,
+        (*st).width,
+        h,
+        SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
+    );
     theme::round_corners(hwnd, sc(RADIUS, (*st).dpi));
     let _ = InvalidateRect(Some(hwnd), None, false);
 }
@@ -329,7 +379,12 @@ unsafe fn on_create(hwnd: HWND, st: *mut State) -> bool {
     };
     (*st).edit = edit;
     if !(*st).font.is_invalid() {
-        SendMessageW(edit, WM_SETFONT, Some(WPARAM((*st).font.0 as usize)), Some(LPARAM(1)));
+        SendMessageW(
+            edit,
+            WM_SETFONT,
+            Some(WPARAM((*st).font.0 as usize)),
+            Some(LPARAM(1)),
+        );
     }
     let _ = SetWindowSubclass(edit, Some(edit_proc), 1, 0);
     crate::edit::attach(edit);
@@ -365,15 +420,32 @@ unsafe fn selection_changed(hwnd: HWND, st: *mut State) {
 
 /// The search field and its magnifier's slot, in client coordinates of a popup `cw` wide.
 fn field_parts(cw: i32, dpi: u32) -> [RECT; 2] {
-    let field = RECT { left: sc(8, dpi), top: sc(8, dpi), right: cw - sc(8, dpi), bottom: sc(8 + FIELD_H, dpi) };
-    [field, RECT { left: field.left + sc(12, dpi), right: field.left + sc(32, dpi), ..field }]
+    let field = RECT {
+        left: sc(8, dpi),
+        top: sc(8, dpi),
+        right: cw - sc(8, dpi),
+        bottom: sc(8 + FIELD_H, dpi),
+    };
+    [
+        field,
+        RECT {
+            left: field.left + sc(12, dpi),
+            right: field.left + sc(32, dpi),
+            ..field
+        },
+    ]
 }
 
 /// A row as painted, in client coordinates.
 fn row_rect(i: usize, cw: i32, dpi: u32) -> RECT {
     let (row_h, m) = (sc(ROW_H, dpi), sc(PAD - 4, dpi));
     let top = sc(EDIT_AREA, dpi) + i as i32 * row_h;
-    RECT { left: m, top, right: cw - m, bottom: top + row_h }
+    RECT {
+        left: m,
+        top,
+        right: cw - m,
+        bottom: top + row_h,
+    }
 }
 
 /// Moves to result row `i` and confirms it (a click on the row, or its accessible default action).
@@ -397,7 +469,12 @@ unsafe fn acc_tree(hwnd: HWND, st: *mut State, t: &mut access::Tree) {
             name: c.text.clone(),
             description: detail(c).unwrap_or_default(),
             role: ROLE_SYSTEM_LISTITEM,
-            state: STATE_SYSTEM_SELECTABLE | if i == s.model.selected() { STATE_SYSTEM_SELECTED } else { 0 },
+            state: STATE_SYSTEM_SELECTABLE
+                | if i == s.model.selected() {
+                    STATE_SYSTEM_SELECTED
+                } else {
+                    0
+                },
             rect: row_rect(i, rc.right, s.dpi),
             action: tr("tb.action_open"),
             ..Default::default()
@@ -436,7 +513,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         }
         WM_ERASEBKGND => return LRESULT(1),
         WM_PAINT => paint(hwnd, st),
-        WM_GETOBJECT if access::is_client(lparam) => return (*st).acc.get_or_insert_with(|| access::Server::new(hwnd)).answer(wparam),
+        WM_GETOBJECT if access::is_client(lparam) => {
+            return (*st).acc.get_or_insert_with(|| access::Server::new(hwnd)).answer(wparam);
+        }
         access::WM_ACC_ITEMS if access::own_send(hwnd, msg, lparam) => {
             acc_tree(hwnd, st, &mut *(lparam.0 as *mut access::Tree));
             return LRESULT(1);
@@ -483,13 +562,19 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
         WM_MOUSEMOVE => {
             if !(*st).tracking {
-                let mut tme = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: hwnd, dwHoverTime: 0 };
+                let mut tme = TRACKMOUSEEVENT {
+                    cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                    dwFlags: TME_LEAVE,
+                    hwndTrack: hwnd,
+                    dwHoverTime: 0,
+                };
                 (*st).tracking = TrackMouseEvent(&mut tme).is_ok();
             }
             // Windows sends a move when the popup opens under a resting pointer: only a real move highlights a row,
             // or the arrows would start from wherever the pointer happened to be.
             let mut at = POINT::default();
-            let moved = GetCursorPos(&mut at).is_ok() && std::mem::replace(&mut (*st).pointer, at) != at;
+            let moved =
+                GetCursorPos(&mut at).is_ok() && std::mem::replace(&mut (*st).pointer, at) != at;
             if moved && let Some(row) = row_under(st, lparam) {
                 let delta = row as i32 - (*st).model.selected() as i32;
                 if delta != 0 {
@@ -510,10 +595,22 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
     DefWindowProcW(hwnd, msg, wparam, lparam)
 }
 
-unsafe extern "system" fn edit_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM, _id: usize, _ref: usize) -> LRESULT {
+unsafe extern "system" fn edit_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    _id: usize,
+    _ref: usize,
+) -> LRESULT {
     let parent = GetParent(hwnd).unwrap_or_default();
     match msg {
-        WM_KEYDOWN if matches!(VIRTUAL_KEY(wparam.0 as u16), VK_UP | VK_DOWN | VK_RETURN | VK_ESCAPE) => {
+        WM_KEYDOWN
+            if matches!(
+                VIRTUAL_KEY(wparam.0 as u16),
+                VK_UP | VK_DOWN | VK_RETURN | VK_ESCAPE
+            ) =>
+        {
             SendMessageW(parent, WM_APP_KEY, Some(wparam), Some(LPARAM(0)));
             return LRESULT(0);
         }
@@ -546,18 +643,37 @@ unsafe fn paint(hwnd: HWND, st: *mut State) {
     crate::rtl::match_dc(mem, hdc);
     let s = &*st;
     let [bg, text, secondary, sel, on_sel] = s.colors;
-    let font = if s.font.is_invalid() { GetStockObject(DEFAULT_GUI_FONT) } else { s.font.into() };
+    let font = if s.font.is_invalid() {
+        GetStockObject(DEFAULT_GUI_FONT)
+    } else {
+        s.font.into()
+    };
     let old_font = SelectObject(mem, font);
     SetBkMode(mem, TRANSPARENT);
 
     fill(mem, &rc, bg);
     // The search field: an 8 px rounded edge, 2 px in the focus colour (the typing is always here), the magnifier.
     let [field, lens] = field_parts(cw, s.dpi);
-    theme::outline_round(mem, &RECT { right: field.right - 1, bottom: field.bottom - 1, ..field }, theme::focus_color(&s.theme, bg), sc(8, s.dpi), sc(2, s.dpi).max(1));
+    theme::outline_round(
+        mem,
+        &RECT {
+            right: field.right - 1,
+            bottom: field.bottom - 1,
+            ..field
+        },
+        theme::focus_color(&s.theme, bg),
+        sc(8, s.dpi),
+        sc(2, s.dpi).max(1),
+    );
     let glyphs = theme::icon_font(s.dpi, theme::glyph_px());
     SelectObject(mem, glyphs.into());
     SetTextColor(mem, COLORREF(secondary));
-    theme::draw_text(mem, "\u{E721}", &mut lens.clone(), DT_SINGLELINE | DT_VCENTER | DT_CENTER | DT_NOPREFIX);
+    theme::draw_text(
+        mem,
+        "\u{E721}",
+        &mut lens.clone(),
+        DT_SINGLELINE | DT_VCENTER | DT_CENTER | DT_NOPREFIX,
+    );
     SelectObject(mem, font);
     let _ = DeleteObject(glyphs.into());
     // Rows: 8 px in from the popup, text 12 in from the row, the selection marked by a stripe besides its fill.
@@ -569,17 +685,39 @@ unsafe fn paint(hwnd: HWND, st: *mut State) {
             theme::fill_round(mem, &row, sel, sc(6, s.dpi));
             let h = sc(16, s.dpi);
             let top = row.top + (row.bottom - row.top - h) / 2;
-            theme::fill_round(mem, &RECT { left: row.left + sc(3, s.dpi), top, right: row.left + sc(6, s.dpi), bottom: top + h }, theme::on_selection(&s.theme, s.theme.accent), 1);
+            theme::fill_round(
+                mem,
+                &RECT {
+                    left: row.left + sc(3, s.dpi),
+                    top,
+                    right: row.left + sc(6, s.dpi),
+                    bottom: top + h,
+                },
+                theme::on_selection(&s.theme, s.theme.accent),
+                1,
+            );
         }
         let c = &s.model.cands[ci];
         let flags = DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX;
         let usable = cw - 2 * pad;
         let target = detail(c);
-        let mut measure = RECT { left: 0, right: usable, ..row };
+        let mut measure = RECT {
+            left: 0,
+            right: usable,
+            ..row
+        };
         theme::draw_text(mem, &c.text, &mut measure, flags | DT_CALCRECT);
         // With a detail the name gets at most 55 %; the detail the rest after a 12 px gap, if 64 px are left.
-        let name_w = (measure.right - measure.left).min(if target.is_some() { usable * 55 / 100 } else { usable });
-        let mut name = RECT { left: pad, right: pad + name_w, ..row };
+        let name_w = (measure.right - measure.left).min(if target.is_some() {
+            usable * 55 / 100
+        } else {
+            usable
+        });
+        let mut name = RECT {
+            left: pad,
+            right: pad + name_w,
+            ..row
+        };
         SetTextColor(mem, COLORREF(if selected { on_sel } else { text }));
         theme::draw_text(mem, &c.text, &mut name, flags | DT_END_ELLIPSIS);
         let left = pad + name_w + sc(12, s.dpi);
@@ -591,14 +729,35 @@ unsafe fn paint(hwnd: HWND, st: *mut State) {
                 let _ = windows::Win32::Graphics::Gdi::GetTextExtentPoint32W(mem, &w, &mut size);
                 size.cx <= room
             });
-            let mut tr = RECT { left, right: cw - pad, ..row };
-            SetTextColor(mem, COLORREF(if selected && s.contrast { on_sel } else { secondary }));
+            let mut tr = RECT {
+                left,
+                right: cw - pad,
+                ..row
+            };
+            SetTextColor(
+                mem,
+                COLORREF(if selected && s.contrast {
+                    on_sel
+                } else {
+                    secondary
+                }),
+            );
             theme::draw_text(mem, &fitted, &mut tr, flags | DT_RIGHT);
         }
     }
     if s.contrast {
         // Popup and parent share a color: the popup needs an edge (one pixel in keeps right and bottom visible).
-        theme::outline_round(mem, &RECT { right: cw - 1, bottom: ch - 1, ..rc }, text, sc(RADIUS, s.dpi), 1);
+        theme::outline_round(
+            mem,
+            &RECT {
+                right: cw - 1,
+                bottom: ch - 1,
+                ..rc
+            },
+            text,
+            sc(RADIUS, s.dpi),
+            1,
+        );
     }
     let _ = BitBlt(hdc, 0, 0, cw, ch, Some(mem), 0, 0, SRCCOPY);
     SelectObject(mem, old_font);
@@ -613,14 +772,23 @@ mod tests {
     use super::*;
 
     fn c(t: &str) -> Candidate {
-        Candidate { text: t.into(), target: format!("C:\\{t}") }
+        Candidate {
+            text: t.into(),
+            target: format!("C:\\{t}"),
+        }
     }
 
     #[test]
     fn a_row_never_shows_or_reads_out_an_ftp_password() {
-        let row = Candidate { text: "docs".into(), target: "ftp://bob:hunter2@host.test/docs/".into() };
+        let row = Candidate {
+            text: "docs".into(),
+            target: "ftp://bob:hunter2@host.test/docs/".into(),
+        };
         assert_eq!(detail(&row).as_deref(), Some("ftp://bob@host.test/docs/"));
-        assert_eq!(row.target, "ftp://bob:hunter2@host.test/docs/", "the place it opens keeps its address");
+        assert_eq!(
+            row.target, "ftp://bob:hunter2@host.test/docs/",
+            "the place it opens keeps its address"
+        );
         assert_eq!(detail(&c("x")).as_deref(), Some("C:\\x"));
     }
 
@@ -645,13 +813,21 @@ mod tests {
         // A screen with room for three rows: three now, and three after typing.
         m.move_sel(9);
         m.limit(3);
-        assert_eq!((m.results().len(), m.selected()), (3, 2), "the selection stays on a shown row");
+        assert_eq!(
+            (m.results().len(), m.selected()),
+            (3, 2),
+            "the selection stays on a shown row"
+        );
         m.set_query("");
         assert_eq!(m.results().len(), 3);
         m.limit(0);
         assert_eq!(m.results().len(), 1, "never none");
         // 96 DPI: the edit area is 48 px, a row 32, the bottom gap 6.
-        assert_eq!([(0, 48 + 6 + 320), (0, 48 + 6 + 100), (500, 520), (900, 800)].map(|(y, bottom)| rows_that_fit(y, bottom, 96)), [10, 3, 0, 0]);
+        assert_eq!(
+            [(0, 48 + 6 + 320), (0, 48 + 6 + 100), (500, 520), (900, 800)]
+                .map(|(y, bottom)| rows_that_fit(y, bottom, 96)),
+            [10, 3, 0, 0]
+        );
     }
 
     #[test]
@@ -670,8 +846,29 @@ mod tests {
     fn open_under_hidden_parent() {
         let _one = ONE_PALETTE.lock().unwrap_or_else(|e| e.into_inner());
         unsafe {
-            let parent = CreateWindowExW(WINDOW_EX_STYLE(0), w!("STATIC"), PCWSTR::null(), WS_OVERLAPPEDWINDOW, 0, 0, 800, 600, None, None, None, None).unwrap();
-            let hwnd = open(parent, 7, vec![c("Documents"), c("Downloads")], &Theme::light(), HFONT::default()).unwrap();
+            let parent = CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                w!("STATIC"),
+                PCWSTR::null(),
+                WS_OVERLAPPEDWINDOW,
+                0,
+                0,
+                800,
+                600,
+                None,
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+            let hwnd = open(
+                parent,
+                7,
+                vec![c("Documents"), c("Downloads")],
+                &Theme::light(),
+                HFONT::default(),
+            )
+            .unwrap();
             let mut msg = MSG::default();
             while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
                 let _ = TranslateMessage(&msg);
@@ -688,7 +885,12 @@ mod tests {
         static NOTES: std::cell::RefCell<Vec<(u32, Option<String>)>> = const { std::cell::RefCell::new(Vec::new()) };
     }
 
-    unsafe extern "system" fn rec_parent(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    unsafe extern "system" fn rec_parent(
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
         if msg == WM_NOTIFY {
             let hdr = &*(lparam.0 as *const NMHDR);
             NOTES.with(|n| n.borrow_mut().push((hdr.code, picked(hdr.hwndFrom))));
@@ -699,40 +901,95 @@ mod tests {
 
     #[test]
     fn accessible_results_and_pick() {
-        use crate::acc_test::*;
         use rexplorer_core::com::ComInit;
         use windows::Win32::Foundation::CO_E_OBJNOTCONNECTED;
+
+        use crate::acc_test::*;
         let _one = ONE_PALETTE.lock().unwrap_or_else(|e| e.into_inner());
         let _com = ComInit::sta();
         unsafe {
             let hinst = GetModuleHandleW(None).unwrap().into();
-            let wc = WNDCLASSW { lpfnWndProc: Some(rec_parent), hInstance: hinst, lpszClassName: w!("RexPaletteAccParent"), ..Default::default() };
+            let wc = WNDCLASSW {
+                lpfnWndProc: Some(rec_parent),
+                hInstance: hinst,
+                lpszClassName: w!("RexPaletteAccParent"),
+                ..Default::default()
+            };
             RegisterClassW(&wc);
-            let parent = CreateWindowExW(WINDOW_EX_STYLE(0), w!("RexPaletteAccParent"), PCWSTR::null(), WS_OVERLAPPEDWINDOW, 0, 0, 800, 600, None, None, Some(hinst), None).unwrap();
+            let parent = CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                w!("RexPaletteAccParent"),
+                PCWSTR::null(),
+                WS_OVERLAPPEDWINDOW,
+                0,
+                0,
+                800,
+                600,
+                None,
+                None,
+                Some(hinst),
+                None,
+            )
+            .unwrap();
             // The palette closes when it loses activation, and the windows of the tests running beside this one take
             // it at any moment: that says nothing about its accessible tree, so it stays open here.
             STAY.with(|s| s.set(true));
-            let p = open(parent, 7, vec![c("Documents"), c("Downloads")], &Theme::light(), HFONT::default()).unwrap();
+            let p = open(
+                parent,
+                7,
+                vec![c("Documents"), c("Downloads")],
+                &Theme::light(),
+                HFONT::default(),
+            )
+            .unwrap();
             pump();
             NOTES.with(|n| n.borrow_mut().clear());
             let acc = object(p);
             let k = kids(&acc);
-            assert_eq!([k[0].name.as_str(), k[1].name.as_str()], ["Documents", "Downloads"]);
+            assert_eq!(
+                [k[0].name.as_str(), k[1].name.as_str()],
+                ["Documents", "Downloads"]
+            );
             assert_eq!(k[0].description, "C:\\Documents");
             assert!(k.iter().all(|k| k.role == ROLE_SYSTEM_LISTITEM));
-            assert!(k.iter().all(|k| k.state & windows::Win32::UI::Controls::STATE_SYSTEM_FOCUSABLE.0 != 0));
+            assert!(
+                k.iter()
+                    .all(|k| k.state & windows::Win32::UI::Controls::STATE_SYSTEM_FOCUSABLE.0 != 0)
+            );
             assert_ne!(k[0].state & STATE_SYSTEM_SELECTED, 0);
             assert_eq!(k[1].state & STATE_SYSTEM_SELECTED, 0);
             let mut rc = RECT::default();
             let _ = GetClientRect(p, &mut rc);
-            let r = screen(p, row_rect(1, rc.right, theme::text_dpi(GetDpiForWindow(parent).max(96))));
-            assert_eq!((k[1].rect.left, k[1].rect.top, k[1].rect.right, k[1].rect.bottom), (r.left, r.top, r.right, r.bottom));
+            let r = screen(
+                p,
+                row_rect(
+                    1,
+                    rc.right,
+                    theme::text_dpi(GetDpiForWindow(parent).max(96)),
+                ),
+            );
+            assert_eq!(
+                (
+                    k[1].rect.left,
+                    k[1].rect.top,
+                    k[1].rect.right,
+                    k[1].rect.bottom
+                ),
+                (r.left, r.top, r.right, r.bottom)
+            );
             let r0 = root(&acc);
-            assert_eq!((r0.name.as_str(), r0.role), ("Command palette", ROLE_SYSTEM_LIST));
+            assert_eq!(
+                (r0.name.as_str(), r0.role),
+                ("Command palette", ROLE_SYSTEM_LIST)
+            );
             let hk = hook();
             SendMessageW(p, WM_APP_KEY, Some(WPARAM(VK_DOWN.0 as usize)), None);
             let ev = hk.take();
-            assert!(ev.contains(&(EVENT_OBJECT_FOCUS, p, 2)) && ev.contains(&(EVENT_OBJECT_SELECTION, p, 2)), "{ev:?}");
+            assert!(
+                ev.contains(&(EVENT_OBJECT_FOCUS, p, 2))
+                    && ev.contains(&(EVENT_OBJECT_SELECTION, p, 2)),
+                "{ev:?}"
+            );
             // At the last row Down moves nothing: no focus event to repeat it.
             SendMessageW(p, WM_APP_KEY, Some(WPARAM(VK_DOWN.0 as usize)), None);
             assert!(!hk.take().iter().any(|e| e.0 == EVENT_OBJECT_FOCUS));
@@ -740,16 +997,32 @@ mod tests {
             // The highlighted row is focused while the keyboard is in the palette's search box, which keeps it.
             let k = kids(&acc);
             let in_box = IsChild(p, GetFocus()).as_bool();
-            assert_eq!(k.iter().map(|k| k.state & STATE_SYSTEM_FOCUSED != 0).collect::<Vec<_>>(), [false, in_box]);
+            assert_eq!(
+                k.iter().map(|k| k.state & STATE_SYSTEM_FOCUSED != 0).collect::<Vec<_>>(),
+                [false, in_box]
+            );
             // A UI Automation client sees the rows as a list's items, "2 of 2" selected (the search box is a child too).
             let u = uia_kids(p);
-            let rows: Vec<_> = u.iter().filter(|k| k.0.starts_with("Do")).map(|k| (k.0.as_str(), k.1, k.2, k.3)).collect();
-            assert_eq!(rows, [("Documents", 1, 2, false), ("Downloads", 2, 2, true)]);
+            let rows: Vec<_> = u
+                .iter()
+                .filter(|k| k.0.starts_with("Do"))
+                .map(|k| (k.0.as_str(), k.1, k.2, k.3))
+                .collect();
+            assert_eq!(
+                rows,
+                [("Documents", 1, 2, false), ("Downloads", 2, 2, true)]
+            );
             assert!(IsWindow(Some(p)).as_bool());
             invoke(&acc, 2).unwrap();
-            assert_eq!(NOTES.with(|n| n.borrow().clone()), [(PN_PICK, Some("C:\\Downloads".to_string()))]);
+            assert_eq!(
+                NOTES.with(|n| n.borrow().clone()),
+                [(PN_PICK, Some("C:\\Downloads".to_string()))]
+            );
             assert!(!IsWindow(Some(p)).as_bool());
-            assert_eq!(acc.accChildCount().unwrap_err().code(), CO_E_OBJNOTCONNECTED);
+            assert_eq!(
+                acc.accChildCount().unwrap_err().code(),
+                CO_E_OBJNOTCONNECTED
+            );
             let _ = DestroyWindow(parent);
         }
     }

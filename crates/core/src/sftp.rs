@@ -87,7 +87,11 @@ fn percent_decode(s: &str) -> Option<String> {
 fn percent_encode(s: &str, keep_slash: bool) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
-        if c.is_control() || c.is_whitespace() || matches!(c, '%' | '#' | '?' | '@' | ':' | '\\' | '"' | '\'') || (c == '/' && !keep_slash) {
+        if c.is_control()
+            || c.is_whitespace()
+            || matches!(c, '%' | '#' | '?' | '@' | ':' | '\\' | '"' | '\'')
+            || (c == '/' && !keep_slash)
+        {
             let mut buf = [0u8; 4];
             for b in c.encode_utf8(&mut buf).bytes() {
                 out.push_str(&format!("%{b:02X}"));
@@ -110,7 +114,9 @@ fn valid_host(h: &str) -> bool {
 
 /// An IPv6 address: hex digits, `:` and `.` (an IPv4 tail) only.
 fn valid_ipv6(h: &str) -> bool {
-    h.contains(':') && h.len() <= 45 && h.chars().all(|c| c.is_ascii_hexdigit() || matches!(c, ':' | '.'))
+    h.contains(':')
+        && h.len() <= 45
+        && h.chars().all(|c| c.is_ascii_hexdigit() || matches!(c, ':' | '.'))
 }
 
 /// A user name by an allow-list: letters of any script, digits, `.`, `_`, `-` (never first: an option), `@` and `\`
@@ -120,7 +126,8 @@ fn valid_user(u: &str) -> bool {
     u.len() <= 256
         && !u.starts_with('-')
         && !u.ends_with('\\')
-        && u.chars().all(|c| c.is_alphanumeric() || matches!(c, '.' | '_' | '-' | '@' | '\\'))
+        && u.chars()
+            .all(|c| c.is_alphanumeric() || matches!(c, '.' | '_' | '-' | '@' | '\\'))
 }
 
 /// `path` as absolute `/` steps without `.`, `..` or empty steps; None for a control character.
@@ -178,13 +185,24 @@ impl Address {
         };
         let port = match port {
             "" => 22,
-            p => p.strip_prefix(':').and_then(|p| p.parse::<u16>().ok()).filter(|&p| p > 0).ok_or(AddressError::Port)?,
+            p => p
+                .strip_prefix(':')
+                .and_then(|p| p.parse::<u16>().ok())
+                .filter(|&p| p > 0)
+                .ok_or(AddressError::Port)?,
         };
         let path = match path {
             None => None,
-            Some(p) => Some(percent_decode(p).and_then(|p| clean_path(&p)).ok_or(AddressError::Path)?),
+            Some(p) => {
+                Some(percent_decode(p).and_then(|p| clean_path(&p)).ok_or(AddressError::Path)?)
+            }
         };
-        Ok(Address { user, host: host.to_string(), port, path })
+        Ok(Address {
+            user,
+            host: host.to_string(),
+            port,
+            path,
+        })
     }
 
     /// The address as text: what the address bar, the title and the saved session show. Never holds a password.
@@ -210,7 +228,10 @@ impl Address {
 
     /// The same server at `path`.
     pub fn at(&self, path: &str) -> Address {
-        Address { path: clean_path(path), ..self.clone() }
+        Address {
+            path: clean_path(path),
+            ..self.clone()
+        }
     }
 
     /// Which session serves this address: one per user, host and port.
@@ -221,7 +242,11 @@ impl Address {
 
 /// `dir/name` for a path built by rexplorer: `name` has passed `usable_name`.
 pub fn join(dir: &str, name: &str) -> String {
-    if dir.ends_with('/') { format!("{dir}{name}") } else { format!("{dir}/{name}") }
+    if dir.ends_with('/') {
+        format!("{dir}{name}")
+    } else {
+        format!("{dir}/{name}")
+    }
 }
 
 /// The parent of absolute path `p`; None for `/`.
@@ -357,7 +382,8 @@ pub fn parse_reply(pkt: &[u8]) -> Option<(u32, Reply)> {
         101 => {
             let code = b.u32()?;
             // The message is optional in version 3 (some servers send none).
-            let msg = b.string().map(|m| String::from_utf8_lossy(m).into_owned()).unwrap_or_default();
+            let msg =
+                b.string().map(|m| String::from_utf8_lossy(m).into_owned()).unwrap_or_default();
             Reply::Status(code, msg)
         }
         102 => Reply::Handle(b.string()?.to_vec()),
@@ -410,7 +436,17 @@ fn fail(text: impl Into<String>) -> io::Error {
 
 /// Text from the server or from ssh, safe to show: control characters escaped, at most `max` characters.
 pub fn shown_text(s: &str, max: usize) -> String {
-    let mut out: String = s.chars().flat_map(|c| if c.is_control() { c.escape_default().collect::<Vec<_>>() } else { vec![c] }).take(max).collect();
+    let mut out: String = s
+        .chars()
+        .flat_map(|c| {
+            if c.is_control() {
+                c.escape_default().collect::<Vec<_>>()
+            } else {
+                vec![c]
+            }
+        })
+        .take(max)
+        .collect();
     if s.chars().count() > max {
         out.push('…');
     }
@@ -421,8 +457,13 @@ fn status_error(code: u32, msg: &str) -> io::Error {
     use crate::i18n::{tr, trf};
     match code {
         FX_NO_SUCH_FILE => io::Error::new(io::ErrorKind::NotFound, tr("err.sftp_no_such_file")),
-        FX_PERMISSION_DENIED => io::Error::new(io::ErrorKind::PermissionDenied, tr("err.sftp_denied")),
-        FX_OP_UNSUPPORTED => io::Error::new(io::ErrorKind::Unsupported, trf("err.sftp_server", &[("error", &shown_text(msg, 200))])),
+        FX_PERMISSION_DENIED => {
+            io::Error::new(io::ErrorKind::PermissionDenied, tr("err.sftp_denied"))
+        }
+        FX_OP_UNSUPPORTED => io::Error::new(
+            io::ErrorKind::Unsupported,
+            trf("err.sftp_server", &[("error", &shown_text(msg, 200))]),
+        ),
         _ => fail(trf("err.sftp_server", &[("error", &shown_text(msg, 200))])),
     }
 }
@@ -430,24 +471,43 @@ fn status_error(code: u32, msg: &str) -> io::Error {
 /// Why ssh ended before or during the session, from what it wrote to stderr (the local ssh.exe's own English text).
 pub fn ssh_failure(stderr: &str) -> io::Error {
     use crate::i18n::{tr, trf};
-    if stderr.contains("REMOTE HOST IDENTIFICATION HAS CHANGED") || stderr.contains("Host key for") && stderr.contains("has changed") {
+    if stderr.contains("REMOTE HOST IDENTIFICATION HAS CHANGED")
+        || stderr.contains("Host key for") && stderr.contains("has changed")
+    {
         // "Offending ED25519 key in C:\\Users\\x/.ssh/known_hosts:3"
-        let place = stderr.lines().find_map(|l| l.split_once("key in ").filter(|_| l.starts_with("Offending")).map(|(_, p)| p.trim().to_string()));
+        let place = stderr.lines().find_map(|l| {
+            l.split_once("key in ")
+                .filter(|_| l.starts_with("Offending"))
+                .map(|(_, p)| p.trim().to_string())
+        });
         // ssh writes the path with its backslashes doubled, or as rexplorer gave it (`ssh_file`: with `/`).
-        let place = place.map(|p| shown_text(&p.replace("\\\\", "\\").replace('/', "\\"), 300)).unwrap_or_default();
-        return io::Error::new(io::ErrorKind::PermissionDenied, trf("err.sftp_key_changed", &[("place", &place)]));
+        let place = place
+            .map(|p| shown_text(&p.replace("\\\\", "\\").replace('/', "\\"), 300))
+            .unwrap_or_default();
+        return io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            trf("err.sftp_key_changed", &[("place", &place)]),
+        );
     }
     let (kind, key) = if stderr.contains("Host key verification failed") {
         (io::ErrorKind::PermissionDenied, "err.sftp_host_untrusted")
-    } else if stderr.contains("Permission denied") || stderr.contains("Too many authentication failures") {
+    } else if stderr.contains("Permission denied")
+        || stderr.contains("Too many authentication failures")
+    {
         (io::ErrorKind::PermissionDenied, "err.sftp_login")
     } else if stderr.contains("Could not resolve hostname") {
         (io::ErrorKind::NotFound, "err.sftp_resolve")
-    } else if stderr.contains("Connection refused") || stderr.contains("timed out") || stderr.contains("Connection reset") {
+    } else if stderr.contains("Connection refused")
+        || stderr.contains("timed out")
+        || stderr.contains("Connection reset")
+    {
         (io::ErrorKind::ConnectionRefused, "err.sftp_unreachable")
     } else {
         let last = stderr.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("");
-        return io::Error::new(io::ErrorKind::ConnectionAborted, trf("err.sftp_lost", &[("error", &shown_text(last.trim(), 200))]));
+        return io::Error::new(
+            io::ErrorKind::ConnectionAborted,
+            trf("err.sftp_lost", &[("error", &shown_text(last.trim(), 200))]),
+        );
     };
     io::Error::new(kind, tr(key))
 }
@@ -494,7 +554,12 @@ impl Job {
             let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
             info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
             let size = std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32;
-            SetInformationJobObject(job.handle(), JobObjectExtendedLimitInformation, &info as *const _ as *const _, size)?;
+            SetInformationJobObject(
+                job.handle(),
+                JobObjectExtendedLimitInformation,
+                &info as *const _ as *const _,
+                size,
+            )?;
             Ok(job)
         }
     }
@@ -521,15 +586,21 @@ impl Drop for Job {
 pub fn start_in_job(cmd: &mut Command, job: &Job) -> io::Result<Child> {
     use std::os::windows::io::AsRawHandle;
     use std::os::windows::process::CommandExt;
+
     use windows::Win32::System::JobObjects::AssignProcessToJobObject;
     // CREATE_NO_WINDOW (ssh has no console, so it asks through SSH_ASKPASS) | CREATE_SUSPENDED.
     let mut child = cmd.creation_flags(0x0800_0000 | 0x0000_0004).spawn()?;
     let handle = windows::Win32::Foundation::HANDLE(child.as_raw_handle());
-    let started = unsafe { AssignProcessToJobObject(job.handle(), handle) }.map_err(io::Error::from).and_then(|_| resume(child.id()));
+    let started = unsafe { AssignProcessToJobObject(job.handle(), handle) }
+        .map_err(io::Error::from)
+        .and_then(|_| resume(child.id()));
     if let Err(e) = started {
         let _ = child.kill();
         let _ = child.wait();
-        crate::crash::log(&format!("sftp: {} not started in its job ({e})", cmd.get_program().to_string_lossy()));
+        crate::crash::log(&format!(
+            "sftp: {} not started in its job ({e})",
+            cmd.get_program().to_string_lossy()
+        ));
         return Err(fail(crate::i18n::trf("err.sftp_job", &[("error", &e)])));
     }
     Ok(child)
@@ -542,7 +613,10 @@ fn resume(pid: u32) -> io::Result<()> {
     use windows::Win32::System::Threading::{OpenThread, ResumeThread, THREAD_SUSPEND_RESUME};
     unsafe {
         let snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0)?;
-        let mut t = THREADENTRY32 { dwSize: std::mem::size_of::<THREADENTRY32>() as u32, ..Default::default() };
+        let mut t = THREADENTRY32 {
+            dwSize: std::mem::size_of::<THREADENTRY32>() as u32,
+            ..Default::default()
+        };
         let mut resumed = 0;
         let mut more = Thread32First(snap, &mut t).is_ok();
         while more {
@@ -555,7 +629,11 @@ fn resume(pid: u32) -> io::Result<()> {
             more = Thread32Next(snap, &mut t).is_ok();
         }
         let _ = CloseHandle(snap);
-        if resumed == 0 { Err(fail("its thread was not resumed")) } else { Ok(()) }
+        if resumed == 0 {
+            Err(fail("its thread was not resumed"))
+        } else {
+            Ok(())
+        }
     }
 }
 
@@ -564,9 +642,16 @@ impl Transport {
     /// (so ssh never blocks on a full pipe).
     pub fn spawn(cmd: &mut Command) -> io::Result<Transport> {
         let job = Job::new()?;
-        let child = start_in_job(cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()), &job)?;
+        let child = start_in_job(
+            cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()),
+            &job,
+        )?;
         let mut child = Spawned { child, job };
-        let (Some(reader), Some(writer), Some(mut err)) = (child.child.stdout.take(), child.child.stdin.take(), child.child.stderr.take()) else {
+        let (Some(reader), Some(writer), Some(mut err)) = (
+            child.child.stdout.take(),
+            child.child.stdin.take(),
+            child.child.stderr.take(),
+        ) else {
             child.kill();
             return Err(fail("no pipes"));
         };
@@ -580,7 +665,12 @@ impl Transport {
                 k.extend_from_slice(&buf[..room]);
             }
         });
-        Ok(Transport { reader: Box::new(reader), writer: Box::new(writer), child: Some(child), stderr })
+        Ok(Transport {
+            reader: Box::new(reader),
+            writer: Box::new(writer),
+            child: Some(child),
+            stderr,
+        })
     }
 }
 
@@ -607,13 +697,20 @@ pub struct Session {
 /// Reads whole packets on a thread of its own, so a wait can time out and be cancelled: a pipe read cannot. One
 /// request is in flight at a time, so one reply at most waits to be taken: a second packet before it was taken is one
 /// nobody asked for, and the reader stops there (the session then ends). Nothing a server sends piles up.
-fn read_packets(mut r: Box<dyn Read + Send>, tx: SyncSender<io::Result<Vec<u8>>>, gone: Arc<AtomicBool>) {
+fn read_packets(
+    mut r: Box<dyn Read + Send>,
+    tx: SyncSender<io::Result<Vec<u8>>>,
+    gone: Arc<AtomicBool>,
+) {
     loop {
         let mut len = [0u8; 4];
         let got = r.read_exact(&mut len).and_then(|_| {
             let n = u32::from_be_bytes(len) as usize;
             if n == 0 || n > MAX_PACKET {
-                return Err(fail(crate::i18n::trf("err.sftp_protocol", &[("what", &format!("a packet of {n} bytes"))])));
+                return Err(fail(crate::i18n::trf(
+                    "err.sftp_protocol",
+                    &[("what", &format!("a packet of {n} bytes"))],
+                )));
             }
             let mut pkt = vec![0u8; n];
             r.read_exact(&mut pkt)?;
@@ -629,7 +726,11 @@ fn read_packets(mut r: Box<dyn Read + Send>, tx: SyncSender<io::Result<Vec<u8>>>
 
 /// Writes each packet to the process on a thread of its own, so a write that cannot go on (a server that stopped
 /// reading) is waited for with a time limit. It ends when the pipe breaks or the session lets go of it.
-fn write_packets(mut w: Box<dyn Write + Send>, rx: Receiver<Vec<u8>>, done: SyncSender<io::Result<()>>) {
+fn write_packets(
+    mut w: Box<dyn Write + Send>,
+    rx: Receiver<Vec<u8>>,
+    done: SyncSender<io::Result<()>>,
+) {
     for pkt in rx {
         let r = w.write_all(&pkt).and_then(|_| w.flush());
         let end = r.is_err();
@@ -721,11 +822,17 @@ impl Session {
     fn gave_up(&mut self, left: Duration, stop: &dyn Fn() -> bool) -> Option<io::Error> {
         if stop() || self.abort.load(Ordering::SeqCst) {
             self.kill();
-            return Some(io::Error::new(io::ErrorKind::Interrupted, crate::i18n::tr("err.sftp_cancelled")));
+            return Some(io::Error::new(
+                io::ErrorKind::Interrupted,
+                crate::i18n::tr("err.sftp_cancelled"),
+            ));
         }
         if left.is_zero() {
             self.kill();
-            return Some(io::Error::new(io::ErrorKind::TimedOut, crate::i18n::tr("err.sftp_timeout")));
+            return Some(io::Error::new(
+                io::ErrorKind::TimedOut,
+                crate::i18n::tr("err.sftp_timeout"),
+            ));
         }
         None
     }
@@ -756,7 +863,8 @@ impl Session {
         }
         self.kill();
         std::thread::sleep(Duration::from_millis(50)); // the stderr thread reads what is left
-        let text = String::from_utf8_lossy(&self.stderr.lock().unwrap_or_else(|e| e.into_inner())).into_owned();
+        let text = String::from_utf8_lossy(&self.stderr.lock().unwrap_or_else(|e| e.into_inner()))
+            .into_owned();
         ssh_failure(&text)
     }
 
@@ -769,7 +877,12 @@ impl Session {
             let left = until.saturating_duration_since(Instant::now());
             match self.replies.recv_timeout(left.min(Duration::from_millis(200))) {
                 Ok(Ok(pkt)) => return Ok(pkt),
-                Ok(Err(e)) if e.kind() == io::ErrorKind::UnexpectedEof || e.kind() == io::ErrorKind::BrokenPipe => return Err(self.ended()),
+                Ok(Err(e))
+                    if e.kind() == io::ErrorKind::UnexpectedEof
+                        || e.kind() == io::ErrorKind::BrokenPipe =>
+                {
+                    return Err(self.ended());
+                }
                 Ok(Err(e)) => {
                     self.kill();
                     return Err(e);
@@ -819,10 +932,13 @@ impl Session {
     /// The absolute form of `path` (`.` is the home folder).
     pub fn realpath(&mut self, path: &str) -> io::Result<String> {
         match self.call(16, &string(path.as_bytes()))? {
-            Reply::Name(v) => match v.first().and_then(|(n, _)| std::str::from_utf8(n).ok()).and_then(clean_path) {
-                Some(p) if v.first().is_some_and(|(n, _)| n.starts_with(b"/")) => Ok(p),
-                _ => Err(self.broken("a path that is not absolute")),
-            },
+            Reply::Name(v) => {
+                match v.first().and_then(|(n, _)| std::str::from_utf8(n).ok()).and_then(clean_path)
+                {
+                    Some(p) if v.first().is_some_and(|(n, _)| n.starts_with(b"/")) => Ok(p),
+                    _ => Err(self.broken("a path that is not absolute")),
+                }
+            }
             Reply::Status(c, m) => Err(status_error(c, &m)),
             _ => Err(self.broken("an unexpected reply")),
         }
@@ -875,7 +991,9 @@ impl Session {
         body.extend_from_slice(&offset.to_be_bytes());
         body.extend_from_slice(&CHUNK.to_be_bytes());
         match self.call(5, &body)? {
-            Reply::Data(d) if d.is_empty() || d.len() > CHUNK as usize => Err(self.broken("a read of the wrong size")),
+            Reply::Data(d) if d.is_empty() || d.len() > CHUNK as usize => {
+                Err(self.broken("a read of the wrong size"))
+            }
             Reply::Data(d) => Ok(Some(d)),
             Reply::Status(FX_EOF, _) => Ok(None),
             Reply::Status(c, m) => Err(status_error(c, &m)),
@@ -983,9 +1101,13 @@ pub fn list(s: &Mutex<Session>, dir: &str, stop: &dyn Fn() -> bool) -> io::Resul
                     continue;
                 }
                 match usable_name(&raw) {
-                    Some(n) if out.entries.len() < MAX_ENTRIES => {
-                        out.entries.push(Entry { name: n.to_string(), dir: a.is_dir(), link: a.is_link(), size: a.size.unwrap_or(0), mtime: a.mtime })
-                    }
+                    Some(n) if out.entries.len() < MAX_ENTRIES => out.entries.push(Entry {
+                        name: n.to_string(),
+                        dir: a.is_dir(),
+                        link: a.is_link(),
+                        size: a.size.unwrap_or(0),
+                        mtime: a.mtime,
+                    }),
                     Some(_) => out.truncated = true,
                     None => out.hidden += 1,
                 }
@@ -1010,21 +1132,32 @@ pub struct Progress<'a> {
 }
 
 fn cancelled() -> io::Error {
-    io::Error::new(io::ErrorKind::Interrupted, crate::i18n::tr("err.sftp_cancelled"))
+    io::Error::new(
+        io::ErrorKind::Interrupted,
+        crate::i18n::tr("err.sftp_cancelled"),
+    )
 }
 
 /// Copies remote file `path` into `out`, at most `max` bytes (a server that sends more is cut off there). The
 /// session is locked per chunk.
 /// shortcut: one READ in flight at a time (about 32 KiB per round trip); a window of outstanding READs (16, ids kept
 /// in a table) if transfers over slow links are too slow.
-pub fn download(s: &Mutex<Session>, path: &str, out: &mut dyn Write, max: u64, p: &Progress) -> io::Result<u64> {
+pub fn download(
+    s: &Mutex<Session>,
+    path: &str,
+    out: &mut dyn Write,
+    max: u64,
+    p: &Progress,
+) -> io::Result<u64> {
     let h = locked(s).open(path, false)?;
     let mut done = 0u64;
     let r = (|| loop {
         if p.cancel.load(Ordering::Relaxed) {
             return Err(cancelled());
         }
-        let Some(d) = locked(s).read(&h, done)? else { return Ok(done) };
+        let Some(d) = locked(s).read(&h, done)? else {
+            return Ok(done);
+        };
         if done + d.len() as u64 > max {
             return Err(fail(crate::i18n::tr("err.sftp_too_big")));
         }
@@ -1040,12 +1173,22 @@ pub fn download(s: &Mutex<Session>, path: &str, out: &mut dyn Write, max: u64, p
 }
 
 /// Copies `input` to remote file `path`, created or replaced. The session is locked per chunk.
-pub fn upload(s: &Mutex<Session>, input: &mut dyn Read, path: &str, p: &Progress) -> io::Result<u64> {
+pub fn upload(
+    s: &Mutex<Session>,
+    input: &mut dyn Read,
+    path: &str,
+    p: &Progress,
+) -> io::Result<u64> {
     let h = locked(s).open(path, true)?;
     write_handle(s, input, &h, p)
 }
 
-fn write_handle(s: &Mutex<Session>, input: &mut dyn Read, h: &[u8], p: &Progress) -> io::Result<u64> {
+fn write_handle(
+    s: &Mutex<Session>,
+    input: &mut dyn Read,
+    h: &[u8],
+    p: &Progress,
+) -> io::Result<u64> {
     let mut done = 0u64;
     let mut buf = vec![0u8; CHUNK as usize];
     let r = (|| loop {
@@ -1068,7 +1211,10 @@ fn write_handle(s: &Mutex<Session>, input: &mut dyn Read, h: &[u8], p: &Progress
 /// Marks a downloaded file as from the Internet (Mark-of-the-Web), as a browser does: SmartScreen and Office's
 /// Protected View then apply to it.
 pub fn mark_from_internet(p: &Path) {
-    let _ = std::fs::write(format!("{}:Zone.Identifier", p.display()), b"[ZoneTransfer]\r\nZoneId=3\r\n");
+    let _ = std::fs::write(
+        format!("{}:Zone.Identifier", p.display()),
+        b"[ZoneTransfer]\r\nZoneId=3\r\n",
+    );
 }
 
 /// Uploads `input` as `dir/name` through `.<name>.part-<pid>`, so a cut-short copy never has the real name. With
@@ -1076,7 +1222,14 @@ pub fn mark_from_internet(p: &Path) {
 /// where the server offers `posix-rename@openssh.com`; else the old file is renamed aside to `.<name>.old-<pid>`, the
 /// new one takes the name and the old one is removed, or put back when the name could not be taken. When it cannot be
 /// put back either, both copies stay and the error names them.
-pub fn put_file(s: &Mutex<Session>, input: &mut dyn Read, dir: &str, name: &str, replace: bool, p: &Progress) -> io::Result<u64> {
+pub fn put_file(
+    s: &Mutex<Session>,
+    input: &mut dyn Read,
+    dir: &str,
+    name: &str,
+    replace: bool,
+    p: &Progress,
+) -> io::Result<u64> {
     let tag = std::process::id();
     let (part_name, old_name) = (format!(".{name}.part-{tag}"), format!(".{name}.old-{tag}"));
     let (remote, part, aside) = (join(dir, name), join(dir, &part_name), join(dir, &old_name));
@@ -1096,14 +1249,25 @@ pub fn put_file(s: &Mutex<Session>, input: &mut dyn Read, dir: &str, name: &str,
         }
         // Both copies kept: said with their names (never as a Cancel, so it is always shown), and logged.
         let kept = |sure: bool| {
-            crate::crash::log(&format!("sftp: {dir}/{name} not replaced; copies kept under {name}, {old_name}, {part_name}"));
-            let key = if sure { "err.sftp_replace_kept" } else { "err.sftp_replace_unsure" };
-            io::Error::other(crate::i18n::trf(key, &[("name", &name), ("old", &old_name), ("new", &part_name)]))
+            crate::crash::log(&format!(
+                "sftp: {dir}/{name} not replaced; copies kept under {name}, {old_name}, {part_name}"
+            ));
+            let key = if sure {
+                "err.sftp_replace_kept"
+            } else {
+                "err.sftp_replace_unsure"
+            };
+            io::Error::other(crate::i18n::trf(
+                key,
+                &[("name", &name), ("old", &old_name), ("new", &part_name)],
+            ))
         };
         match g.rename(&remote, &aside) {
             Ok(()) => {}
             // Gone since the listing: nothing to replace.
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return g.rename(&part, &remote).map(|_| n),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                return g.rename(&part, &remote).map(|_| n);
+            }
             // The session ended with the rename sent: the server may have carried it out.
             Err(_) if g.is_dead() => {
                 keep_part = true;
@@ -1132,7 +1296,14 @@ pub fn put_file(s: &Mutex<Session>, input: &mut dyn Read, dir: &str, name: &str,
 /// from the Internet. Links are skipped, never followed; it stops `MAX_DEPTH` folders down. A name Windows cannot use,
 /// or one that differs from another in the same folder only in case (Windows would write both into one file), is
 /// left out and counted in `left_out`. Returns the bytes copied.
-pub fn download_tree(s: &Mutex<Session>, dir: &str, dest: &Path, p: &Progress, depth: usize, left_out: &mut usize) -> io::Result<u64> {
+pub fn download_tree(
+    s: &Mutex<Session>,
+    dir: &str,
+    dest: &Path,
+    p: &Progress,
+    depth: usize,
+    left_out: &mut usize,
+) -> io::Result<u64> {
     if depth > MAX_DEPTH {
         return Err(fail(crate::i18n::tr("err.sftp_too_deep")));
     }
@@ -1168,7 +1339,16 @@ pub fn download_tree(s: &Mutex<Session>, dir: &str, dest: &Path, p: &Progress, d
                 }
                 Err(e) => return Err(e),
             };
-            let n = download(s, &from, &mut f, u64::MAX, &Progress { cancel: p.cancel, progress: &|n| (p.progress)(base + n) })?;
+            let n = download(
+                s,
+                &from,
+                &mut f,
+                u64::MAX,
+                &Progress {
+                    cancel: p.cancel,
+                    progress: &|n| (p.progress)(base + n),
+                },
+            )?;
             drop(f);
             mark_from_internet(&to);
             n
@@ -1179,7 +1359,13 @@ pub fn download_tree(s: &Mutex<Session>, dir: &str, dest: &Path, p: &Progress, d
 
 /// Removes remote `path`: a file or link itself, or a folder after everything in it. Whether it is a folder comes from
 /// the listing and is checked with LSTAT before going into it: a link is removed itself, never followed.
-pub fn remove_tree(s: &Mutex<Session>, path: &str, dir: bool, cancel: &AtomicBool, depth: usize) -> io::Result<()> {
+pub fn remove_tree(
+    s: &Mutex<Session>,
+    path: &str,
+    dir: bool,
+    cancel: &AtomicBool,
+    depth: usize,
+) -> io::Result<()> {
     if cancel.load(Ordering::Relaxed) {
         return Err(cancelled());
     }
@@ -1208,7 +1394,11 @@ pub fn ssh_path() -> PathBuf {
     use windows::Win32::System::SystemInformation::GetSystemDirectoryW;
     let mut buf = [0u16; 260];
     let n = unsafe { GetSystemDirectoryW(Some(&mut buf)) } as usize;
-    let sys = if n > 0 && n < buf.len() { String::from_utf16_lossy(&buf[..n]) } else { r"C:\Windows\System32".into() };
+    let sys = if n > 0 && n < buf.len() {
+        String::from_utf16_lossy(&buf[..n])
+    } else {
+        r"C:\Windows\System32".into()
+    };
     Path::new(&sys).join("OpenSSH").join("ssh.exe")
 }
 
@@ -1220,7 +1410,10 @@ pub fn available() -> bool {
 /// A file for ssh's file options: quoted (the list is split on blanks), `%` doubled (it starts a token there), `/` for
 /// `\` (ssh's word splitting reads `\\` as `\`, which would turn a share's `\\srv\x` into `\srv\x` on the current drive).
 fn ssh_file(p: &Path) -> String {
-    format!("\"{}\"", p.display().to_string().replace('%', "%%").replace('\\', "/"))
+    format!(
+        "\"{}\"",
+        p.display().to_string().replace('%', "%%").replace('\\', "/")
+    )
 }
 
 /// ssh's arguments for `a`. The host comes after `--`, so it can never be read as an option; the user and the port go
@@ -1237,7 +1430,11 @@ pub fn ssh_args(a: &Address, own_hosts: &Path) -> Vec<String> {
         "StrictHostKeyChecking=ask".to_string(),
         // The host-key question always says SHA256 (a `FingerprintHash md5` in the user's config would make it MD5).
         "FingerprintHash=sha256".into(),
-        format!("UserKnownHostsFile={} {}", ssh_file(own_hosts), "~/.ssh/known_hosts"),
+        format!(
+            "UserKnownHostsFile={} {}",
+            ssh_file(own_hosts),
+            "~/.ssh/known_hosts"
+        ),
         "BatchMode=no".into(),
         // One try: Cancel answers with nothing, and a second prompt would only ask again.
         "NumberOfPasswordPrompts=1".into(),
@@ -1274,9 +1471,18 @@ pub fn ssh_command(a: &Address, own_hosts: &Path, askpass: &Path, owner: isize) 
 }
 
 /// Starts ssh for `a` and SFTP over it.
-pub fn connect(a: &Address, own_hosts: &Path, askpass: &Path, owner: isize, stop: &dyn Fn() -> bool) -> io::Result<Session> {
+pub fn connect(
+    a: &Address,
+    own_hosts: &Path,
+    askpass: &Path,
+    owner: isize,
+    stop: &dyn Fn() -> bool,
+) -> io::Result<Session> {
     if !available() {
-        return Err(io::Error::new(io::ErrorKind::NotFound, crate::i18n::tr("err.sftp_no_ssh")));
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            crate::i18n::tr("err.sftp_no_ssh"),
+        ));
     }
     if let Some(dir) = own_hosts.parent() {
         let _ = std::fs::create_dir_all(dir);
@@ -1302,7 +1508,12 @@ pub const OWNER_ENV: &str = "REXPLORER_ASKPASS_OWNER";
 pub enum Prompt {
     /// A host key not known yet: the host as ssh names it, the key type and its SHA-256 fingerprint. `other_known`:
     /// a key of another type is already known for this host, so this one may be a man in the middle's.
-    HostKey { host: String, kind: String, fingerprint: String, other_known: bool },
+    HostKey {
+        host: String,
+        kind: String,
+        fingerprint: String,
+        other_known: bool,
+    },
     /// `user@host's password:`
     Password(String),
     /// `Enter passphrase for key '<file>':`
@@ -1317,21 +1528,44 @@ pub enum Prompt {
 pub fn classify(prompt: &str) -> Prompt {
     let lines: Vec<&str> = prompt.lines().collect();
     let end = prompt.trim_end();
-    if end.ends_with("(yes/no/[fingerprint])?") || end.ends_with("(yes/no)?") || end.ends_with("(yes/no):") {
-        let host = lines.first().and_then(|l| l.strip_prefix("The authenticity of host '")).and_then(|l| l.split_once("' can't be established")).map(|(h, _)| h);
-        let key = lines.iter().find_map(|l| l.split_once(" key fingerprint is ")).and_then(|(k, f)| Some((k, f.strip_suffix('.')?)));
+    if end.ends_with("(yes/no/[fingerprint])?")
+        || end.ends_with("(yes/no)?")
+        || end.ends_with("(yes/no):")
+    {
+        let host = lines
+            .first()
+            .and_then(|l| l.strip_prefix("The authenticity of host '"))
+            .and_then(|l| l.split_once("' can't be established"))
+            .map(|(h, _)| h);
+        let key = lines
+            .iter()
+            .find_map(|l| l.split_once(" key fingerprint is "))
+            .and_then(|(k, f)| Some((k, f.strip_suffix('.')?)));
         if let (Some(host), Some((kind, fp))) = (host, key)
             && fp.starts_with("SHA256:")
         {
             let host = host.split(" (").next().unwrap_or(host);
-            let other_known = lines.iter().skip(1).any(|l| l.starts_with("but keys of different type are already known"));
-            return Prompt::HostKey { host: shown_text(host, 300), kind: shown_text(kind, 40), fingerprint: shown_text(fp, 100), other_known };
+            let other_known = lines
+                .iter()
+                .skip(1)
+                .any(|l| l.starts_with("but keys of different type are already known"));
+            return Prompt::HostKey {
+                host: shown_text(host, 300),
+                kind: shown_text(kind, 40),
+                fingerprint: shown_text(fp, 100),
+                other_known,
+            };
         }
         // Each line cut on its own: a long host name loses its end, never the fingerprint, a warning or the question.
-        return Prompt::Question(lines.iter().take(12).map(|l| shown_text(l, 120)).collect::<Vec<_>>().join("\n"));
+        return Prompt::Question(
+            lines.iter().take(12).map(|l| shown_text(l, 120)).collect::<Vec<_>>().join("\n"),
+        );
     }
     if lines.len() == 1 {
-        if let Some(key) = end.strip_prefix("Enter passphrase for key '").and_then(|k| k.strip_suffix("':")) {
+        if let Some(key) = end
+            .strip_prefix("Enter passphrase for key '")
+            .and_then(|k| k.strip_suffix("':"))
+        {
             return Prompt::Passphrase(shown_text(key, 300));
         }
         if let Some(who) = end.strip_suffix("'s password:") {

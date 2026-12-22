@@ -16,7 +16,19 @@ use windows::Win32::UI::Accessibility::{ROLE_SYSTEM_PUSHBUTTON, ROLE_SYSTEM_TOOL
 use windows::Win32::UI::Controls::*;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    SetFocus, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VIRTUAL_KEY, VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_LEFT, VK_RETURN, VK_RIGHT, VK_SPACE,
+    SetFocus,
+    TME_LEAVE,
+    TRACKMOUSEEVENT,
+    TrackMouseEvent,
+    VIRTUAL_KEY,
+    VK_DOWN,
+    VK_END,
+    VK_ESCAPE,
+    VK_HOME,
+    VK_LEFT,
+    VK_RETURN,
+    VK_RIGHT,
+    VK_SPACE,
 };
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{Result, w};
@@ -108,17 +120,36 @@ pub fn layout(widths: &[i32], chevron: i32, pad: i32, avail: i32, max_text: i32)
     let mut x = if first > 0 { slot } else { 0 };
     let mut items = Vec::new();
     for i in first..n {
-        let w = if i + 1 == n { full(i).min(avail - x - chevron - pad).max(2 * pad) } else { crumb_w(i) };
-        let c = RECT { left: x, top: 0, right: x + w, bottom: 0 };
-        let ch = RECT { left: c.right, top: 0, right: c.right + chevron + pad, bottom: 0 };
+        let w = if i + 1 == n {
+            full(i).min(avail - x - chevron - pad).max(2 * pad)
+        } else {
+            crumb_w(i)
+        };
+        let c = RECT {
+            left: x,
+            top: 0,
+            right: x + w,
+            bottom: 0,
+        };
+        let ch = RECT {
+            left: c.right,
+            top: 0,
+            right: c.right + chevron + pad,
+            bottom: 0,
+        };
         x = ch.right;
         items.push((c, ch));
     }
-    CrumbLayout { first_visible: first, items }
+    CrumbLayout {
+        first_visible: first,
+        items,
+    }
 }
 
 fn blend(a: u32, b: u32, t: f32) -> u32 {
-    let mix = |s: u32| ((((a >> s) & 0xFF) as f32) * (1.0 - t) + (((b >> s) & 0xFF) as f32) * t).round() as u32;
+    let mix = |s: u32| {
+        ((((a >> s) & 0xFF) as f32) * (1.0 - t) + (((b >> s) & 0xFF) as f32) * t).round() as u32
+    };
     mix(0) | (mix(8) << 8) | (mix(16) << 16)
 }
 
@@ -196,7 +227,10 @@ pub fn create(parent: HWND, id: usize) -> Result<HWND> {
             edit_focus: false,
             icon: None,
             crumbs: Vec::new(),
-            layout: CrumbLayout { first_visible: 0, items: Vec::new() },
+            layout: CrumbLayout {
+                first_visible: 0,
+                items: Vec::new(),
+            },
             origin: 0,
             hover: Hit::Empty,
             tracking: false,
@@ -270,7 +304,9 @@ pub fn set_crumbs(hwnd: HWND, crumbs: &[String]) -> bool {
 
 /// Has a screen reader read the focused crumb again.
 pub fn read_focus(hwnd: HWND) {
-    let focus = unsafe { state(hwnd) }.filter(|s| s.focused && !s.crumbs.is_empty()).map(|s| s.focus);
+    let focus = unsafe { state(hwnd) }
+        .filter(|s| s.focused && !s.crumbs.is_empty())
+        .map(|s| s.focus);
     if focus.is_some() {
         access::reread(hwnd, focus);
     }
@@ -311,7 +347,10 @@ pub fn menu_point(hwnd: HWND, index: usize) -> POINT {
             let k = index.checked_sub(st.layout.first_visible).and_then(|k| st.layout.items.get(k));
             let mut rc = RECT::default();
             let _ = GetClientRect(hwnd, &mut rc);
-            p = POINT { x: st.origin + k.map_or(0, |(c, _)| c.left), y: rc.bottom };
+            p = POINT {
+                x: st.origin + k.map_or(0, |(c, _)| c.left),
+                y: rc.bottom,
+            };
         }
         let _ = ClientToScreen(hwnd, &mut p);
         p
@@ -345,9 +384,21 @@ pub fn crumb_at_screen(hwnd: HWND, x: i32, y: i32) -> Option<usize> {
 unsafe fn notify(hwnd: HWND, code: u32, index: usize) {
     unsafe {
         let id = GetWindowLongPtrW(hwnd, GWLP_ID) as usize;
-        let nm = NmCrumb { hdr: NMHDR { hwndFrom: hwnd, idFrom: id, code }, index };
+        let nm = NmCrumb {
+            hdr: NMHDR {
+                hwndFrom: hwnd,
+                idFrom: id,
+                code,
+            },
+            index,
+        };
         if let Ok(parent) = GetParent(hwnd) {
-            access::send_own(parent, WM_NOTIFY, WPARAM(id), LPARAM(&nm as *const _ as isize));
+            access::send_own(
+                parent,
+                WM_NOTIFY,
+                WPARAM(id),
+                LPARAM(&nm as *const _ as isize),
+            );
         }
     }
 }
@@ -364,10 +415,25 @@ unsafe fn acc_tree(hwnd: HWND, st: &State, t: &mut access::Tree) {
             // The layout is only computed in paint and can be stale: a crumb it does not cover is reported hidden.
             let shown = i.checked_sub(st.layout.first_visible).and_then(|k| st.layout.items.get(k));
             let (state, rect) = match shown {
-                Some((c, _)) => (0, RECT { left: st.origin + c.left, top: 0, right: st.origin + c.right, bottom: rc.bottom }),
+                Some((c, _)) => (
+                    0,
+                    RECT {
+                        left: st.origin + c.left,
+                        top: 0,
+                        right: st.origin + c.right,
+                        bottom: rc.bottom,
+                    },
+                ),
                 None => (STATE_SYSTEM_INVISIBLE.0, RECT::default()),
             };
-            t.items.push(access::Item { name: text.clone(), role: ROLE_SYSTEM_PUSHBUTTON, state, rect, action: tr("tb.action_open"), ..Default::default() });
+            t.items.push(access::Item {
+                name: text.clone(),
+                role: ROLE_SYSTEM_PUSHBUTTON,
+                state,
+                rect,
+                action: tr("tb.action_open"),
+                ..Default::default()
+            });
         }
     }
 }
@@ -394,7 +460,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         };
         match msg {
             WM_ERASEBKGND => return LRESULT(1),
-            WM_GETOBJECT if access::is_client(lparam) => return st.acc.get_or_insert_with(|| access::Server::new(hwnd)).answer(wparam),
+            WM_GETOBJECT if access::is_client(lparam) => {
+                return st.acc.get_or_insert_with(|| access::Server::new(hwnd)).answer(wparam);
+            }
             access::WM_ACC_ITEMS if access::own_send(hwnd, msg, lparam) => {
                 acc_tree(hwnd, st, &mut *(lparam.0 as *mut access::Tree));
                 return LRESULT(1);
@@ -410,9 +478,17 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     let _ = DeleteObject(st.bold.into());
                 }
                 let mut lf = LOGFONTW::default();
-                let got = GetObjectW(st.font.into(), size_of::<LOGFONTW>() as i32, Some(&mut lf as *mut _ as *mut c_void)) > 0;
+                let got = GetObjectW(
+                    st.font.into(),
+                    size_of::<LOGFONTW>() as i32,
+                    Some(&mut lf as *mut _ as *mut c_void),
+                ) > 0;
                 lf.lfWeight = 600;
-                st.bold = if got { CreateFontIndirectW(&lf) } else { HFONT::default() };
+                st.bold = if got {
+                    CreateFontIndirectW(&lf)
+                } else {
+                    HFONT::default()
+                };
                 // The tooltip is text too: without a font of its own it stays at the system's size at every text size.
                 if !st.tip.is_invalid() {
                     SendMessageW(st.tip, WM_SETFONT, Some(wparam), Some(LPARAM(1)));
@@ -434,12 +510,20 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 let key = crate::rtl::key(VIRTUAL_KEY(wparam.0 as u16));
                 match key {
                     // Left past the first shown crumb, with crumbs hidden behind the "...", opens that overflow menu.
-                    VK_LEFT if msg == WM_KEYDOWN && st.layout.first_visible > 0 && st.focus <= st.layout.first_visible => {
+                    VK_LEFT
+                        if msg == WM_KEYDOWN
+                            && st.layout.first_visible > 0
+                            && st.focus <= st.layout.first_visible =>
+                    {
                         notify(hwnd, CN_DROPDOWN_KEY, 0)
                     }
                     VK_LEFT | VK_RIGHT | VK_HOME | VK_END if msg == WM_KEYDOWN => {
                         // The layout is from the last paint: never step past the crumbs there are now.
-                        let shown = st.layout.items.len().min(st.crumbs.len().saturating_sub(st.layout.first_visible));
+                        let shown = st
+                            .layout
+                            .items
+                            .len()
+                            .min(st.crumbs.len().saturating_sub(st.layout.first_visible));
                         let to = step(st.focus, st.layout.first_visible, shown, key);
                         if to != st.focus {
                             st.focus = to;
@@ -447,10 +531,16 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                             access::event(EVENT_OBJECT_FOCUS, hwnd, Some(to));
                         }
                     }
-                    VK_RETURN if msg == WM_KEYDOWN && st.focus < st.crumbs.len() => notify(hwnd, CN_CRUMB, st.focus),
+                    VK_RETURN if msg == WM_KEYDOWN && st.focus < st.crumbs.len() => {
+                        notify(hwnd, CN_CRUMB, st.focus)
+                    }
                     // Down and Alt+Down (a system key), and Space; Alt+Space and Alt+F4 stay the window's.
-                    VK_DOWN if st.focus < st.crumbs.len() => notify(hwnd, CN_DROPDOWN_KEY, st.focus),
-                    VK_SPACE if msg == WM_KEYDOWN && st.focus < st.crumbs.len() => notify(hwnd, CN_DROPDOWN_KEY, st.focus),
+                    VK_DOWN if st.focus < st.crumbs.len() => {
+                        notify(hwnd, CN_DROPDOWN_KEY, st.focus)
+                    }
+                    VK_SPACE if msg == WM_KEYDOWN && st.focus < st.crumbs.len() => {
+                        notify(hwnd, CN_DROPDOWN_KEY, st.focus)
+                    }
                     VK_ESCAPE if msg == WM_KEYDOWN => {
                         // The main window hands the focus on to the view.
                         if let Ok(parent) = GetParent(hwnd) {
@@ -462,12 +552,21 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             }
             // The keyboard's menu comes with (-1, -1) in the low 32 bits only.
             WM_CONTEXTMENU => {
-                let code = if lparam.0 as i32 == -1 { CN_CONTEXT_KEY } else { CN_CONTEXT };
+                let code = if lparam.0 as i32 == -1 {
+                    CN_CONTEXT_KEY
+                } else {
+                    CN_CONTEXT
+                };
                 notify(hwnd, code, st.focus.min(st.crumbs.len().saturating_sub(1)));
             }
             WM_MOUSEMOVE => {
                 if !st.tracking {
-                    let mut tme = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: hwnd, dwHoverTime: 0 };
+                    let mut tme = TRACKMOUSEEVENT {
+                        cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                        dwFlags: TME_LEAVE,
+                        hwndTrack: hwnd,
+                        dwHoverTime: 0,
+                    };
                     st.tracking = TrackMouseEvent(&mut tme).is_ok();
                 }
                 let x = (lparam.0 & 0xFFFF) as i16 as i32;
@@ -481,7 +580,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 let x = (lparam.0 & 0xFFFF) as i16 as i32;
                 match st.layout.hit(x - st.origin) {
                     // The icon, when it shows (not on an archive or search page).
-                    Hit::Empty if x < st.origin && st.icon.is_some() => notify(hwnd, CN_DROPDOWN, ROOT),
+                    Hit::Empty if x < st.origin && st.icon.is_some() => {
+                        notify(hwnd, CN_DROPDOWN, ROOT)
+                    }
                     Hit::Crumb(i) => notify(hwnd, CN_CRUMB, i),
                     Hit::Chevron(i) => notify(hwnd, CN_DROPDOWN, i),
                     Hit::Overflow => notify(hwnd, CN_DROPDOWN, 0),
@@ -502,12 +603,30 @@ unsafe fn sync_tips(hwnd: HWND, st: &mut State, want: Vec<(usize, RECT)>) {
     unsafe {
         if st.tip.is_invalid() {
             let style = WS_POPUP | WINDOW_STYLE(TTS_ALWAYSTIP | TTS_NOPREFIX);
-            let Ok(tip) = CreateWindowExW(WS_EX_TOPMOST | crate::rtl::layout(), TOOLTIPS_CLASSW, None, style, 0, 0, 0, 0, Some(hwnd), None, None, None) else {
+            let Ok(tip) = CreateWindowExW(
+                WS_EX_TOPMOST | crate::rtl::layout(),
+                TOOLTIPS_CLASSW,
+                None,
+                style,
+                0,
+                0,
+                0,
+                0,
+                Some(hwnd),
+                None,
+                None,
+                None,
+            ) else {
                 return;
             };
             st.tip = tip;
             if !st.font.is_invalid() {
-                SendMessageW(tip, WM_SETFONT, Some(WPARAM(st.font.0 as usize)), Some(LPARAM(1)));
+                SendMessageW(
+                    tip,
+                    WM_SETFONT,
+                    Some(WPARAM(st.font.0 as usize)),
+                    Some(LPARAM(1)),
+                );
             }
         }
         let info = |i: usize, rect: RECT, text: *mut u16| TTTOOLINFOW {
@@ -520,13 +639,25 @@ unsafe fn sync_tips(hwnd: HWND, st: &mut State, want: Vec<(usize, RECT)>) {
             ..Default::default()
         };
         for &(i, r) in &st.tips {
-            SendMessageW(st.tip, TTM_DELTOOLW, None, Some(LPARAM(&info(i, r, std::ptr::null_mut()) as *const _ as isize)));
+            SendMessageW(
+                st.tip,
+                TTM_DELTOOLW,
+                None,
+                Some(LPARAM(
+                    &info(i, r, std::ptr::null_mut()) as *const _ as isize
+                )),
+            );
         }
         for &(i, r) in &want {
             // The tooltip keeps its own copy of the text.
             let mut text: Vec<u16> = st.crumbs.get(i).map_or_else(Vec::new, |c| wide(c));
             text.push(0);
-            SendMessageW(st.tip, TTM_ADDTOOLW, None, Some(LPARAM(&info(i, r, text.as_mut_ptr()) as *const _ as isize)));
+            SendMessageW(
+                st.tip,
+                TTM_ADDTOOLW,
+                None,
+                Some(LPARAM(&info(i, r, text.as_mut_ptr()) as *const _ as isize)),
+            );
         }
         st.tips = want;
     }
@@ -545,7 +676,22 @@ unsafe fn set_hover(hwnd: HWND, st: &mut State, h: Hit) {
 unsafe fn glyph_font(hdc: HDC, height: i32) -> HFONT {
     unsafe {
         let make = |face| {
-            CreateFontW(-height, 0, 0, 0, FW_NORMAL.0 as i32, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH.0 as u32, face)
+            CreateFontW(
+                -height,
+                0,
+                0,
+                0,
+                FW_NORMAL.0 as i32,
+                0,
+                0,
+                0,
+                DEFAULT_CHARSET,
+                OUT_DEFAULT_PRECIS,
+                CLIP_DEFAULT_PRECIS,
+                CLEARTYPE_QUALITY,
+                DEFAULT_PITCH.0 as u32,
+                face,
+            )
         };
         let f = make(w!("Segoe Fluent Icons"));
         let old = SelectObject(hdc, f.into());
@@ -592,38 +738,92 @@ unsafe fn paint(hwnd: HWND, st: &mut State) {
         let bg = CreateSolidBrush(COLORREF(st.background));
         FillRect(mem, &rc, bg);
         fill_round(mem, &rc, st.surface, s(8));
-        let edge = RECT { right: cw - 1, bottom: ch - 1, ..rc };
+        let edge = RECT {
+            right: cw - 1,
+            bottom: ch - 1,
+            ..rc
+        };
         if st.edit_focus {
-            crate::theme::outline_round(mem, &edge, crate::theme::focus_color(&st.theme, st.surface), s(8), s(2).max(1));
+            crate::theme::outline_round(
+                mem,
+                &edge,
+                crate::theme::focus_color(&st.theme, st.surface),
+                s(8),
+                s(2).max(1),
+            );
         } else {
-            let hot = if st.tracking { st.contrast.map_or(st.secondary, |c| c.hot) } else { crate::theme::field_edge(&st.theme) };
+            let hot = if st.tracking {
+                st.contrast.map_or(st.secondary, |c| c.hot)
+            } else {
+                crate::theme::field_edge(&st.theme)
+            };
             crate::theme::outline_round(mem, &edge, hot, s(8), 1);
         }
 
-        let text_font = if st.font.is_invalid() { HFONT(GetStockObject(DEFAULT_GUI_FONT).0) } else { st.font };
+        let text_font = if st.font.is_invalid() {
+            HFONT(GetStockObject(DEFAULT_GUI_FONT).0)
+        } else {
+            st.font
+        };
         let glyph = glyph_font(mem, s(12));
         SetBkMode(mem, TRANSPARENT);
 
         let (ix, iy) = (s(8), (ch - s(16)) / 2);
         match st.icon {
             Some(icon) => {
-                let _ = DrawIconEx(mem, ix, iy, icon, s(16), s(16), 0, None, DI_NORMAL | DI_NOMIRROR);
+                let _ = DrawIconEx(
+                    mem,
+                    ix,
+                    iy,
+                    icon,
+                    s(16),
+                    s(16),
+                    0,
+                    None,
+                    DI_NORMAL | DI_NOMIRROR,
+                );
             }
             None => {
                 let accent = CreateSolidBrush(COLORREF(st.accent));
-                FillRect(mem, &RECT { left: ix, top: iy, right: ix + s(16), bottom: iy + s(16) }, accent);
+                FillRect(
+                    mem,
+                    &RECT {
+                        left: ix,
+                        top: iy,
+                        right: ix + s(16),
+                        bottom: iy + s(16),
+                    },
+                    accent,
+                );
                 let _ = DeleteObject(accent.into());
             }
         }
         st.origin = ix + s(16) + s(4);
 
-        let bold_font = if st.bold.is_invalid() { text_font } else { st.bold };
+        let bold_font = if st.bold.is_invalid() {
+            text_font
+        } else {
+            st.bold
+        };
         let old_font = SelectObject(mem, text_font.into());
         // The current folder is measured in the weight it is drawn in.
-        let widths: Vec<i32> = st.crumbs.iter().enumerate().map(|(i, c)| {
-            SelectObject(mem, if i + 1 == st.crumbs.len() { bold_font } else { text_font }.into());
-            text_width(mem, &wide(c))
-        }).collect();
+        let widths: Vec<i32> = st
+            .crumbs
+            .iter()
+            .enumerate()
+            .map(|(i, c)| {
+                SelectObject(
+                    mem,
+                    if i + 1 == st.crumbs.len() {
+                        bold_font
+                    } else {
+                        text_font
+                    }
+                    .into(),
+                );
+                text_width(mem, &wide(c))
+            })
+            .collect();
         SelectObject(mem, glyph.into());
         let chevron = crate::rtl::glyph('\u{E76C}').to_string();
         // Each chevron opens a menu: at least a 20 px target.
@@ -632,12 +832,25 @@ unsafe fn paint(hwnd: HWND, st: &mut State) {
         let max_text = s(160) * crate::theme::text_scale() as i32 / 100;
         st.layout = layout(&widths, chevron_w, s(8), cw - st.origin - s(4), max_text);
         if !st.layout.items.is_empty() {
-            st.focus = st.focus.clamp(st.layout.first_visible, st.layout.first_visible + st.layout.items.len() - 1);
+            st.focus = st.focus.clamp(
+                st.layout.first_visible,
+                st.layout.first_visible + st.layout.items.len() - 1,
+            );
         }
         // A trimmed crumb shows its whole name in a tooltip (its accessible name is always the whole name).
         let trimmed: Vec<(usize, RECT)> = (st.layout.items.iter().enumerate())
             .filter(|(k, (c, _))| c.right - c.left - 2 * s(8) < widths[st.layout.first_visible + k])
-            .map(|(k, (c, _))| (st.layout.first_visible + k, RECT { left: c.left + st.origin, top: 0, right: c.right + st.origin, bottom: ch }))
+            .map(|(k, (c, _))| {
+                (
+                    st.layout.first_visible + k,
+                    RECT {
+                        left: c.left + st.origin,
+                        top: 0,
+                        right: c.right + st.origin,
+                        bottom: ch,
+                    },
+                )
+            })
             .collect();
         sync_tips(hwnd, st, trimmed);
 
@@ -645,7 +858,12 @@ unsafe fn paint(hwnd: HWND, st: &mut State) {
         // current folder (last crumb) in the selection color.
         let top = (ch - ch * 28 / 32) / 2;
         let (bottom, origin) = (top + ch * 28 / 32, st.origin);
-        let at = |r: &RECT| RECT { left: r.left + origin, top, right: r.right + origin, bottom };
+        let at = |r: &RECT| RECT {
+            left: r.left + origin,
+            top,
+            right: r.right + origin,
+            bottom,
+        };
         let first = st.layout.first_visible;
         let last = st.crumbs.len().checked_sub(1);
         // The current folder is the semibold crumb; a contrast theme keeps its selection fill.
@@ -653,9 +871,18 @@ unsafe fn paint(hwnd: HWND, st: &mut State) {
             fill_round(mem, &at(c), st.selection, s(6));
         }
         let hover_rect = match st.hover {
-            Hit::Crumb(i) if i >= first && Some(i) != last => st.layout.items.get(i - first).map(|(c, _)| at(c)),
+            Hit::Crumb(i) if i >= first && Some(i) != last => {
+                st.layout.items.get(i - first).map(|(c, _)| at(c))
+            }
             Hit::Chevron(i) if i >= first => st.layout.items.get(i - first).map(|(_, k)| at(k)),
-            Hit::Overflow => st.layout.items.first().map(|(c, _)| at(&RECT { left: 0, top: 0, right: c.left, bottom: 0 })),
+            Hit::Overflow => st.layout.items.first().map(|(c, _)| {
+                at(&RECT {
+                    left: 0,
+                    top: 0,
+                    right: c.left,
+                    bottom: 0,
+                })
+            }),
             _ => None,
         };
         if let Some(r) = hover_rect {
@@ -666,14 +893,24 @@ unsafe fn paint(hwnd: HWND, st: &mut State) {
         }
 
         let flags = DT_SINGLELINE | DT_VCENTER | DT_CENTER | DT_NOPREFIX;
-        let chevron_color = if st.contrast.is_some() { st.text } else { st.secondary };
+        let chevron_color = if st.contrast.is_some() {
+            st.text
+        } else {
+            st.secondary
+        };
         if first > 0
-            && let Some((c, _)) = st.layout.items.first() {
-                let mut r = at(&RECT { left: 0, top: 0, right: c.left, bottom: 0 });
-                SelectObject(mem, text_font.into());
-                SetTextColor(mem, COLORREF(st.text));
-                DrawTextW(mem, &mut wide("\u{2026}"), &mut r, flags);
-            }
+            && let Some((c, _)) = st.layout.items.first()
+        {
+            let mut r = at(&RECT {
+                left: 0,
+                top: 0,
+                right: c.left,
+                bottom: 0,
+            });
+            SelectObject(mem, text_font.into());
+            SetTextColor(mem, COLORREF(st.text));
+            DrawTextW(mem, &mut wide("\u{2026}"), &mut r, flags);
+        }
         for (k, (c, chev)) in st.layout.items.iter().enumerate() {
             let (mut cr, mut kr) = (at(c), at(chev));
             let is_last = k + 1 == st.layout.items.len();
@@ -691,10 +928,15 @@ unsafe fn paint(hwnd: HWND, st: &mut State) {
         }
 
         if st.focused
-            && let Some((c, _)) = st.focus.checked_sub(first).and_then(|k| st.layout.items.get(k)) {
-                let fill = if st.contrast.is_some() && st.focus + 1 == st.crumbs.len() { st.selection } else { st.surface };
-                crate::theme::focus_ring(mem, &at(c), &st.theme, fill, s(6), dpi as u32);
-            }
+            && let Some((c, _)) = st.focus.checked_sub(first).and_then(|k| st.layout.items.get(k))
+        {
+            let fill = if st.contrast.is_some() && st.focus + 1 == st.crumbs.len() {
+                st.selection
+            } else {
+                st.surface
+            };
+            crate::theme::focus_ring(mem, &at(c), &st.theme, fill, s(6), dpi as u32);
+        }
 
         SelectObject(mem, old_font);
         let _ = BitBlt(hdc, 0, 0, cw, ch, Some(mem), 0, 0, SRCCOPY);
@@ -714,7 +956,21 @@ mod tests {
     #[test]
     fn crumb_at_screen_only_crumbs() {
         unsafe {
-            let parent = CreateWindowExW(WINDOW_EX_STYLE(0), w!("STATIC"), windows::core::PCWSTR::null(), WS_OVERLAPPEDWINDOW, 0, 0, 800, 600, None, None, None, None).unwrap();
+            let parent = CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                w!("STATIC"),
+                windows::core::PCWSTR::null(),
+                WS_OVERLAPPEDWINDOW,
+                0,
+                0,
+                800,
+                600,
+                None,
+                None,
+                None,
+                None,
+            )
+            .unwrap();
             let h = create(parent, 7).unwrap();
             let _ = MoveWindow(h, 0, 0, 600, 32, false);
             let l = layout(&[40, 50], 10, 8, 500, i32::MAX);
@@ -731,7 +987,15 @@ mod tests {
             let p = screen(30 + chevron0.left + 1);
             assert_eq!(crumb_at_screen(h, p.x, p.y), None, "a chevron");
             // A trimmed crumb's tooltip: new crumbs drop the tools holding the old names, even at the same index and rect.
-            let want = vec![(0, RECT { left: 30, top: 0, right: 70, bottom: 32 })];
+            let want = vec![(
+                0,
+                RECT {
+                    left: 30,
+                    top: 0,
+                    right: 70,
+                    bottom: 32,
+                },
+            )];
             sync_tips(h, state(h).unwrap(), want.clone());
             assert_eq!(state(h).unwrap().tips, want);
             set_crumbs(h, &["Other".into(), "Folder".into()]);
@@ -766,10 +1030,16 @@ mod tests {
         // Ancestors get at most 100 of text (+ 2 * 5 padding); the current folder keeps its whole name when it fits.
         let l = layout(&[400, 30, 300], 10, 5, 1000, 100);
         assert_eq!(l.first_visible, 0);
-        assert_eq!(l.items.iter().map(|(c, _)| width(c)).collect::<Vec<_>>(), [110, 40, 310]);
+        assert_eq!(
+            l.items.iter().map(|(c, _)| width(c)).collect::<Vec<_>>(),
+            [110, 40, 310]
+        );
         // A current folder too long for the bar: the ancestor stays, the last crumb gets the rest and is cut.
         let l = layout(&[50, 2000], 10, 5, 500, 100);
-        assert_eq!(l.first_visible, 0, "the ancestor fits beside 100 of the long name");
+        assert_eq!(
+            l.first_visible, 0,
+            "the ancestor fits beside 100 of the long name"
+        );
         let (c, k) = l.items[1];
         assert_eq!((c.left, width(&c)), (75, 410));
         assert_eq!(k.right, 500, "the chevron ends at the edge");
@@ -819,11 +1089,28 @@ mod tests {
     #[test]
     fn create_and_set_crumbs() {
         unsafe {
-            let parent = CreateWindowExW(WINDOW_EX_STYLE(0), w!("STATIC"), windows::core::PCWSTR::null(), WS_OVERLAPPEDWINDOW, 0, 0, 800, 600, None, None, None, None).unwrap();
+            let parent = CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                w!("STATIC"),
+                windows::core::PCWSTR::null(),
+                WS_OVERLAPPEDWINDOW,
+                0,
+                0,
+                800,
+                600,
+                None,
+                None,
+                None,
+                None,
+            )
+            .unwrap();
             let bc = create(parent, 7).unwrap();
             let _ = MoveWindow(bc, 0, 0, 600, height(96), true);
             set_theme(bc, &Theme::light());
-            set_crumbs(bc, &["Este equipo".to_string(), "C:".to_string(), "Users".to_string()]);
+            set_crumbs(
+                bc,
+                &["Este equipo".to_string(), "C:".to_string(), "Users".to_string()],
+            );
             set_icon(bc, None);
             let _ = UpdateWindow(bc);
             pump();
@@ -837,7 +1124,12 @@ mod tests {
         static NOTES: std::cell::RefCell<Vec<(u32, usize)>> = const { std::cell::RefCell::new(Vec::new()) };
     }
 
-    unsafe extern "system" fn rec_parent(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    unsafe extern "system" fn rec_parent(
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
         if msg == WM_NOTIFY {
             let nm = &*(lparam.0 as *const NmCrumb);
             NOTES.with(|n| n.borrow_mut().push((nm.hdr.code, nm.index)));
@@ -849,9 +1141,27 @@ mod tests {
     #[test]
     fn step_skips_hidden_and_clamps() {
         // Crumbs 2..5 shown.
-        assert_eq!((step(3, 2, 3, VK_LEFT), step(2, 2, 3, VK_LEFT), step(4, 2, 3, VK_RIGHT)), (2, 2, 4));
-        assert_eq!((step(3, 2, 3, VK_HOME), step(3, 2, 3, VK_END), step(0, 2, 3, VK_RIGHT)), (2, 4, 3));
-        assert_eq!(step(7, 2, 3, VK_LEFT), 3, "a stale focus is pulled into the shown crumbs first");
+        assert_eq!(
+            (
+                step(3, 2, 3, VK_LEFT),
+                step(2, 2, 3, VK_LEFT),
+                step(4, 2, 3, VK_RIGHT)
+            ),
+            (2, 2, 4)
+        );
+        assert_eq!(
+            (
+                step(3, 2, 3, VK_HOME),
+                step(3, 2, 3, VK_END),
+                step(0, 2, 3, VK_RIGHT)
+            ),
+            (2, 4, 3)
+        );
+        assert_eq!(
+            step(7, 2, 3, VK_LEFT),
+            3,
+            "a stale focus is pulled into the shown crumbs first"
+        );
         assert_eq!(step(1, 0, 0, VK_RIGHT), 1, "nothing shown: nothing moves");
     }
 
@@ -859,14 +1169,37 @@ mod tests {
     fn keyboard_moves_and_navigates() {
         unsafe {
             let hinst = GetModuleHandleW(None).unwrap().into();
-            let wc = WNDCLASSW { lpfnWndProc: Some(rec_parent), hInstance: hinst, lpszClassName: w!("RexCrumbsKeyParent"), ..Default::default() };
+            let wc = WNDCLASSW {
+                lpfnWndProc: Some(rec_parent),
+                hInstance: hinst,
+                lpszClassName: w!("RexCrumbsKeyParent"),
+                ..Default::default()
+            };
             RegisterClassW(&wc);
-            let parent = CreateWindowExW(WINDOW_EX_STYLE(0), w!("RexCrumbsKeyParent"), windows::core::PCWSTR::null(), WS_OVERLAPPEDWINDOW, 0, 0, 800, 600, None, None, Some(hinst), None).unwrap();
+            let parent = CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                w!("RexCrumbsKeyParent"),
+                windows::core::PCWSTR::null(),
+                WS_OVERLAPPEDWINDOW,
+                0,
+                0,
+                800,
+                600,
+                None,
+                None,
+                Some(hinst),
+                None,
+            )
+            .unwrap();
             let bc = create(parent, 7).unwrap();
             let _ = MoveWindow(bc, 0, 0, 600, 32, false);
-            set_crumbs(bc, &["This PC".to_string(), "C:".to_string(), "Users".to_string()]);
+            set_crumbs(
+                bc,
+                &["This PC".to_string(), "C:".to_string(), "Users".to_string()],
+            );
             state(bc).unwrap().layout = layout(&[40, 50, 60], 10, 8, 1000, i32::MAX);
-            let key = |k: VIRTUAL_KEY| SendMessageW(bc, WM_KEYDOWN, Some(WPARAM(k.0 as usize)), None);
+            let key =
+                |k: VIRTUAL_KEY| SendMessageW(bc, WM_KEYDOWN, Some(WPARAM(k.0 as usize)), None);
             let at = || state(bc).unwrap().focus;
             SendMessageW(bc, WM_SETFOCUS, None, None);
             assert_eq!(at(), 2, "the current folder");
@@ -888,29 +1221,69 @@ mod tests {
             key(VK_DOWN);
             key(VK_SPACE);
             // Alt+F4 and Alt+Space belong to the window (close, system menu): never a dropdown.
-            SendMessageW(bc, WM_SYSKEYDOWN, Some(WPARAM(windows::Win32::UI::Input::KeyboardAndMouse::VK_F4.0 as usize)), None);
+            SendMessageW(
+                bc,
+                WM_SYSKEYDOWN,
+                Some(WPARAM(
+                    windows::Win32::UI::Input::KeyboardAndMouse::VK_F4.0 as usize,
+                )),
+                None,
+            );
             SendMessageW(bc, WM_SYSKEYDOWN, Some(WPARAM(VK_SPACE.0 as usize)), None);
             // Alt+Down arrives as a system key.
             SendMessageW(bc, WM_SYSKEYDOWN, Some(WPARAM(VK_DOWN.0 as usize)), None);
-            assert_eq!(NOTES.with(|n| n.borrow().clone()), [(CN_CRUMB, 1), (CN_DROPDOWN_KEY, 1), (CN_DROPDOWN_KEY, 1), (CN_DROPDOWN_KEY, 1)]);
+            assert_eq!(
+                NOTES.with(|n| n.borrow().clone()),
+                [(CN_CRUMB, 1), (CN_DROPDOWN_KEY, 1), (CN_DROPDOWN_KEY, 1), (CN_DROPDOWN_KEY, 1)]
+            );
             let click_x = state(bc).unwrap().origin + state(bc).unwrap().layout.items[1].0.left + 1;
             NOTES.with(|n| n.borrow_mut().clear());
-            SendMessageW(bc, WM_LBUTTONDOWN, Some(WPARAM(1)), Some(LPARAM(click_x as isize | (5 << 16))));
-            assert_eq!(NOTES.with(|n| n.borrow().clone()), [(CN_CRUMB, 1)], "Enter sends what a click on that crumb sends");
+            SendMessageW(
+                bc,
+                WM_LBUTTONDOWN,
+                Some(WPARAM(1)),
+                Some(LPARAM(click_x as isize | (5 << 16))),
+            );
+            assert_eq!(
+                NOTES.with(|n| n.borrow().clone()),
+                [(CN_CRUMB, 1)],
+                "Enter sends what a click on that crumb sends"
+            );
             // The context menu: a right click's message (the cursor places it) and the keyboard's (-1, -1 in the low 32 bits,
             // placed under the focused crumb).
             NOTES.with(|n| n.borrow_mut().clear());
-            SendMessageW(bc, WM_CONTEXTMENU, Some(WPARAM(bc.0 as usize)), Some(LPARAM(100 | (50 << 16))));
-            SendMessageW(bc, WM_CONTEXTMENU, Some(WPARAM(bc.0 as usize)), Some(LPARAM(-1)));
-            SendMessageW(bc, WM_CONTEXTMENU, Some(WPARAM(bc.0 as usize)), Some(LPARAM(0xFFFF_FFFF)));
-            assert_eq!(NOTES.with(|n| n.borrow().clone()), [(CN_CONTEXT, 1), (CN_CONTEXT_KEY, 1), (CN_CONTEXT_KEY, 1)]);
+            SendMessageW(
+                bc,
+                WM_CONTEXTMENU,
+                Some(WPARAM(bc.0 as usize)),
+                Some(LPARAM(100 | (50 << 16))),
+            );
+            SendMessageW(
+                bc,
+                WM_CONTEXTMENU,
+                Some(WPARAM(bc.0 as usize)),
+                Some(LPARAM(-1)),
+            );
+            SendMessageW(
+                bc,
+                WM_CONTEXTMENU,
+                Some(WPARAM(bc.0 as usize)),
+                Some(LPARAM(0xFFFF_FFFF)),
+            );
+            assert_eq!(
+                NOTES.with(|n| n.borrow().clone()),
+                [(CN_CONTEXT, 1), (CN_CONTEXT_KEY, 1), (CN_CONTEXT_KEY, 1)]
+            );
             assert!(set_crumbs(bc, &["a".to_string()]));
             assert_eq!(at(), 0, "clamped when the crumbs shrink");
             // #116: Enter on a crumb went there with the keyboard on the crumbs: the focus is on the place reached.
             state(bc).unwrap().focus = 0;
             assert!(set_crumbs(bc, &["a".to_string(), "b".to_string()]));
             assert_eq!(at(), 1);
-            assert!(!set_crumbs(bc, &["a".to_string(), "b".to_string()]), "the same crumbs again are no move");
+            assert!(
+                !set_crumbs(bc, &["a".to_string(), "b".to_string()]),
+                "the same crumbs again are no move"
+            );
             NOTES.with(|n| n.borrow_mut().clear());
             // Crumbs hidden behind the "...": Left from the first shown crumb opens the overflow dropdown (index 0, as a click does).
             set_crumbs(bc, &["a".to_string(), "b".to_string(), "c".to_string()]);
@@ -920,21 +1293,44 @@ mod tests {
             assert_eq!(NOTES.with(|n| n.borrow().clone()), [(CN_DROPDOWN_KEY, 0)]);
             NOTES.with(|n| n.borrow_mut().clear());
             key(VK_ESCAPE);
-            assert!(NOTES.with(|n| n.borrow().is_empty()), "Esc hands the focus back, notifying nothing");
+            assert!(
+                NOTES.with(|n| n.borrow().is_empty()),
+                "Esc hands the focus back, notifying nothing"
+            );
             let _ = DestroyWindow(parent);
         }
     }
 
     #[test]
     fn accessible_crumbs() {
-        use crate::acc_test::*;
         use rexplorer_core::com::ComInit;
+
+        use crate::acc_test::*;
         let _com = ComInit::sta();
         unsafe {
             let hinst = GetModuleHandleW(None).unwrap().into();
-            let wc = WNDCLASSW { lpfnWndProc: Some(rec_parent), hInstance: hinst, lpszClassName: w!("RexCrumbsAccParent"), ..Default::default() };
+            let wc = WNDCLASSW {
+                lpfnWndProc: Some(rec_parent),
+                hInstance: hinst,
+                lpszClassName: w!("RexCrumbsAccParent"),
+                ..Default::default()
+            };
             RegisterClassW(&wc);
-            let parent = CreateWindowExW(WINDOW_EX_STYLE(0), w!("RexCrumbsAccParent"), windows::core::PCWSTR::null(), WS_OVERLAPPEDWINDOW, 0, 0, 800, 600, None, None, Some(hinst), None).unwrap();
+            let parent = CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                w!("RexCrumbsAccParent"),
+                windows::core::PCWSTR::null(),
+                WS_OVERLAPPEDWINDOW,
+                0,
+                0,
+                800,
+                600,
+                None,
+                None,
+                Some(hinst),
+                None,
+            )
+            .unwrap();
             let bc = create(parent, 7).unwrap();
             let _ = MoveWindow(bc, 0, 0, 600, 32, false);
             let names = ["This PC".to_string(), "C:".to_string(), "Users".to_string()];
@@ -944,30 +1340,71 @@ mod tests {
             state(bc).unwrap().origin = 30;
             let acc = object(bc);
             let k = kids(&acc);
-            assert_eq!(k.iter().map(|k| k.name.as_str()).collect::<Vec<_>>(), ["This PC", "C:", "Users"]);
+            assert_eq!(
+                k.iter().map(|k| k.name.as_str()).collect::<Vec<_>>(),
+                ["This PC", "C:", "Users"]
+            );
             assert!(k.iter().all(|k| k.role == ROLE_SYSTEM_PUSHBUTTON));
             assert_ne!(k[0].state & STATE_SYSTEM_INVISIBLE.0, 0);
             let c = state(bc).unwrap().layout.items[0].0;
-            let r = screen(bc, RECT { left: 30 + c.left, top: 0, right: 30 + c.right, bottom: 32 });
-            assert_eq!((k[1].rect.left, k[1].rect.top, k[1].rect.right, k[1].rect.bottom), (r.left, r.top, r.right, r.bottom));
+            let r = screen(
+                bc,
+                RECT {
+                    left: 30 + c.left,
+                    top: 0,
+                    right: 30 + c.right,
+                    bottom: 32,
+                },
+            );
+            assert_eq!(
+                (
+                    k[1].rect.left,
+                    k[1].rect.top,
+                    k[1].rect.right,
+                    k[1].rect.bottom
+                ),
+                (r.left, r.top, r.right, r.bottom)
+            );
             let r0 = root(&acc);
-            assert_eq!((r0.name.as_str(), r0.role), ("Address", ROLE_SYSTEM_TOOLBAR));
+            assert_eq!(
+                (r0.name.as_str(), r0.role),
+                ("Address", ROLE_SYSTEM_TOOLBAR)
+            );
             // A screen reader's "1 of 2": the crumb folded out of sight is not counted.
             let u = uia_kids(bc);
-            assert_eq!(u.iter().filter(|k| k.0 != "This PC").map(|k| (k.0.as_str(), k.1, k.2)).collect::<Vec<_>>(), [("C:", 1, 2), ("Users", 2, 2)]);
+            assert_eq!(
+                u.iter()
+                    .filter(|k| k.0 != "This PC")
+                    .map(|k| (k.0.as_str(), k.1, k.2))
+                    .collect::<Vec<_>>(),
+                [("C:", 1, 2), ("Users", 2, 2)]
+            );
             NOTES.with(|n| n.borrow_mut().clear());
             invoke(&acc, 3).unwrap();
             assert_eq!(NOTES.with(|n| n.borrow().clone()), [(CN_CRUMB, 2)]);
             let click_x = 30 + state(bc).unwrap().layout.items[1].0.left + 1;
             NOTES.with(|n| n.borrow_mut().clear());
-            SendMessageW(bc, WM_LBUTTONDOWN, Some(WPARAM(1)), Some(LPARAM(click_x as isize | (5 << 16))));
-            assert_eq!(NOTES.with(|n| n.borrow().clone()), [(CN_CRUMB, 2)], "the same record as a click");
+            SendMessageW(
+                bc,
+                WM_LBUTTONDOWN,
+                Some(WPARAM(1)),
+                Some(LPARAM(click_x as isize | (5 << 16))),
+            );
+            assert_eq!(
+                NOTES.with(|n| n.borrow().clone()),
+                [(CN_CRUMB, 2)],
+                "the same record as a click"
+            );
             let tree = || {
                 let mut t = access::Tree::default();
                 acc_tree(bc, state(bc).unwrap(), &mut t);
                 (t.focusable, t.focus)
             };
-            assert_eq!(tree(), (true, None), "focusable, no focused crumb without the focus");
+            assert_eq!(
+                tree(),
+                (true, None),
+                "focusable, no focused crumb without the focus"
+            );
             let hk = hook();
             SendMessageW(bc, WM_SETFOCUS, None, None);
             assert!(hk.take().contains(&(EVENT_OBJECT_FOCUS, bc, 3)));
@@ -980,7 +1417,10 @@ mod tests {
             assert!(hk.take().contains(&(EVENT_OBJECT_REORDER, bc, 0)));
             drop(hk);
             let _ = DestroyWindow(parent);
-            assert_eq!(acc.accChildCount().unwrap_err().code(), windows::Win32::Foundation::CO_E_OBJNOTCONNECTED);
+            assert_eq!(
+                acc.accChildCount().unwrap_err().code(),
+                windows::Win32::Foundation::CO_E_OBJNOTCONNECTED
+            );
         }
     }
 }

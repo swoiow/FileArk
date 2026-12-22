@@ -21,7 +21,10 @@ pub fn loaded_format(value: Option<&str>) -> u32 {
 /// Adds `format=` under the section's header (appending the section if it is missing) when the section has no
 /// format key yet; comments, order and line endings are kept. None when there is nothing to add.
 pub fn stamp_format(text: &str, section: &str) -> Option<String> {
-    if parse_ini(text).iter().any(|(n, k)| n == section && k.iter().any(|(k, _)| k == "format")) {
+    if parse_ini(text)
+        .iter()
+        .any(|(n, k)| n == section && k.iter().any(|(k, _)| k == "format"))
+    {
         return None;
     }
     let eol = if text.contains("\r\n") { "\r\n" } else { "\n" };
@@ -63,7 +66,11 @@ pub fn parse_ini(text: &str) -> Vec<Section> {
 /// Inverse of [`parse_ini`] (comments are not preserved). Keys of the unnamed section go first, before any header.
 pub fn write_ini(sections: &[Section]) -> String {
     let mut s = String::new();
-    for (name, keys) in sections.iter().filter(|(n, _)| n.is_empty()).chain(sections.iter().filter(|(n, _)| !n.is_empty())) {
+    for (name, keys) in sections
+        .iter()
+        .filter(|(n, _)| n.is_empty())
+        .chain(sections.iter().filter(|(n, _)| !n.is_empty()))
+    {
         if !name.is_empty() {
             s.push_str(&format!("[{name}]\n"));
         }
@@ -84,14 +91,27 @@ pub fn fuzz_check(text: &str) {
         assert_eq!(name, name.trim(), "{text:?}");
         assert!(!name.contains('\n'), "{text:?}");
         for (k, v) in keys {
-            assert!(k == k.trim() && v == v.trim() && !k.contains('='), "{text:?}: {k:?}={v:?}");
+            assert!(
+                k == k.trim() && v == v.trim() && !k.contains('='),
+                "{text:?}: {k:?}={v:?}"
+            );
         }
     }
     assert!(!Settings::from_ini(text).profiles.is_empty(), "{text:?}");
     let t = Theme::from_ini("fuzz", text);
     assert_eq!(t.name, "fuzz", "{text:?}");
     let back = Theme::from_ini("fuzz", &t.to_ini());
-    assert_eq!(Theme { extra: Vec::new(), ..back }, Theme { extra: Vec::new(), ..t }, "{text:?}");
+    assert_eq!(
+        Theme {
+            extra: Vec::new(),
+            ..back
+        },
+        Theme {
+            extra: Vec::new(),
+            ..t
+        },
+        "{text:?}"
+    );
     assert!(parse_color(text).is_none_or(|v| v <= 0xFF_FFFF), "{text:?}");
 }
 
@@ -107,7 +127,12 @@ pub fn parse_color(s: &str) -> Option<u32> {
 
 /// COLORREF to `#RRGGBB`.
 pub fn format_color(c: u32) -> String {
-    format!("#{:02X}{:02X}{:02X}", c & 0xFF, (c >> 8) & 0xFF, (c >> 16) & 0xFF)
+    format!(
+        "#{:02X}{:02X}{:02X}",
+        c & 0xFF,
+        (c >> 8) & 0xFF,
+        (c >> 16) & 0xFF
+    )
 }
 
 fn parse_bool(s: &str) -> Option<bool> {
@@ -152,13 +177,29 @@ pub struct Theme {
     pub extra: Vec<Section>,
 }
 
-const THEME_KEYS: [&str; 13] =
-    ["format", "dark", "mica", "background", "surface", "text", "secondary_text", "accent", "selection", "border", "icon_theme", "font", "font_size"];
+const THEME_KEYS: [&str; 13] = [
+    "format",
+    "dark",
+    "mica",
+    "background",
+    "surface",
+    "text",
+    "secondary_text",
+    "accent",
+    "selection",
+    "border",
+    "icon_theme",
+    "font",
+    "font_size",
+];
 
 /// Mix `a` toward `b` by `t` (0..1), per 0x00BBGGRR channel.
 fn mix(a: u32, b: u32, t: f32) -> u32 {
     (0..3).fold(0, |acc, i| {
-        let (x, y) = (((a >> (8 * i)) & 0xFF) as f32, ((b >> (8 * i)) & 0xFF) as f32);
+        let (x, y) = (
+            ((a >> (8 * i)) & 0xFF) as f32,
+            ((b >> (8 * i)) & 0xFF) as f32,
+        );
         acc | (((x + (y - x) * t).round() as u32) << (8 * i))
     })
 }
@@ -169,7 +210,8 @@ impl Theme {
     fn palette(name: &str, dark: bool, colors: [&str; 7]) -> Theme {
         // Cannot fail: the strings are the #RRGGBB literals in `light`/`dark` below, parsed by the palettes test.
         #[allow(clippy::unwrap_used)]
-        let [background, surface, text, secondary_text, accent, selection, border] = colors.map(|s| parse_color(s).unwrap());
+        let [background, surface, text, secondary_text, accent, selection, border] =
+            colors.map(|s| parse_color(s).unwrap());
         Theme {
             name: name.into(),
             dark,
@@ -190,12 +232,23 @@ impl Theme {
         }
     }
 
+    // Design v0.4 tokens, except secondary_text: the prototype muted (#657285 / #9AA8BA) reads
+    // 4.88:1 on the light surface and 4.22:1 on selection, under the design table's 6.1/5.0
+    // contrast spec, so it steps darker (light) / lighter (dark) until the spec holds.
     pub fn light() -> Theme {
-        Theme::palette("light", false, ["#F1F3F6", "#FFFFFF", "#192332", "#596270", "#005FB8", "#D9EAFF", "#D5DBE3"])
+        Theme::palette(
+            "light",
+            false,
+            ["#F5F6F8", "#FFFFFF", "#202A39", "#526075", "#245B9C", "#E8EFF8", "#DFE4EB"],
+        )
     }
 
     pub fn dark() -> Theme {
-        Theme::palette("dark", true, ["#202328", "#282C32", "#F2F5FA", "#AEB9C8", "#67BCFF", "#233E57", "#3B424C"])
+        Theme::palette(
+            "dark",
+            true,
+            ["#1B212B", "#232B36", "#E8EDF4", "#A2B2C4", "#8AB8E8", "#2A3D55", "#333E4D"],
+        )
     }
 
     /// The built-in theme files 1.2.1 wrote (light, dark): selection the accent at 18% over the surface, border the
@@ -205,11 +258,24 @@ impl Theme {
             #[allow(clippy::unwrap_used)]
             let c = |x| parse_color(x).unwrap();
             let (sel, border) = (mix(c(s), c(a), 0.18), mix(c(b), c(t), 0.08));
-            Theme::palette(name, dark, [b, s, t, st, a, &format_color(sel), &format_color(border)]).to_ini()
+            Theme::palette(
+                name,
+                dark,
+                [b, s, t, st, a, &format_color(sel), &format_color(border)],
+            )
+            .to_ini()
         };
         [
-            old("light", false, ["#F5F5F7", "#FFFFFF", "#1D1D1F", "#6E6E73", "#0A84FF"]),
-            old("dark", true, ["#1E1E1E", "#262626", "#F2F2F7", "#98989D", "#0A84FF"]),
+            old(
+                "light",
+                false,
+                ["#F5F5F7", "#FFFFFF", "#1D1D1F", "#6E6E73", "#0A84FF"],
+            ),
+            old(
+                "dark",
+                true,
+                ["#1E1E1E", "#262626", "#F2F2F7", "#98989D", "#0A84FF"],
+            ),
         ]
     }
 
@@ -219,27 +285,58 @@ impl Theme {
         Theme::stock_1_2_1().contains(&text)
     }
 
+    /// The built-in theme files 1.4.0 wrote (light, dark), exactly as written.
+    fn stock_1_4() -> [String; 2] {
+        [
+            Theme::palette(
+                "light",
+                false,
+                ["#F1F3F6", "#FFFFFF", "#192332", "#596270", "#005FB8", "#D9EAFF", "#D5DBE3"],
+            )
+            .to_ini(),
+            Theme::palette(
+                "dark",
+                true,
+                ["#202328", "#282C32", "#F2F5FA", "#AEB9C8", "#67BCFF", "#233E57", "#3B424C"],
+            )
+            .to_ini(),
+        ]
+    }
+
+    /// A built-in theme file exactly as 1.4.0 wrote it (line endings aside): unedited files
+    /// take the 1.5 palette; anything edited, added or removed is the user's and stays.
+    fn is_1_4_default(text: &str) -> bool {
+        let text = text.replace("\r\n", "\n");
+        Theme::stock_1_4().contains(&text)
+    }
+
     /// A theme file written by an earlier version with its built-in values unchanged (no `surface` key).
     fn is_legacy_default(text: &str) -> bool {
         let t = Theme::from_ini("", text);
-        let colors = [t.background, t.text, t.secondary_text, t.accent, t.selection, t.border].map(format_color);
+        let colors = [t.background, t.text, t.secondary_text, t.accent, t.selection, t.border]
+            .map(format_color);
         let old = [
             ["#FFFFFF", "#1B1B1B", "#6B6B6B", "#0067C0", "#CCE4F7", "#E5E5E5"],
             ["#202020", "#FFFFFF", "#A0A0A0", "#4CC2FF", "#3A3A3A", "#333333"],
         ];
-        !text.contains("surface") && t.icon_theme.is_none() && t.font_size == 9 && old.iter().any(|o| colors == *o)
+        !text.contains("surface")
+            && t.icon_theme.is_none()
+            && t.font_size == 9
+            && old.iter().any(|o| colors == *o)
     }
 
     /// Starts from the dark or light builtin per the `dark` key, then applies present keys.
     /// Unparseable values are ignored.
     pub fn from_ini(name: &str, text: &str) -> Theme {
         let sections = parse_ini(text);
-        let keys: &[(String, String)] = sections
-            .iter()
-            .find(|(n, _)| n == "theme")
-            .map_or(&[], |(_, k)| k.as_slice());
+        let keys: &[(String, String)] =
+            sections.iter().find(|(n, _)| n == "theme").map_or(&[], |(_, k)| k.as_slice());
         let get = |key: &str| keys.iter().rev().find(|(k, _)| k == key).map(|(_, v)| v.as_str());
-        let mut t = if get("dark").and_then(parse_bool).unwrap_or(true) { Theme::dark() } else { Theme::light() };
+        let mut t = if get("dark").and_then(parse_bool).unwrap_or(true) {
+            Theme::dark()
+        } else {
+            Theme::light()
+        };
         t.name = name.to_string();
         let color = |key: &str, slot: &mut u32| {
             if let Some(c) = get(key).and_then(parse_color) {
@@ -259,7 +356,12 @@ impl Theme {
         color("border", &mut t.border);
         // A folder name under `icons\`, nothing more: a path here (`\\host\share`, `..\..`, `C:\x`) would make every
         // start read icons from wherever a shared theme file points.
-        let one_name = |v: &&str| matches!(Path::new(v).components().collect::<Vec<_>>()[..], [std::path::Component::Normal(_)]);
+        let one_name = |v: &&str| {
+            matches!(
+                Path::new(v).components().collect::<Vec<_>>()[..],
+                [std::path::Component::Normal(_)]
+            )
+        };
         if let Some(v) = get("icon_theme").filter(one_name) {
             t.icon_theme = Some(v.to_string());
         }
@@ -270,7 +372,11 @@ impl Theme {
             t.font_size = n.clamp(6, 72); // sizes are multiplied by the display scale: a huge one overflows
         }
         t.format = loaded_format(get("format"));
-        let unknown: Vec<(String, String)> = keys.iter().filter(|(k, _)| !THEME_KEYS.contains(&k.as_str())).cloned().collect();
+        let unknown: Vec<(String, String)> = keys
+            .iter()
+            .filter(|(k, _)| !THEME_KEYS.contains(&k.as_str()))
+            .cloned()
+            .collect();
         if !unknown.is_empty() {
             t.extra.push(("theme".into(), unknown));
         }
@@ -286,7 +392,10 @@ impl Theme {
             ("background".to_string(), format_color(self.background)),
             ("surface".to_string(), format_color(self.surface)),
             ("text".to_string(), format_color(self.text)),
-            ("secondary_text".to_string(), format_color(self.secondary_text)),
+            (
+                "secondary_text".to_string(),
+                format_color(self.secondary_text),
+            ),
             ("accent".to_string(), format_color(self.accent)),
             ("selection".to_string(), format_color(self.selection)),
             ("border".to_string(), format_color(self.border)),
@@ -323,6 +432,12 @@ pub struct Profile {
     pub restore_tabs: bool,
     /// Win+E, the taskbar icon and Start open a new window while one is open, as Explorer does; off: a tab.
     pub win_e_window: bool,
+    /// "off" or "focus": opening a folder that already has a tab focuses that tab instead of opening a
+    /// duplicate. Shell-namespace roots (This PC, Home, Desktop) merge either way.
+    pub tab_reuse: String,
+    /// Stream boundary diagnostics to rexplorer-diag.log (the ring buffer records either way;
+    /// see diag). Off by default; REXPLORER_DIAG=1 forces it for a live capture.
+    pub diag_log: bool,
     pub search_delay_ms: u32,
     pub hover_preview_ms: u32,
     /// "hover" or "always": when single-click mode underlines item names.
@@ -376,6 +491,8 @@ impl Profile {
             single_click: false,
             restore_tabs: false,
             win_e_window: false,
+            tab_reuse: "off".into(),
+            diag_log: false,
             search_delay_ms: 250,
             hover_preview_ms: 2000,
             underline_titles: "hover".into(),
@@ -412,27 +529,65 @@ impl Profile {
             ("tree_width".to_string(), self.tree_width.to_string()),
             ("preview_width".to_string(), self.preview_width.to_string()),
             ("show_hidden".to_string(), self.show_hidden.to_string()),
-            ("show_extensions".to_string(), self.show_extensions.to_string()),
+            (
+                "show_extensions".to_string(),
+                self.show_extensions.to_string(),
+            ),
             ("single_click".to_string(), self.single_click.to_string()),
             ("restore_tabs".to_string(), self.restore_tabs.to_string()),
             ("win_e_window".to_string(), self.win_e_window.to_string()),
-            ("search_delay_ms".to_string(), self.search_delay_ms.to_string()),
-            ("hover_preview_ms".to_string(), self.hover_preview_ms.to_string()),
-            ("underline_titles".to_string(), self.underline_titles.clone()),
+            ("tab_reuse".to_string(), self.tab_reuse.clone()),
+            ("diag_log".to_string(), self.diag_log.to_string()),
+            (
+                "search_delay_ms".to_string(),
+                self.search_delay_ms.to_string(),
+            ),
+            (
+                "hover_preview_ms".to_string(),
+                self.hover_preview_ms.to_string(),
+            ),
+            (
+                "underline_titles".to_string(),
+                self.underline_titles.clone(),
+            ),
             ("show_recent".to_string(), self.show_recent.to_string()),
             ("show_frequent".to_string(), self.show_frequent.to_string()),
-            ("show_cloud_files".to_string(), self.show_cloud_files.to_string()),
+            (
+                "show_cloud_files".to_string(),
+                self.show_cloud_files.to_string(),
+            ),
             ("show_status".to_string(), self.show_status.to_string()),
-            ("preview_handlers".to_string(), self.preview_handlers.to_string()),
-            ("item_checkboxes".to_string(), self.item_checkboxes.to_string()),
-            ("show_protected".to_string(), self.show_protected.to_string()),
+            (
+                "preview_handlers".to_string(),
+                self.preview_handlers.to_string(),
+            ),
+            (
+                "item_checkboxes".to_string(),
+                self.item_checkboxes.to_string(),
+            ),
+            (
+                "show_protected".to_string(),
+                self.show_protected.to_string(),
+            ),
             ("compact_view".to_string(), self.compact_view.to_string()),
-            ("never_thumbnails".to_string(), self.never_thumbnails.to_string()),
-            ("full_path_title".to_string(), self.full_path_title.to_string()),
+            (
+                "never_thumbnails".to_string(),
+                self.never_thumbnails.to_string(),
+            ),
+            (
+                "full_path_title".to_string(),
+                self.full_path_title.to_string(),
+            ),
             ("item_tips".to_string(), self.item_tips.to_string()),
             ("search_system".to_string(), self.search_system.to_string()),
-            ("search_archives".to_string(), self.search_archives.to_string()),
-            ("search_contents".to_string(), self.search_contents.to_string()),
+            (
+                "search_archives".to_string(),
+                self.search_archives.to_string(),
+            ),
+            (
+                "search_contents".to_string(),
+                self.search_contents.to_string(),
+            ),
             ("check_updates".to_string(), self.check_updates.to_string()),
             ("verify_copies".to_string(), self.verify_copies.to_string()),
         ];
@@ -444,7 +599,11 @@ impl Profile {
 
     /// Missing keys take the default profile's values, except bookmarks (only those listed).
     fn from_section(name: &str, keys: &[(String, String)]) -> Profile {
-        let mut p = Profile { name: name.to_string(), bookmarks: Vec::new(), ..Profile::default_profile() };
+        let mut p = Profile {
+            name: name.to_string(),
+            bookmarks: Vec::new(),
+            ..Profile::default_profile()
+        };
         for (k, v) in keys {
             match k.as_str() {
                 "start" => p.start = v.clone(),
@@ -459,18 +618,43 @@ impl Profile {
                 "single_click" => p.single_click = parse_bool(v).unwrap_or(p.single_click),
                 "restore_tabs" => p.restore_tabs = parse_bool(v).unwrap_or(p.restore_tabs),
                 "win_e_window" => p.win_e_window = parse_bool(v).unwrap_or(p.win_e_window),
+                "tab_reuse" => {
+                    p.tab_reuse = if v.trim().eq_ignore_ascii_case("focus") {
+                        "focus"
+                    } else {
+                        "off"
+                    }
+                    .into()
+                }
+                "diag_log" => p.diag_log = parse_bool(v).unwrap_or(p.diag_log),
                 "search_delay_ms" => p.search_delay_ms = v.parse().unwrap_or(p.search_delay_ms),
-                "hover_preview_ms" => p.hover_preview_ms = v.parse().map_or(p.hover_preview_ms, |n: u32| n.clamp(200, 10000)),
-                "underline_titles" => p.underline_titles = if v.trim().eq_ignore_ascii_case("always") { "always" } else { "hover" }.into(),
+                "hover_preview_ms" => {
+                    p.hover_preview_ms =
+                        v.parse().map_or(p.hover_preview_ms, |n: u32| n.clamp(200, 10000))
+                }
+                "underline_titles" => {
+                    p.underline_titles = if v.trim().eq_ignore_ascii_case("always") {
+                        "always"
+                    } else {
+                        "hover"
+                    }
+                    .into()
+                }
                 "show_recent" => p.show_recent = parse_bool(v).unwrap_or(p.show_recent),
                 "show_frequent" => p.show_frequent = parse_bool(v).unwrap_or(p.show_frequent),
-                "show_cloud_files" => p.show_cloud_files = parse_bool(v).unwrap_or(p.show_cloud_files),
+                "show_cloud_files" => {
+                    p.show_cloud_files = parse_bool(v).unwrap_or(p.show_cloud_files)
+                }
                 "show_status" => p.show_status = parse_bool(v).unwrap_or(p.show_status),
-                "preview_handlers" => p.preview_handlers = parse_bool(v).unwrap_or(p.preview_handlers),
+                "preview_handlers" => {
+                    p.preview_handlers = parse_bool(v).unwrap_or(p.preview_handlers)
+                }
                 "item_checkboxes" => p.item_checkboxes = parse_bool(v).unwrap_or(p.item_checkboxes),
                 "show_protected" => p.show_protected = parse_bool(v).unwrap_or(p.show_protected),
                 "compact_view" => p.compact_view = parse_bool(v).unwrap_or(p.compact_view),
-                "never_thumbnails" => p.never_thumbnails = parse_bool(v).unwrap_or(p.never_thumbnails),
+                "never_thumbnails" => {
+                    p.never_thumbnails = parse_bool(v).unwrap_or(p.never_thumbnails)
+                }
                 "full_path_title" => p.full_path_title = parse_bool(v).unwrap_or(p.full_path_title),
                 "item_tips" => p.item_tips = parse_bool(v).unwrap_or(p.item_tips),
                 "search_system" => p.search_system = parse_bool(v).unwrap_or(p.search_system),
@@ -520,7 +704,9 @@ impl Default for Settings {
 
 /// `%APPDATA%\rexplorer`, or `<temp>\rexplorer` when APPDATA is unset.
 pub fn dir() -> PathBuf {
-    std::env::var_os("APPDATA").map_or_else(std::env::temp_dir, PathBuf::from).join("rexplorer")
+    std::env::var_os("APPDATA")
+        .map_or_else(std::env::temp_dir, PathBuf::from)
+        .join("rexplorer")
 }
 
 /// Writes a profile file whole or not at all: a temp file beside it, then a rename over it. A crash or a full disk
@@ -532,9 +718,11 @@ pub fn write_atomic(path: &Path, text: impl AsRef<[u8]>) -> std::io::Result<()> 
     }
     let mut tmp = path.as_os_str().to_owned();
     tmp.push(format!(".{}.tmp", std::process::id())); // per process: two windows never share a temp file
-    std::fs::write(&tmp, text).and_then(|_| std::fs::rename(&tmp, path)).inspect_err(|_| {
-        let _ = std::fs::remove_file(&tmp);
-    })
+    std::fs::write(&tmp, text)
+        .and_then(|_| std::fs::rename(&tmp, path))
+        .inspect_err(|_| {
+            let _ = std::fs::remove_file(&tmp);
+        })
 }
 
 fn theme_path(dir: &Path, name: &str) -> PathBuf {
@@ -556,11 +744,14 @@ pub fn resolve_theme_name(name: &str, apps_dark: bool) -> &str {
 /// The text of settings.ini: UTF-8 (with or without a mark), UTF-16 with its mark, else the ANSI code page (an older
 /// Notepad's default, where one accented letter is no UTF-8), which the next save writes as UTF-8.
 pub fn decode(bytes: &[u8]) -> String {
-    let utf16 = |b: &[u8], f: fn([u8; 2]) -> u16| String::from_utf16_lossy(&b.as_chunks::<2>().0.iter().map(|c| f(*c)).collect::<Vec<u16>>());
+    let utf16 = |b: &[u8], f: fn([u8; 2]) -> u16| {
+        String::from_utf16_lossy(&b.as_chunks::<2>().0.iter().map(|c| f(*c)).collect::<Vec<u16>>())
+    };
     match bytes {
         [0xff, 0xfe, rest @ ..] => utf16(rest, u16::from_le_bytes),
         [0xfe, 0xff, rest @ ..] => utf16(rest, u16::from_be_bytes),
-        _ => std::str::from_utf8(bytes).map_or_else(|_| crate::dragdrop::ansi_to_string(bytes), str::to_string),
+        _ => std::str::from_utf8(bytes)
+            .map_or_else(|_| crate::dragdrop::ansi_to_string(bytes), str::to_string),
     }
 }
 
@@ -569,8 +760,13 @@ pub fn decode(bytes: &[u8]) -> String {
 /// only, is not damaged.
 pub fn is_damaged(bytes: &[u8]) -> bool {
     let text = decode(bytes);
-    let known = |(n, k): &Section| !k.is_empty() && (n == "general" || n == "keys" || n.starts_with("profile "));
-    let content = text.lines().map(|l| l.trim_matches(|c: char| c.is_whitespace() || c == '\u{feff}')).any(|l| !l.is_empty() && !l.starts_with([';', '#']));
+    let known = |(n, k): &Section| {
+        !k.is_empty() && (n == "general" || n == "keys" || n.starts_with("profile "))
+    };
+    let content = text
+        .lines()
+        .map(|l| l.trim_matches(|c: char| c.is_whitespace() || c == '\u{feff}'))
+        .any(|l| !l.is_empty() && !l.starts_with([';', '#']));
     content && !parse_ini(&text).iter().any(known)
 }
 
@@ -578,7 +774,10 @@ pub fn is_damaged(bytes: &[u8]) -> bool {
 pub fn read_settings(path: &Path) -> std::io::Result<String> {
     let bytes = std::fs::read(path)?;
     if is_damaged(&bytes) {
-        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "settings.ini cannot be read as settings"));
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "settings.ini cannot be read as settings",
+        ));
     }
     Ok(decode(&bytes))
 }
@@ -590,7 +789,11 @@ pub fn text_to_change(dir: &Path) -> std::io::Result<String> {
     match read_settings(&path) {
         Err(e) if e.kind() == std::io::ErrorKind::InvalidData => {
             Settings::keep_damaged(dir);
-            if std::fs::read(dir.join("settings.ini.bad"))? == std::fs::read(&path)? { Ok(String::new()) } else { Err(e) }
+            if std::fs::read(dir.join("settings.ini.bad"))? == std::fs::read(&path)? {
+                Ok(String::new())
+            } else {
+                Err(e)
+            }
         }
         read => read,
     }
@@ -601,9 +804,13 @@ impl Settings {
     /// as it is and copied to `settings.ini.bad`, which no save touches. True when that copy was made now (once per
     /// content), so the caller says so once.
     pub fn keep_damaged(dir: &Path) -> bool {
-        let Ok(bytes) = std::fs::read(dir.join("settings.ini")) else { return false };
+        let Ok(bytes) = std::fs::read(dir.join("settings.ini")) else {
+            return false;
+        };
         let bad = dir.join("settings.ini.bad");
-        is_damaged(&bytes) && !std::fs::read(&bad).is_ok_and(|b| b == bytes) && std::fs::write(&bad, &bytes).is_ok()
+        is_damaged(&bytes)
+            && !std::fs::read(&bad).is_ok_and(|b| b == bytes)
+            && std::fs::write(&bad, &bytes).is_ok()
     }
 
     pub fn load() -> Settings {
@@ -613,7 +820,8 @@ impl Settings {
     /// Missing or unreadable files yield defaults; builtin themes are always present and
     /// replaced by same-named theme files.
     pub fn load_from(dir: &Path) -> Settings {
-        let mut s = Settings::from_ini(&read_settings(&dir.join("settings.ini")).unwrap_or_default());
+        let mut s =
+            Settings::from_ini(&read_settings(&dir.join("settings.ini")).unwrap_or_default());
         let mut files: Vec<PathBuf> = std::fs::read_dir(dir.join("themes"))
             .into_iter()
             .flatten()
@@ -623,7 +831,12 @@ impl Settings {
             .collect();
         files.sort();
         for p in files {
-            let (Some(name), Ok(text)) = (p.file_stem().and_then(|n| n.to_str()), std::fs::read_to_string(&p)) else { continue };
+            let (Some(name), Ok(text)) = (
+                p.file_stem().and_then(|n| n.to_str()),
+                std::fs::read_to_string(&p),
+            ) else {
+                continue;
+            };
             let t = Theme::from_ini(name, &text);
             match s.themes.iter_mut().find(|x| x.name == name) {
                 Some(slot) => *slot = t,
@@ -639,26 +852,43 @@ impl Settings {
         let sections = parse_ini(text);
         let profiles: Vec<Profile> = sections
             .iter()
-            .filter_map(|(n, k)| n.strip_prefix("profile ").map(|name| Profile::from_section(name.trim(), k)))
+            .filter_map(|(n, k)| {
+                n.strip_prefix("profile ").map(|name| Profile::from_section(name.trim(), k))
+            })
             .collect();
         if !profiles.is_empty() {
             s.profiles = profiles;
         }
-        let general: Vec<&(String, String)> = sections.iter().filter(|(n, _)| n == "general").flat_map(|(_, k)| k).collect();
+        let general: Vec<&(String, String)> =
+            sections.iter().filter(|(n, _)| n == "general").flat_map(|(_, k)| k).collect();
         let get = |key: &str| general.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str());
         s.active = get("profile").map_or_else(|| s.profiles[0].name.clone(), str::to_string);
         if let Some(v) = get("language") {
             s.language = v.to_string();
         }
         s.format = loaded_format(get("format"));
-        s.keys = sections.iter().filter(|(n, _)| n == "keys").flat_map(|(_, k)| k.clone()).collect();
+        s.keys = sections
+            .iter()
+            .filter(|(n, _)| n == "keys")
+            .flat_map(|(_, k)| k.clone())
+            .collect();
 
-        let unknown: Vec<(String, String)> =
-            general.iter().filter(|(k, _)| !matches!(k.as_str(), "profile" | "language" | "format")).map(|&kv| kv.clone()).collect();
+        let unknown: Vec<(String, String)> = general
+            .iter()
+            .filter(|(k, _)| !matches!(k.as_str(), "profile" | "language" | "format"))
+            .map(|&kv| kv.clone())
+            .collect();
         if !unknown.is_empty() {
             s.extra.push(("general".into(), unknown));
         }
-        s.extra.extend(sections.iter().filter(|(n, _)| !matches!(n.as_str(), "general" | "keys") && !n.starts_with("profile ")).cloned());
+        s.extra.extend(
+            sections
+                .iter()
+                .filter(|(n, _)| {
+                    !matches!(n.as_str(), "general" | "keys") && !n.starts_with("profile ")
+                })
+                .cloned(),
+        );
         s
     }
 
@@ -688,7 +918,8 @@ impl Settings {
             ("profile".to_string(), self.active.clone()),
             ("language".to_string(), self.language.clone()),
         ];
-        general.extend(self.extra.iter().filter(|(n, _)| n == "general").flat_map(|(_, k)| k.clone()));
+        general
+            .extend(self.extra.iter().filter(|(n, _)| n == "general").flat_map(|(_, k)| k.clone()));
         let mut sections = vec![("general".to_string(), general)];
         sections.extend(self.profiles.iter().map(Profile::to_section));
         if !self.keys.is_empty() {
@@ -700,7 +931,10 @@ impl Settings {
 
     /// The active profile, or the first one if the name is unknown.
     pub fn active_profile(&self) -> &Profile {
-        self.profiles.iter().find(|p| p.name == self.active).unwrap_or(&self.profiles[0])
+        self.profiles
+            .iter()
+            .find(|p| p.name == self.active)
+            .unwrap_or(&self.profiles[0])
     }
 
     /// Falls back to "dark", then to the first theme.
@@ -727,16 +961,30 @@ impl Settings {
         let _ = std::fs::create_dir_all(dir.join("lang"));
         for t in &d.themes {
             let p = theme_path(dir, &t.name);
-            if std::fs::read_to_string(&p).is_ok_and(|text| Theme::is_legacy_default(&text) || Theme::is_1_2_1_default(&text)) {
+            if std::fs::read_to_string(&p).is_ok_and(|text| {
+                Theme::is_legacy_default(&text)
+                    || Theme::is_1_2_1_default(&text)
+                    || Theme::is_1_4_default(&text)
+            }) {
                 let _ = write_atomic(&p, t.to_ini());
             }
             write_new(p, t.to_ini());
         }
-        let themes = std::fs::read_dir(dir.join("themes")).into_iter().flatten().flatten().map(|e| e.path());
-        for (p, section) in std::iter::once((dir.join("settings.ini"), "general"))
-            .chain(themes.filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("ini"))).map(|p| (p, "theme")))
-        {
-            let text = if section == "general" { read_settings(&p) } else { std::fs::read_to_string(&p) };
+        let themes = std::fs::read_dir(dir.join("themes"))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.path());
+        for (p, section) in std::iter::once((dir.join("settings.ini"), "general")).chain(
+            themes
+                .filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("ini")))
+                .map(|p| (p, "theme")),
+        ) {
+            let text = if section == "general" {
+                read_settings(&p)
+            } else {
+                std::fs::read_to_string(&p)
+            };
             if let Some(text) = text.ok().and_then(|t| stamp_format(&t, section)) {
                 let _ = write_atomic(&p, text);
             }
@@ -749,10 +997,16 @@ mod tests {
     use super::*;
 
     fn tmp(tag: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("rexplorer-settings-{}", std::process::id())).join(tag);
+        let d = std::env::temp_dir()
+            .join(format!("rexplorer-settings-{}", std::process::id()))
+            .join(tag);
         let _ = std::fs::remove_dir_all(&d);
         // Another test's cleanup can remove the shared parent between the two steps of create_dir_all: try again.
-        assert!((0..5).any(|_| std::fs::create_dir_all(&d).is_ok()), "{}", d.display());
+        assert!(
+            (0..5).any(|_| std::fs::create_dir_all(&d).is_ok()),
+            "{}",
+            d.display()
+        );
         d
     }
 
@@ -766,29 +1020,71 @@ mod tests {
     #[test]
     fn a_damaged_settings_file_is_kept_and_copied_once() {
         assert!(is_damaged(&[0xff, 0xfe, 0x00, 0x41, 0x80]), "no UTF-8 text");
-        assert!(is_damaged(b"hello world\nfoo=bar\n[other]\nx=1\n"), "no known section");
-        assert!(!is_damaged(b"") && !is_damaged(b"  \r\n") && !is_damaged("\u{feff}".as_bytes()), "empty");
-        assert!(!is_damaged(b"[general]\nlanguage=en\n") && !is_damaged(b"[profile x]\nshow_hidden=true\n") && !is_damaged(b"; c\n[keys]\ncmd.x=Ctrl+T\n"));
-        assert!(!is_damaged(b"; only comments\r\n# here\r\n\r\n"), "comments only");
+        assert!(
+            is_damaged(b"hello world\nfoo=bar\n[other]\nx=1\n"),
+            "no known section"
+        );
+        assert!(
+            !is_damaged(b"") && !is_damaged(b"  \r\n") && !is_damaged("\u{feff}".as_bytes()),
+            "empty"
+        );
+        assert!(
+            !is_damaged(b"[general]\nlanguage=en\n")
+                && !is_damaged(b"[profile x]\nshow_hidden=true\n")
+                && !is_damaged(b"; c\n[keys]\ncmd.x=Ctrl+T\n")
+        );
+        assert!(
+            !is_damaged(b"; only comments\r\n# here\r\n\r\n"),
+            "comments only"
+        );
         let d = tmp("damaged");
         let bytes = [0xffu8, 0x00, 0x13, 0x37];
         std::fs::write(d.join("settings.ini"), bytes).unwrap();
         assert!(Settings::keep_damaged(&d), "copied and told");
         assert!(!Settings::keep_damaged(&d), "told once");
-        assert_eq!(std::fs::read(d.join("settings.ini")).unwrap(), bytes, "left as it is");
+        assert_eq!(
+            std::fs::read(d.join("settings.ini")).unwrap(),
+            bytes,
+            "left as it is"
+        );
         assert_eq!(std::fs::read(d.join("settings.ini.bad")).unwrap(), bytes);
-        assert_eq!(Settings::load_from(&d).profiles, Settings::default().profiles, "the defaults");
+        assert_eq!(
+            Settings::load_from(&d).profiles,
+            Settings::default().profiles,
+            "the defaults"
+        );
         Settings::ensure_files(&d);
-        assert_eq!(std::fs::read(d.join("settings.ini")).unwrap(), bytes, "not stamped over");
+        assert_eq!(
+            std::fs::read(d.join("settings.ini")).unwrap(),
+            bytes,
+            "not stamped over"
+        );
         // Text with no known section: left byte for byte by the start; the user's own change is saved, the copy kept.
         let text = b"hello world\nfoo=bar\n";
         std::fs::write(d.join("settings.ini"), text).unwrap();
         Settings::ensure_files(&d);
-        assert_eq!(std::fs::read(d.join("settings.ini")).unwrap(), text, "not stamped over");
+        assert_eq!(
+            std::fs::read(d.join("settings.ini")).unwrap(),
+            text,
+            "not stamped over"
+        );
         assert!(read_settings(&d.join("settings.ini")).is_err());
-        Settings { language: "es".into(), ..Settings::default() }.save_to(&d).unwrap();
-        assert_eq!(Settings::load_from(&d).language, "es", "a change is not lost");
-        assert_eq!(std::fs::read(d.join("settings.ini.bad")).unwrap(), text, "the damaged file's copy");
+        Settings {
+            language: "es".into(),
+            ..Settings::default()
+        }
+        .save_to(&d)
+        .unwrap();
+        assert_eq!(
+            Settings::load_from(&d).language,
+            "es",
+            "a change is not lost"
+        );
+        assert_eq!(
+            std::fs::read(d.join("settings.ini.bad")).unwrap(),
+            text,
+            "the damaged file's copy"
+        );
         std::fs::write(d.join("settings.ini"), "[general]\nlanguage=es\n").unwrap();
         assert!(!Settings::keep_damaged(&d), "a good file");
         cleanup("damaged");
@@ -797,7 +1093,10 @@ mod tests {
     #[test]
     fn utf16_and_ansi_settings_files_are_read() {
         let d = tmp("encodings");
-        let utf16: Vec<u8> = [0xff, 0xfe].into_iter().chain("[general]\r\nlanguage=es\r\n".encode_utf16().flat_map(u16::to_le_bytes)).collect();
+        let utf16: Vec<u8> = [0xff, 0xfe]
+            .into_iter()
+            .chain("[general]\r\nlanguage=es\r\n".encode_utf16().flat_map(u16::to_le_bytes))
+            .collect();
         std::fs::write(d.join("settings.ini"), &utf16).unwrap();
         assert!(!is_damaged(&utf16));
         assert_eq!(Settings::load_from(&d).language, "es");
@@ -807,17 +1106,38 @@ mod tests {
         assert!(!is_damaged(ansi) && !Settings::keep_damaged(&d));
         assert_eq!(Settings::load_from(&d).language, "es");
         Settings::ensure_files(&d);
-        assert!(std::str::from_utf8(&std::fs::read(d.join("settings.ini")).unwrap()).is_ok_and(|t| t.contains("language=es")), "saved as UTF-8");
+        assert!(
+            std::str::from_utf8(&std::fs::read(d.join("settings.ini")).unwrap())
+                .is_ok_and(|t| t.contains("language=es")),
+            "saved as UTF-8"
+        );
         cleanup("encodings");
     }
 
     #[test]
     fn contrast_never_read_or_written() {
         assert_eq!(Theme::light().contrast, None);
-        assert_eq!(Theme::from_ini("x", "[theme]
-dark=false").contrast, None);
-        let c = Contrast { highlight_text: 1, hot: 2, gray: 3, button_face: 4, button_text: 5 };
-        let ini = Theme { contrast: Some(c), ..Theme::light() }.to_ini();
+        assert_eq!(
+            Theme::from_ini(
+                "x",
+                "[theme]
+dark=false"
+            )
+            .contrast,
+            None
+        );
+        let c = Contrast {
+            highlight_text: 1,
+            hot: 2,
+            gray: 3,
+            button_face: 4,
+            button_text: 5,
+        };
+        let ini = Theme {
+            contrast: Some(c),
+            ..Theme::light()
+        }
+        .to_ini();
         assert!(!ini.contains("hot") && !ini.contains("contrast"), "{ini}");
         assert_eq!(Theme::from_ini("x", &ini).contrast, None);
     }
@@ -827,14 +1147,20 @@ dark=false").contrast, None);
         assert_eq!(resolve_theme_name("system", true), "dark");
         assert_eq!(resolve_theme_name("System", false), "light");
         assert_eq!(resolve_theme_name("sepia", true), "sepia");
-        assert_eq!(Settings::default().theme(resolve_theme_name("system", false)).name, "light");
+        assert_eq!(
+            Settings::default().theme(resolve_theme_name("system", false)).name,
+            "light"
+        );
     }
 
     #[test]
     fn ini_round_trip() {
         let text = "top = 1\n; comment\n# other\n[a b]\n  k =  v with  spaces \n\nx=y\n[empty]\n[a b]\nz=\n";
         let p = parse_ini(text);
-        assert_eq!(p[0], ("".to_string(), vec![("top".to_string(), "1".to_string())]));
+        assert_eq!(
+            p[0],
+            ("".to_string(), vec![("top".to_string(), "1".to_string())])
+        );
         assert_eq!(p[1].1[0], ("k".to_string(), "v with  spaces".to_string()));
         assert_eq!(p.len(), 4);
         assert_eq!(parse_ini(&write_ini(&p)), p);
@@ -877,6 +1203,8 @@ dark=false").contrast, None);
             single_click: true,
             restore_tabs: true,
             win_e_window: true,
+            tab_reuse: "focus".into(),
+            diag_log: true,
             search_delay_ms: 400,
             hover_preview_ms: 1500,
             underline_titles: "always".into(),
@@ -913,35 +1241,117 @@ dark=false").contrast, None);
 
     #[test]
     fn missing_new_keys_take_defaults() {
-        let p = Profile::from_section("x", &[("show_hidden".into(), "true".into()), ("search_delay_ms".into(), "junk".into())]);
+        let p = Profile::from_section(
+            "x",
+            &[("show_hidden".into(), "true".into()), ("search_delay_ms".into(), "junk".into())],
+        );
         assert!(p.show_hidden && p.show_extensions && !p.single_click);
         assert_eq!((p.search_delay_ms, p.hover_preview_ms), (250, 2000));
         assert_eq!(p.underline_titles, "hover");
-        assert!(p.show_recent && p.show_frequent && p.show_cloud_files && p.show_status && p.preview_handlers && p.search_system);
-        assert!(!p.item_checkboxes && !p.search_archives && !p.search_contents && !p.restore_tabs && !p.win_e_window);
-        assert!(!p.show_protected && !p.compact_view && !p.never_thumbnails && !p.full_path_title && p.item_tips);
+        assert!(
+            p.show_recent
+                && p.show_frequent
+                && p.show_cloud_files
+                && p.show_status
+                && p.preview_handlers
+                && p.search_system
+        );
+        assert!(
+            !p.item_checkboxes
+                && !p.search_archives
+                && !p.search_contents
+                && !p.restore_tabs
+                && !p.win_e_window
+        );
+        assert!(
+            !p.show_protected
+                && !p.compact_view
+                && !p.never_thumbnails
+                && !p.full_path_title
+                && p.item_tips
+        );
         assert!(!p.check_updates, "the update check is opt-in");
-        assert!(!Profile::from_section("x", &[("check_updates".into(), "junk".into())]).check_updates);
+        assert!(
+            !Profile::from_section("x", &[("check_updates".into(), "junk".into())]).check_updates
+        );
         // Absent (or unreadable): the tree follows Explorer's "Expand to open folder"; set: the profile decides.
         assert_eq!(p.expand_to_folder, None);
-        assert_eq!(Profile::from_section("x", &[("expand_to_folder".into(), "false".into())]).expand_to_folder, Some(false));
-        assert!(!Profile::default_profile().to_section().1.iter().any(|(k, _)| k == "expand_to_folder"), "not written unless set");
-        assert_eq!(Profile::from_section("x", &[("underline_titles".into(), "junk".into())]).underline_titles, "hover");
-        let hover = |v: &str| Profile::from_section("x", &[("hover_preview_ms".into(), v.into())]).hover_preview_ms;
-        assert_eq!((hover("5"), hover("1500"), hover("999999"), hover("junk")), (200, 1500, 10000, 2000));
+        assert_eq!(
+            Profile::from_section("x", &[("expand_to_folder".into(), "false".into())])
+                .expand_to_folder,
+            Some(false)
+        );
+        assert!(
+            !Profile::default_profile()
+                .to_section()
+                .1
+                .iter()
+                .any(|(k, _)| k == "expand_to_folder"),
+            "not written unless set"
+        );
+        assert_eq!(
+            Profile::from_section("x", &[("underline_titles".into(), "junk".into())])
+                .underline_titles,
+            "hover"
+        );
+        assert_eq!(p.tab_reuse, "off");
+        assert_eq!(
+            Profile::from_section("x", &[("tab_reuse".into(), "FOCUS".into())]).tab_reuse,
+            "focus"
+        );
+        assert_eq!(
+            Profile::from_section("x", &[("tab_reuse".into(), "junk".into())]).tab_reuse,
+            "off"
+        );
+        assert!(!p.diag_log, "diagnostic streaming is opt-in");
+        assert!(Profile::from_section("x", &[("diag_log".into(), "true".into())]).diag_log);
+        assert!(!Profile::from_section("x", &[("diag_log".into(), "junk".into())]).diag_log);
+        let hover = |v: &str| {
+            Profile::from_section("x", &[("hover_preview_ms".into(), v.into())]).hover_preview_ms
+        };
+        assert_eq!(
+            (hover("5"), hover("1500"), hover("999999"), hover("junk")),
+            (200, 1500, 10000, 2000)
+        );
     }
 
     #[test]
     fn palettes() {
         let (l, d) = (Theme::light(), Theme::dark());
-        let all = |t: &Theme| [t.background, t.surface, t.text, t.secondary_text, t.accent, t.selection, t.border].map(format_color);
-        assert_eq!(all(&l), ["#F1F3F6", "#FFFFFF", "#192332", "#596270", "#005FB8", "#D9EAFF", "#D5DBE3"]);
-        assert_eq!(all(&d), ["#202328", "#282C32", "#F2F5FA", "#AEB9C8", "#67BCFF", "#233E57", "#3B424C"]);
+        let all = |t: &Theme| {
+            [
+                t.background,
+                t.surface,
+                t.text,
+                t.secondary_text,
+                t.accent,
+                t.selection,
+                t.border,
+            ]
+            .map(format_color)
+        };
+        assert_eq!(
+            all(&l),
+            ["#F5F6F8", "#FFFFFF", "#202A39", "#526075", "#245B9C", "#E8EFF8", "#DFE4EB"]
+        );
+        assert_eq!(
+            all(&d),
+            ["#1B212B", "#232B36", "#E8EDF4", "#A2B2C4", "#8AB8E8", "#2A3D55", "#333E4D"]
+        );
         assert_eq!(l.font_size, 10);
         // A partial file keeps the built-in surface; one that sets only a background uses it for the surface.
-        assert_eq!(Theme::from_ini("x", "[theme]\ndark=false\naccent=#010203\n").surface, l.surface);
-        assert_eq!(Theme::from_ini("x", "[theme]\nbackground=#101010\n").surface, 0x101010);
-        assert_eq!(Theme::from_ini("x", "[theme]\nsurface=#123456\n").surface, 0x563412);
+        assert_eq!(
+            Theme::from_ini("x", "[theme]\ndark=false\naccent=#010203\n").surface,
+            l.surface
+        );
+        assert_eq!(
+            Theme::from_ini("x", "[theme]\nbackground=#101010\n").surface,
+            0x101010
+        );
+        assert_eq!(
+            Theme::from_ini("x", "[theme]\nsurface=#123456\n").surface,
+            0x563412
+        );
         assert_eq!(Theme::from_ini("dark", &d.to_ini()), d);
     }
 
@@ -957,7 +1367,10 @@ dark=false").contrast, None);
         Settings::ensure_files(&d);
         assert_eq!(Settings::load_from(&d).theme("dark"), &Theme::dark());
         // The edited one is only stamped with the format.
-        assert_eq!(std::fs::read_to_string(d.join("themes/light.ini")).unwrap(), edited.replace("[theme]\n", "[theme]\nformat=1\n"));
+        assert_eq!(
+            std::fs::read_to_string(d.join("themes/light.ini")).unwrap(),
+            edited.replace("[theme]\n", "[theme]\nformat=1\n")
+        );
         cleanup("legacy");
     }
 
@@ -966,7 +1379,12 @@ dark=false").contrast, None);
         let d = tmp("stock121");
         std::fs::create_dir_all(d.join("themes")).unwrap();
         let [light, dark] = Theme::stock_1_2_1();
-        assert!(light.contains("background=#F5F5F7\n") && light.contains("selection=#D3E9FF\n") && light.contains("border=#E4E4E6\n"), "{light}");
+        assert!(
+            light.contains("background=#F5F5F7\n")
+                && light.contains("selection=#D3E9FF\n")
+                && light.contains("border=#E4E4E6\n"),
+            "{light}"
+        );
         assert!(dark.contains("selection=#21374D\n"), "{dark}");
         // Unedited (CRLF too) is migrated; a changed value, a comment, an extra key or a missing key is not.
         std::fs::write(d.join("themes/light.ini"), light.replace('\n', "\r\n")).unwrap();
@@ -974,7 +1392,10 @@ dark=false").contrast, None);
         let kept = [
             ("edited", light.replace("#0A84FF", "#FF0000")),
             ("comment", light.replace("[theme]\n", "[theme]\n; mine\n")),
-            ("extra", light.replace("font_size=10\n", "font_size=10\nwallpaper=x\n")),
+            (
+                "extra",
+                light.replace("font_size=10\n", "font_size=10\nwallpaper=x\n"),
+            ),
             ("partial", light.replace("border=#E4E4E6\n", "")),
             ("bigger", light.replace("font_size=10", "font_size=12")),
         ];
@@ -983,11 +1404,41 @@ dark=false").contrast, None);
         }
         Settings::ensure_files(&d);
         let s = Settings::load_from(&d);
-        assert_eq!((s.theme("light"), s.theme("dark")), (&Theme::light(), &Theme::dark()));
+        assert_eq!(
+            (s.theme("light"), s.theme("dark")),
+            (&Theme::light(), &Theme::dark())
+        );
         for (n, text) in &kept {
-            assert_eq!(&std::fs::read_to_string(d.join(format!("themes/{n}.ini"))).unwrap(), text, "{n} untouched");
+            assert_eq!(
+                &std::fs::read_to_string(d.join(format!("themes/{n}.ini"))).unwrap(),
+                text,
+                "{n} untouched"
+            );
         }
         cleanup("stock121");
+    }
+
+    #[test]
+    fn stock_1_4_files_get_the_new_palette_and_edited_ones_stay() {
+        let d = tmp("stock14");
+        std::fs::create_dir_all(d.join("themes")).unwrap();
+        let [light, dark] = Theme::stock_1_4();
+        std::fs::write(d.join("themes/light.ini"), light.replace('\n', "\r\n")).unwrap();
+        std::fs::write(d.join("themes/dark.ini"), &dark).unwrap();
+        let edited = light.replace("#005FB8", "#FF0000");
+        std::fs::write(d.join("themes/mine.ini"), &edited).unwrap();
+        Settings::ensure_files(&d);
+        let s = Settings::load_from(&d);
+        assert_eq!(
+            (s.theme("light"), s.theme("dark")),
+            (&Theme::light(), &Theme::dark())
+        );
+        assert_eq!(
+            std::fs::read_to_string(d.join("themes/mine.ini")).unwrap(),
+            edited,
+            "edited untouched"
+        );
+        cleanup("stock14");
     }
 
     #[test]
@@ -996,14 +1447,32 @@ dark=false").contrast, None);
                     accent=#050505\nselection=#060606\nborder=#070707\nfont=Comic Sans MS\nfont_size=14\n";
         let t = Theme::from_ini("mine", mine);
         assert_eq!(
-            [t.background, t.surface, t.text, t.secondary_text, t.accent, t.selection, t.border],
+            [
+                t.background,
+                t.surface,
+                t.text,
+                t.secondary_text,
+                t.accent,
+                t.selection,
+                t.border
+            ],
             [0x010101, 0x020202, 0x030303, 0x040404, 0x050505, 0x060606, 0x070707]
         );
-        assert_eq!((t.mica, t.font.as_str(), t.font_size), (false, "Comic Sans MS", 14));
+        assert_eq!(
+            (t.mica, t.font.as_str(), t.font_size),
+            (false, "Comic Sans MS", 14)
+        );
         // One key set: that key wins, the rest come from the built-in it names.
         let one = Theme::from_ini("one", "[theme]\ndark=true\naccent=#ABCDEF\n");
         assert_eq!(one.accent, parse_color("#ABCDEF").unwrap());
-        assert_eq!((one.background, one.selection, one.border), (Theme::dark().background, Theme::dark().selection, Theme::dark().border));
+        assert_eq!(
+            (one.background, one.selection, one.border),
+            (
+                Theme::dark().background,
+                Theme::dark().selection,
+                Theme::dark().border
+            )
+        );
     }
 
     /// settings.ini as 0.1.0 through 0.1.4 wrote it on a first run (their writers are identical).
@@ -1022,12 +1491,32 @@ dark=false").contrast, None);
     #[test]
     fn v0_1_files_migrate_and_round_trip() {
         assert_eq!(Settings::from_ini(SETTINGS_0_1), Settings::default());
-        let s = Settings::from_ini(&format!("{SETTINGS_0_1}{SETTINGS_0_1_EDITED}").replace("profile=default", "profile=work"));
+        let s = Settings::from_ini(
+            &format!("{SETTINGS_0_1}{SETTINGS_0_1_EDITED}")
+                .replace("profile=default", "profile=work"),
+        );
         let work = s.active_profile();
-        assert_eq!((work.name.as_str(), work.theme.as_str(), work.view.as_str(), work.show_hidden), ("work", "sepia", "icons", true));
-        assert_eq!(work.bookmarks, vec![("Repos".to_string(), r"C:\Users\x\My Repos".to_string())]);
-        assert!(!work.restore_tabs && !work.win_e_window && work.extra.is_empty(), "keys added after 0.1.x take their defaults");
-        assert_eq!((s.format, s.language.as_str(), s.keys.len(), s.extra.len()), (FORMAT, "system", 1, 0));
+        assert_eq!(
+            (
+                work.name.as_str(),
+                work.theme.as_str(),
+                work.view.as_str(),
+                work.show_hidden
+            ),
+            ("work", "sepia", "icons", true)
+        );
+        assert_eq!(
+            work.bookmarks,
+            vec![("Repos".to_string(), r"C:\Users\x\My Repos".to_string())]
+        );
+        assert!(
+            !work.restore_tabs && !work.win_e_window && work.extra.is_empty(),
+            "keys added after 0.1.x take their defaults"
+        );
+        assert_eq!(
+            (s.format, s.language.as_str(), s.keys.len(), s.extra.len()),
+            (FORMAT, "system", 1, 0)
+        );
         let text = s.settings_text();
         assert!(text.starts_with("[general]\nformat=1\n"), "{text}");
         assert_eq!(Settings::from_ini(&text), s);
@@ -1036,7 +1525,13 @@ dark=false").contrast, None);
         let [stock_light, stock_dark] = Theme::stock_1_2_1();
         assert_eq!(Theme::from_ini("dark", DARK_0_1).to_ini(), stock_dark);
         let light = Theme::from_ini("light", LIGHT_0_1);
-        assert_eq!(light, Theme { icon_theme: Some("fluent".into()), ..Theme::from_ini("light", &stock_light) });
+        assert_eq!(
+            light,
+            Theme {
+                icon_theme: Some("fluent".into()),
+                ..Theme::from_ini("light", &stock_light)
+            }
+        );
         assert!(light.to_ini().starts_with("[theme]\nformat=1\n"));
         assert_eq!(Theme::from_ini("light", &light.to_ini()), light);
     }
@@ -1046,17 +1541,29 @@ dark=false").contrast, None);
         let text = "[general]\nformat=1\nprofile=default\nlanguage=es\nwindow=max\n\n[profile default]\nview=list\nzoom=3\n\n\
             [keys]\ncmd.future=Ctrl+J\n\n[plugins]\nx=1\n";
         let s = Settings::from_ini(text);
-        assert_eq!(s.active_profile().extra, vec![("zoom".to_string(), "3".to_string())]);
-        assert_eq!(s.keys, vec![("cmd.future".to_string(), "Ctrl+J".to_string())]);
+        assert_eq!(
+            s.active_profile().extra,
+            vec![("zoom".to_string(), "3".to_string())]
+        );
+        assert_eq!(
+            s.keys,
+            vec![("cmd.future".to_string(), "Ctrl+J".to_string())]
+        );
         let out = s.settings_text();
         for line in ["window=max", "zoom=3", "cmd.future=Ctrl+J", "[plugins]\nx=1"] {
             assert!(out.contains(line), "{line} in {out}");
         }
         assert_eq!(Settings::from_ini(&out), s);
 
-        let t = Theme::from_ini("x", "top=1\n[theme]\naccent=#010203\nglass=0.5\n[extra]\nk=v\n");
+        let t = Theme::from_ini(
+            "x",
+            "top=1\n[theme]\naccent=#010203\nglass=0.5\n[extra]\nk=v\n",
+        );
         let ini = t.to_ini();
-        assert!(ini.starts_with("top=1\n") && ini.contains("glass=0.5") && ini.contains("[extra]\nk=v"), "{ini}");
+        assert!(
+            ini.starts_with("top=1\n") && ini.contains("glass=0.5") && ini.contains("[extra]\nk=v"),
+            "{ini}"
+        );
         assert_eq!(Theme::from_ini("x", &ini), t);
     }
 
@@ -1068,7 +1575,10 @@ dark=false").contrast, None);
             assert_eq!(icon(bad), None, "{bad}");
         }
         let size = |v: &str| Theme::from_ini("x", &format!("[theme]\nfont_size={v}\n")).font_size;
-        assert_eq!((size("2000000000"), size("-4"), size("12"), size("junk")), (72, 6, 12, Theme::from_ini("x", "").font_size));
+        assert_eq!(
+            (size("2000000000"), size("-4"), size("12"), size("junk")),
+            (72, 6, 12, Theme::from_ini("x", "").font_size)
+        );
     }
 
     #[test]
@@ -1088,27 +1598,55 @@ dark=false").contrast, None);
 
     #[test]
     fn newer_formats_are_read_and_not_overwritten() {
-        assert_eq!((loaded_format(None), loaded_format(Some("junk")), loaded_format(Some("0")), loaded_format(Some(" 7 "))), (1, 1, 1, 7));
+        assert_eq!(
+            (
+                loaded_format(None),
+                loaded_format(Some("junk")),
+                loaded_format(Some("0")),
+                loaded_format(Some(" 7 "))
+            ),
+            (1, 1, 1, 7)
+        );
         let d = tmp("newer");
         std::fs::create_dir_all(d.join("themes")).unwrap();
-        let ini = "[general]\nformat=7\nprofile=default\n[profile default]\nview=list\nfont_size=10.5\n";
+        let ini =
+            "[general]\nformat=7\nprofile=default\n[profile default]\nview=list\nfont_size=10.5\n";
         let theme = "[theme]\nformat=7\naccent=#010203\nfont_size=10.5\n";
         std::fs::write(d.join("settings.ini"), ini).unwrap();
         std::fs::write(d.join("themes/sepia.ini"), theme).unwrap();
         let s = Settings::load_from(&d);
-        assert_eq!((s.format, s.active_profile().view.as_str(), s.theme("sepia").format), (7, "list", 7));
+        assert_eq!(
+            (
+                s.format,
+                s.active_profile().view.as_str(),
+                s.theme("sepia").format
+            ),
+            (7, "list", 7)
+        );
         assert_eq!(s.theme("sepia").accent, 0x0003_0201);
         s.save_to(&d).unwrap();
         Settings::ensure_files(&d);
-        assert_eq!(std::fs::read_to_string(d.join("settings.ini")).unwrap(), ini);
-        assert_eq!(std::fs::read_to_string(d.join("themes/sepia.ini")).unwrap(), theme);
+        assert_eq!(
+            std::fs::read_to_string(d.join("settings.ini")).unwrap(),
+            ini
+        );
+        assert_eq!(
+            std::fs::read_to_string(d.join("themes/sepia.ini")).unwrap(),
+            theme
+        );
         cleanup("newer");
     }
 
     #[test]
     fn stamping_keeps_the_rest_of_the_file() {
-        assert_eq!(stamp_format("\u{feff}[general]\r\n; note\r\nprofile=a\r\n", "general").unwrap(), "\u{feff}[general]\r\nformat=1\r\n; note\r\nprofile=a\r\n");
-        assert_eq!(stamp_format("[profile a]\nview=list\n", "general").unwrap(), "[profile a]\nview=list\n[general]\nformat=1\n");
+        assert_eq!(
+            stamp_format("\u{feff}[general]\r\n; note\r\nprofile=a\r\n", "general").unwrap(),
+            "\u{feff}[general]\r\nformat=1\r\n; note\r\nprofile=a\r\n"
+        );
+        assert_eq!(
+            stamp_format("[profile a]\nview=list\n", "general").unwrap(),
+            "[profile a]\nview=list\n[general]\nformat=1\n"
+        );
         assert_eq!(stamp_format("", "theme").unwrap(), "[theme]\nformat=1\n");
         assert_eq!(stamp_format("[theme]\nformat=2\n", "theme"), None);
     }
@@ -1121,11 +1659,24 @@ dark=false").contrast, None);
         std::fs::write(d.join("themes/sepia.ini"), LIGHT_0_1).unwrap();
         Settings::ensure_files(&d);
         let once = std::fs::read_to_string(d.join("settings.ini")).unwrap();
-        assert!(once.starts_with("[general]\nformat=1\nprofile=default\n"), "{once}");
-        assert!(std::fs::read_to_string(d.join("themes/sepia.ini")).unwrap().starts_with("[theme]\nformat=1\n"));
+        assert!(
+            once.starts_with("[general]\nformat=1\nprofile=default\n"),
+            "{once}"
+        );
+        assert!(
+            std::fs::read_to_string(d.join("themes/sepia.ini"))
+                .unwrap()
+                .starts_with("[theme]\nformat=1\n")
+        );
         Settings::ensure_files(&d);
-        assert_eq!(std::fs::read_to_string(d.join("settings.ini")).unwrap(), once);
-        assert_eq!(Settings::load_from(&d).profiles, Settings::from_ini(SETTINGS_0_1).profiles);
+        assert_eq!(
+            std::fs::read_to_string(d.join("settings.ini")).unwrap(),
+            once
+        );
+        assert_eq!(
+            Settings::load_from(&d).profiles,
+            Settings::from_ini(SETTINGS_0_1).profiles
+        );
         cleanup("stamp");
     }
 
@@ -1134,9 +1685,13 @@ dark=false").contrast, None);
         let d = tmp("lang");
         assert_eq!(Settings::default().language, "system");
         assert_eq!(Settings::load_from(&d).language, "system");
-        std::fs::write(d.join("settings.ini"), "[general]
+        std::fs::write(
+            d.join("settings.ini"),
+            "[general]
 language=es
-").unwrap();
+",
+        )
+        .unwrap();
         assert_eq!(Settings::load_from(&d).language, "es");
         cleanup("lang");
     }

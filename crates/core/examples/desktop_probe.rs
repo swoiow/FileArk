@@ -17,7 +17,15 @@ fn main() {
     let _c = ComInit::sta();
     let root = unsafe { windows::Win32::UI::Shell::SHGetDesktopFolder() }.expect("desktop root");
     let view = DesktopView::find().expect("desktop view");
-    let name = |i: usize| view.item(i).map(|pidl| ShellItem { parent: root.clone(), pidl }.display_name());
+    let name = |i: usize| {
+        view.item(i).map(|pidl| {
+            ShellItem {
+                parent: root.clone(),
+                pidl,
+            }
+            .display_name()
+        })
+    };
     for i in 0.. {
         match name(i) {
             Ok(n) => println!("item {i}: {n}"),
@@ -33,18 +41,44 @@ fn main() {
     if std::env::args().any(|a| a == "--refresh") {
         println!("refresh: {:?}", view.refresh());
     }
-    if let Some(n) = std::env::args().skip_while(|a| a != "--select").nth(1).and_then(|s| s.parse::<usize>().ok()) {
+    if let Some(n) = std::env::args()
+        .skip_while(|a| a != "--select")
+        .nth(1)
+        .and_then(|s| s.parse::<usize>().ok())
+    {
         let sel = DesktopView::selection(list).unwrap_or_default();
-        println!("select_for_menu({n}): {:?}", view.select_for_menu(Some(n), &sel));
+        println!(
+            "select_for_menu({n}): {:?}",
+            view.select_for_menu(Some(n), &sel)
+        );
         println!("selection after: {:?}", DesktopView::selection(list));
     }
     for i in [0usize, 5] {
         let p = view.item_point(list, i).expect("item position");
-        let probe = POINT { x: p.x + 20, y: p.y + 20 };
-        println!("item {i} at ({},{}); hit test at ({},{}) -> {:?}", p.x, p.y, probe.x, probe.y, DesktopView::index_at(list, probe));
+        let probe = POINT {
+            x: p.x + 20,
+            y: p.y + 20,
+        };
+        println!(
+            "item {i} at ({},{}); hit test at ({},{}) -> {:?}",
+            p.x,
+            p.y,
+            probe.x,
+            probe.y,
+            DesktopView::index_at(list, probe)
+        );
     }
     let r = view.item_point(list, 0).unwrap();
-    println!("hit test far below item 0 -> {:?}", DesktopView::index_at(list, POINT { x: r.x + 3000, y: r.y + 3000 }));
+    println!(
+        "hit test far below item 0 -> {:?}",
+        DesktopView::index_at(
+            list,
+            POINT {
+                x: r.x + 3000,
+                y: r.y + 3000
+            }
+        )
+    );
 }
 
 /// The desktop's list: Progman's, or the WorkerW that hosts it once the wallpaper has animated.

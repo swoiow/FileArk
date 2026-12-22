@@ -4,16 +4,64 @@ use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::Graphics::Gdi::DeleteObject;
 use windows::Win32::System::Com::{IDataObject, IPersist};
 use windows::Win32::UI::Shell::{
-    CMF_CANRENAME, CMF_DEFAULTONLY, CMF_EXPLORE, CMF_EXTENDEDVERBS, CMF_NORMAL,
+    BHID_DataObject,
+    CMF_CANRENAME,
+    CMF_DEFAULTONLY,
+    CMF_EXPLORE,
+    CMF_EXTENDEDVERBS,
+    CMF_NORMAL,
     CMF_OPTIMIZEFORINVOKE,
-    CMIC_MASK_PTINVOKE, CMIC_MASK_SHIFT_DOWN, CMINVOKECOMMANDINFO, CMINVOKECOMMANDINFOEX,
-    FOLDERID_Desktop, GCS_VERBW, IContextMenu, IContextMenu2, IContextMenu3, ILCombine, KF_FLAG_DEFAULT, SEE_MASK_NOASYNC, SEE_MASK_UNICODE, SHCreateShellItemArrayFromIDLists, BHID_DataObject,
-    SHGetDesktopFolder, SHGetKnownFolderPath, SHMultiFileProperties,
+    CMIC_MASK_PTINVOKE,
+    CMIC_MASK_SHIFT_DOWN,
+    CMINVOKECOMMANDINFO,
+    CMINVOKECOMMANDINFOEX,
+    FOLDERID_Desktop,
+    GCS_VERBW,
+    IContextMenu,
+    IContextMenu2,
+    IContextMenu3,
+    ILCombine,
+    KF_FLAG_DEFAULT,
+    SEE_MASK_NOASYNC,
+    SEE_MASK_UNICODE,
+    SHCreateShellItemArrayFromIDLists,
+    SHGetDesktopFolder,
+    SHGetKnownFolderPath,
+    SHMultiFileProperties,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreatePopupMenu, DeleteMenu, DestroyMenu, GET_MENU_DEFAULT_ITEM_FLAGS, GMDI_GOINTOPOPUPS, GetMenuDefaultItem, GetMenuItemCount, GetMenuItemID,
-    GetMenuItemInfoW, GetMenuStringW, GetSubMenu, HMENU, InsertMenuItemW, InsertMenuW, MENUITEMINFOW, MF_BYCOMMAND, MF_BYPOSITION, MF_POPUP, MF_STRING, MFT_SEPARATOR, MFT_STRING, MIIM_BITMAP, MIIM_FTYPE, MIIM_ID, MIIM_STRING, SW_SHOWNORMAL, TPM_LAYOUTRTL, TPM_RETURNCMD,
-    TPM_NOANIMATION, TPM_RIGHTBUTTON, TrackPopupMenuEx, WM_INITMENUPOPUP,
+    CreatePopupMenu,
+    DeleteMenu,
+    DestroyMenu,
+    GET_MENU_DEFAULT_ITEM_FLAGS,
+    GMDI_GOINTOPOPUPS,
+    GetMenuDefaultItem,
+    GetMenuItemCount,
+    GetMenuItemID,
+    GetMenuItemInfoW,
+    GetMenuStringW,
+    GetSubMenu,
+    HMENU,
+    InsertMenuItemW,
+    InsertMenuW,
+    MENUITEMINFOW,
+    MF_BYCOMMAND,
+    MF_BYPOSITION,
+    MF_POPUP,
+    MF_STRING,
+    MFT_SEPARATOR,
+    MFT_STRING,
+    MIIM_BITMAP,
+    MIIM_FTYPE,
+    MIIM_ID,
+    MIIM_STRING,
+    SW_SHOWNORMAL,
+    TPM_LAYOUTRTL,
+    TPM_NOANIMATION,
+    TPM_RETURNCMD,
+    TPM_RIGHTBUTTON,
+    TrackPopupMenuEx,
+    WM_INITMENUPOPUP,
 };
 use windows::core::{HSTRING, Interface, PCSTR, PCWSTR, PSTR, PWSTR, Result};
 
@@ -92,16 +140,28 @@ impl ContextMenu {
     pub fn for_items(folder: &ShellFolder, items: &[&ShellItem], hwnd: HWND) -> Result<Self> {
         let pidls: Vec<_> = items.iter().map(|i| i.pidl.as_ptr()).collect();
         let menu: IContextMenu = unsafe { folder.folder.GetUIObjectOf(hwnd, &pidls, None)? };
-        Self::new(menu, Built::Items(items.iter().map(|i| (*i).clone()).collect()))
+        Self::new(
+            menu,
+            Built::Items(items.iter().map(|i| (*i).clone()).collect()),
+        )
     }
 
     /// Items of several folders, each with its folder's absolute PIDL (search results): the desktop folder builds
     /// one menu over their absolute PIDLs, as no single parent folder holds them all.
     pub fn for_scattered(items: &[(&Pidl, &ShellItem)], hwnd: HWND) -> Result<Self> {
-        let abs: Vec<Pidl> = items.iter().map(|(f, i)| unsafe { Pidl::from_raw(ILCombine(Some(f.as_ptr()), Some(i.pidl.as_ptr()))) }).collect();
+        let abs: Vec<Pidl> = items
+            .iter()
+            .map(|(f, i)| unsafe {
+                Pidl::from_raw(ILCombine(Some(f.as_ptr()), Some(i.pidl.as_ptr())))
+            })
+            .collect();
         let pidls: Vec<_> = abs.iter().map(Pidl::as_ptr).collect();
-        let menu: IContextMenu = unsafe { SHGetDesktopFolder()?.GetUIObjectOf(hwnd, &pidls, None)? };
-        let mut m = Self::new(menu, Built::Items(items.iter().map(|(_, i)| (*i).clone()).collect()))?;
+        let menu: IContextMenu =
+            unsafe { SHGetDesktopFolder()?.GetUIObjectOf(hwnd, &pidls, None)? };
+        let mut m = Self::new(
+            menu,
+            Built::Items(items.iter().map(|(_, i)| (*i).clone()).collect()),
+        )?;
         m.scattered = abs;
         Ok(m)
     }
@@ -110,7 +170,9 @@ impl ContextMenu {
         let menu: IContextMenu = unsafe { folder.folder.CreateViewObject(hwnd)? };
         // The desktop root has no path of its own; its background is the user's Desktop folder.
         let path = if folder.pidl.is_empty() {
-            unsafe { SHGetKnownFolderPath(&FOLDERID_Desktop, KF_FLAG_DEFAULT, None) }.ok().map(|p| unsafe { take_cotaskmem_string(p) })
+            unsafe { SHGetKnownFolderPath(&FOLDERID_Desktop, KF_FLAG_DEFAULT, None) }
+                .ok()
+                .map(|p| unsafe { take_cotaskmem_string(p) })
         } else {
             Some(folder.parsing_name.clone()).filter(|p| !p.starts_with("::"))
         };
@@ -122,6 +184,7 @@ impl ContextMenu {
     /// registered handler, and one of them (Work Folders, Windows 11) leaves a thread behind for each menu.
     pub fn builtin(folder: &ShellFolder, items: &[&ShellItem], hwnd: HWND) -> Result<Self> {
         use std::mem::ManuallyDrop;
+
         use windows::Win32::UI::Shell::{DEFCONTEXTMENU, SHCreateDefaultContextMenu};
         // The API takes mutable pointers but only reads them.
         let mut pidls: Vec<_> = items.iter().map(|i| i.pidl.as_ptr().cast_mut()).collect();
@@ -130,7 +193,11 @@ impl ContextMenu {
             pidlFolder: folder.pidl.as_ptr().cast_mut(),
             psf: ManuallyDrop::new(Some(folder.folder.clone())),
             cidl: pidls.len() as u32,
-            apidl: if pidls.is_empty() { std::ptr::null_mut() } else { pidls.as_mut_ptr() },
+            apidl: if pidls.is_empty() {
+                std::ptr::null_mut()
+            } else {
+                pidls.as_mut_ptr()
+            },
             ..Default::default()
         };
         let menu: Result<IContextMenu> = unsafe { SHCreateDefaultContextMenu(&dcm) };
@@ -145,13 +212,30 @@ impl ContextMenu {
 
     fn new(menu: IContextMenu, built: Built) -> Result<Self> {
         let hmenu = unsafe { CreatePopupMenu()? };
-        Ok(ContextMenu { menu2: menu.cast().ok(), menu3: menu.cast().ok(), menu, hmenu, built, scattered: Vec::new(), hidden: Vec::new(), after_open: Vec::new() })
+        Ok(ContextMenu {
+            menu2: menu.cast().ok(),
+            menu3: menu.cast().ok(),
+            menu,
+            hmenu,
+            built,
+            scattered: Vec::new(),
+            hidden: Vec::new(),
+            after_open: Vec::new(),
+        })
     }
 
     /// Shows the caller's `menu` at screen point (x, y) with the shell's entries inserted at position `at`, and
     /// invokes a chosen shell command. The caller's entries carry ids `OWN_FIRST + n` and come back as
     /// `Picked::Own(n)`. The owning window must forward menu messages to `handle_message` while this runs.
-    pub fn show_in(&self, hwnd: HWND, menu: HMENU, at: u32, x: i32, y: i32, extended: bool) -> Result<Picked> {
+    pub fn show_in(
+        &self,
+        hwnd: HWND,
+        menu: HMENU,
+        at: u32,
+        x: i32,
+        y: i32,
+        extended: bool,
+    ) -> Result<Picked> {
         let prepared = self.prepare(menu, at, extended)?;
         self.track(hwnd, menu, &prepared, x, y)
     }
@@ -168,27 +252,60 @@ impl ContextMenu {
             self.insert_after_open(menu, at);
             let (selection, cmds) = self.add_packaged(menu, at);
             let compress = self.add_compress(menu, at);
-            Ok(Prepared { selection, cmds, compress })
+            Ok(Prepared {
+                selection,
+                cmds,
+                compress,
+            })
         }
     }
 
     /// The other half of `show_in`: shows a prepared menu and runs the pick.
-    pub fn track(&self, hwnd: HWND, menu: HMENU, prepared: &Prepared, x: i32, y: i32) -> Result<Picked> {
-        let Prepared { selection, cmds, compress } = prepared;
+    pub fn track(
+        &self,
+        hwnd: HWND,
+        menu: HMENU,
+        prepared: &Prepared,
+        x: i32,
+        y: i32,
+    ) -> Result<Picked> {
+        let Prepared {
+            selection,
+            cmds,
+            compress,
+        } = prepared;
         unsafe {
             // TPM_LAYOUTRTL mirrors the alignment too: left alignment then opens the menu leftwards from the point.
-            let rtl = if crate::i18n::is_rtl() { TPM_LAYOUTRTL.0 } else { 0 };
+            let rtl = if crate::i18n::is_rtl() {
+                TPM_LAYOUTRTL.0
+            } else {
+                0
+            };
             // Without the fade-in: Windows now and then never paints a menu it fades in, which stays white until hovered.
-            let picked = TrackPopupMenuEx(menu, (TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_NOANIMATION).0 | rtl, x, y, hwnd, None).0 as u32;
+            let picked = TrackPopupMenuEx(
+                menu,
+                (TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_NOANIMATION).0 | rtl,
+                x,
+                y,
+                hwnd,
+                None,
+            )
+            .0 as u32;
             if picked >= OWN_FIRST {
                 return Ok(Picked::Own((picked - OWN_FIRST) as usize));
             }
             if (COMPRESS_FIRST..OWN_FIRST).contains(&picked) {
-                packaged::compress_invoke_on(compress, &self.item_array()?, (picked - COMPRESS_FIRST) as usize)?;
+                packaged::compress_invoke_on(
+                    compress,
+                    &self.item_array()?,
+                    (picked - COMPRESS_FIRST) as usize,
+                )?;
                 return Ok(Picked::Invoked(String::new()));
             }
             if (PACKAGED_FIRST..COMPRESS_FIRST).contains(&picked) {
-                let Some(cmd) = cmds.get((picked - PACKAGED_FIRST) as usize) else { return Ok(Picked::Cancelled) };
+                let Some(cmd) = cmds.get((picked - PACKAGED_FIRST) as usize) else {
+                    return Ok(Picked::Cancelled);
+                };
                 packaged::invoke(&cmd.clsid, &selection.1)?;
                 return Ok(Picked::Invoked(String::new()));
             }
@@ -223,12 +340,20 @@ impl ContextMenu {
     /// Whether the shell's menu has an entry for the canonical `verb` (it is built and read, not shown).
     pub fn has_verb(&self, verb: &str) -> bool {
         unsafe {
-            if self.menu.QueryContextMenu(self.hmenu, 0, ID_FIRST, ID_LAST, CMF_NORMAL).ok().is_err() {
+            if self
+                .menu
+                .QueryContextMenu(self.hmenu, 0, ID_FIRST, ID_LAST, CMF_NORMAL)
+                .ok()
+                .is_err()
+            {
                 return false;
             }
             (0..GetMenuItemCount(Some(self.hmenu)).max(0))
                 .map(|i| GetMenuItemID(self.hmenu, i))
-                .any(|id| (ID_FIRST..=ID_LAST).contains(&id) && self.verb_of(id - ID_FIRST).eq_ignore_ascii_case(verb))
+                .any(|id| {
+                    (ID_FIRST..=ID_LAST).contains(&id)
+                        && self.verb_of(id - ID_FIRST).eq_ignore_ascii_case(verb)
+                })
         }
     }
 
@@ -250,14 +375,28 @@ impl ContextMenu {
         let n = unsafe { GetMenuItemCount(Some(menu)) }.max(0) as u32;
         let is_open = |p: &u32| {
             let i = unsafe { GetMenuItemID(menu, *p as i32) };
-            (ID_FIRST..=ID_LAST).contains(&i) && self.verb_of(i - ID_FIRST).eq_ignore_ascii_case("open")
+            (ID_FIRST..=ID_LAST).contains(&i)
+                && self.verb_of(i - ID_FIRST).eq_ignore_ascii_case("open")
         };
         // Inside a ZIP the shell's first entry carries no "open" verb: its default entry is that Open.
-        let default = || Some(unsafe { GetMenuDefaultItem(menu, 1, GET_MENU_DEFAULT_ITEM_FLAGS(0)) }).filter(|&p| p != u32::MAX && p >= at && p < n);
+        let default = || {
+            Some(unsafe { GetMenuDefaultItem(menu, 1, GET_MENU_DEFAULT_ITEM_FLAGS(0)) })
+                .filter(|&p| p != u32::MAX && p >= at && p < n)
+        };
         let mut pos = (at..n).find(is_open).or_else(default).map_or(at, |p| p + 1);
         for (id, text) in &self.after_open {
             let t = HSTRING::from(text.as_str());
-            if unsafe { InsertMenuW(menu, pos, MF_BYPOSITION | MF_STRING, OWN_FIRST as usize + id, PCWSTR(t.as_ptr())) }.is_ok() {
+            if unsafe {
+                InsertMenuW(
+                    menu,
+                    pos,
+                    MF_BYPOSITION | MF_STRING,
+                    OWN_FIRST as usize + id,
+                    PCWSTR(t.as_ptr()),
+                )
+            }
+            .is_ok()
+            {
                 pos += 1;
             }
         }
@@ -271,7 +410,9 @@ impl ContextMenu {
         let n = unsafe { GetMenuItemCount(Some(menu)) }.max(0) as u32;
         for pos in (at..n).rev() {
             let id = unsafe { GetMenuItemID(menu, pos as i32) };
-            if (ID_FIRST..=ID_LAST).contains(&id) && self.hidden.iter().any(|v| self.verb_of(id - ID_FIRST).eq_ignore_ascii_case(v)) {
+            if (ID_FIRST..=ID_LAST).contains(&id)
+                && self.hidden.iter().any(|v| self.verb_of(id - ID_FIRST).eq_ignore_ascii_case(v))
+            {
                 let _ = unsafe { DeleteMenu(menu, pos, MF_BYPOSITION) };
             }
         }
@@ -280,16 +421,21 @@ impl ContextMenu {
     /// Whether command `id` (as the menu holds it) sits in the New submenu of `menu`.
     unsafe fn in_new_menu(&self, menu: HMENU, id: u32) -> bool {
         unsafe {
-            (0..GetMenuItemCount(Some(menu))).map(|p| GetSubMenu(menu, p)).filter(|s| !s.is_invalid()).any(|sub| {
-                let ids: Vec<u32> = (0..GetMenuItemCount(Some(sub))).map(|i| GetMenuItemID(sub, i)).collect();
-                ids.contains(&id) && ids.iter().any(|&i| self.is_new_folder(i))
-            })
+            (0..GetMenuItemCount(Some(menu)))
+                .map(|p| GetSubMenu(menu, p))
+                .filter(|s| !s.is_invalid())
+                .any(|sub| {
+                    let ids: Vec<u32> =
+                        (0..GetMenuItemCount(Some(sub))).map(|i| GetMenuItemID(sub, i)).collect();
+                    ids.contains(&id) && ids.iter().any(|&i| self.is_new_folder(i))
+                })
         }
     }
 
     /// The New submenu is recognized by its folder entry, canonical verb "NewFolder": its title is localized.
     fn is_new_folder(&self, id: u32) -> bool {
-        (ID_FIRST..=ID_LAST).contains(&id) && self.verb_of(id - ID_FIRST).eq_ignore_ascii_case("NewFolder")
+        (ID_FIRST..=ID_LAST).contains(&id)
+            && self.verb_of(id - ID_FIRST).eq_ignore_ascii_case("NewFolder")
     }
 
     /// What the packaged commands are asked about: a target per item and the file system paths. None for virtual
@@ -309,7 +455,9 @@ impl ContextMenu {
                     targets.push(if item.is_folder() {
                         Target::Folder
                     } else {
-                        Target::File(Path::new(p).extension().map_or(String::new(), |e| format!(".{}", e.to_string_lossy().to_lowercase())))
+                        Target::File(Path::new(p).extension().map_or(String::new(), |e| {
+                            format!(".{}", e.to_string_lossy().to_lowercase())
+                        }))
                     });
                 }
                 let folders = targets.iter().filter(|t| **t == Target::Folder).count();
@@ -320,13 +468,19 @@ impl ContextMenu {
 
     /// Inserts the packaged commands that fit the selection right after the first separator at or past `at` (else at
     /// the end), with ids from PACKAGED_FIRST. Skipped when the registration scan has not finished: it never waits.
-    unsafe fn add_packaged(&self, menu: HMENU, at: u32) -> ((Vec<Target>, Vec<String>), Vec<packaged::Command>) {
+    unsafe fn add_packaged(
+        &self,
+        menu: HMENU,
+        at: u32,
+    ) -> ((Vec<Target>, Vec<String>), Vec<packaged::Command>) {
         let none = ((Vec::new(), Vec::new()), Vec::new());
         let Some(regs) = packaged::ready() else {
             packaged::warm();
             return none;
         };
-        let Some(selection) = self.selection() else { return none };
+        let Some(selection) = self.selection() else {
+            return none;
+        };
         let count = unsafe { GetMenuItemCount(Some(menu)) }.max(0) as u32;
         // The verbs of the shell's own top-level items: a handler it already lists is not added twice.
         let verbs: Vec<String> = (at..count)
@@ -334,11 +488,20 @@ impl ContextMenu {
             .filter(|id| (ID_FIRST..=ID_LAST).contains(id))
             .map(|id| self.verb_of(id - ID_FIRST))
             .collect();
-        let mut cmds = packaged::query(&packaged::to_query(regs, &verbs), &selection.0, &selection.1);
+        let mut cmds = packaged::query(
+            &packaged::to_query(regs, &verbs),
+            &selection.0,
+            &selection.1,
+        );
         cmds.truncate((COMPRESS_FIRST - PACKAGED_FIRST) as usize);
         let is_sep = |i: u32| {
-            let mut mii = MENUITEMINFOW { cbSize: size_of::<MENUITEMINFOW>() as u32, fMask: MIIM_FTYPE, ..Default::default() };
-            unsafe { GetMenuItemInfoW(menu, i, true, &mut mii) }.is_ok() && mii.fType.0 & MFT_SEPARATOR.0 != 0
+            let mut mii = MENUITEMINFOW {
+                cbSize: size_of::<MENUITEMINFOW>() as u32,
+                fMask: MIIM_FTYPE,
+                ..Default::default()
+            };
+            unsafe { GetMenuItemInfoW(menu, i, true, &mut mii) }.is_ok()
+                && mii.fType.0 & MFT_SEPARATOR.0 != 0
         };
         let mut pos = (at..count).find(|&i| is_sep(i)).map_or(count, |i| i + 1);
         for (n, c) in cmds.iter().enumerate() {
@@ -364,7 +527,9 @@ impl ContextMenu {
     /// fine (Windows' own command takes it); a share's path, also by a mapped drive letter, is left out, as parsing it
     /// can block.
     fn compress_paths(&self) -> Option<Vec<String>> {
-        let Built::Items(items) = &self.built else { return None };
+        let Built::Items(items) = &self.built else {
+            return None;
+        };
         if items.is_empty() {
             return None;
         }
@@ -372,7 +537,12 @@ impl ContextMenu {
         // A mapped network drive is a share too (GetDriveTypeW reads no drive).
         const DRIVE_REMOTE: u32 = 4;
         let remote = |p: &String| unsafe { windows::Win32::Storage::FileSystem::GetDriveTypeW(&HSTRING::from(&p[..3])) } == DRIVE_REMOTE;
-        let fits = |p: &String| p.as_bytes().get(1..3) == Some(b":\\") && p.as_bytes()[0].is_ascii_alphabetic() && !in_recycle_bin(p) && !remote(p);
+        let fits = |p: &String| {
+            p.as_bytes().get(1..3) == Some(b":\\")
+                && p.as_bytes()[0].is_ascii_alphabetic()
+                && !in_recycle_bin(p)
+                && !remote(p)
+        };
         paths.iter().all(fits).then_some(paths)
     }
 
@@ -380,22 +550,52 @@ impl ContextMenu {
     /// the paths its subcommands act on (empty: none shown).
     unsafe fn add_compress(&self, menu: HMENU, at: u32) -> Vec<String> {
         // "compressto" is no shell verb: a caller that hides it (the sidebar) asks for no such submenu.
-        let Some(paths) = self.compress_paths().filter(|_| !self.hidden.contains(&"compressto")) else { return Vec::new() };
-        let Some((title, subs)) = packaged::compress_to(&paths) else { return Vec::new() };
-        let Ok(sub) = (unsafe { CreatePopupMenu() }) else { return Vec::new() };
+        let Some(paths) = self.compress_paths().filter(|_| !self.hidden.contains(&"compressto"))
+        else {
+            return Vec::new();
+        };
+        let Some((title, subs)) = packaged::compress_to(&paths) else {
+            return Vec::new();
+        };
+        let Ok(sub) = (unsafe { CreatePopupMenu() }) else {
+            return Vec::new();
+        };
         for (n, text) in subs.iter().take(COMPRESS_MAX).enumerate() {
             let t = HSTRING::from(text.as_str());
-            let _ = unsafe { InsertMenuW(sub, n as u32, MF_BYPOSITION | MF_STRING, (COMPRESS_FIRST as usize) + n, PCWSTR(t.as_ptr())) };
+            let _ = unsafe {
+                InsertMenuW(
+                    sub,
+                    n as u32,
+                    MF_BYPOSITION | MF_STRING,
+                    (COMPRESS_FIRST as usize) + n,
+                    PCWSTR(t.as_ptr()),
+                )
+            };
         }
         let count = unsafe { GetMenuItemCount(Some(menu)) }.max(0) as u32;
         let is_sep = |i: u32| {
-            let mut mii = MENUITEMINFOW { cbSize: size_of::<MENUITEMINFOW>() as u32, fMask: MIIM_FTYPE, ..Default::default() };
-            unsafe { GetMenuItemInfoW(menu, i, true, &mut mii) }.is_ok() && mii.fType.0 & MFT_SEPARATOR.0 != 0
+            let mut mii = MENUITEMINFOW {
+                cbSize: size_of::<MENUITEMINFOW>() as u32,
+                fMask: MIIM_FTYPE,
+                ..Default::default()
+            };
+            unsafe { GetMenuItemInfoW(menu, i, true, &mut mii) }.is_ok()
+                && mii.fType.0 & MFT_SEPARATOR.0 != 0
         };
         let pos = (at..count).find(|&i| is_sep(i)).map_or(count, |i| i + 1);
         let t = HSTRING::from(title.as_str());
         // The popup now belongs to `menu`, which destroys it with itself.
-        if unsafe { InsertMenuW(menu, pos, MF_BYPOSITION | MF_STRING | MF_POPUP, sub.0 as usize, PCWSTR(t.as_ptr())) }.is_err() {
+        if unsafe {
+            InsertMenuW(
+                menu,
+                pos,
+                MF_BYPOSITION | MF_STRING | MF_POPUP,
+                sub.0 as usize,
+                PCWSTR(t.as_ptr()),
+            )
+        }
+        .is_err()
+        {
             let _ = unsafe { DestroyMenu(sub) };
             return Vec::new();
         }
@@ -404,8 +604,12 @@ impl ContextMenu {
 
     /// The selected items as a shell item array, from the PIDLs the menu holds: parsing 1,000 paths again takes 2 s.
     fn item_array(&self) -> Result<windows::Win32::UI::Shell::IShellItemArray> {
-        let Built::Items(items) = &self.built else { return Err(windows::Win32::Foundation::E_INVALIDARG.into()) };
-        let Some(first) = items.first() else { return Err(windows::Win32::Foundation::E_INVALIDARG.into()) };
+        let Built::Items(items) = &self.built else {
+            return Err(windows::Win32::Foundation::E_INVALIDARG.into());
+        };
+        let Some(first) = items.first() else {
+            return Err(windows::Win32::Foundation::E_INVALIDARG.into());
+        };
         unsafe {
             if self.scattered.is_empty() {
                 let pidls: Vec<_> = items.iter().map(|i| i.pidl.as_ptr()).collect();
@@ -425,7 +629,8 @@ impl ContextMenu {
         let pidls: Vec<_> = self.scattered.iter().map(Pidl::as_ptr).collect();
         unsafe {
             // A data object straight over absolute PIDLs gets "properties not available"; the item array's own works.
-            let data: IDataObject = SHCreateShellItemArrayFromIDLists(&pidls)?.BindToHandler(None, &BHID_DataObject)?;
+            let data: IDataObject =
+                SHCreateShellItemArrayFromIDLists(&pidls)?.BindToHandler(None, &BHID_DataObject)?;
             SHMultiFileProperties(&data, 0)?;
         }
         Ok(true)
@@ -434,7 +639,9 @@ impl ContextMenu {
     /// Runs the default verb (what a double-click does).
     pub fn invoke_default(&self, hwnd: HWND) -> Result<()> {
         unsafe {
-            self.menu.QueryContextMenu(self.hmenu, 0, ID_FIRST, ID_LAST, CMF_DEFAULTONLY).ok()?;
+            self.menu
+                .QueryContextMenu(self.hmenu, 0, ID_FIRST, ID_LAST, CMF_DEFAULTONLY)
+                .ok()?;
             let id = GetMenuDefaultItem(self.hmenu, 0, GMDI_GOINTOPOPUPS);
             let Some(offset) = id.checked_sub(ID_FIRST).filter(|_| id <= ID_LAST) else {
                 return Err(windows::core::Error::empty());
@@ -448,16 +655,28 @@ impl ContextMenu {
         if verb.eq_ignore_ascii_case("properties") && self.scattered_properties()? {
             return Ok(());
         }
-        let narrow = std::ffi::CString::new(verb).map_err(|_| windows::core::Error::from(windows::Win32::Foundation::E_INVALIDARG))?;
+        let narrow = std::ffi::CString::new(verb)
+            .map_err(|_| windows::core::Error::from(windows::Win32::Foundation::E_INVALIDARG))?;
         let wide = HSTRING::from(verb);
         unsafe {
             // The built-in verbs need no extension handlers; pins and "New" items do.
-            let flags = if matches!(verb, "copy" | "cut" | "paste" | "delete" | "properties") { CMF_OPTIMIZEFORINVOKE } else { CMF_NORMAL };
+            let flags = if matches!(verb, "copy" | "cut" | "paste" | "delete" | "properties") {
+                CMF_OPTIMIZEFORINVOKE
+            } else {
+                CMF_NORMAL
+            };
             self.menu.QueryContextMenu(self.hmenu, 0, ID_FIRST, ID_LAST, flags).ok()?;
             // The Recycle Bin restores on a thread of its own otherwise, and one cut short (our process closing) leaves
             // the item's $I record behind in the bin. A delete's caller reads which rows are gone right after.
             let sync = verb.eq_ignore_ascii_case("undelete") || verb.eq_ignore_ascii_case("delete");
-            self.invoke(hwnd, PCSTR(narrow.as_ptr() as *const u8), PCWSTR(wide.as_ptr()), None, shift, sync)
+            self.invoke(
+                hwnd,
+                PCSTR(narrow.as_ptr() as *const u8),
+                PCWSTR(wide.as_ptr()),
+                None,
+                shift,
+                sync,
+            )
         }
     }
 
@@ -473,7 +692,11 @@ impl ContextMenu {
                     continue;
                 }
                 // The shell fills some submenus, New among them, only when they open.
-                self.handle_message(WM_INITMENUPOPUP, WPARAM(sub.0 as usize), LPARAM(pos as isize));
+                self.handle_message(
+                    WM_INITMENUPOPUP,
+                    WPARAM(sub.0 as usize),
+                    LPARAM(pos as isize),
+                );
                 let mut entries = Vec::new();
                 let mut found = false;
                 for i in 0..GetMenuItemCount(Some(sub)) {
@@ -486,7 +709,8 @@ impl ContextMenu {
                         continue;
                     }
                     let mut buf = [0u16; 128];
-                    let n = GetMenuStringW(sub, i as u32, Some(&mut buf), MF_BYPOSITION).max(0) as usize;
+                    let n = GetMenuStringW(sub, i as u32, Some(&mut buf), MF_BYPOSITION).max(0)
+                        as usize;
                     let text = String::from_utf16_lossy(&buf[..n]);
                     if !text.is_empty() {
                         entries.push((id, text));
@@ -507,11 +731,28 @@ impl ContextMenu {
 
     unsafe fn invoke_id(&self, hwnd: HWND, id: u32, at: Option<POINT>, shift: bool) -> Result<()> {
         // MAKEINTRESOURCE: the verb pointer carries the command id in its low word.
-        unsafe { self.invoke(hwnd, PCSTR(id as usize as *const u8), PCWSTR(id as usize as *const u16), at, shift, false) }
+        unsafe {
+            self.invoke(
+                hwnd,
+                PCSTR(id as usize as *const u8),
+                PCWSTR(id as usize as *const u16),
+                at,
+                shift,
+                false,
+            )
+        }
     }
 
     /// `sync` asks the handler to finish before returning (CMIC_MASK_NOASYNC).
-    unsafe fn invoke(&self, hwnd: HWND, verb: PCSTR, verb_w: PCWSTR, at: Option<POINT>, shift: bool, sync: bool) -> Result<()> {
+    unsafe fn invoke(
+        &self,
+        hwnd: HWND,
+        verb: PCSTR,
+        verb_w: PCWSTR,
+        at: Option<POINT>,
+        shift: bool,
+        sync: bool,
+    ) -> Result<()> {
         let mut info = CMINVOKECOMMANDINFOEX {
             cbSize: std::mem::size_of::<CMINVOKECOMMANDINFOEX>() as u32,
             // CMIC_MASK_UNICODE is defined as SEE_MASK_UNICODE in the SDK.
@@ -539,7 +780,13 @@ impl ContextMenu {
     fn verb_of(&self, id: u32) -> String {
         let mut buf = [0u16; 64];
         let ok = unsafe {
-            self.menu.GetCommandString(id as usize, GCS_VERBW, None, PSTR(buf.as_mut_ptr() as *mut u8), buf.len() as u32)
+            self.menu.GetCommandString(
+                id as usize,
+                GCS_VERBW,
+                None,
+                PSTR(buf.as_mut_ptr() as *mut u8),
+                buf.len() as u32,
+            )
         };
         if ok.is_err() {
             return String::new();
@@ -574,7 +821,12 @@ unsafe fn is_send_to_zip(menu: HMENU, id: u32) -> bool {
     !text.is_empty()
         && ShellFolder::parse("shell:sendto")
             .and_then(|f| f.enumerate())
-            .is_ok_and(|items| items.iter().any(|i| i.parsing_name().to_lowercase().ends_with(".zfsendtotarget") && i.display_name() == text))
+            .is_ok_and(|items| {
+                items.iter().any(|i| {
+                    i.parsing_name().to_lowercase().ends_with(".zfsendtotarget")
+                        && i.display_name() == text
+                })
+            })
 }
 
 impl Drop for ContextMenu {
@@ -591,11 +843,13 @@ pub fn in_recycle_bin(path: &str) -> bool {
 }
 
 /// The Recycle Bin folder's class (CLSID_RecycleBin).
-const RECYCLE_BIN: windows::core::GUID = windows::core::GUID::from_u128(0x645FF040_5081_101B_9F08_00AA002F954E);
+const RECYCLE_BIN: windows::core::GUID =
+    windows::core::GUID::from_u128(0x645FF040_5081_101B_9F08_00AA002F954E);
 
 /// Whether `item` (parsing name `path`) is a Recycle Bin item.
 fn item_in_recycle_bin(item: &ShellItem, path: &str) -> bool {
-    let parent_is_bin = unsafe { item.parent.cast::<IPersist>().and_then(|p| p.GetClassID()) }.is_ok_and(|c| c == RECYCLE_BIN);
+    let parent_is_bin = unsafe { item.parent.cast::<IPersist>().and_then(|p| p.GetClassID()) }
+        .is_ok_and(|c| c == RECYCLE_BIN);
     in_bin(parent_is_bin, path)
 }
 
@@ -614,12 +868,26 @@ mod tests {
 
     #[test]
     fn recycle_bin_items_are_not_files_to_open() {
-        assert!(in_recycle_bin(r"C:\$RECYCLE.BIN\S-1-5-21-1-2-3-1001\$RCEDAGN.txt"));
-        assert!(in_recycle_bin(r"D:\$Recycle.Bin\S-1-5-21-1-2-3-1001\$R1.zip"));
-        assert!(in_recycle_bin(r"\\?\C:\$Recycle.Bin\S-1-5-21-1-2-3-1001\$R1.txt"));
-        assert!(in_recycle_bin(r"\\?\Volume{0b1c2d3e-0000-0000-0000-100000000000}\$Recycle.Bin\S-1-5-21-1-2-3-1001\$R1.txt"));
-        assert!(in_recycle_bin(r"\\server\share\$RECYCLE.BIN\S-1-5-21-1-2-3-1001\$R1.txt"), "a share's bin");
-        assert!(in_recycle_bin(r"C:\mnt\data\$Recycle.Bin\S-1-5-21-1-2-3-1001\$R1.txt"), "a volume mounted in a folder");
+        assert!(in_recycle_bin(
+            r"C:\$RECYCLE.BIN\S-1-5-21-1-2-3-1001\$RCEDAGN.txt"
+        ));
+        assert!(in_recycle_bin(
+            r"D:\$Recycle.Bin\S-1-5-21-1-2-3-1001\$R1.zip"
+        ));
+        assert!(in_recycle_bin(
+            r"\\?\C:\$Recycle.Bin\S-1-5-21-1-2-3-1001\$R1.txt"
+        ));
+        assert!(in_recycle_bin(
+            r"\\?\Volume{0b1c2d3e-0000-0000-0000-100000000000}\$Recycle.Bin\S-1-5-21-1-2-3-1001\$R1.txt"
+        ));
+        assert!(
+            in_recycle_bin(r"\\server\share\$RECYCLE.BIN\S-1-5-21-1-2-3-1001\$R1.txt"),
+            "a share's bin"
+        );
+        assert!(
+            in_recycle_bin(r"C:\mnt\data\$Recycle.Bin\S-1-5-21-1-2-3-1001\$R1.txt"),
+            "a volume mounted in a folder"
+        );
         assert!(!in_recycle_bin(r"C:\Users\u\$Recycle.Bin.txt"));
         assert!(!in_recycle_bin(r"C:\Users\u\a.txt"));
         assert!(!in_recycle_bin(r"\\server\share\a.txt"));
@@ -630,24 +898,47 @@ mod tests {
         // The decision: the bin's own items by their folder's class, an item inside a recycled folder (its parent an
         // ordinary folder under $Recycle.Bin) by its path.
         assert!(in_bin(true, r"::{645FF040-5081-101B-9F08-00AA002F954E}\x"));
-        assert!(in_bin(false, r"C:\$Recycle.Bin\S-1-5-21-1-2-3-1001\$RAB12CD\inner.txt"), "inside a recycled folder");
+        assert!(
+            in_bin(
+                false,
+                r"C:\$Recycle.Bin\S-1-5-21-1-2-3-1001\$RAB12CD\inner.txt"
+            ),
+            "inside a recycled folder"
+        );
         assert!(!in_bin(false, r"C:\Users\u\a.txt"));
         let _l = crate::com::SHELL_UI.lock();
         let _c = ComInit::sta();
         // Live: a folder of the user's named like the bin counts by its path (the safe side), and its parent does not
         // answer with the bin's class.
-        let dir = std::env::temp_dir().join(format!("rexplorer-menu-bin-{}", std::process::id())).join("$Recycle.Bin");
+        let dir = std::env::temp_dir()
+            .join(format!("rexplorer-menu-bin-{}", std::process::id()))
+            .join("$Recycle.Bin");
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("a.txt"), "x").unwrap();
         let (_, items) = list(&dir.to_string_lossy()).unwrap();
         let p = items[0].parsing_name();
         assert!(item_in_recycle_bin(&items[0], &p), "{p}");
-        assert!(!unsafe { items[0].parent.cast::<IPersist>().and_then(|p| p.GetClassID()) }.is_ok_and(|c| c == RECYCLE_BIN));
+        assert!(
+            !unsafe { items[0].parent.cast::<IPersist>().and_then(|p| p.GetClassID()) }
+                .is_ok_and(|c| c == RECYCLE_BIN)
+        );
         let _ = std::fs::remove_dir_all(dir.parent().unwrap());
         // The Recycle Bin folder itself answers with its class.
-        let pidl = unsafe { Pidl::from_raw(windows::Win32::UI::Shell::SHGetKnownFolderIDList(&windows::Win32::UI::Shell::FOLDERID_RecycleBinFolder, 0, None).unwrap()) };
+        let pidl = unsafe {
+            Pidl::from_raw(
+                windows::Win32::UI::Shell::SHGetKnownFolderIDList(
+                    &windows::Win32::UI::Shell::FOLDERID_RecycleBinFolder,
+                    0,
+                    None,
+                )
+                .unwrap(),
+            )
+        };
         let bin = ShellFolder::from_pidl(&pidl).unwrap();
-        assert_eq!(unsafe { bin.folder.cast::<IPersist>().unwrap().GetClassID().unwrap() }, RECYCLE_BIN);
+        assert_eq!(
+            unsafe { bin.folder.cast::<IPersist>().unwrap().GetClassID().unwrap() },
+            RECYCLE_BIN
+        );
     }
 
     #[test]
@@ -670,12 +961,22 @@ mod tests {
         let f = ShellFolder::parse(dir.to_str().unwrap()).unwrap();
         let items = ContextMenu::for_background(&f, HWND::default()).unwrap().new_items().unwrap();
         // NewFolder, run without a view, still creates the folder.
-        let made = ContextMenu::for_background(&f, HWND::default()).unwrap().invoke_verb(HWND::default(), "NewFolder", false);
-        let subdirs = std::fs::read_dir(&dir).unwrap().filter(|e| e.as_ref().is_ok_and(|e| e.path().is_dir())).count();
+        let made = ContextMenu::for_background(&f, HWND::default()).unwrap().invoke_verb(
+            HWND::default(),
+            "NewFolder",
+            false,
+        );
+        let subdirs = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter(|e| e.as_ref().is_ok_and(|e| e.path().is_dir()))
+            .count();
         std::fs::remove_dir_all(&dir).unwrap();
         println!("new items: {items:?}");
         assert!(!items.is_empty(), "the New submenu lists file types");
-        assert!(made.is_ok() && subdirs == 1, "NewFolder made {subdirs} folders: {made:?}");
+        assert!(
+            made.is_ok() && subdirs == 1,
+            "NewFolder made {subdirs} folders: {made:?}"
+        );
     }
 
     #[test]
@@ -686,9 +987,14 @@ mod tests {
         let m = ContextMenu::for_background(&f, HWND::default()).unwrap();
         let items = m.new_items().unwrap();
         unsafe {
-            assert!(!items.is_empty() && items.iter().all(|(id, _)| m.in_new_menu(m.hmenu, *id)), "{items:?}");
+            assert!(
+                !items.is_empty() && items.iter().all(|(id, _)| m.in_new_menu(m.hmenu, *id)),
+                "{items:?}"
+            );
             // A top-level command (Paste, Properties...) is not a New entry.
-            let top = (0..GetMenuItemCount(Some(m.hmenu))).map(|i| GetMenuItemID(m.hmenu, i)).find(|id| (ID_FIRST..=ID_LAST).contains(id));
+            let top = (0..GetMenuItemCount(Some(m.hmenu)))
+                .map(|i| GetMenuItemID(m.hmenu, i))
+                .find(|id| (ID_FIRST..=ID_LAST).contains(id));
             assert!(top.is_some_and(|id| !m.in_new_menu(m.hmenu, id)));
         }
     }
@@ -708,12 +1014,23 @@ mod tests {
         let m = ContextMenu::for_items(&f, &all, HWND::default()).unwrap();
         let verbs: Vec<String> = unsafe {
             m.menu.QueryContextMenu(m.hmenu, 0, ID_FIRST, ID_LAST, CMF_NORMAL).ok().unwrap();
-            (0..GetMenuItemCount(Some(m.hmenu))).map(|i| GetMenuItemID(m.hmenu, i)).filter(|id| (ID_FIRST..=ID_LAST).contains(id)).map(|id| m.verb_of(id - ID_FIRST)).collect()
+            (0..GetMenuItemCount(Some(m.hmenu)))
+                .map(|i| GetMenuItemID(m.hmenu, i))
+                .filter(|id| (ID_FIRST..=ID_LAST).contains(id))
+                .map(|id| m.verb_of(id - ID_FIRST))
+                .collect()
         };
         // As Alt+Enter runs it: a fresh menu over the whole selection (the shell opens one sheet for all of them).
-        let ran = ContextMenu::for_items(&f, &all, HWND::default()).unwrap().invoke_verb(HWND::default(), "properties", false);
+        let ran = ContextMenu::for_items(&f, &all, HWND::default()).unwrap().invoke_verb(
+            HWND::default(),
+            "properties",
+            false,
+        );
         assert_eq!(all.len(), 3);
-        assert!(verbs.iter().any(|v| v.eq_ignore_ascii_case("properties")), "{verbs:?}");
+        assert!(
+            verbs.iter().any(|v| v.eq_ignore_ascii_case("properties")),
+            "{verbs:?}"
+        );
         assert!(ran.is_ok(), "{ran:?}");
         // Not removed: the sheet reads the files on its own thread after the verb returns.
     }
@@ -737,16 +1054,25 @@ mod tests {
         let array_count = on_items.item_array().and_then(|a| unsafe { a.GetCount() }).ok();
         let on_background = ContextMenu::for_background(&f, HWND::default()).unwrap();
         let on_background_has_paths = on_background.compress_paths().is_some();
-        let (properties, undelete) = (on_background.has_verb("properties"), on_background.has_verb("undelete"));
+        let (properties, undelete) = (
+            on_background.has_verb("properties"),
+            on_background.has_verb("undelete"),
+        );
         let asked = paths.as_ref().and_then(|p| packaged::compress_to(p));
         drop((on_items, on_background));
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!((paths.map(|p| p.len()), array_count), (Some(21), Some(21)));
         assert!(!on_background_has_paths, "the background is no selection");
-        assert!(properties && !undelete, "a folder's background has Properties and no Restore");
+        assert!(
+            properties && !undelete,
+            "a folder's background has Properties and no Restore"
+        );
         // Windows 11 answers with its ZIP, 7z and TAR entries; older Windows with nothing.
         if let Some((title, subs)) = asked {
-            assert!(!title.is_empty() && (1..=COMPRESS_MAX).contains(&subs.len()), "{title}: {subs:?}");
+            assert!(
+                !title.is_empty() && (1..=COMPRESS_MAX).contains(&subs.len()),
+                "{title}: {subs:?}"
+            );
         }
     }
 
@@ -762,12 +1088,22 @@ mod tests {
         let verbs: Vec<String> = unsafe {
             m.menu.QueryContextMenu(m.hmenu, 0, ID_FIRST, ID_LAST, CMF_NORMAL).ok().unwrap();
             m.drop_hidden(m.hmenu, 0);
-            (0..GetMenuItemCount(Some(m.hmenu))).map(|i| GetMenuItemID(m.hmenu, i)).filter(|id| (ID_FIRST..=ID_LAST).contains(id)).map(|id| m.verb_of(id - ID_FIRST)).collect()
+            (0..GetMenuItemCount(Some(m.hmenu)))
+                .map(|i| GetMenuItemID(m.hmenu, i))
+                .filter(|id| (ID_FIRST..=ID_LAST).contains(id))
+                .map(|id| m.verb_of(id - ID_FIRST))
+                .collect()
         };
         drop(m);
         std::fs::remove_dir_all(&dir).unwrap();
-        assert!(!verbs.iter().any(|v| v.eq_ignore_ascii_case("copy")), "{verbs:?}");
-        assert!(verbs.iter().any(|v| v.eq_ignore_ascii_case("cut")), "the rest stays: {verbs:?}");
+        assert!(
+            !verbs.iter().any(|v| v.eq_ignore_ascii_case("copy")),
+            "{verbs:?}"
+        );
+        assert!(
+            verbs.iter().any(|v| v.eq_ignore_ascii_case("cut")),
+            "the rest stays: {verbs:?}"
+        );
     }
 
     #[test]
@@ -781,18 +1117,32 @@ mod tests {
         }
         let (fx, ix) = list(dir.join("x").to_str().unwrap()).unwrap();
         let (fy, iy) = list(dir.join("y").to_str().unwrap()).unwrap();
-        let m = ContextMenu::for_scattered(&[(&fx.pidl, &ix[0]), (&fy.pidl, &iy[0])], HWND::default()).unwrap();
+        let m =
+            ContextMenu::for_scattered(&[(&fx.pidl, &ix[0]), (&fy.pidl, &iy[0])], HWND::default())
+                .unwrap();
         let verbs: Vec<String> = unsafe {
             m.menu.QueryContextMenu(m.hmenu, 0, ID_FIRST, ID_LAST, CMF_NORMAL).ok().unwrap();
-            (0..GetMenuItemCount(Some(m.hmenu))).map(|i| GetMenuItemID(m.hmenu, i)).filter(|id| (ID_FIRST..=ID_LAST).contains(id)).map(|id| m.verb_of(id - ID_FIRST)).collect()
+            (0..GetMenuItemCount(Some(m.hmenu)))
+                .map(|i| GetMenuItemID(m.hmenu, i))
+                .filter(|id| (ID_FIRST..=ID_LAST).contains(id))
+                .map(|id| m.verb_of(id - ID_FIRST))
+                .collect()
         };
         // Properties goes to SHMultiFileProperties over both absolute PIDLs (the desktop menu's own does nothing).
         assert_eq!(m.scattered.len(), 2);
-        assert!(!ContextMenu::for_items(&fx, &[&ix[0]], HWND::default()).unwrap().scattered_properties().unwrap());
+        assert!(
+            !ContextMenu::for_items(&fx, &[&ix[0]], HWND::default())
+                .unwrap()
+                .scattered_properties()
+                .unwrap()
+        );
         drop(m);
         std::fs::remove_dir_all(&dir).unwrap();
         for v in ["copy", "cut", "delete", "properties"] {
-            assert!(verbs.iter().any(|x| x.eq_ignore_ascii_case(v)), "{v} missing: {verbs:?}");
+            assert!(
+                verbs.iter().any(|x| x.eq_ignore_ascii_case(v)),
+                "{v} missing: {verbs:?}"
+            );
         }
     }
 }

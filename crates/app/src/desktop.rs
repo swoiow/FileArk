@@ -21,16 +21,55 @@ use rexplorer_core::folder::ShellFolder;
 use rexplorer_core::i18n::tr;
 use rexplorer_core::item::ShellItem;
 use rexplorer_core::menu::{ContextMenu, Picked, Prepared};
-use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError, HWND, LPARAM, LRESULT, POINT, WAIT_TIMEOUT, WPARAM};
+use windows::Win32::Foundation::{
+    ERROR_ALREADY_EXISTS,
+    GetLastError,
+    HWND,
+    LPARAM,
+    LRESULT,
+    POINT,
+    WAIT_TIMEOUT,
+    WPARAM,
+};
 use windows::Win32::Graphics::Gdi::DeleteObject;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::System::Threading::{AttachThreadInput, CreateMutexW, GetCurrentThreadId, WaitForSingleObject};
+use windows::Win32::System::Threading::{
+    AttachThreadInput,
+    CreateMutexW,
+    GetCurrentThreadId,
+    WaitForSingleObject,
+};
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
-use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext};
+use windows::Win32::UI::HiDpi::{
+    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+    SetProcessDpiAwarenessContext,
+};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP, MOUSE_EVENT_FLAGS, MOUSEEVENTF_ABSOLUTE,
-    MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_MOVE, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_VIRTUALDESK, MOUSEINPUT, SendInput, VIRTUAL_KEY, VK_APPS, VK_CONTROL, VK_E,
-    VK_F10, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
+    GetAsyncKeyState,
+    INPUT,
+    INPUT_0,
+    INPUT_KEYBOARD,
+    INPUT_MOUSE,
+    KEYBD_EVENT_FLAGS,
+    KEYBDINPUT,
+    KEYEVENTF_KEYUP,
+    MOUSE_EVENT_FLAGS,
+    MOUSEEVENTF_ABSOLUTE,
+    MOUSEEVENTF_LEFTDOWN,
+    MOUSEEVENTF_MOVE,
+    MOUSEEVENTF_RIGHTDOWN,
+    MOUSEEVENTF_VIRTUALDESK,
+    MOUSEINPUT,
+    SendInput,
+    VIRTUAL_KEY,
+    VK_APPS,
+    VK_CONTROL,
+    VK_E,
+    VK_F10,
+    VK_LWIN,
+    VK_MENU,
+    VK_RWIN,
+    VK_SHIFT,
 };
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{PCWSTR, Result, w};
@@ -79,7 +118,9 @@ enum Drag {
     /// The user's release reached the hook before the replay's tagged press (it was already queued when the replay
     /// was sent): the replay's input is taken up to its last move, so no press stays down. `pressed`: its press
     /// has gone by.
-    Overtaken { pressed: bool },
+    Overtaken {
+        pressed: bool,
+    },
 }
 
 /// What the mouse hook sees, as far as a taken press is concerned; `Replay` is the hook thread about to send it.
@@ -109,7 +150,9 @@ enum Act {
 /// The press state machine. A real press can only follow a release, and SendInput queues the replay's three events
 /// together, behind any real input already queued; so a release seen while the replay is in flight came first.
 fn step(s: Drag, e: Event) -> (Drag, Act) {
-    use {Act::*, Drag::*, Event::*};
+    use Act::*;
+    use Drag::*;
+    use Event::*;
     match (s, e) {
         (_, Forget) => (Idle, Pass),
         (_, PressOnList) => (Pressed, Swallow),
@@ -157,7 +200,11 @@ impl Ready {
     unsafe fn build(menu: ContextMenu, extended: bool) -> Result<Ready> {
         let hmenu = CreatePopupMenu()?;
         match menu.prepare(hmenu, 0, extended) {
-            Ok(prepared) => Ok(Ready { menu, hmenu, prepared }),
+            Ok(prepared) => Ok(Ready {
+                menu,
+                hmenu,
+                prepared,
+            }),
             Err(e) => {
                 let _ = DestroyMenu(hmenu);
                 Err(e)
@@ -198,14 +245,33 @@ pub(crate) fn run() -> Result<()> {
     unsafe {
         let once = CreateMutexW(None, true, w!("Local\\rexplorer-desktop"))?;
         // An install starts the new helper while the old one may still be closing: give it time to let go.
-        if GetLastError() == ERROR_ALREADY_EXISTS && WaitForSingleObject(once, 5000) == WAIT_TIMEOUT {
+        if GetLastError() == ERROR_ALREADY_EXISTS && WaitForSingleObject(once, 5000) == WAIT_TIMEOUT
+        {
             return Ok(());
         }
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         let _com = ComInit::ole();
         let hinst = GetModuleHandleW(None)?.into();
-        RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(wndproc), hInstance: hinst, lpszClassName: CLASS, ..Default::default() });
-        let hwnd = CreateWindowExW(WS_EX_TOOLWINDOW, CLASS, w!("rexplorer desktop menu"), WS_POPUP, 0, 0, 0, 0, None, None, Some(hinst), None)?;
+        RegisterClassW(&WNDCLASSW {
+            lpfnWndProc: Some(wndproc),
+            hInstance: hinst,
+            lpszClassName: CLASS,
+            ..Default::default()
+        });
+        let hwnd = CreateWindowExW(
+            WS_EX_TOOLWINDOW,
+            CLASS,
+            w!("rexplorer desktop menu"),
+            WS_POPUP,
+            0,
+            0,
+            0,
+            0,
+            None,
+            None,
+            Some(hinst),
+            None,
+        )?;
         TARGET.store(hwnd.0 as isize, Ordering::SeqCst);
         std::thread::spawn(hook_thread);
         rexplorer_core::packaged::warm();
@@ -229,10 +295,20 @@ fn hook_thread() {
         HOOK_THREAD.store(GetCurrentThreadId(), Ordering::SeqCst);
         DRAG_X.store(GetSystemMetrics(SM_CXDRAG), Ordering::SeqCst);
         DRAG_Y.store(GetSystemMetrics(SM_CYDRAG), Ordering::SeqCst);
-        let Ok(mouse) = SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_hook), hinst, 0) else { return };
+        let Ok(mouse) = SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_hook), hinst, 0) else {
+            return;
+        };
         // Without the keyboard hook the mouse menu still works.
         let keys = SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_hook), hinst, 0).ok();
-        let switch = SetWinEventHook(EVENT_SYSTEM_DESKTOPSWITCH, EVENT_SYSTEM_DESKTOPSWITCH, None, Some(desktop_switched), 0, 0, WINEVENT_OUTOFCONTEXT);
+        let switch = SetWinEventHook(
+            EVENT_SYSTEM_DESKTOPSWITCH,
+            EVENT_SYSTEM_DESKTOPSWITCH,
+            None,
+            Some(desktop_switched),
+            0,
+            0,
+            WINEVENT_OUTOFCONTEXT,
+        );
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {
             if msg.message == WM_REPLAY {
@@ -249,7 +325,15 @@ fn hook_thread() {
 
 /// A desktop switch (Win+L, Ctrl+Alt+Del, a UAC prompt) hides from the hooks the release of a press or key they took:
 /// forget both, so the next move does not replay a press nobody holds and the next such key is not taken.
-unsafe extern "system" fn desktop_switched(_: HWINEVENTHOOK, _: u32, _: HWND, _: i32, _: i32, _: u32, _: u32) {
+unsafe extern "system" fn desktop_switched(
+    _: HWINEVENTHOOK,
+    _: u32,
+    _: HWND,
+    _: i32,
+    _: i32,
+    _: u32,
+    _: u32,
+) {
     advance(Event::Forget);
     SWALLOWED_KEY.store(0, Ordering::SeqCst);
 }
@@ -286,7 +370,11 @@ unsafe extern "system" fn mouse_hook(code: i32, wparam: WPARAM, lparam: LPARAM) 
             }
             WM_MOUSEMOVE
                 if DRAG.with(|d| d.get()) == Drag::Pressed
-                    && beyond_drag(m.pt, unpack(PRESS.load(Ordering::SeqCst)), (DRAG_X.load(Ordering::SeqCst), DRAG_Y.load(Ordering::SeqCst))) =>
+                    && beyond_drag(
+                        m.pt,
+                        unpack(PRESS.load(Ordering::SeqCst)),
+                        (DRAG_X.load(Ordering::SeqCst), DRAG_Y.load(Ordering::SeqCst)),
+                    ) =>
             {
                 Some(Event::MoveBeyond)
             }
@@ -299,11 +387,21 @@ unsafe extern "system" fn mouse_hook(code: i32, wparam: WPARAM, lparam: LPARAM) 
             // replay runs then gets our menu. Extra posts do nothing.
             Some(Act::PostReplay) => {
                 // SendInput inside the callback would re-enter the hook: the hook thread sends it.
-                let _ = PostThreadMessageW(HOOK_THREAD.load(Ordering::SeqCst), WM_REPLAY, WPARAM(0), LPARAM(PRESS.load(Ordering::SeqCst)));
+                let _ = PostThreadMessageW(
+                    HOOK_THREAD.load(Ordering::SeqCst),
+                    WM_REPLAY,
+                    WPARAM(0),
+                    LPARAM(PRESS.load(Ordering::SeqCst)),
+                );
             }
             Some(Act::Menu) => {
                 let target = HWND(TARGET.load(Ordering::SeqCst) as *mut _);
-                let _ = PostMessageW(Some(target), WM_DESKTOP_MENU, WPARAM(LIST.load(Ordering::SeqCst) as usize), LPARAM(pack(m.pt)));
+                let _ = PostMessageW(
+                    Some(target),
+                    WM_DESKTOP_MENU,
+                    WPARAM(LIST.load(Ordering::SeqCst) as usize),
+                    LPARAM(pack(m.pt)),
+                );
                 return LRESULT(1);
             }
             _ => {}
@@ -328,18 +426,45 @@ unsafe fn replay_right_press(press: POINT) {
         return;
     }
     // SendInput presses physical buttons; with the buttons swapped the logical right one is the physical left.
-    let down = if GetSystemMetrics(SM_SWAPBUTTON) != 0 { MOUSEEVENTF_LEFTDOWN } else { MOUSEEVENTF_RIGHTDOWN };
-    let origin = POINT { x: GetSystemMetrics(SM_XVIRTUALSCREEN), y: GetSystemMetrics(SM_YVIRTUALSCREEN) };
-    let size = (GetSystemMetrics(SM_CXVIRTUALSCREEN), GetSystemMetrics(SM_CYVIRTUALSCREEN));
+    let down = if GetSystemMetrics(SM_SWAPBUTTON) != 0 {
+        MOUSEEVENTF_LEFTDOWN
+    } else {
+        MOUSEEVENTF_RIGHTDOWN
+    };
+    let origin = POINT {
+        x: GetSystemMetrics(SM_XVIRTUALSCREEN),
+        y: GetSystemMetrics(SM_YVIRTUALSCREEN),
+    };
+    let size = (
+        GetSystemMetrics(SM_CXVIRTUALSCREEN),
+        GetSystemMetrics(SM_CYVIRTUALSCREEN),
+    );
     let mouse = |dx: i32, dy: i32, flags: MOUSE_EVENT_FLAGS| INPUT {
         r#type: INPUT_MOUSE,
-        Anonymous: INPUT_0 { mi: MOUSEINPUT { dx, dy, mouseData: 0, dwFlags: flags, time: 0, dwExtraInfo: REPLAY_TAG } },
+        Anonymous: INPUT_0 {
+            mi: MOUSEINPUT {
+                dx,
+                dy,
+                mouseData: 0,
+                dwFlags: flags,
+                time: 0,
+                dwExtraInfo: REPLAY_TAG,
+            },
+        },
     };
     let goto = |pt| {
         let (x, y) = to_absolute(pt, origin, size);
-        mouse(x, y, MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK)
+        mouse(
+            x,
+            y,
+            MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
+        )
     };
-    if SendInput(&[goto(press), mouse(0, 0, down), goto(now)], size_of::<INPUT>() as i32) != 3 {
+    if SendInput(
+        &[goto(press), mouse(0, 0, down), goto(now)],
+        size_of::<INPUT>() as i32,
+    ) != 3
+    {
         // Blocked (by another desktop or a higher integrity window): no tagged press will come to end the replay.
         advance(Event::Forget);
     }
@@ -370,17 +495,32 @@ unsafe extern "system" fn keyboard_hook(code: i32, wparam: WPARAM, lparam: LPARA
         let taken = vk != 0 && vk == SWALLOWED_KEY.load(Ordering::SeqCst);
         match wparam.0 as u32 {
             WM_KEYDOWN | WM_SYSKEYDOWN if taken => return LRESULT(1),
-            WM_KEYDOWN | WM_SYSKEYDOWN if is_menu_key(vk as u16, held(VK_SHIFT), held(VK_CONTROL), held(VK_MENU)) => {
+            WM_KEYDOWN | WM_SYSKEYDOWN
+                if is_menu_key(vk as u16, held(VK_SHIFT), held(VK_CONTROL), held(VK_MENU)) =>
+            {
                 if let Some(list) = desktop_focus() {
                     SWALLOWED_KEY.store(vk, Ordering::SeqCst);
                     let target = HWND(TARGET.load(Ordering::SeqCst) as *mut _);
-                    let _ = PostMessageW(Some(target), WM_DESKTOP_KEYMENU, WPARAM(list.0 as usize), LPARAM(0));
+                    let _ = PostMessageW(
+                        Some(target),
+                        WM_DESKTOP_KEYMENU,
+                        WPARAM(list.0 as usize),
+                        LPARAM(0),
+                    );
                     return LRESULT(1);
                 }
             }
             // The shell opens its own window on Win+E whatever the registry says (seen on build 26300), so the key
             // is taken here, in any window.
-            WM_KEYDOWN | WM_SYSKEYDOWN if is_win_e(vk as u16, held(VK_LWIN) || held(VK_RWIN), held(VK_SHIFT), held(VK_CONTROL), held(VK_MENU)) => {
+            WM_KEYDOWN | WM_SYSKEYDOWN
+                if is_win_e(
+                    vk as u16,
+                    held(VK_LWIN) || held(VK_RWIN),
+                    held(VK_SHIFT),
+                    held(VK_CONTROL),
+                    held(VK_MENU),
+                ) =>
+            {
                 SWALLOWED_KEY.store(vk, Ordering::SeqCst);
                 let target = HWND(TARGET.load(Ordering::SeqCst) as *mut _);
                 let _ = PostMessageW(Some(target), WM_DESKTOP_WIN_E, WPARAM(0), LPARAM(0));
@@ -408,9 +548,19 @@ unsafe fn open_file_manager(hwnd: HWND) {
     // program uses is pressed for it to see.
     let key = |flags| INPUT {
         r#type: INPUT_KEYBOARD,
-        Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: VIRTUAL_KEY(0xE8), dwFlags: flags, dwExtraInfo: REPLAY_TAG, ..Default::default() } },
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: VIRTUAL_KEY(0xE8),
+                dwFlags: flags,
+                dwExtraInfo: REPLAY_TAG,
+                ..Default::default()
+            },
+        },
     };
-    SendInput(&[key(KEYBD_EVENT_FLAGS(0)), key(KEYEVENTF_KEYUP)], size_of::<INPUT>() as i32);
+    SendInput(
+        &[key(KEYBD_EVENT_FLAGS(0)), key(KEYEVENTF_KEYUP)],
+        size_of::<INPUT>() as i32,
+    );
     // The new process inherits the right to come to the front from the one that has it.
     take_foreground(hwnd);
     if let Ok(exe) = std::env::current_exe() {
@@ -426,7 +576,10 @@ fn is_menu_key(vk: u16, shift: bool, ctrl: bool, alt: bool) -> bool {
 /// The desktop list if it has the keyboard focus; while an icon is renamed the focus is the edit control, so None.
 unsafe fn desktop_focus() -> Option<HWND> {
     let tid = GetWindowThreadProcessId(GetForegroundWindow(), None);
-    let mut info = GUITHREADINFO { cbSize: size_of::<GUITHREADINFO>() as u32, ..Default::default() };
+    let mut info = GUITHREADINFO {
+        cbSize: size_of::<GUITHREADINFO>() as u32,
+        ..Default::default()
+    };
     GetGUIThreadInfo(tid, &mut info).ok()?;
     desktop::is_desktop_list(info.hwndFocus).then_some(info.hwndFocus)
 }
@@ -443,13 +596,23 @@ fn pack(pt: POINT) -> isize {
 }
 
 fn unpack(v: isize) -> POINT {
-    POINT { x: v as u64 as u32 as i32, y: (v as u64 >> 32) as u32 as i32 }
+    POINT {
+        x: v as u64 as u32 as i32,
+        y: (v as u64 >> 32) as u32 as i32,
+    }
 }
 
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match msg {
         // Clicks taken while Explorer hung must not come out later as a run of menus.
-        WM_DESKTOP_MENU | WM_DESKTOP_KEYMENU | WM_DESKTOP_WIN_E if stale(GetMessageTime() as u32, windows::Win32::System::SystemInformation::GetTickCount()) => LRESULT(0),
+        WM_DESKTOP_MENU | WM_DESKTOP_KEYMENU | WM_DESKTOP_WIN_E
+            if stale(
+                GetMessageTime() as u32,
+                windows::Win32::System::SystemInformation::GetTickCount(),
+            ) =>
+        {
+            LRESULT(0)
+        }
         WM_DESKTOP_WIN_E => {
             open_file_manager(hwnd);
             LRESULT(0)
@@ -484,13 +647,33 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
 /// The background menu's own part, ahead of the shell's: View, Sort by | Refresh, Paste.
 unsafe fn background_entries(view: &DesktopView) -> Vec<Entry> {
     let size = view.icon_size().unwrap_or(0);
-    let mut look: Vec<Entry> = ICON_SIZES.iter().enumerate().map(|(i, (t, s))| Entry { checked: *s == size, ..Entry::new(ICON + i, tr(t), 0) }).collect();
+    let mut look: Vec<Entry> = ICON_SIZES
+        .iter()
+        .enumerate()
+        .map(|(i, (t, s))| Entry {
+            checked: *s == size,
+            ..Entry::new(ICON + i, tr(t), 0)
+        })
+        .collect();
     look.push(Entry::sep());
-    look.extend(ARRANGE.iter().enumerate().map(|(i, (t, f))| Entry { checked: view.has_flag(*f).unwrap_or(false), ..Entry::new(ARRANGE_ID + i, tr(t), 0) }));
-    let sort = SORT_KEYS.iter().enumerate().map(|(i, (t, _))| Entry::new(SORT + i, tr(t), 0)).collect();
+    look.extend(ARRANGE.iter().enumerate().map(|(i, (t, f))| Entry {
+        checked: view.has_flag(*f).unwrap_or(false),
+        ..Entry::new(ARRANGE_ID + i, tr(t), 0)
+    }));
+    let sort = SORT_KEYS
+        .iter()
+        .enumerate()
+        .map(|(i, (t, _))| Entry::new(SORT + i, tr(t), 0))
+        .collect();
     vec![
-        Entry { sub: look, ..Entry::new(0, tr("menu.list.view"), 0xE8A9) },
-        Entry { sub: sort, ..Entry::new(0, tr("menu.list.sort_by"), 0xE8CB) },
+        Entry {
+            sub: look,
+            ..Entry::new(0, tr("menu.list.view"), 0xE8A9)
+        },
+        Entry {
+            sub: sort,
+            ..Entry::new(0, tr("menu.list.sort_by"), 0xE8CB)
+        },
         Entry::sep(),
         Entry::new(REFRESH, tr("menu.list.refresh"), 0xE72C),
         Entry::new(PASTE, tr("menu.list.paste"), 0xE77F).enabled(commands::clipboard_has_files()),
@@ -542,8 +725,12 @@ unsafe fn menu_for(hwnd: HWND, list: HWND, at: At) {
         return;
     }
     // The timed read first: it is the liveness probe (a hung list fails at once), before `find`'s untimed COM calls.
-    let Some(sel) = DesktopView::selection(list) else { return };
-    let Ok(view) = DesktopView::find() else { return };
+    let Some(sel) = DesktopView::selection(list) else {
+        return;
+    };
+    let Ok(view) = DesktopView::find() else {
+        return;
+    };
     let (index, pt) = match at {
         At::Point(pt) => {
             let index = DesktopView::index_at(list, pt);
@@ -553,16 +740,30 @@ unsafe fn menu_for(hwnd: HWND, list: HWND, at: At) {
         // A key acts on the selection as it is, with nothing under a pointer to select; the menu opens at the focused
         // icon, as in Explorer (the first selected one when the focus is elsewhere).
         At::Keyboard => {
-            let index = DesktopView::focused(list).filter(|f| sel.contains(f)).or(sel.first().copied());
-            let at_icon = index.and_then(|i| view.item_point(list, i).ok()).map(|p| POINT { x: p.x + 8, y: p.y + 8 });
+            let index =
+                DesktopView::focused(list).filter(|f| sel.contains(f)).or(sel.first().copied());
+            let at_icon = index.and_then(|i| view.item_point(list, i).ok()).map(|p| POINT {
+                x: p.x + 8,
+                y: p.y + 8,
+            });
             (index, at_icon.or_else(|| cursor_pos()).unwrap_or_default())
         }
     };
-    let Ok(root) = ShellFolder::desktop() else { return };
+    let Ok(root) = ShellFolder::desktop() else {
+        return;
+    };
     let items: Vec<ShellItem> = match index {
         Some(_) => {
-            let Some(sel) = DesktopView::selection(list) else { return };
-            sel.into_iter().filter_map(|i| view.item(i).ok()).map(|pidl| ShellItem { parent: root.folder.clone(), pidl }).collect()
+            let Some(sel) = DesktopView::selection(list) else {
+                return;
+            };
+            sel.into_iter()
+                .filter_map(|i| view.item(i).ok())
+                .map(|pidl| ShellItem {
+                    parent: root.folder.clone(),
+                    pidl,
+                })
+                .collect()
         }
         None => Vec::new(),
     };
@@ -570,12 +771,26 @@ unsafe fn menu_for(hwnd: HWND, list: HWND, at: At) {
     let extended = GetAsyncKeyState(VK_SHIFT.0 as i32) < 0;
     let built = if refs.is_empty() {
         // Shift adds entries, so that menu is built on the spot.
-        let ahead = if extended { None } else { READY.with(|r| r.borrow_mut().take()) };
-        ahead.map_or_else(|| ContextMenu::for_background(&root, hwnd).and_then(|m| Ready::build(m, extended)), Ok)
+        let ahead = if extended {
+            None
+        } else {
+            READY.with(|r| r.borrow_mut().take())
+        };
+        ahead.map_or_else(
+            || ContextMenu::for_background(&root, hwnd).and_then(|m| Ready::build(m, extended)),
+            Ok,
+        )
     } else {
         ContextMenu::for_items(&root, &refs, hwnd).and_then(|m| Ready::build(m, extended))
     };
-    let Ok(Ready { menu, hmenu, prepared }) = built else { return };
+    let Ok(Ready {
+        menu,
+        hmenu,
+        prepared,
+    }) = built
+    else {
+        return;
+    };
     // Explorer's menus follow Windows' app mode; read it for every menu, so a switch applies at once. Before the
     // menu is built, which draws its glyphs for it.
     crate::theme::set_menu_theme(rexplorer_core::import_explorer::apps_use_dark());
@@ -585,7 +800,8 @@ unsafe fn menu_for(hwnd: HWND, list: HWND, at: At) {
     }
     take_foreground(hwnd);
     ACTIVE.with(|a| *a.borrow_mut() = Some(menu));
-    let picked = ACTIVE.with(|a| a.borrow().as_ref().map(|m| m.track(hwnd, hmenu, &prepared, pt.x, pt.y)));
+    let picked =
+        ACTIVE.with(|a| a.borrow().as_ref().map(|m| m.track(hwnd, hmenu, &prepared, pt.x, pt.y)));
     let menu = ACTIVE.with(|a| a.borrow_mut().take());
     let _ = PostMessageW(Some(hwnd), WM_NULL, WPARAM(0), LPARAM(0));
     // The desktop gets the keyboard, as after Explorer's own menu (the swallowed click never activated it): after a
@@ -593,8 +809,10 @@ unsafe fn menu_for(hwnd: HWND, list: HWND, at: At) {
     // the clipboard or creates a file in place (Copy, Cut, Create shortcut: Ctrl+V and the arrows must work next). Not
     // after Paste or any other shell verb, which may open a window of their own. Only while the helper still has the
     // foreground: after Alt+Tab or a click on another window the user chose where to be.
-    let to_desktop = matches!(picked, None | Some(Err(_)) | Some(Ok(Picked::Cancelled | Picked::Rename | Picked::SentToZip)))
-        || matches!(picked, Some(Ok(Picked::Own(id))) if id != PASTE)
+    let to_desktop = matches!(
+        picked,
+        None | Some(Err(_)) | Some(Ok(Picked::Cancelled | Picked::Rename | Picked::SentToZip))
+    ) || matches!(picked, Some(Ok(Picked::Own(id))) if id != PASTE)
         || matches!(&picked, Some(Ok(Picked::Invoked(v))) if keeps_desktop_keyboard(v));
     if to_desktop && GetForegroundWindow() == hwnd {
         let _ = SetForegroundWindow(GetAncestor(list, GA_ROOT));
@@ -612,15 +830,24 @@ unsafe fn menu_for(hwnd: HWND, list: HWND, at: At) {
             SetTimer(Some(hwnd), TIMER_ZIP, 300, None);
             Ok(())
         }
-        Some(Ok(Picked::Own(PASTE))) => menu.map_or(Ok(()), |m| m.invoke_verb(hwnd, "paste", false)),
+        Some(Ok(Picked::Own(PASTE))) => {
+            menu.map_or(Ok(()), |m| m.invoke_verb(hwnd, "paste", false))
+        }
         // In Explorer, so its Ctrl+Z on the desktop brings the icons back; here only when it cannot.
         Some(Ok(Picked::Delete)) => {
             let paths: Vec<String> = items.iter().map(ShellItem::parsing_name).collect();
-            view.delete_selection(&paths).or_else(|_| menu.map_or(Ok(()), |m| m.invoke_verb(hwnd, "delete", false)))
+            view.delete_selection(&paths)
+                .or_else(|_| menu.map_or(Ok(()), |m| m.invoke_verb(hwnd, "delete", false)))
         }
-        Some(Ok(Picked::Own(id))) if id >= SORT => SORT_KEYS.get(id - SORT).map_or(Ok(()), |(_, k)| view.sort_by(*k)),
-        Some(Ok(Picked::Own(id))) if id >= ARRANGE_ID => ARRANGE.get(id - ARRANGE_ID).map_or(Ok(()), |(_, f)| view.toggle_flag(*f)),
-        Some(Ok(Picked::Own(id))) if id >= ICON => ICON_SIZES.get(id - ICON).map_or(Ok(()), |(_, s)| view.set_icon_size(*s)),
+        Some(Ok(Picked::Own(id))) if id >= SORT => {
+            SORT_KEYS.get(id - SORT).map_or(Ok(()), |(_, k)| view.sort_by(*k))
+        }
+        Some(Ok(Picked::Own(id))) if id >= ARRANGE_ID => {
+            ARRANGE.get(id - ARRANGE_ID).map_or(Ok(()), |(_, f)| view.toggle_flag(*f))
+        }
+        Some(Ok(Picked::Own(id))) if id >= ICON => {
+            ICON_SIZES.get(id - ICON).map_or(Ok(()), |(_, s)| view.set_icon_size(*s))
+        }
         _ => Ok(()),
     };
 }
@@ -632,14 +859,30 @@ unsafe fn select_sent_zip(hwnd: HWND) {
         ZIP.set(None);
         let _ = KillTimer(Some(hwnd), TIMER_ZIP);
     };
-    let Some((armed, list)) = ZIP.get() else { return stop() };
+    let Some((armed, list)) = ZIP.get() else {
+        return stop();
+    };
     if commands::zip_overdue(armed) || !desktop::is_desktop_list(list) {
         return stop();
     }
     // The timed read first, as in `menu_for`: a hung list fails at once, before `find`'s untimed COM calls.
-    let Some(n) = DesktopView::count(list) else { return };
-    let (Ok(view), Ok(root)) = (DesktopView::find(), ShellFolder::desktop()) else { return };
-    let name = |i| view.item(i).map(|pidl| ShellItem { parent: root.folder.clone(), pidl }.parsing_name()).unwrap_or_default();
+    let Some(n) = DesktopView::count(list) else {
+        return;
+    };
+    let (Ok(view), Ok(root)) = (DesktopView::find(), ShellFolder::desktop()) else {
+        return;
+    };
+    let name = |i| {
+        view.item(i)
+            .map(|pidl| {
+                ShellItem {
+                    parent: root.folder.clone(),
+                    pidl,
+                }
+                .parsing_name()
+            })
+            .unwrap_or_default()
+    };
     let names: Vec<String> = (0..n).map(name).collect();
     if let Some(i) = commands::sent_zip(&names, armed) {
         stop();
@@ -656,7 +899,9 @@ fn keeps_desktop_keyboard(verb: &str) -> bool {
 /// Closes a running helper (before install or uninstall replaces or removes the exe). True if one was running.
 pub(crate) fn stop() -> bool {
     unsafe {
-        let Ok(h) = FindWindowW(CLASS, None) else { return false };
+        let Ok(h) = FindWindowW(CLASS, None) else {
+            return false;
+        };
         let _ = PostMessageW(Some(h), WM_CLOSE, WPARAM(0), LPARAM(0));
         true
     }
@@ -689,8 +934,17 @@ mod tests {
     #[test]
     fn menu_keys() {
         assert!(is_win_e(VK_E.0, true, false, false, false));
-        for (vk, win, shift, ctrl, alt) in [(VK_E.0, false, false, false, false), (VK_E.0, true, true, false, false), (VK_E.0, true, false, true, false), (VK_E.0, true, false, false, true), (VK_F10.0, true, false, false, false)] {
-            assert!(!is_win_e(vk, win, shift, ctrl, alt), "{vk} {win} {shift} {ctrl} {alt}");
+        for (vk, win, shift, ctrl, alt) in [
+            (VK_E.0, false, false, false, false),
+            (VK_E.0, true, true, false, false),
+            (VK_E.0, true, false, true, false),
+            (VK_E.0, true, false, false, true),
+            (VK_F10.0, true, false, false, false),
+        ] {
+            assert!(
+                !is_win_e(vk, win, shift, ctrl, alt),
+                "{vk} {win} {shift} {ctrl} {alt}"
+            );
         }
         assert!(is_menu_key(VK_APPS.0, false, false, false));
         assert!(is_menu_key(VK_F10.0, true, false, false));
@@ -702,13 +956,23 @@ mod tests {
     #[test]
     fn virtual_screen_to_absolute() {
         // Every pixel comes back exact through Windows' mapping (n * size / 65536, rounded down) and stays in range.
-        for (origin, size) in [(POINT { x: -1920, y: -400 }, (4480, 1440)), (POINT { x: 0, y: 0 }, (1920, 1080)), (POINT { x: 0, y: 0 }, (3, 3))] {
+        for (origin, size) in [
+            (POINT { x: -1920, y: -400 }, (4480, 1440)),
+            (POINT { x: 0, y: 0 }, (1920, 1080)),
+            (POINT { x: 0, y: 0 }, (3, 3)),
+        ] {
             for i in 0..size.0.max(size.1) {
-                let pt = POINT { x: origin.x + i.min(size.0 - 1), y: origin.y + i.min(size.1 - 1) };
+                let pt = POINT {
+                    x: origin.x + i.min(size.0 - 1),
+                    y: origin.y + i.min(size.1 - 1),
+                };
                 let (x, y) = to_absolute(pt, origin, size);
                 assert!((0..=65535).contains(&x) && (0..=65535).contains(&y));
                 let back = |n: i32, o: i32, s: i32| (n as i64 * s as i64 / 65536) as i32 + o;
-                assert_eq!((back(x, origin.x, size.0), back(y, origin.y, size.1)), (pt.x, pt.y));
+                assert_eq!(
+                    (back(x, origin.x, size.0), back(y, origin.y, size.1)),
+                    (pt.x, pt.y)
+                );
             }
         }
     }
@@ -738,24 +1002,58 @@ mod tests {
 
     #[test]
     fn a_click_gets_our_menu_and_a_drag_is_replayed() {
-        use {Act::*, Event::*};
-        assert_eq!(run(&[PressOnList, Release]), (Drag::Idle, vec![Swallow, Menu]));
+        use Act::*;
+        use Event::*;
+        assert_eq!(
+            run(&[PressOnList, Release]),
+            (Drag::Idle, vec![Swallow, Menu])
+        );
         // Replayed once however many moves posted it; the replay's press and moves pass, and so does the release.
-        let drag = [PressOnList, MoveBeyond, MoveBeyond, Replay, Replay, TaggedMove, TaggedPress, TaggedMove, Release];
-        assert_eq!(run(&drag), (Drag::Idle, vec![Swallow, PostReplay, PostReplay, SendReplay, Pass, Pass, Pass, Pass, Pass]));
+        let drag = [
+            PressOnList,
+            MoveBeyond,
+            MoveBeyond,
+            Replay,
+            Replay,
+            TaggedMove,
+            TaggedPress,
+            TaggedMove,
+            Release,
+        ];
+        assert_eq!(
+            run(&drag),
+            (
+                Drag::Idle,
+                vec![Swallow, PostReplay, PostReplay, SendReplay, Pass, Pass, Pass, Pass, Pass]
+            )
+        );
         // Released before the posted replay ran: the release got the menu, the replay sends nothing.
-        assert_eq!(run(&[PressOnList, MoveBeyond, Release, Replay]), (Drag::Idle, vec![Swallow, PostReplay, Menu, Pass]));
+        assert_eq!(
+            run(&[PressOnList, MoveBeyond, Release, Replay]),
+            (Drag::Idle, vec![Swallow, PostReplay, Menu, Pass])
+        );
         assert_eq!(run(&[PressOnList, PressElsewhere, Release]).0, Drag::Idle);
-        assert_eq!(run(&[PressOnList, Forget, Replay]), (Drag::Idle, vec![Swallow, Pass, Pass]));
+        assert_eq!(
+            run(&[PressOnList, Forget, Replay]),
+            (Drag::Idle, vec![Swallow, Pass, Pass])
+        );
     }
 
     #[test]
     fn a_release_that_overtakes_the_replay_takes_the_replay_back() {
-        use {Act::*, Event::*};
+        use Act::*;
+        use Event::*;
         // The user's release was queued while the hook thread was sending: it reaches the hook first, so the tagged
         // press and the moves around it are taken and no button is left down.
-        let events = [PressOnList, MoveBeyond, Replay, Release, TaggedMove, TaggedPress, TaggedMove];
-        assert_eq!(run(&events), (Drag::Idle, vec![Swallow, PostReplay, SendReplay, Pass, Swallow, Swallow, Swallow]));
+        let events =
+            [PressOnList, MoveBeyond, Replay, Release, TaggedMove, TaggedPress, TaggedMove];
+        assert_eq!(
+            run(&events),
+            (
+                Drag::Idle,
+                vec![Swallow, PostReplay, SendReplay, Pass, Swallow, Swallow, Swallow]
+            )
+        );
         // After that, other tagged input and the next click are back to normal.
         let (s, _) = run(&events);
         assert_eq!(step(s, TaggedMove), (Drag::Idle, Pass));

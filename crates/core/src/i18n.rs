@@ -13,7 +13,8 @@ pub const AR: &str = include_str!("lang/ar.ini");
 pub const BUILTIN: [(&str, &str); 3] = [("en", EN), ("es", ES), ("ar", AR)];
 /// First segment of every key.
 pub const AREAS: [&str; 23] = [
-    "menu", "tb", "status", "group", "col", "home", "side", "fo", "conn", "pal", "preview", "tabs", "desk", "dlg", "err", "num", "cli", "inst", "reg", "usage", "dual", "sync", "compare",
+    "menu", "tb", "status", "group", "col", "home", "side", "fo", "conn", "pal", "preview", "tabs",
+    "desk", "dlg", "err", "num", "cli", "inst", "reg", "usage", "dual", "sync", "compare",
 ];
 
 pub struct Table {
@@ -57,7 +58,10 @@ fn unescape(v: &str) -> String {
 #[cfg(any(test, fuzzing))]
 pub fn fuzz_check(text: &str) {
     let t = Table::new(Some(text));
-    assert!(Table::parse(EN).keys().all(|k| t.map.contains_key(k)), "{text:?}");
+    assert!(
+        Table::parse(EN).keys().all(|k| t.map.contains_key(k)),
+        "{text:?}"
+    );
     let mut junk = Table::new(None);
     junk.map.insert("k".into(), text.to_string());
     let _ = junk.fmt("k", &[("a", &1), ("b", &"x")]);
@@ -81,7 +85,10 @@ impl Table {
         if let Some(t) = lang {
             map.extend(Table::parse(t));
         }
-        Table { map, rtl: lang.and_then(direction).unwrap_or(false) }
+        Table {
+            map,
+            rtl: lang.and_then(direction).unwrap_or(false),
+        }
     }
 
     /// English, the built-in table for `code`, then the `<dir>\lang\*.ini` whose stem is `code` (any case, `_` or `-`)
@@ -114,7 +121,10 @@ impl Table {
         while let Some(i) = rest.find('{') {
             out.push_str(&rest[..i]);
             rest = &rest[i..];
-            match rest.find('}').and_then(|j| args.iter().find(|(n, _)| *n == &rest[1..j]).map(|(_, v)| (j, v))) {
+            match rest
+                .find('}')
+                .and_then(|j| args.iter().find(|(n, _)| *n == &rest[1..j]).map(|(_, v)| (j, v)))
+            {
                 Some((j, v)) => {
                     out.push_str(&v.to_string());
                     rest = &rest[j + 1..];
@@ -136,11 +146,17 @@ impl Table {
 
 /// The files of `<dir>\lang\*.ini` with their code: the stem in lowercase with `_` as `-` (`pt_BR.ini` is `pt-br`).
 fn lang_files(dir: &Path) -> impl Iterator<Item = (String, std::path::PathBuf)> {
-    std::fs::read_dir(dir.join("lang")).into_iter().flatten().flatten().filter_map(|e| {
-        let p = e.path();
-        let code = p.file_stem()?.to_str()?.to_ascii_lowercase().replace('_', "-");
-        p.extension().is_some_and(|x| x.eq_ignore_ascii_case("ini")).then_some((code, p))
-    })
+    std::fs::read_dir(dir.join("lang"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| {
+            let p = e.path();
+            let code = p.file_stem()?.to_str()?.to_ascii_lowercase().replace('_', "-");
+            p.extension()
+                .is_some_and(|x| x.eq_ignore_ascii_case("ini"))
+                .then_some((code, p))
+        })
 }
 
 /// `en`, `es`, `ar` and the codes of `<dir>\lang\*.ini`.
@@ -157,10 +173,18 @@ pub fn available(dir: &Path) -> Vec<String> {
 /// An explicit unknown setting gives English, never the system language.
 pub fn resolve(setting: &str, system: &str, available: &[String]) -> String {
     let setting = setting.trim();
-    let want = if setting.is_empty() || setting.eq_ignore_ascii_case("system") { system } else { setting }.to_ascii_lowercase();
+    let want = if setting.is_empty() || setting.eq_ignore_ascii_case("system") {
+        system
+    } else {
+        setting
+    }
+    .to_ascii_lowercase();
     let want = want.replace('_', "-");
     let primary = want.split('-').next().unwrap_or("").to_string();
-    [want, primary].into_iter().find(|c| available.contains(c)).unwrap_or_else(|| "en".into())
+    [want, primary]
+        .into_iter()
+        .find(|c| available.contains(c))
+        .unwrap_or_else(|| "en".into())
 }
 
 static ACTIVE: OnceLock<Table> = OnceLock::new();
@@ -195,15 +219,22 @@ pub fn trn(base: &'static str, n: u64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use std::collections::BTreeSet;
     use std::path::PathBuf;
 
+    use super::*;
+
     fn tmp(tag: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("rexplorer-i18n-{}", std::process::id())).join(tag);
+        let d = std::env::temp_dir()
+            .join(format!("rexplorer-i18n-{}", std::process::id()))
+            .join(tag);
         let _ = std::fs::remove_dir_all(&d);
         // Another test's cleanup can remove the shared parent between the two steps of create_dir_all: try again.
-        assert!((0..5).any(|_| std::fs::create_dir_all(&d).is_ok()), "{}", d.display());
+        assert!(
+            (0..5).any(|_| std::fs::create_dir_all(&d).is_ok()),
+            "{}",
+            d.display()
+        );
         d
     }
 
@@ -216,7 +247,10 @@ mod tests {
 
     fn key_shape(k: &str) -> bool {
         k.contains('.')
-            && k.split('.').all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_'))
+            && k.split('.').all(|p| {
+                !p.is_empty()
+                    && p.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+            })
             && AREAS.contains(&k.split('.').next().unwrap())
     }
 
@@ -257,7 +291,12 @@ mod tests {
             if !key_shape(k) {
                 bad.push(format!("key {k}"));
             }
-            if v.is_empty() || v.contains('\t') || v.starts_with(' ') || v.ends_with(' ') || v.contains("{}") {
+            if v.is_empty()
+                || v.contains('\t')
+                || v.starts_with(' ')
+                || v.ends_with(' ')
+                || v.contains("{}")
+            {
                 bad.push(format!("value of {k}: {v:?}"));
             }
         }
@@ -268,7 +307,10 @@ mod tests {
     fn missing_keys_fall_back_to_english() {
         let t = Table::new(Some("status.items.many={n} cosas"));
         assert_eq!(t.get("status.items.many"), "{n} cosas");
-        assert_eq!(t.get("status.items.one"), Table::new(None).get("status.items.one"));
+        assert_eq!(
+            t.get("status.items.one"),
+            Table::new(None).get("status.items.one")
+        );
         assert_eq!(t.get("nope.key"), "nope.key");
     }
 
@@ -284,8 +326,14 @@ mod tests {
         assert_eq!(t.fmt("dlg.about", &[("a", &1), ("b", &2)]), "x 2 then 1");
         assert_eq!(t.fmt("dlg.about", &[]), "x {b} then {a}");
         // An argument's own text (a file named "{a}") is never substituted again.
-        assert_eq!(t.fmt("dlg.about", &[("b", &"{a}"), ("a", &"é")]), "x {a} then é");
-        assert_eq!(Table::new(Some("dlg.about={a")).fmt("dlg.about", &[("a", &1)]), "{a");
+        assert_eq!(
+            t.fmt("dlg.about", &[("b", &"{a}"), ("a", &"é")]),
+            "x {a} then é"
+        );
+        assert_eq!(
+            Table::new(Some("dlg.about={a")).fmt("dlg.about", &[("a", &1)]),
+            "{a"
+        );
     }
 
     #[test]
@@ -297,9 +345,15 @@ mod tests {
             for (k, v) in Table::parse(text) {
                 let group = k.rsplit_once('.').map_or("", |(g, _)| g).to_string();
                 let b: Vec<char> = v.chars().collect();
-                let at = (0..b.len()).find(|&i| b[i] == '&' && b.get(i + 1).is_some_and(|c| *c != '&') && (i == 0 || b[i - 1] != '&'));
-                if let Some(i) = at.filter(|_| k.starts_with("menu.") || k.starts_with("tabs.") || k.starts_with("desk."))
-                    && let Some(other) = seen.insert((group, b[i + 1].to_lowercase().next().unwrap()), k.clone())
+                let at = (0..b.len()).find(|&i| {
+                    b[i] == '&'
+                        && b.get(i + 1).is_some_and(|c| *c != '&')
+                        && (i == 0 || b[i - 1] != '&')
+                });
+                if let Some(i) = at.filter(|_| {
+                    k.starts_with("menu.") || k.starts_with("tabs.") || k.starts_with("desk.")
+                }) && let Some(other) =
+                    seen.insert((group, b[i + 1].to_lowercase().next().unwrap()), k.clone())
                 {
                     dup.push(format!("{lang}: {k} / {other}"));
                 }
@@ -332,7 +386,10 @@ mod tests {
             let sk: BTreeSet<_> = tr.keys().filter(|k| k.contains('.')).collect();
             let missing: Vec<_> = ek.difference(&sk).collect();
             let extra: Vec<_> = sk.difference(&ek).collect();
-            assert!(missing.is_empty() && extra.is_empty(), "missing in {lang}: {missing:?}; extra in {lang}: {extra:?}");
+            assert!(
+                missing.is_empty() && extra.is_empty(),
+                "missing in {lang}: {missing:?}; extra in {lang}: {extra:?}"
+            );
             let mut bad = Vec::new();
             for (k, ev) in &en {
                 let sv = &tr[k];
@@ -348,7 +405,13 @@ mod tests {
             }
             assert!(bad.is_empty(), "{lang}: {bad:#?}");
         }
-        assert_eq!((en["num.decimal"].as_str(), Table::parse(ES)["num.decimal"].as_str()), (".", ","));
+        assert_eq!(
+            (
+                en["num.decimal"].as_str(),
+                Table::parse(ES)["num.decimal"].as_str()
+            ),
+            (".", ",")
+        );
     }
 
     #[test]
@@ -356,7 +419,10 @@ mod tests {
         let a = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         assert_eq!(resolve("system", "es-ES", &a(&["en", "es"])), "es");
         assert_eq!(resolve("System", "fr-FR", &a(&["en", "es"])), "en");
-        assert_eq!(resolve("system", "es-MX", &a(&["en", "es", "es-mx"])), "es-mx");
+        assert_eq!(
+            resolve("system", "es-MX", &a(&["en", "es", "es-mx"])),
+            "es-mx"
+        );
         assert_eq!(resolve("ES", "en-US", &a(&["en", "es"])), "es");
         assert_eq!(resolve("de", "es-ES", &a(&["en", "es"])), "en");
         assert_eq!(resolve("", "es-ES", &a(&["en", "es"])), "es");
@@ -388,34 +454,74 @@ mod tests {
         std::fs::write(d.join("lang/bad.ini"), [0xffu8, 0xfe, 0xfd, b'=', 0xc3]).unwrap();
         let es = Table::load(&d, "es");
         assert_eq!(es.get("num.decimal"), "X");
-        assert_eq!(es.get("status.items.many"), Table::new(Some(ES)).get("status.items.many"));
+        assert_eq!(
+            es.get("status.items.many"),
+            Table::new(Some(ES)).get("status.items.many")
+        );
         let xx = Table::load(&d, "xx");
         assert_eq!(xx.get("status.items.one"), "uno {n}");
-        assert_eq!(xx.get("status.items.many"), Table::new(None).get("status.items.many"));
+        assert_eq!(
+            xx.get("status.items.many"),
+            Table::new(None).get("status.items.many")
+        );
         assert_eq!(Table::load(&d, "bad").get("num.decimal"), ".");
         // A user's file: BOM, CRLF, garbage lines and an emptied value (which keeps the built-in text).
-        std::fs::write(d.join("lang/yy.ini"), "\u{feff}garbage\r\n[x\r\nstatus.items.one=un {n}\r\nnum.decimal=\r\n=\r\n").unwrap();
+        std::fs::write(
+            d.join("lang/yy.ini"),
+            "\u{feff}garbage\r\n[x\r\nstatus.items.one=un {n}\r\nnum.decimal=\r\n=\r\n",
+        )
+        .unwrap();
         let yy = Table::load(&d, "yy");
-        assert_eq!((yy.get("status.items.one"), yy.get("num.decimal")), ("un {n}", "."));
+        assert_eq!(
+            (yy.get("status.items.one"), yy.get("num.decimal")),
+            ("un {n}", ".")
+        );
         // A runaway file is not read at all.
-        std::fs::write(d.join("lang/zz.ini"), format!("num.decimal=Z\n;{}\n", "x".repeat(2 << 20))).unwrap();
+        std::fs::write(
+            d.join("lang/zz.ini"),
+            format!("num.decimal=Z\n;{}\n", "x".repeat(2 << 20)),
+        )
+        .unwrap();
         assert_eq!(Table::load(&d, "zz").get("num.decimal"), ".");
         let av = available(&d);
-        assert!(["en", "es", "xx"].iter().all(|c| av.iter().any(|a| a == c)), "{av:?}");
+        assert!(
+            ["en", "es", "xx"].iter().all(|c| av.iter().any(|a| a == c)),
+            "{av:?}"
+        );
         cleanup("load");
     }
 
     #[test]
     fn direction_comes_from_the_meta_section() {
         // The hidden test language: only a file under tests\lang, never built in.
-        let xr = Table::load(&PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests"), "xr");
+        let xr = Table::load(
+            &PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests"),
+            "xr",
+        );
         assert!(xr.rtl());
-        assert_eq!(xr.get("status.items.one"), Table::new(None).get("status.items.one"));
-        assert!(!BUILTIN.iter().any(|(c, _)| *c == "xr"), "the test language is never built in");
-        let rtl: Vec<_> = BUILTIN.iter().filter(|(_, text)| Table::new(Some(text)).rtl()).map(|(c, _)| *c).collect();
-        assert_eq!(rtl, ["ar"], "only Arabic of the built-in languages is right to left");
+        assert_eq!(
+            xr.get("status.items.one"),
+            Table::new(None).get("status.items.one")
+        );
+        assert!(
+            !BUILTIN.iter().any(|(c, _)| *c == "xr"),
+            "the test language is never built in"
+        );
+        let rtl: Vec<_> = BUILTIN
+            .iter()
+            .filter(|(_, text)| Table::new(Some(text)).rtl())
+            .map(|(c, _)| *c)
+            .collect();
+        assert_eq!(
+            rtl,
+            ["ar"],
+            "only Arabic of the built-in languages is right to left"
+        );
         assert!(!Table::new(Some("[meta]\ndirection=ltr")).rtl());
-        assert!(!Table::new(Some("[other]\ndirection=rtl")).rtl(), "only [meta] says it");
+        assert!(
+            !Table::new(Some("[other]\ndirection=rtl")).rtl(),
+            "only [meta] says it"
+        );
         assert!(Table::new(Some("[Meta]\nDirection = RTL")).rtl());
     }
 
@@ -424,7 +530,8 @@ mod tests {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         let mut out = Vec::new();
         for dir in [root.join("src"), root.join("../app/src")] {
-            let mut files: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.path()).collect();
+            let mut files: Vec<_> =
+                std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.path()).collect();
             files.sort();
             for p in files.into_iter().filter(|p| p.extension().is_some_and(|x| x == "rs")) {
                 let text = std::fs::read_to_string(&p).unwrap();
@@ -432,7 +539,11 @@ mod tests {
                 let all: Vec<&str> = text.lines().collect();
                 for (i, line) in all.iter().enumerate() {
                     // The test module (`mod x {`), not a `#[cfg(test)] mod x;` declaration at a file's top.
-                    if line.trim() == "#[cfg(test)]" && all.get(i + 1).is_some_and(|n| n.trim().starts_with("mod ") && n.trim_end().ends_with('{')) {
+                    if line.trim() == "#[cfg(test)]"
+                        && all.get(i + 1).is_some_and(|n| {
+                            n.trim().starts_with("mod ") && n.trim_end().ends_with('{')
+                        })
+                    {
                         break;
                     }
                     for area in AREAS {
@@ -458,7 +569,11 @@ mod tests {
         let en = Table::parse(EN);
         let miss: Vec<_> = key_literals()
             .into_iter()
-            .filter(|(_, k)| !(en.contains_key(k) || (en.contains_key(&format!("{k}.one")) && en.contains_key(&format!("{k}.many")))))
+            .filter(|(_, k)| {
+                !(en.contains_key(k)
+                    || (en.contains_key(&format!("{k}.one"))
+                        && en.contains_key(&format!("{k}.many"))))
+            })
             .map(|(w, k)| format!("{w} {k}"))
             .collect();
         assert!(miss.is_empty(), "{miss:#?}");

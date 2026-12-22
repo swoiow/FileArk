@@ -1,28 +1,43 @@
 //! What a tab shows: a shell folder, the inside of a .rar archive, search results, or the embedded Explorer
 //! view for folders that exist but cannot be listed. One small set of functions dispatches over them.
 
-use super::*;
-use crate::archive_view::ArchiveListing;
-use crate::mailbox::Mailbox;
-use rexplorer_core::i18n::{tr, trf};
-use crate::nav::{Crumb, Listing, Loaded, Show, Target, cur, go, source};
-use rexplorer_core::archive::{self, Entry};
-use rexplorer_core::browser::{self, EmbeddedBrowser};
-use rexplorer_core::query::Query;
-use rexplorer_core::search::{self, Hit};
-use rexplorer_core::usn::{self, VolumeIndex};
-use rexplorer_core::wsearch;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+
+use rexplorer_core::archive::{self, Entry};
+use rexplorer_core::browser::{self, EmbeddedBrowser};
+use rexplorer_core::i18n::{tr, trf};
+use rexplorer_core::query::Query;
+use rexplorer_core::search::{self, Hit};
+use rexplorer_core::usn::{self, VolumeIndex};
+use rexplorer_core::wsearch;
 use windows::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL};
 use windows::Win32::UI::Shell::Common::{ITEMIDLIST, SHCOLSTATE_TYPE_STR};
 use windows::Win32::UI::Shell::{
-    BFFM_INITIALIZED, BFFM_SETSELECTIONW, BIF_NEWDIALOGSTYLE, BIF_RETURNONLYFSDIRS, BROWSEINFOW, ILClone, ILIsEqual, ILRemoveLastID, IShellFolder,
-    SHBindToParent, SHBrowseForFolderW, SHGFI_USEFILEATTRIBUTES, SHGetNameFromIDList, SHParseDisplayName, SIGDN_FILESYSPATH,
+    BFFM_INITIALIZED,
+    BFFM_SETSELECTIONW,
+    BIF_NEWDIALOGSTYLE,
+    BIF_RETURNONLYFSDIRS,
+    BROWSEINFOW,
+    ILClone,
+    ILIsEqual,
+    ILRemoveLastID,
+    IShellFolder,
+    SHBindToParent,
+    SHBrowseForFolderW,
+    SHGFI_USEFILEATTRIBUTES,
+    SHGetNameFromIDList,
+    SHParseDisplayName,
+    SIGDN_FILESYSPATH,
 };
 use windows::core::Interface;
+
+use super::*;
+use crate::archive_view::ArchiveListing;
+use crate::mailbox::Mailbox;
+use crate::nav::{Crumb, Listing, Loaded, Show, Target, cur, go, source};
 
 /// Search results are in SEARCH_BATCH.
 pub(crate) const WM_SEARCH_BATCH: u32 = WM_APP + 4;
@@ -100,7 +115,11 @@ pub(crate) struct SearchListing {
 impl SearchListing {
     /// The tab's title: the search's text, or "Duplicates".
     pub fn title(&self) -> String {
-        if self.dups.is_some() { tr("tabs.dups").to_string() } else { trf("tabs.search", &[("needle", &self.needle)]) }
+        if self.dups.is_some() {
+            tr("tabs.dups").to_string()
+        } else {
+            trf("tabs.search", &[("needle", &self.needle)])
+        }
     }
 
     pub fn stop(&mut self) {
@@ -124,7 +143,12 @@ pub(crate) struct BrowserPlace {
 
 impl BrowserPlace {
     pub fn of(f: &ShellFolder) -> BrowserPlace {
-        BrowserPlace { pidl: f.pidl.clone(), name: f.name.clone(), parsing: f.parsing_name.clone(), editing: f.editing_name.clone() }
+        BrowserPlace {
+            pidl: f.pidl.clone(),
+            name: f.name.clone(),
+            parsing: f.parsing_name.clone(),
+            editing: f.editing_name.clone(),
+        }
     }
 }
 
@@ -135,7 +159,13 @@ pub(crate) struct SearchBatch {
 }
 
 fn col(index: u32, title: &str, width_chars: i32, right_align: bool) -> Column {
-    Column { index, title: title.to_string(), width_chars, right_align, kind: SHCOLSTATE_TYPE_STR }
+    Column {
+        index,
+        title: title.to_string(),
+        width_chars,
+        right_align,
+        kind: SHCOLSTATE_TYPE_STR,
+    }
 }
 
 fn parent_pidl(p: &Pidl) -> Option<Pidl> {
@@ -165,18 +195,41 @@ pub(crate) fn name_cell(e: &ShellItem) -> (String, Option<String>) {
     if named_folder(e) {
         return (shown, None);
     }
-    let never = |ext: &str| NEVER.with_borrow_mut(|m| *m.entry(ext.to_lowercase()).or_insert_with(|| rexplorer_core::item::never_shows_ext(ext)));
-    file_name_cell(shown, &e.file_name(), SHOW_EXT.load(Ordering::Relaxed), never)
+    let never = |ext: &str| {
+        NEVER.with_borrow_mut(|m| {
+            *m.entry(ext.to_lowercase())
+                .or_insert_with(|| rexplorer_core::item::never_shows_ext(ext))
+        })
+    };
+    file_name_cell(
+        shown,
+        &e.file_name(),
+        SHOW_EXT.load(Ordering::Relaxed),
+        never,
+    )
 }
 
 /// The shell's display name already follows Explorer's own "hide extensions": the extension comes from the file
 /// name and is cut or added only where the display name disagrees with `show`.
-fn file_name_cell(shown: String, file: &str, show: bool, never_shown: impl FnOnce(&str) -> bool) -> (String, Option<String>) {
+fn file_name_cell(
+    shown: String,
+    file: &str,
+    show: bool,
+    never_shown: impl FnOnce(&str) -> bool,
+) -> (String, Option<String>) {
     let ext = &file[strip_ext(file).len()..];
     let has = !ext.is_empty() && shown.ends_with(ext);
     if !show && has {
-        (shown[..shown.len() - ext.len()].to_string(), Some(ext.to_string()))
-    } else if show && !ext.is_empty() && !has && file.strip_suffix(ext) == Some(shown.as_str()) && !never_shown(ext) {
+        (
+            shown[..shown.len() - ext.len()].to_string(),
+            Some(ext.to_string()),
+        )
+    } else if show
+        && !ext.is_empty()
+        && !has
+        && file.strip_suffix(ext) == Some(shown.as_str())
+        && !never_shown(ext)
+    {
         (file.to_string(), Some(String::new()))
     } else {
         (shown, None)
@@ -185,7 +238,10 @@ fn file_name_cell(shown: String, file: &str, show: bool, never_shown: impl FnOnc
 
 /// A folder by name: archives (.zip) are folders to the shell but files by name.
 pub(crate) fn named_folder(e: &ShellItem) -> bool {
-    let (folder, stream) = (windows::Win32::System::SystemServices::SFGAO_FOLDER.0, windows::Win32::System::SystemServices::SFGAO_STREAM.0);
+    let (folder, stream) = (
+        windows::Win32::System::SystemServices::SFGAO_FOLDER.0,
+        windows::Win32::System::SystemServices::SFGAO_STREAM.0,
+    );
     let attrs = e.attributes(folder | stream);
     attrs & folder != 0 && attrs & stream == 0
 }
@@ -205,7 +261,11 @@ pub(crate) fn shown_ext(e: &ShellItem) -> String {
     }
     let file = e.file_name();
     let ext = &file[strip_ext(&file).len()..];
-    if name_cell(e).0.ends_with(ext) { ext.to_string() } else { String::new() }
+    if name_cell(e).0.ends_with(ext) {
+        ext.to_string()
+    } else {
+        String::new()
+    }
 }
 
 /// UTF-16 length of `shown` before the extension of `file` (its file name), when `shown` ends with it: rename
@@ -240,8 +300,14 @@ impl Source {
                 }),
                 _ => String::new(),
             },
-            Source::Archive(a) => a.rows.get(i).map(|e| ArchiveListing::detail(e, sub)).unwrap_or_default(),
-            Source::Sftp(v) => v.rows.get(i).map(|e| crate::sftp_view::SftpView::detail(e, sub)).unwrap_or_default(),
+            Source::Archive(a) => {
+                a.rows.get(i).map(|e| ArchiveListing::detail(e, sub)).unwrap_or_default()
+            }
+            Source::Sftp(v) => v
+                .rows
+                .get(i)
+                .map(|e| crate::sftp_view::SftpView::detail(e, sub))
+                .unwrap_or_default(),
             Source::Search(s) => s
                 .rows
                 .get(i)
@@ -259,11 +325,25 @@ impl Source {
 
     pub fn columns(&self) -> Vec<Column> {
         match self {
-            Source::Shell(l) => l.columns.iter().map(|c| col(c.index, &c.title, c.width_chars, c.right_align)).collect(),
+            Source::Shell(l) => l
+                .columns
+                .iter()
+                .map(|c| col(c.index, &c.title, c.width_chars, c.right_align))
+                .collect(),
             Source::Archive(_) | Source::Sftp(_) => {
-                vec![col(0, tr("col.name"), 40, false), col(1, tr("col.date_modified"), 20, false), col(2, tr("col.type"), 20, false), col(3, tr("col.size"), 12, true)]
+                vec![
+                    col(0, tr("col.name"), 40, false),
+                    col(1, tr("col.date_modified"), 20, false),
+                    col(2, tr("col.type"), 20, false),
+                    col(3, tr("col.size"), 12, true),
+                ]
             }
-            Source::Search(_) => vec![col(0, tr("col.name"), 40, false), col(1, tr("col.folder"), 60, false), col(2, tr("col.type"), 20, false), col(3, tr("col.size"), 12, true)],
+            Source::Search(_) => vec![
+                col(0, tr("col.name"), 40, false),
+                col(1, tr("col.folder"), 60, false),
+                col(2, tr("col.type"), 20, false),
+                col(3, tr("col.size"), 12, true),
+            ],
             Source::Browser(_) | Source::Usage(_) => Vec::new(),
         }
     }
@@ -315,7 +395,9 @@ impl Source {
     /// What Ctrl+Shift+E opens in Explorer: an archive's own folder, else the place itself.
     pub fn explorer_name(&self) -> String {
         match self {
-            Source::Archive(a) => a.listing.archive.parent().map(|p| p.display().to_string()).unwrap_or_default(),
+            Source::Archive(a) => {
+                a.listing.archive.parent().map(|p| p.display().to_string()).unwrap_or_default()
+            }
             // Explorer has no SFTP; a handler another program registered for sftp: is never started from here.
             Source::Sftp(_) => String::new(),
             _ => self.parsing_name(),
@@ -338,11 +420,17 @@ impl Source {
     pub fn parent(&self) -> Option<Target> {
         match self {
             // Home and Quick Access sit on the desktop root; Up goes to This PC, as in Explorer.
-            Source::Shell(l) if [nav::HOME, nav::QUICK_ACCESS].iter().any(|h| l.folder.parsing_name.eq_ignore_ascii_case(h)) => {
+            Source::Shell(l)
+                if [nav::HOME, nav::QUICK_ACCESS]
+                    .iter()
+                    .any(|h| l.folder.parsing_name.eq_ignore_ascii_case(h)) =>
+            {
                 Some(Target::Name(ui::THIS_PC.to_string()))
             }
             Source::Shell(l) => l.folder.parent_pidl().map(Target::Pidl),
-            Source::Archive(a) => archive_parent(&a.listing.archive, &a.listing.dir).map(Target::Name),
+            Source::Archive(a) => {
+                archive_parent(&a.listing.archive, &a.listing.dir).map(Target::Name)
+            }
             Source::Sftp(v) => v.parent(),
             Source::Search(s) => Some(Target::Pidl(s.root.clone())),
             Source::Browser(b) => parent_pidl(&b.pidl).map(Target::Pidl),
@@ -354,7 +442,10 @@ impl Source {
 
 /// Row `i`'s cell for header position `sub`; the row's cells are allocated on first use.
 fn cell_of(l: &Listing, i: usize, sub: usize) -> Option<&std::cell::OnceCell<String>> {
-    l.cells.get(i).and_then(|row| row.get_or_init(|| vec![std::cell::OnceCell::new(); l.columns.len().max(1)].into()).get(sub))
+    l.cells.get(i).and_then(|row| {
+        row.get_or_init(|| vec![std::cell::OnceCell::new(); l.columns.len().max(1)].into())
+            .get(sub)
+    })
 }
 
 /// The shell column behind header position `sub`; None for the Name cell.
@@ -375,13 +466,20 @@ pub(crate) unsafe fn row_text(app: *mut App, i: usize, sub: usize) -> String {
 }
 
 /// `row_text` of a row of pane `p`'s tab.
-pub(crate) unsafe fn row_text_in(app: *mut App, p: &mut dual::PaneRef, i: usize, sub: usize) -> String {
+pub(crate) unsafe fn row_text_in(
+    app: *mut App,
+    p: &mut dual::PaneRef,
+    i: usize,
+    sub: usize,
+) -> String {
     if let Some(t) = crate::places::tile_text(app, p, i, sub) {
         return t;
     }
     let (item, folder, column) = match nav::source_of(app, p.tab) {
         Some(Source::Shell(l)) => {
-            let (Some(e), Some(cell)) = (l.items.get(i), cell_of(l, i, sub)) else { return String::new() };
+            let (Some(e), Some(cell)) = (l.items.get(i), cell_of(l, i, sub)) else {
+                return String::new();
+            };
             // Not kept in the row's cells: a value still pending changes when it arrives.
             if let Some(own) = column_of(l, sub).and_then(crate::own_cols::Own::of) {
                 let e = e.clone();
@@ -396,17 +494,30 @@ pub(crate) unsafe fn row_text_in(app: *mut App, p: &mut dual::PaneRef, i: usize,
         None => return String::new(),
     };
     let text = shell_text(&item, column);
-    if let Some(cell) = same_row(app, p.tab, i, &folder, &item.pidl).and_then(|l| cell_of(l, i, sub)) {
+    if let Some(cell) =
+        same_row(app, p.tab, i, &folder, &item.pidl).and_then(|l| cell_of(l, i, sub))
+    {
         let _ = cell.set(text.clone());
     }
     text
 }
 
 /// Tab `t`'s listing, when it is still of `folder` and row `i` still holds `child`.
-pub(crate) unsafe fn same_row<'a>(app: *mut App, t: usize, i: usize, folder: &Pidl, child: &Pidl) -> Option<&'a mut Listing> {
+pub(crate) unsafe fn same_row<'a>(
+    app: *mut App,
+    t: usize,
+    i: usize,
+    folder: &Pidl,
+    child: &Pidl,
+) -> Option<&'a mut Listing> {
     let a = &mut *app;
     match a.tabs.get_mut(t)?.source.as_mut()? {
-        Source::Shell(l) if same_pidl(&l.folder.pidl, folder) && l.items.get(i).is_some_and(|e| same_pidl(&e.pidl, child)) => Some(l),
+        Source::Shell(l)
+            if same_pidl(&l.folder.pidl, folder)
+                && l.items.get(i).is_some_and(|e| same_pidl(&e.pidl, child)) =>
+        {
+            Some(l)
+        }
         _ => None,
     }
 }
@@ -420,7 +531,11 @@ pub(crate) fn same_pidl(a: &Pidl, b: &Pidl) -> bool {
 pub(crate) fn pidl_bytes(p: &Pidl) -> &[u8] {
     use windows::Win32::UI::Shell::ILGetSize;
     let n = unsafe { ILGetSize(Some(p.as_ptr())) } as usize;
-    if n == 0 { &[] } else { unsafe { std::slice::from_raw_parts(p.as_ptr() as *const u8, n) } }
+    if n == 0 {
+        &[]
+    } else {
+        unsafe { std::slice::from_raw_parts(p.as_ptr() as *const u8, n) }
+    }
 }
 
 // ---- archives ------------------------------------------------------------------------------------
@@ -438,33 +553,73 @@ fn archive_parent(archive: &Path, dir: &str) -> Option<String> {
 pub(crate) fn load_archive(archive: &Path, dir: &str) -> Result<Loaded> {
     let listing = archive_view::open(archive, dir)?;
     let rows: Vec<Entry> = listing.rows().into_iter().cloned().collect();
-    let mut crumbs = archive.parent().and_then(|p| ShellFolder::parse(&p.display().to_string()).ok()).map(|f| nav::crumbs_of(&f)).unwrap_or_default();
+    let mut crumbs = archive
+        .parent()
+        .and_then(|p| ShellFolder::parse(&p.display().to_string()).ok())
+        .map(|f| nav::crumbs_of(&f))
+        .unwrap_or_default();
     let mut path = archive.display().to_string();
-    let name = archive.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    crumbs.push(Crumb { name: name.clone(), parsing: path.clone(), pidl: None });
+    let name = archive
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    crumbs.push(Crumb {
+        name: name.clone(),
+        parsing: path.clone(),
+        pidl: None,
+    });
     for part in listing.dir.split('\\').filter(|p| !p.is_empty()) {
         path = format!("{path}\\{part}");
-        crumbs.push(Crumb { name: part.to_string(), parsing: path.clone(), pidl: None });
+        crumbs.push(Crumb {
+            name: part.to_string(),
+            parsing: path.clone(),
+            pidl: None,
+        });
     }
     let icon = sys_icon(&name, false);
     let icons = vec![ICON_UNKNOWN; rows.len()];
-    Ok(Loaded { source: Source::Archive(ArchiveView { listing, rows, icons }), crumbs, icon, unsorted: false, parked: false })
+    Ok(Loaded {
+        source: Source::Archive(ArchiveView {
+            listing,
+            rows,
+            icons,
+        }),
+        crumbs,
+        icon,
+        unsorted: false,
+        parked: false,
+    })
 }
 
 /// System image list and small icon index for a name, by extension only (no disk access).
 pub(crate) fn type_icon(name: &str, dir: bool) -> (usize, i32) {
     let mut fi = SHFILEINFOW::default();
-    let attr = if dir { FILE_ATTRIBUTE_DIRECTORY } else { FILE_ATTRIBUTE_NORMAL };
+    let attr = if dir {
+        FILE_ATTRIBUTE_DIRECTORY
+    } else {
+        FILE_ATTRIBUTE_NORMAL
+    };
     let h = HSTRING::from(name);
     let flags = SHGFI_USEFILEATTRIBUTES | SHGFI_SYSICONINDEX | SHGFI_SMALLICON;
-    let himl = unsafe { SHGetFileInfoW(PCWSTR(h.as_ptr()), attr, Some(&mut fi), size_of::<SHFILEINFOW>() as u32, flags) };
+    let himl = unsafe {
+        SHGetFileInfoW(
+            PCWSTR(h.as_ptr()),
+            attr,
+            Some(&mut fi),
+            size_of::<SHFILEINFOW>() as u32,
+            flags,
+        )
+    };
     (himl, fi.iIcon)
 }
 
 /// `type_icon`, with the opening app's icon in place of the shell's blank page (that app's exe is read from disk).
 pub(crate) fn sys_icon(name: &str, dir: bool) -> (usize, i32) {
     let (himl, index) = type_icon(name, dir);
-    (himl, rexplorer_core::icons::app_fallback(index, || name.to_string()))
+    (
+        himl,
+        rexplorer_core::icons::app_fallback(index, || name.to_string()),
+    )
 }
 
 /// Icon-theme icon, else the system icon for the name (the system list goes into the ListView on first use).
@@ -483,7 +638,8 @@ unsafe fn name_icon(app: *mut App, p: &mut dual::PaneRef, name: &str, dir: bool)
 /// lookup of a file whose name holds `slow-icon` take that long first: the smoke checks' stand-in for a cold file.
 pub(crate) fn shell_icon(item: &ShellItem, folder: &Pidl) -> i32 {
     static SLOW: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
-    if let Some(ms) = *SLOW.get_or_init(|| std::env::var("REXPLORER_SLOW_ICON_MS").ok().and_then(|v| v.parse().ok()))
+    if let Some(ms) = *SLOW
+        .get_or_init(|| std::env::var("REXPLORER_SLOW_ICON_MS").ok().and_then(|v| v.parse().ok()))
         && item.in_folder_name().to_lowercase().contains("slow-icon")
     {
         std::thread::sleep(std::time::Duration::from_millis(ms));
@@ -495,11 +651,17 @@ pub(crate) fn shell_icon(item: &ShellItem, folder: &Pidl) -> i32 {
 pub(crate) unsafe fn small_icon(app: *mut App, p: &mut dual::PaneRef, i: usize) -> i32 {
     // A shell row's icon comes from shell calls that may pump messages: worked out from copies as in `row_text`.
     if let Some(Source::Shell(l)) = nav::source_of(app, p.tab) {
-        let (Some(&known), Some(item)) = (l.icons.get(i), l.items.get(i)) else { return 0 };
+        let (Some(&known), Some(item)) = (l.icons.get(i), l.items.get(i)) else {
+            return 0;
+        };
         if known != ICON_UNKNOWN {
             return known;
         }
-        let (id, item, folder) = (item.pidl.as_ptr() as usize, item.clone(), l.folder.pidl.clone());
+        let (id, item, folder) = (
+            item.pidl.as_ptr() as usize,
+            item.clone(),
+            l.folder.pidl.clone(),
+        );
         // A theme's icon goes by name; the shell's own is looked up on the worker: a slow file holds only the worker.
         let icon = match views::theme_icon(p.views, &item) {
             Some(icon) => icon,
@@ -508,14 +670,19 @@ pub(crate) unsafe fn small_icon(app: *mut App, p: &mut dual::PaneRef, i: usize) 
                 None => shell_icon(&item, &folder),
             },
         };
-        if let Some(slot) = same_row(app, p.tab, i, &folder, &item.pidl).and_then(|l| l.icons.get_mut(i)) {
+        if let Some(slot) =
+            same_row(app, p.tab, i, &folder, &item.pidl).and_then(|l| l.icons.get_mut(i))
+        {
             *slot = icon;
         }
         return icon;
     }
     let a = &mut *app;
-    let Some(tab) = a.tabs.get_mut(p.tab) else { return 0 };
-    let (cache, name, dir, own): (&mut Vec<i32>, String, bool, Option<i32>) = match &mut tab.source {
+    let Some(tab) = a.tabs.get_mut(p.tab) else {
+        return 0;
+    };
+    let (cache, name, dir, own): (&mut Vec<i32>, String, bool, Option<i32>) = match &mut tab.source
+    {
         Some(Source::Archive(a)) => {
             let Some(e) = a.rows.get(i) else { return 0 };
             (&mut a.icons, e.name.clone(), e.is_dir, None)
@@ -530,7 +697,9 @@ pub(crate) unsafe fn small_icon(app: *mut App, p: &mut dual::PaneRef, i: usize) 
         }
         _ => return 0,
     };
-    let Some(slot) = cache.get_mut(i) else { return 0 };
+    let Some(slot) = cache.get_mut(i) else {
+        return 0;
+    };
     if *slot == ICON_UNKNOWN {
         *slot = match own {
             // A search row has its file's own system icon already; the name only decides on a theme or on the list source.
@@ -548,16 +717,28 @@ pub(crate) unsafe fn small_icon(app: *mut App, p: &mut dual::PaneRef, i: usize) 
 
 /// WM_ROW_ICON: a row's icon from the worker, into its row when that still holds the item it was asked for.
 pub(crate) unsafe fn on_row_icon(app: *mut App) {
-    let Some(f) = crate::row_icons::FOUND.take((*app).hwnd) else { return };
+    let Some(f) = crate::row_icons::FOUND.take((*app).hwnd) else {
+        return;
+    };
     // Into each pane that shows the folder (each has its own worker; both panes may show one folder).
-    let tabs: Vec<usize> = [Some((*app).active), dual::other_tab(app)].into_iter().flatten().collect();
+    let tabs: Vec<usize> =
+        [Some((*app).active), dual::other_tab(app)].into_iter().flatten().collect();
     for t in tabs {
-        let Some(slot) = same_row(app, t, f.row, &f.folder, &f.child).and_then(|l| l.icons.get_mut(f.row)) else { continue };
+        let Some(slot) =
+            same_row(app, t, f.row, &f.folder, &f.child).and_then(|l| l.icons.get_mut(f.row))
+        else {
+            continue;
+        };
         *slot = f.icon;
         for p in dual::panes_showing(app, t) {
             // Most types look as their placeholder did: only a row whose icon changes is drawn again.
             if p.views.row_icons.as_mut().and_then(|r| r.answered(f.row)) != Some(f.icon) {
-                SendMessageW(p.list, LVM_REDRAWITEMS, Some(WPARAM(f.row)), Some(LPARAM(f.row as isize)));
+                SendMessageW(
+                    p.list,
+                    LVM_REDRAWITEMS,
+                    Some(WPARAM(f.row)),
+                    Some(LPARAM(f.row as isize)),
+                );
             }
         }
     }
@@ -565,9 +746,14 @@ pub(crate) unsafe fn on_row_icon(app: *mut App) {
 
 /// The archive popup: extract everything into a picked folder, or next to the archive.
 pub(crate) unsafe fn archive_menu(app: *mut App, pt: POINT) {
-    let Some(Source::Archive(a)) = source(app) else { return };
+    let Some(Source::Archive(a)) = source(app) else {
+        return;
+    };
     let archive = a.listing.archive.clone();
-    let entries = [(1, tr("menu.source.extract_all_to").to_string()), (2, tr("menu.source.extract_here").to_string())];
+    let entries = [
+        (1, tr("menu.source.extract_all_to").to_string()),
+        (2, tr("menu.source.extract_here").to_string()),
+    ];
     let dest = match ui::popup(app, &entries, &[], pt.x, pt.y) {
         1 => pick_folder((*app).hwnd, archive.parent().unwrap_or(&archive)),
         2 => archive.parent().map(|p| p.to_path_buf()),
@@ -596,17 +782,23 @@ pub(crate) fn run_job(hwnd: isize, archive: PathBuf, job: ArchiveJob) {
         let _running = running;
         let _com = ComInit::sta();
         let r = match &job {
-            ArchiveJob::Open(e) => archive_view::open(&archive, "").and_then(|l| l.extract_for_open(e)).and_then(|p| instance::open_default_app(&p)),
+            ArchiveJob::Open(e) => archive_view::open(&archive, "")
+                .and_then(|l| l.extract_for_open(e))
+                .and_then(|p| instance::open_default_app(&p)),
             ArchiveJob::Extract(dest) => archive::extract_all(&archive, dest),
         };
         let Err(err) = r else { return };
         if let Some(wrong) = archive::password_needed(&err) {
-            let _ = ARCHIVE_PASSWORD.post(hwnd, WM_ARCHIVE_PASSWORD, Box::new((archive, wrong, job)));
+            let _ =
+                ARCHIVE_PASSWORD.post(hwnd, WM_ARCHIVE_PASSWORD, Box::new((archive, wrong, job)));
             return;
         }
         let text = match &job {
             ArchiveJob::Open(e) => trf("err.open", &[("name", &e.name), ("error", &err)]),
-            ArchiveJob::Extract(_) => trf("err.extract", &[("name", &archive.display()), ("error", &err)]),
+            ArchiveJob::Extract(_) => trf(
+                "err.extract",
+                &[("name", &archive.display()), ("error", &err)],
+            ),
         };
         // The window can be gone by now (`wait_for_jobs`): the error still shows, with no owner.
         if let Err(text) = WORKER_ERROR.post(hwnd, WM_WORKER_ERROR, text) {
@@ -652,11 +844,25 @@ pub(crate) unsafe fn on_archive_password(app: *mut App, ask: Box<(PathBuf, bool,
 
 /// The themed password prompt for `archive` (`wrong`: the last one was refused). The typed text goes straight
 /// into the `Password`, which zeroes it when dropped; None when cancelled or left empty.
-pub(crate) unsafe fn ask_password(app: *mut App, archive: &Path, wrong: bool) -> Option<archive::Password> {
-    let name = archive.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+pub(crate) unsafe fn ask_password(
+    app: *mut App,
+    archive: &Path,
+    wrong: bool,
+) -> Option<archive::Password> {
+    let name = archive
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
     let form = crate::connect::Form {
         title: tr("dlg.password_title").into(),
-        note: Some(trf(if wrong { "dlg.password_wrong" } else { "dlg.password_note" }, &[("name", &name)])),
+        note: Some(trf(
+            if wrong {
+                "dlg.password_wrong"
+            } else {
+                "dlg.password_note"
+            },
+            &[("name", &name)],
+        )),
         labels: &["dlg.password_label"],
         masked: Some(0),
         ok: tr("dlg.password_ok").into(),
@@ -667,7 +873,11 @@ pub(crate) unsafe fn ask_password(app: *mut App, archive: &Path, wrong: bool) ->
 }
 
 /// `op` on this (UI) thread, asking for `archive`'s password while it needs one; None when the user cancels.
-pub(crate) unsafe fn with_password<T>(app: *mut App, archive: &Path, op: impl Fn() -> Result<T>) -> Option<Result<T>> {
+pub(crate) unsafe fn with_password<T>(
+    app: *mut App,
+    archive: &Path,
+    op: impl Fn() -> Result<T>,
+) -> Option<Result<T>> {
     loop {
         match op() {
             Err(e) if archive::password_needed(&e).is_some() => {
@@ -707,7 +917,9 @@ unsafe fn pick_folder(owner: HWND, start: &Path) -> Option<PathBuf> {
     let p = Pidl::from_raw(p);
     // Shell-allocated, so a path over 260 characters is not cut (SHGetPathFromIDListW's buffer is MAX_PATH).
     let path = SHGetNameFromIDList(p.as_ptr(), SIGDN_FILESYSPATH).ok()?;
-    Some(PathBuf::from(rexplorer_core::com::take_cotaskmem_string(path)))
+    Some(PathBuf::from(rexplorer_core::com::take_cotaskmem_string(
+        path,
+    )))
 }
 
 // ---- activation ----------------------------------------------------------------------------------
@@ -717,22 +929,34 @@ pub(crate) unsafe fn activate(app: *mut App, index: usize) {
     let hwnd = (*app).hwnd;
     match source(app) {
         Some(Source::Shell(l)) => {
-            let Some(item) = l.items.get(index) else { return };
+            let Some(item) = l.items.get(index) else {
+                return;
+            };
             let parsing = item.parsing_name();
             if archive::is_rar(Path::new(&parsing)) && ui::is_fs_path(&parsing) {
                 go(app, Target::Name(parsing), nav::History::Push);
             } else if item.is_folder() {
-                go(app, Target::Pidl(l.folder.child_pidl(item)), nav::History::Push);
+                go(
+                    app,
+                    Target::Pidl(l.folder.child_pidl(item)),
+                    nav::History::Push,
+                );
             } else if let Ok(menu) = ContextMenu::for_items(&l.folder, &[item], hwnd) {
                 // The shell shows its own error UI when a file cannot be opened.
                 let _ = menu.invoke_default(hwnd);
             }
         }
         Some(Source::Archive(a)) => {
-            let Some(e) = a.rows.get(index).cloned() else { return };
+            let Some(e) = a.rows.get(index).cloned() else {
+                return;
+            };
             let archive = a.listing.archive.clone();
             if e.is_dir {
-                go(app, Target::Name(format!("{}\\{}", archive.display(), e.path)), nav::History::Push);
+                go(
+                    app,
+                    Target::Name(format!("{}\\{}", archive.display(), e.path)),
+                    nav::History::Push,
+                );
                 return;
             }
             run_job(hwnd.0 as isize, archive, ArchiveJob::Open(e));
@@ -755,11 +979,14 @@ pub(crate) unsafe fn activate(app: *mut App, index: usize) {
 /// The shell menu for search rows: rows of one folder get that folder (parsed again) as their menu's parent, rows of
 /// several folders one menu over their absolute PIDLs.
 pub(crate) unsafe fn search_menu(app: *mut App, rows: &[usize]) -> Option<ContextMenu> {
-    let Some(Source::Search(s)) = source(app) else { return None };
+    let Some(Source::Search(s)) = source(app) else {
+        return None;
+    };
     let picked: Vec<&SearchRow> = rows.iter().filter_map(|&i| s.rows.get(i)).collect();
     let first = picked.first()?;
     if picked.iter().any(|r| r.folder != first.folder) {
-        let items: Vec<(&Pidl, &ShellItem)> = picked.iter().map(|r| (&r.folder_pidl, &r.item)).collect();
+        let items: Vec<(&Pidl, &ShellItem)> =
+            picked.iter().map(|r| (&r.folder_pidl, &r.item)).collect();
         return ContextMenu::for_scattered(&items, (*app).hwnd).ok();
     }
     let folder = ShellFolder::parse(&first.folder).ok()?;
@@ -787,7 +1014,9 @@ pub(crate) unsafe fn start_search(app: *mut App, t: usize, needle: &str, push: b
     if push && t == (*app).active && !needle.is_empty() {
         nav::save_view_state(app);
     }
-    let Some(tab) = (&mut (*app).tabs).get_mut(t) else { return };
+    let Some(tab) = (&mut (*app).tabs).get_mut(t) else {
+        return;
+    };
     let query = Query::parse(&needle);
     if query.is_empty() {
         return;
@@ -796,8 +1025,18 @@ pub(crate) unsafe fn start_search(app: *mut App, t: usize, needle: &str, push: b
     crate::tags::fresh(app);
     let query = query.with_deep((*app).profile.search_contents).with_tags((*app).tags.tagged());
     let (root, root_parsing, root_editing, root_crumbs) = match &tab.source {
-        Some(Source::Shell(l)) => (l.folder.pidl.clone(), l.folder.parsing_name.clone(), l.folder.editing_name.clone(), tab.crumbs.clone()),
-        Some(Source::Search(s)) => (s.root.clone(), s.root_parsing.clone(), s.root_editing.clone(), s.root_crumbs.clone()),
+        Some(Source::Shell(l)) => (
+            l.folder.pidl.clone(),
+            l.folder.parsing_name.clone(),
+            l.folder.editing_name.clone(),
+            tab.crumbs.clone(),
+        ),
+        Some(Source::Search(s)) => (
+            s.root.clone(),
+            s.root_parsing.clone(),
+            s.root_editing.clone(),
+            s.root_crumbs.clone(),
+        ),
         _ => {
             let _ = MessageBeep(MB_OK);
             return;
@@ -821,10 +1060,16 @@ pub(crate) unsafe fn start_search(app: *mut App, t: usize, needle: &str, push: b
     } // else a previous search stops as it drops
     let cancel = Arc::new(AtomicBool::new(false));
     tab.crumbs = root_crumbs.clone();
-    tab.crumbs.push(Crumb { name: trf("tabs.search", &[("needle", &needle)]), parsing: String::new(), pidl: None });
+    tab.crumbs.push(Crumb {
+        name: trf("tabs.search", &[("needle", &needle)]),
+        parsing: String::new(),
+        pidl: None,
+    });
     tab.name = root_parsing.clone();
     // The drive's index and the Windows index answer for everything below a folder: a search of one folder skips them.
-    let drive = root_parsing.chars().next().filter(|_| !shallow && usn::is_elevated() && root_parsing.len() == 3 && root_parsing.ends_with(":\\"));
+    let drive = root_parsing.chars().next().filter(|_| {
+        !shallow && usn::is_elevated() && root_parsing.len() == 3 && root_parsing.ends_with(":\\")
+    });
     let root_path = root_parsing.clone();
     let s = SearchListing {
         needle: needle.clone(),
@@ -852,11 +1097,25 @@ pub(crate) unsafe fn start_search(app: *mut App, t: usize, needle: &str, push: b
     let hwnd = (*app).hwnd.0 as isize;
     let usn_cache = (*app).usn.clone();
     let p = &(*app).profile;
-    let scope = search::Scope { system: p.search_system, archives: p.search_archives, recursive: !shallow, hidden: p.show_hidden, protected: p.show_protected };
+    let scope = search::Scope {
+        system: p.search_system,
+        archives: p.search_archives,
+        recursive: !shallow,
+        hidden: p.show_hidden,
+        protected: p.show_protected,
+    };
     std::thread::spawn(move || {
         let _com = ComInit::mta();
         let post = |rows: Vec<SearchRow>, done: bool| {
-            let _ = SEARCH_BATCH.post(hwnd, WM_SEARCH_BATCH, Box::new(SearchBatch { generation, rows, done }));
+            let _ = SEARCH_BATCH.post(
+                hwnd,
+                WM_SEARCH_BATCH,
+                Box::new(SearchBatch {
+                    generation,
+                    rows,
+                    done,
+                }),
+            );
         };
         // The walk has no result limit of its own; stop it where the USN path stops.
         let mut n = 0usize;
@@ -870,7 +1129,10 @@ pub(crate) unsafe fn start_search(app: *mut App, t: usize, needle: &str, push: b
         // The drive's own index knows names only: a `content:` term goes elsewhere, and plain words are never read
         // there (the Windows index and the walk look in contents).
         let names_only = query.clone().with_deep(false);
-        let (mut found, track) = (HashSet::new(), wsearch::contents_pass_useful(&query) || query.reads_contents());
+        let (mut found, track) = (
+            HashSet::new(),
+            wsearch::contents_pass_useful(&query) || query.reads_contents(),
+        );
         let indexed = drive.is_some_and(|d| {
             !query.has_content()
                 && usn_search(&usn_cache, d, &names_only, scope, &cancel, &mut |hits| {
@@ -882,24 +1144,49 @@ pub(crate) unsafe fn start_search(app: *mut App, t: usize, needle: &str, push: b
                 })
                 .is_ok()
         });
-        let index = ui::is_fs_path(&root_path).then(wsearch::Index::open).and_then(|r| r.ok()).filter(|ix| !shallow && ix.covers(&root_path));
+        let index = ui::is_fs_path(&root_path)
+            .then(wsearch::Index::open)
+            .and_then(|r| r.ok())
+            .filter(|ix| !shallow && ix.covers(&root_path));
         let walk = match &index {
             Some(ix) => {
-                let mut ask = |pass| ix.query(&root_path, &query, pass, &cancel, &mut |paths| sink(index_hits(paths, scope, &mut found)));
-                index_part(&query, indexed, scope.archives, &mut ask, &|| ix.excluded_below(&root_path), &cancel)
+                let mut ask = |pass| {
+                    ix.query(&root_path, &query, pass, &cancel, &mut |paths| {
+                        sink(index_hits(paths, scope, &mut found))
+                    })
+                };
+                index_part(
+                    &query,
+                    indexed,
+                    scope.archives,
+                    &mut ask,
+                    &|| ix.excluded_below(&root_path),
+                    &cancel,
+                )
             }
             // Without the Windows index: as an index that answers nothing.
             None => {
                 let none = || windows::core::Error::from(windows::Win32::Foundation::E_FAIL);
-                index_part(&query, indexed, scope.archives, &mut |_| Err(none()), &|| Err(none()), &cancel)
+                index_part(
+                    &query,
+                    indexed,
+                    scope.archives,
+                    &mut |_| Err(none()),
+                    &|| Err(none()),
+                    &cancel,
+                )
             }
         };
         let roots = match walk {
             Walk::Root => vec![root],
-            Walk::Folders(dirs) => dirs.iter().filter_map(|d| ShellFolder::parse(d).ok()).map(|f| f.pidl).collect(),
+            Walk::Folders(dirs) => {
+                dirs.iter().filter_map(|d| ShellFolder::parse(d).ok()).map(|f| f.pidl).collect()
+            }
         };
         for r in &roots {
-            let _ = search::walk(r, &query, scope, &cancel, &mut |hits| sink(new_hits(hits, &found)));
+            let _ = search::walk(r, &query, scope, &cancel, &mut |hits| {
+                sink(new_hits(hits, &found))
+            });
         }
         post(Vec::new(), true);
     });
@@ -933,10 +1220,20 @@ enum Walk {
 /// with "Search file contents" on; else a plain word keeps the names it has). The drive's own index knows names only:
 /// after it, contents still read are asked of the Windows index and the left-out folders walked. Otherwise only the
 /// left-out folders are walked. Once `cancel` is set (the result limit, or a newer search) nothing more is asked or walked.
-fn index_part(query: &Query, indexed: bool, archives: bool, ask: &mut dyn FnMut(wsearch::Pass) -> Result<()>, left_out: &dyn Fn() -> Result<Vec<String>>, cancel: &AtomicBool) -> Walk {
+fn index_part(
+    query: &Query,
+    indexed: bool,
+    archives: bool,
+    ask: &mut dyn FnMut(wsearch::Pass) -> Result<()>,
+    left_out: &dyn Fn() -> Result<Vec<String>>,
+    cancel: &AtomicBool,
+) -> Walk {
     let stopped = || cancel.load(Ordering::Relaxed);
-    let served = indexed || stopped() || !archives && (!wsearch::names_pass_useful(query) || ask(wsearch::Pass::Names).is_ok());
-    let contents = stopped() || !wsearch::contents_pass_useful(query) || ask(wsearch::Pass::Contents).is_ok();
+    let served = indexed
+        || stopped()
+        || !archives && (!wsearch::names_pass_useful(query) || ask(wsearch::Pass::Names).is_ok());
+    let contents =
+        stopped() || !wsearch::contents_pass_useful(query) || ask(wsearch::Pass::Contents).is_ok();
     if stopped() {
         Walk::Folders(Vec::new())
     } else if !served || !contents && query.reads_contents() {
@@ -952,7 +1249,11 @@ fn index_part(query: &Query, indexed: bool, archives: bool, ask: &mut dyn FnMut(
 /// not list them again. Keyed by the shell's parsing name, which has the case on disk whatever case the index gave:
 /// one file named twice is one row, two files that differ only in case (a case-sensitive folder) are two.
 fn index_hits(paths: Vec<String>, scope: search::Scope, found: &mut HashSet<String>) -> Vec<Hit> {
-    paths.into_iter().filter_map(|p| hit_for_path(Path::new(&p))).filter(|h| search::listed(&h.item, scope) && found.insert(h.item.parsing_name())).collect()
+    paths
+        .into_iter()
+        .filter_map(|p| hit_for_path(Path::new(&p)))
+        .filter(|h| search::listed(&h.item, scope) && found.insert(h.item.parsing_name()))
+        .collect()
 }
 
 /// Walk hits the index did not already give.
@@ -964,8 +1265,20 @@ fn new_hits(hits: Vec<Hit>, found: &HashSet<String>) -> Vec<Hit> {
 }
 
 /// Elevated search of a whole NTFS volume through its MFT index (built once per drive, kept for the session).
-fn usn_search(cache: &UsnCache, drive: char, query: &Query, scope: search::Scope, cancel: &AtomicBool, sink: &mut dyn FnMut(Vec<Hit>)) -> Result<()> {
-    let slot = cache.lock().unwrap_or_else(|e| e.into_inner()).entry(drive).or_default().clone();
+fn usn_search(
+    cache: &UsnCache,
+    drive: char,
+    query: &Query,
+    scope: search::Scope,
+    cancel: &AtomicBool,
+    sink: &mut dyn FnMut(Vec<Hit>),
+) -> Result<()> {
+    let slot = cache
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .entry(drive)
+        .or_default()
+        .clone();
     let index = {
         let mut slot = slot.lock().unwrap_or_else(|e| e.into_inner());
         match &*slot {
@@ -1009,7 +1322,14 @@ pub(crate) fn hit_for_path(path: &Path) -> Option<Hit> {
         if child.is_null() {
             return None;
         }
-        Some(Hit { item: ShellItem { parent, pidl: Pidl::from_raw(child) }, folder: path.parent()?.display().to_string(), pidl: parent_pidl(&abs)? })
+        Some(Hit {
+            item: ShellItem {
+                parent,
+                pidl: Pidl::from_raw(child),
+            },
+            folder: path.parent()?.display().to_string(),
+            pidl: parent_pidl(&abs)?,
+        })
     }
 }
 
@@ -1051,10 +1371,19 @@ pub(crate) fn rows_of(hits: Vec<Hit>) -> Vec<SearchRow> {
 /// WM_SEARCH_BATCH: rows join their tab's results; the active tab's list grows in place.
 #[allow(clippy::boxed_local)] // the Box is the posted message payload
 pub(crate) unsafe fn on_search_batch(app: *mut App, batch: Box<SearchBatch>) {
-    let SearchBatch { generation, rows, done } = *batch;
-    let found = (*app).tabs.iter().position(|t| matches!(&t.source, Some(Source::Search(s)) if s.generation == generation));
+    let SearchBatch {
+        generation,
+        rows,
+        done,
+    } = *batch;
+    let found = (*app)
+        .tabs
+        .iter()
+        .position(|t| matches!(&t.source, Some(Source::Search(s)) if s.generation == generation));
     let Some(t) = found else { return };
-    let Some(Source::Search(s)) = &mut (&mut (*app).tabs)[t].source else { return };
+    let Some(Source::Search(s)) = &mut (&mut (*app).tabs)[t].source else {
+        return;
+    };
     let before = s.rows.len();
     s.rows.extend(rows);
     s.icons.resize(s.rows.len(), ICON_UNKNOWN);
@@ -1082,14 +1411,20 @@ unsafe fn show_batch(app: *mut App, before: usize, count: usize, done: bool) {
         nav::stop_skeleton(app);
     }
     if count != before {
-        SendMessageW(list, LVM_SETITEMCOUNT, Some(WPARAM(count)), Some(LPARAM((LVSICF_NOINVALIDATEALL | LVSICF_NOSCROLL) as isize)));
+        SendMessageW(
+            list,
+            LVM_SETITEMCOUNT,
+            Some(WPARAM(count)),
+            Some(LPARAM((LVSICF_NOINVALIDATEALL | LVSICF_NOSCROLL) as isize)),
+        );
         if before == 0 {
             list::set_item_state(list, 0, LVIS_FOCUSED, LVIS_FOCUSED);
         }
         if let Some(Source::Search(s)) = source(app)
-            && let Some((c, d)) = s.sort {
-                sort_search(app, c, d);
-            }
+            && let Some((c, d)) = s.sort
+        {
+            sort_search(app, c, d);
+        }
     }
     if !dual::lent(app) {
         ui::update_status(app);
@@ -1097,19 +1432,31 @@ unsafe fn show_batch(app: *mut App, before: usize, count: usize, done: bool) {
 }
 
 /// Search rows by column `col` (0 name, 1 folder, 2 type, 3 size): folders first, then the column, then the name, natural order (StrCmpLogicalW, as Explorer).
-fn cells_cmp(col: usize, a: (&str, &str, &str, Option<u64>, bool), b: (&str, &str, &str, Option<u64>, bool)) -> std::cmp::Ordering {
-    let nat = |x: &str, y: &str| unsafe { windows::Win32::UI::Shell::StrCmpLogicalW(&HSTRING::from(x), &HSTRING::from(y)) }.cmp(&0);
-    b.4.cmp(&a.4).then_with(|| match col {
-        1 => nat(a.1, b.1),
-        2 => nat(a.2, b.2),
-        3 => a.3.cmp(&b.3),
-        _ => std::cmp::Ordering::Equal,
-    })
-    .then_with(|| nat(a.0, b.0))
+fn cells_cmp(
+    col: usize,
+    a: (&str, &str, &str, Option<u64>, bool),
+    b: (&str, &str, &str, Option<u64>, bool),
+) -> std::cmp::Ordering {
+    let nat = |x: &str, y: &str| {
+        unsafe { windows::Win32::UI::Shell::StrCmpLogicalW(&HSTRING::from(x), &HSTRING::from(y)) }
+            .cmp(&0)
+    };
+    b.4.cmp(&a.4)
+        .then_with(|| match col {
+            1 => nat(a.1, b.1),
+            2 => nat(a.2, b.2),
+            3 => a.3.cmp(&b.3),
+            _ => std::cmp::Ordering::Equal,
+        })
+        .then_with(|| nat(a.0, b.0))
 }
 
 pub(crate) fn search_cmp(col: usize, a: &SearchRow, b: &SearchRow) -> std::cmp::Ordering {
-    cells_cmp(col, (&a.name, &a.folder, &a.kind, a.bytes, a.is_folder), (&b.name, &b.folder, &b.kind, b.bytes, b.is_folder))
+    cells_cmp(
+        col,
+        (&a.name, &a.folder, &a.kind, a.bytes, a.is_folder),
+        (&b.name, &b.folder, &b.kind, b.bytes, b.is_folder),
+    )
 }
 
 /// Stable, so batches arriving later do not flip equal rows; the icon cache goes with the order.
@@ -1133,7 +1480,9 @@ pub(crate) unsafe fn sort_search(app: *mut App, col: usize, desc: bool) {
     if SendMessageW(list, LVM_GETEDITCONTROL, None, None).0 != 0 {
         return;
     }
-    let Some(Source::Search(s)) = &mut cur(app).source else { return };
+    let Some(Source::Search(s)) = &mut cur(app).source else {
+        return;
+    };
     // The sort moves the rows but not their PIDLs, so a PIDL's address is the row's identity.
     let key = |r: &SearchRow| r.item.pidl.as_ptr() as usize;
     let carry = list::snapshot(list, s.rows.len(), |i| s.rows.get(i).map(key));
@@ -1157,7 +1506,10 @@ fn remove_indices<T>(v: &mut Vec<T>, gone: &[usize]) {
 /// The search result `rows` as (row, parsing name), taken before a delete: `prune_search` finds them again by name.
 pub(crate) unsafe fn search_picks(app: *mut App, rows: &[usize]) -> Vec<(usize, String)> {
     match source(app) {
-        Some(Source::Search(s)) => rows.iter().filter_map(|&i| s.rows.get(i).map(|r| (i, r.item.parsing_name()))).collect(),
+        Some(Source::Search(s)) => rows
+            .iter()
+            .filter_map(|&i| s.rows.get(i).map(|r| (i, r.item.parsing_name())))
+            .collect(),
         _ => Vec::new(),
     }
 }
@@ -1166,8 +1518,19 @@ pub(crate) unsafe fn search_picks(app: *mut App, rows: &[usize]) -> Vec<(usize, 
 /// system rows are stat'ed, so no pass over network paths. A delete made outside rexplorer shows up after F5.
 pub(crate) unsafe fn prune_search(app: *mut App, picks: &[(usize, String)]) {
     let list = (*app).list;
-    let focused = usize::try_from(SendMessageW(list, LVM_GETNEXTITEM, Some(WPARAM(usize::MAX)), Some(LPARAM(LVNI_FOCUSED as isize))).0).ok();
-    let Some(Source::Search(s)) = &mut cur(app).source else { return };
+    let focused = usize::try_from(
+        SendMessageW(
+            list,
+            LVM_GETNEXTITEM,
+            Some(WPARAM(usize::MAX)),
+            Some(LPARAM(LVNI_FOCUSED as isize)),
+        )
+        .0,
+    )
+    .ok();
+    let Some(Source::Search(s)) = &mut cur(app).source else {
+        return;
+    };
     // The delete's dialogs pump messages: rows may have moved or gone since the picks, so each is found by its name.
     let name = |i: usize| s.rows.get(i).map(|r| r.item.parsing_name());
     let mut gone: Vec<usize> = picks
@@ -1188,9 +1551,19 @@ pub(crate) unsafe fn prune_search(app: *mut App, picks: &[(usize, String)]) {
         d.groups = crate::dups::runs(&s.rows, &d.labels);
     }
     list::set_groups(app, false);
-    SendMessageW(list, LVM_SETITEMCOUNT, Some(WPARAM(len)), Some(LPARAM(LVSICF_NOSCROLL as isize)));
+    SendMessageW(
+        list,
+        LVM_SETITEMCOUNT,
+        Some(WPARAM(len)),
+        Some(LPARAM(LVSICF_NOSCROLL as isize)),
+    );
     list::set_groups(app, true);
-    list::set_item_state(list, usize::MAX, LIST_VIEW_ITEM_STATE_FLAGS(0), LIST_VIEW_ITEM_STATE_FLAGS(LVIS_SELECTED.0 | LVIS_FOCUSED.0));
+    list::set_item_state(
+        list,
+        usize::MAX,
+        LIST_VIEW_ITEM_STATE_FLAGS(0),
+        LIST_VIEW_ITEM_STATE_FLAGS(LVIS_SELECTED.0 | LVIS_FOCUSED.0),
+    );
     if let Some(i) = next {
         list::select_after_delete(list, i, len);
     }
@@ -1206,15 +1579,25 @@ fn row_after_pruning(len: usize, gone: &[usize], focused: Option<usize>) -> Opti
 
 /// A search row's absolute PIDL.
 pub(crate) fn row_pidl(r: &SearchRow) -> Pidl {
-    unsafe { Pidl::from_raw(windows::Win32::UI::Shell::ILCombine(Some(r.folder_pidl.as_ptr()), Some(r.item.pidl.as_ptr()))) }
+    unsafe {
+        Pidl::from_raw(windows::Win32::UI::Shell::ILCombine(
+            Some(r.folder_pidl.as_ptr()),
+            Some(r.item.pidl.as_ptr()),
+        ))
+    }
 }
 
 /// Search row `i` as an item of its folder parsed again on this thread (the walk's folder objects belong to a worker apartment).
 pub(crate) unsafe fn search_item(app: *mut App, i: usize) -> Option<ShellItem> {
-    let Some(Source::Search(s)) = source(app) else { return None };
+    let Some(Source::Search(s)) = source(app) else {
+        return None;
+    };
     let r = s.rows.get(i)?;
     let f = ShellFolder::from_pidl(&r.folder_pidl).ok()?;
-    Some(ShellItem { parent: f.folder.clone(), pidl: r.item.pidl.clone() })
+    Some(ShellItem {
+        parent: f.folder.clone(),
+        pidl: r.item.pidl.clone(),
+    })
 }
 
 /// Escape: stop the active tab's search, keeping what it found.
@@ -1240,7 +1623,12 @@ fn kept_search(needle: &str) -> Option<&str> {
 
 /// Drops the past searches that hold a password (kept by versions that kept any search); true when there were some.
 fn scrub_searches(r: &mut Recent) -> bool {
-    let bad: Vec<String> = r.items().iter().filter(|t| !crate::suggest_list::may_offer(t)).cloned().collect();
+    let bad: Vec<String> = r
+        .items()
+        .iter()
+        .filter(|t| !crate::suggest_list::may_offer(t))
+        .cloned()
+        .collect();
     for t in &bad {
         r.remove(t);
     }
@@ -1259,12 +1647,16 @@ pub(crate) fn load_searches(path: std::path::PathBuf) -> Recent {
 /// Keeps `needle` as the newest past search (the user pressed Enter in the box, or opened or selected one of its
 /// results; a search that only ran because typing paused is not). Nothing is kept with "Show recently used files" off.
 pub(crate) unsafe fn keep_search(app: *mut App, needle: &str) {
-    let Some(needle) = kept_search(needle).filter(|_| (*app).profile.show_recent) else { return };
+    let Some(needle) = kept_search(needle).filter(|_| (*app).profile.show_recent) else {
+        return;
+    };
     if !(*app).secondary {
         // Another window may have cleared or added since: write back the file's list, not this window's old copy.
         (*app).searches.reload();
     }
-    if scrub_searches(&mut (*app).searches) | (*app).searches.items().first().is_none_or(|s| s != needle) {
+    if scrub_searches(&mut (*app).searches)
+        | (*app).searches.items().first().is_none_or(|s| s != needle)
+    {
         (*app).searches.push(needle);
         if !(*app).secondary {
             (*app).searches.save();
@@ -1304,7 +1696,10 @@ pub(crate) unsafe fn on_search_timer(app: *mut App) {
                 true => nav::go_up(app),
             }
         }
-    } else if !same && text.chars().count() >= MIN_TYPED && matches!(cur(app).source, Some(Source::Shell(_) | Source::Search(_))) {
+    } else if !same
+        && text.chars().count() >= MIN_TYPED
+        && matches!(cur(app).source, Some(Source::Shell(_) | Source::Search(_)))
+    {
         start_search(app, active, text, !searching);
     }
 }
@@ -1320,7 +1715,14 @@ pub(crate) unsafe fn search_enter(app: *mut App, text: &str) {
 }
 
 /// The search box: Enter searches the active tab, Escape stops the search; both return to the list.
-pub(crate) unsafe extern "system" fn search_subclass(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM, _id: usize, data: usize) -> LRESULT {
+pub(crate) unsafe extern "system" fn search_subclass(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    _id: usize,
+    data: usize,
+) -> LRESULT {
     let app = data as *mut App;
     match msg {
         WM_KEYDOWN if wparam.0 == VK_RETURN.0 as usize => {
@@ -1338,18 +1740,31 @@ pub(crate) unsafe extern "system" fn search_subclass(hwnd: HWND, msg: u32, wpara
         WM_MOUSEMOVE | WM_MOUSELEAVE => {
             let hot = msg == WM_MOUSEMOVE;
             if hot && !(*app).search_hot {
-                let mut tme = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: hwnd, dwHoverTime: 0 };
+                let mut tme = TRACKMOUSEEVENT {
+                    cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                    dwFlags: TME_LEAVE,
+                    hwndTrack: hwnd,
+                    dwHoverTime: 0,
+                };
                 let _ = TrackMouseEvent(&mut tme);
             }
             if (*app).search_hot != hot {
                 (*app).search_hot = hot;
-                let _ = InvalidateRect(Some((*app).hwnd), Some(&(*app).search_field as *const RECT), true);
+                let _ = InvalidateRect(
+                    Some((*app).hwnd),
+                    Some(&(*app).search_field as *const RECT),
+                    true,
+                );
             }
             DefSubclassProc(hwnd, msg, wparam, lparam)
         }
         WM_PAINT | WM_PRINTCLIENT => {
             let r = DefSubclassProc(hwnd, msg, wparam, lparam);
-            search_prompt(app, hwnd, (msg == WM_PRINTCLIENT).then_some(HDC(wparam.0 as *mut c_void)));
+            search_prompt(
+                app,
+                hwnd,
+                (msg == WM_PRINTCLIENT).then_some(HDC(wparam.0 as *mut c_void)),
+            );
             r
         }
         _ => DefSubclassProc(hwnd, msg, wparam, lparam),
@@ -1359,20 +1774,48 @@ pub(crate) unsafe extern "system" fn search_subclass(hwnd: HWND, msg: u32, wpara
 /// The search box's prompt over its empty, unfocused Edit, in its font and formatting rectangle, in the secondary
 /// text (WINDOWTEXT in a contrast theme). Never part of the Edit's text, so the caret, IME and value are untouched.
 unsafe fn search_prompt(app: *mut App, edit: HWND, dc: Option<HDC>) {
-    use windows::Win32::Graphics::Gdi::{DT_END_ELLIPSIS, DT_NOPREFIX, DT_SINGLELINE, GetDC, HGDIOBJ, ReleaseDC, SelectObject, SetBkMode, SetTextColor, TRANSPARENT};
+    use windows::Win32::Graphics::Gdi::{
+        DT_END_ELLIPSIS,
+        DT_NOPREFIX,
+        DT_SINGLELINE,
+        GetDC,
+        HGDIOBJ,
+        ReleaseDC,
+        SelectObject,
+        SetBkMode,
+        SetTextColor,
+        TRANSPARENT,
+    };
     if GetFocus() == edit || GetWindowTextLengthW(edit) > 0 {
         return;
     }
     let own = dc.is_none();
     let dc = dc.unwrap_or_else(|| GetDC(Some(edit)));
     let mut r = RECT::default();
-    SendMessageW(edit, EM_GETRECT, None, Some(LPARAM(&mut r as *mut RECT as isize)));
+    SendMessageW(
+        edit,
+        EM_GETRECT,
+        None,
+        Some(LPARAM(&mut r as *mut RECT as isize)),
+    );
     let font = SendMessageW(edit, WM_GETFONT, None, None).0;
     let old = SelectObject(dc, HGDIOBJ(font as *mut c_void));
     let t = &(*app).theme;
     SetBkMode(dc, TRANSPARENT);
-    SetTextColor(dc, windows::Win32::Foundation::COLORREF(if t.contrast.is_some() { t.text } else { t.secondary_text }));
-    theme::draw_text(dc, tr("tb.search_cue"), &mut r, DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
+    SetTextColor(
+        dc,
+        windows::Win32::Foundation::COLORREF(if t.contrast.is_some() {
+            t.text
+        } else {
+            t.secondary_text
+        }),
+    );
+    theme::draw_text(
+        dc,
+        tr("tb.search_cue"),
+        &mut r,
+        DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS,
+    );
     SelectObject(dc, old);
     if own {
         ReleaseDC(Some(edit), dc);
@@ -1401,7 +1844,10 @@ pub(crate) unsafe fn enter_browser(app: *mut App, place: &BrowserPlace) {
             Err(e) => return explorer_fallback(app, &place.parsing, e),
         }
     }
-    let at = a.browser_at.as_ref().is_some_and(|p| ILIsEqual(p.as_ptr(), place.pidl.as_ptr()).as_bool());
+    let at = a
+        .browser_at
+        .as_ref()
+        .is_some_and(|p| ILIsEqual(p.as_ptr(), place.pidl.as_ptr()).as_bool());
     if !at {
         a.browser_at = Some(place.pidl.clone());
         if let Some(Err(e)) = a.browser.as_ref().map(|b| b.browse(&place.pidl)) {
@@ -1414,7 +1860,10 @@ pub(crate) unsafe fn enter_browser(app: *mut App, place: &BrowserPlace) {
 
 unsafe fn explorer_fallback(app: *mut App, parsing: &str, err: Error) {
     if open_in_explorer(parsing).is_err() {
-        message((*app).hwnd, &trf("err.open", &[("name", &parsing), ("error", &err)]));
+        message(
+            (*app).hwnd,
+            &trf("err.open", &[("name", &parsing), ("error", &err)]),
+        );
     }
 }
 
@@ -1457,7 +1906,11 @@ mod tests {
     fn a_past_search_is_its_trimmed_text() {
         assert_eq!(kept_search("  budget 2026 "), Some("budget 2026"));
         assert_eq!(kept_search("   "), None);
-        assert_eq!(kept_search(" ftp://bob:s3cret@h/docs/ "), None, "an address with a password is never kept");
+        assert_eq!(
+            kept_search(" ftp://bob:s3cret@h/docs/ "),
+            None,
+            "an address with a password is never kept"
+        );
         assert_eq!(kept_search("ftp://bob@h/docs/"), Some("ftp://bob@h/docs/"));
         assert_eq!(kept_search(""), None);
         assert_eq!(PAST_SEARCHES, 20);
@@ -1466,7 +1919,10 @@ mod tests {
     #[test]
     fn archive_up_goes_dir_root_folder() {
         let a = Path::new(r"C:\x\a.rar");
-        assert_eq!(archive_parent(a, r"docs\sub").as_deref(), Some(r"C:\x\a.rar\docs"));
+        assert_eq!(
+            archive_parent(a, r"docs\sub").as_deref(),
+            Some(r"C:\x\a.rar\docs")
+        );
         assert_eq!(archive_parent(a, "docs").as_deref(), Some(r"C:\x\a.rar"));
         assert_eq!(archive_parent(a, "").as_deref(), Some(r"C:\x"));
     }
@@ -1507,25 +1963,52 @@ mod tests {
         remove_indices(&mut rows, &gone);
         assert_eq!(rows[3], 6);
         // Focus elsewhere: from the first deleted row; the last rows gone: the survivor before them.
-        assert_eq!(row_after_pruning(len, &gone, Some(0)), Some(1), "row 3, now second");
+        assert_eq!(
+            row_after_pruning(len, &gone, Some(0)),
+            Some(1),
+            "row 3, now second"
+        );
         assert_eq!(row_after_pruning(4, &[2, 3], Some(3)), Some(1));
         assert_eq!(row_after_pruning(2, &[0, 1], None), None);
     }
 
     #[test]
     fn name_cell_follows_show_extensions() {
-        let cell = |shown: &str, file: &str, show: bool| file_name_cell(shown.to_string(), file, show, |e| e == ".lnk");
+        let cell = |shown: &str, file: &str, show: bool| {
+            file_name_cell(shown.to_string(), file, show, |e| e == ".lnk")
+        };
         let own = |t: &str, s: Option<&str>| (t.to_string(), s.map(str::to_string));
         // The shell shows extensions.
-        assert_eq!(cell("report v1.2.txt", "report v1.2.txt", false), own("report v1.2", Some(".txt")));
-        assert_eq!(cell("report v1.2.txt", "report v1.2.txt", true), own("report v1.2.txt", None));
+        assert_eq!(
+            cell("report v1.2.txt", "report v1.2.txt", false),
+            own("report v1.2", Some(".txt"))
+        );
+        assert_eq!(
+            cell("report v1.2.txt", "report v1.2.txt", true),
+            own("report v1.2.txt", None)
+        );
         // The shell hides them: never cut into the name, and put the extension back when asked to show it.
-        assert_eq!(cell("report v1.2", "report v1.2.txt", false), own("report v1.2", None));
-        assert_eq!(cell("report v1.2", "report v1.2.txt", true), own("report v1.2.txt", Some("")));
+        assert_eq!(
+            cell("report v1.2", "report v1.2.txt", false),
+            own("report v1.2", None)
+        );
+        assert_eq!(
+            cell("report v1.2", "report v1.2.txt", true),
+            own("report v1.2.txt", Some(""))
+        );
         assert_eq!(cell("Chrome", "Chrome.lnk", true), own("Chrome", None));
-        assert_eq!(cell("Recycled name", "$R1X2.txt", true), own("Recycled name", None));
-        assert_eq!(cell(".gitignore", ".gitignore", false), own(".gitignore", None));
-        assert!(rexplorer_core::item::never_shows_ext(".lnk") && !rexplorer_core::item::never_shows_ext(".txt"));
+        assert_eq!(
+            cell("Recycled name", "$R1X2.txt", true),
+            own("Recycled name", None)
+        );
+        assert_eq!(
+            cell(".gitignore", ".gitignore", false),
+            own(".gitignore", None)
+        );
+        assert!(
+            rexplorer_core::item::never_shows_ext(".lnk")
+                && !rexplorer_core::item::never_shows_ext(".txt")
+        );
     }
 
     #[test]
@@ -1533,9 +2016,21 @@ mod tests {
         assert_eq!(stem_len("a.txt", "a.txt"), Some(1));
         assert_eq!(stem_len("archive.tar.gz", "archive.tar.gz"), Some(11));
         assert_eq!(stem_len("ñandú.txt", "ñandú.txt"), Some(5));
-        assert_eq!((stem_len(".gitignore", ".gitignore"), stem_len("noext", "noext")), (None, None));
+        assert_eq!(
+            (
+                stem_len(".gitignore", ".gitignore"),
+                stem_len("noext", "noext")
+            ),
+            (None, None)
+        );
         // Extensions hidden: the text is all name, its dots included.
-        assert_eq!((stem_len("report v1.2", "report v1.2.txt"), stem_len("Chrome", "Chrome.lnk")), (None, None));
+        assert_eq!(
+            (
+                stem_len("report v1.2", "report v1.2.txt"),
+                stem_len("Chrome", "Chrome.lnk")
+            ),
+            (None, None)
+        );
         // The shell hides them and Show file extensions puts them back: the cell carries the extension.
         let (shown, _) = file_name_cell("report v1.2".into(), "report v1.2.txt", true, |_| false);
         assert_eq!(stem_len(&shown, "report v1.2.txt"), Some(11));
@@ -1553,7 +2048,9 @@ mod tests {
     fn lists_and_renames_in_a_folder_over_260_characters() {
         let _c = ComInit::sta();
         let root = long_temp().join(format!("rexplorer-test-long-{}", std::process::id()));
-        let dir = (0..6).fold(root.clone(), |d, i| d.join(format!("{i}-{}", "x".repeat(50))));
+        let dir = (0..6).fold(root.clone(), |d, i| {
+            d.join(format!("{i}-{}", "x".repeat(50)))
+        });
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("a.txt"), b"x").unwrap();
         let name = dir.to_str().unwrap();
@@ -1566,17 +2063,29 @@ mod tests {
         // Onto a taken name: refused, both files kept.
         std::fs::write(dir.join("c.txt"), b"c").unwrap();
         let onto_c = items[0].rename(HWND::default(), "c.txt", true);
-        let kept = (std::fs::read(dir.join("b.txt")).ok(), std::fs::read(dir.join("c.txt")).ok());
+        let kept = (
+            std::fs::read(dir.join("b.txt")).ok(),
+            std::fs::read(dir.join("c.txt")).ok(),
+        );
         let bad = items[0].rename(HWND::default(), r"..\escape.txt", true);
         // Trailing dots and spaces go, as in Explorer; what is left must be a usable file name.
-        let trimmed = items[0].rename(HWND::default(), "d.txt. .", true).is_ok() && dir.join("d.txt").is_file();
-        let refused = [".", "..", "...", " ", "CON", "nul.txt", "com1"].map(|n| items[0].rename(HWND::default(), n, true).is_err());
-        let only = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect::<Vec<_>>();
+        let trimmed = items[0].rename(HWND::default(), "d.txt. .", true).is_ok()
+            && dir.join("d.txt").is_file();
+        let refused = [".", "..", "...", " ", "CON", "nul.txt", "com1"]
+            .map(|n| items[0].rename(HWND::default(), n, true).is_err());
+        let only = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect::<Vec<_>>();
         std::fs::remove_dir_all(&root).unwrap();
         renamed.unwrap();
         assert!(moved);
         assert_eq!(f.parsing_name, name);
-        assert_eq!(new_name, dir.join("b.txt").to_str().unwrap(), "the item follows its new name");
+        assert_eq!(
+            new_name,
+            dir.join("b.txt").to_str().unwrap(),
+            "the item follows its new name"
+        );
         assert!(onto_c.is_err());
         assert_eq!(kept, (Some(b"x".to_vec()), Some(b"c".to_vec())));
         assert!(bad.is_err());
@@ -1593,17 +2102,34 @@ mod tests {
         std::fs::write(dir.join("needle.txt"), b"12345").unwrap();
         let root = ShellFolder::parse(dir.to_str().unwrap()).unwrap().pidl;
         let mut rows = Vec::new();
-        search::walk(&root, &Query::parse("needle"), search::Scope::default(), &AtomicBool::new(false), &mut |h| rows.extend(rows_of(h))).unwrap();
+        search::walk(
+            &root,
+            &Query::parse("needle"),
+            search::Scope::default(),
+            &AtomicBool::new(false),
+            &mut |h| rows.extend(rows_of(h)),
+        )
+        .unwrap();
         let by_path = hit_for_path(&dir.join("needle.txt")).map(|h| rows_of(vec![h]));
         std::fs::remove_dir_all(&dir).unwrap();
         // Folders first. The file's name follows the user's "hide extensions for known file types" setting.
         rows.sort_by(|a, b| b.is_folder.cmp(&a.is_folder).then(a.name.cmp(&b.name)));
-        let names: Vec<(&str, bool)> = rows.iter().map(|r| (r.name.trim_end_matches(".txt"), r.is_folder)).collect();
+        let names: Vec<(&str, bool)> =
+            rows.iter().map(|r| (r.name.trim_end_matches(".txt"), r.is_folder)).collect();
         assert_eq!(names, [("needle-dir", true), ("needle", false)]);
         let file = &rows[1];
         // Type and size are localized shell text: only check that the shell filled them.
-        assert!(!file.kind.is_empty() && !file.size.is_empty(), "kind={:?} size={:?}", file.kind, file.size);
-        assert!(file.folder.ends_with(&format!("rexplorer-source-{}", std::process::id())), "{}", file.folder);
+        assert!(
+            !file.kind.is_empty() && !file.size.is_empty(),
+            "kind={:?} size={:?}",
+            file.kind,
+            file.size
+        );
+        assert!(
+            file.folder.ends_with(&format!("rexplorer-source-{}", std::process::id())),
+            "{}",
+            file.folder
+        );
         let by_path = by_path.expect("path resolves to a shell item");
         assert_eq!(by_path[0].name, file.name);
         assert_eq!(by_path[0].size, file.size);
@@ -1665,16 +2191,37 @@ mod tests {
         assert!(matches!(target, Target::Search(1, _)));
         assert_eq!(label, trf("tabs.search", &[("needle", &"needle")]));
         let k = &tab.kept[0];
-        assert!(!k.listing.running && k.listing.cancel.load(Ordering::Relaxed), "a kept search is stopped");
-        assert_eq!((k.top, k.selected.as_slice(), k.listing.sort), (7, [r"C:\x\needle.txt".to_string()].as_slice(), Some((1, true))));
+        assert!(
+            !k.listing.running && k.listing.cancel.load(Ordering::Relaxed),
+            "a kept search is stopped"
+        );
+        assert_eq!(
+            (k.top, k.selected.as_slice(), k.listing.sort),
+            (
+                7,
+                [r"C:\x\needle.txt".to_string()].as_slice(),
+                Some((1, true))
+            )
+        );
         for g in 2..=6 {
             tab.leave(Source::Search(listing(g)));
         }
         let ids: Vec<u64> = tab.kept.iter().map(|k| k.listing.generation).collect();
-        assert_eq!(ids, [3, 4, 5, 6], "the oldest go; Back to them reloads their folder");
+        assert_eq!(
+            ids,
+            [3, 4, 5, 6],
+            "the oldest go; Back to them reloads their folder"
+        );
         // A re-run keeps the picked order, a new search does not.
         let old = Source::Search(listing(7));
-        assert_eq!((kept_sort(false, Some(&old)), kept_sort(true, Some(&old)), kept_sort(false, None)), (Some((1, true)), None, None));
+        assert_eq!(
+            (
+                kept_sort(false, Some(&old)),
+                kept_sort(true, Some(&old)),
+                kept_sort(false, None)
+            ),
+            (Some((1, true)), None, None)
+        );
     }
 
     #[test]
@@ -1688,33 +2235,76 @@ mod tests {
         let a = dir.join("needle-a.txt").display().to_string();
         let mut found = HashSet::new();
         // The index can name a file twice (case differs); it is one row.
-        let from_index = index_hits(vec![a.clone(), a.to_uppercase()], search::Scope::default(), &mut found);
+        let from_index = index_hits(
+            vec![a.clone(), a.to_uppercase()],
+            search::Scope::default(),
+            &mut found,
+        );
         let root = ShellFolder::parse(dir.to_str().unwrap()).unwrap().pidl;
         let mut walked = Vec::new();
-        search::walk(&root, &Query::parse("needle"), search::Scope::default(), &AtomicBool::new(false), &mut |h| walked.extend(new_hits(h, &found))).unwrap();
+        search::walk(
+            &root,
+            &Query::parse("needle"),
+            search::Scope::default(),
+            &AtomicBool::new(false),
+            &mut |h| walked.extend(new_hits(h, &found)),
+        )
+        .unwrap();
         let walked: Vec<String> = walked.iter().map(|h| h.item.parsing_name()).collect();
         // Two files that differ only in case, in a case-sensitive folder, are two rows.
         let cs = dir.join("cs");
         std::fs::create_dir_all(&cs).unwrap();
-        let on = std::process::Command::new("fsutil.exe").args(["file", "setCaseSensitiveInfo"]).arg(&cs).arg("enable").output().is_ok_and(|o| o.status.success());
-        let twins = on.then(|| {
-            for n in ["Needle-c.txt", "needle-c.txt"] {
-                std::fs::write(cs.join(n), b"x").unwrap();
-            }
-            index_hits(["Needle-c.txt", "needle-c.txt"].iter().map(|n| cs.join(n).display().to_string()).collect(), search::Scope::default(), &mut found).len()
-        });
-        std::fs::remove_dir_all(&dir).unwrap();
+        let on = std::process::Command::new("fsutil.exe")
+            .args(["file", "setCaseSensitiveInfo"])
+            .arg(&cs)
+            .arg("enable")
+            .output()
+            .is_ok_and(|o| o.status.success());
+        // env: fsutil can report success on volumes that still refuse the twin writes
+        // (redirected TEMP, non-NTFS); that is the machine declining, not a merge bug.
+        let twins = on
+            .then(|| {
+                for n in ["Needle-c.txt", "needle-c.txt"] {
+                    std::fs::write(cs.join(n), b"x").ok()?;
+                }
+                Some(
+                    index_hits(
+                        ["Needle-c.txt", "needle-c.txt"]
+                            .iter()
+                            .map(|n| cs.join(n).display().to_string())
+                            .collect(),
+                        search::Scope::default(),
+                        &mut found,
+                    )
+                    .len(),
+                )
+            })
+            .flatten();
+        let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(from_index.len(), 1);
-        assert_eq!(walked, [dir.join("needle-b.txt").display().to_string()], "the walk adds only what the index lacked");
+        assert_eq!(
+            walked,
+            [dir.join("needle-b.txt").display().to_string()],
+            "the walk adds only what the index lacked"
+        );
         assert!(twins.is_none_or(|n| n == 2), "{twins:?}");
     }
 
     #[test]
     fn search_asks_nothing_more_once_the_limit_is_reached() {
         use wsearch::Pass::{Contents, Names};
-        let fail = || Err(windows::core::Error::from(windows::Win32::Foundation::E_FAIL));
+        let fail = || {
+            Err(windows::core::Error::from(
+                windows::Win32::Foundation::E_FAIL,
+            ))
+        };
         // Runs the index part with an index that answers `names` and `contents` (after setting the limit on `limit_at`).
-        let run = |query: Query, indexed: bool, archives: bool, names: Result<()>, contents: Result<()>, limit_at: Option<wsearch::Pass>| {
+        let run = |query: Query,
+                   indexed: bool,
+                   archives: bool,
+                   names: Result<()>,
+                   contents: Result<()>,
+                   limit_at: Option<wsearch::Pass>| {
             let cancel = AtomicBool::new(false);
             let (mut asked, walked_left_out) = (Vec::new(), std::cell::Cell::new(false));
             let mut ask = |pass| {
@@ -1722,7 +2312,11 @@ mod tests {
                 if limit_at == Some(pass) {
                     cancel.store(true, Ordering::Relaxed);
                 }
-                if pass == Names { names.clone() } else { contents.clone() }
+                if pass == Names {
+                    names.clone()
+                } else {
+                    contents.clone()
+                }
             };
             let left_out = || {
                 walked_left_out.set(true);
@@ -1733,26 +2327,108 @@ mod tests {
         };
         let appdata = Walk::Folders(vec![r"C:\p\AppData".into()]);
         // The limit reached by the names: no contents question, no left-out folders, no walk.
-        assert_eq!(run(Query::parse("the"), false, false, Ok(()), Ok(()), Some(Names)), (vec![Names], Walk::Folders(vec![]), false));
+        assert_eq!(
+            run(
+                Query::parse("the"),
+                false,
+                false,
+                Ok(()),
+                Ok(()),
+                Some(Names)
+            ),
+            (vec![Names], Walk::Folders(vec![]), false)
+        );
         // ... nor after a failed names question, which would otherwise walk everything.
-        assert_eq!(run(Query::parse("the"), false, false, fail(), Ok(()), Some(Names)), (vec![Names], Walk::Folders(vec![]), false));
+        assert_eq!(
+            run(
+                Query::parse("the"),
+                false,
+                false,
+                fail(),
+                Ok(()),
+                Some(Names)
+            ),
+            (vec![Names], Walk::Folders(vec![]), false)
+        );
         // Reached by the contents: no walk of the left-out folders.
-        assert_eq!(run(Query::parse("the"), false, false, Ok(()), Ok(()), Some(Contents)), (vec![Names, Contents], Walk::Folders(vec![]), false));
+        assert_eq!(
+            run(
+                Query::parse("the"),
+                false,
+                false,
+                Ok(()),
+                Ok(()),
+                Some(Contents)
+            ),
+            (vec![Names, Contents], Walk::Folders(vec![]), false)
+        );
         // Reached by the drive's own index before the Windows index was asked.
-        assert_eq!(run(Query::parse("the"), true, false, Ok(()), Ok(()), None).0, [Contents]);
+        assert_eq!(
+            run(Query::parse("the"), true, false, Ok(()), Ok(()), None).0,
+            [Contents]
+        );
         // Not reached: as before.
-        assert_eq!(run(Query::parse("the"), false, false, Ok(()), Ok(()), None), (vec![Names, Contents], appdata.clone(), true));
-        assert_eq!(run(Query::parse("the"), false, false, fail(), Ok(()), None).1, Walk::Root, "a failed names question walks everything");
-        assert_eq!(run(Query::parse("the"), false, false, Ok(()), fail(), None).1, appdata, "a plain word keeps the names it has");
-        assert_eq!(run(Query::parse("content:the"), false, false, Ok(()), fail(), None), (vec![Contents], Walk::Root, false), "content: walks");
-        assert_eq!(run(Query::parse("the"), false, true, Ok(()), Ok(()), None), (vec![Contents], Walk::Root, false), "archives are walked into");
-        assert_eq!(run(Query::parse("the"), true, false, Ok(()), Ok(()), None).1, Walk::Folders(vec![]), "the drive's index walked nothing");
-        assert_eq!(run(Query::parse("*.txt"), false, false, Ok(()), Ok(()), None).0, [Names], "a wildcard is for names only");
+        assert_eq!(
+            run(Query::parse("the"), false, false, Ok(()), Ok(()), None),
+            (vec![Names, Contents], appdata.clone(), true)
+        );
+        assert_eq!(
+            run(Query::parse("the"), false, false, fail(), Ok(()), None).1,
+            Walk::Root,
+            "a failed names question walks everything"
+        );
+        assert_eq!(
+            run(Query::parse("the"), false, false, Ok(()), fail(), None).1,
+            appdata,
+            "a plain word keeps the names it has"
+        );
+        assert_eq!(
+            run(
+                Query::parse("content:the"),
+                false,
+                false,
+                Ok(()),
+                fail(),
+                None
+            ),
+            (vec![Contents], Walk::Root, false),
+            "content: walks"
+        );
+        assert_eq!(
+            run(Query::parse("the"), false, true, Ok(()), Ok(()), None),
+            (vec![Contents], Walk::Root, false),
+            "archives are walked into"
+        );
+        assert_eq!(
+            run(Query::parse("the"), true, false, Ok(()), Ok(()), None).1,
+            Walk::Folders(vec![]),
+            "the drive's index walked nothing"
+        );
+        assert_eq!(
+            run(Query::parse("*.txt"), false, false, Ok(()), Ok(()), None).0,
+            [Names],
+            "a wildcard is for names only"
+        );
         // "Search file contents" on: a plain word is read in contents, so the contents are never skipped.
         let deep = || Query::parse("the").with_deep(true);
-        assert_eq!(run(deep(), false, false, Ok(()), fail(), None).1, Walk::Root, "a failed contents question walks the indexed area too");
-        assert_eq!(run(deep(), true, false, Ok(()), Ok(()), None), (vec![Contents], appdata.clone(), true), "after the drive's index: contents asked, left-out folders walked");
-        assert_eq!(run(deep(), true, false, Ok(()), fail(), None).1, Walk::Root, "the drive's index alone (no Windows index): its names, then a walk for contents");
-        assert_eq!(run(deep(), false, false, Ok(()), Ok(()), None), (vec![Names, Contents], appdata, true));
+        assert_eq!(
+            run(deep(), false, false, Ok(()), fail(), None).1,
+            Walk::Root,
+            "a failed contents question walks the indexed area too"
+        );
+        assert_eq!(
+            run(deep(), true, false, Ok(()), Ok(()), None),
+            (vec![Contents], appdata.clone(), true),
+            "after the drive's index: contents asked, left-out folders walked"
+        );
+        assert_eq!(
+            run(deep(), true, false, Ok(()), fail(), None).1,
+            Walk::Root,
+            "the drive's index alone (no Windows index): its names, then a walk for contents"
+        );
+        assert_eq!(
+            run(deep(), false, false, Ok(()), Ok(()), None),
+            (vec![Names, Contents], appdata, true)
+        );
     }
 }

@@ -23,14 +23,29 @@ use std::path::{Path, PathBuf};
 use windows::Win32::Foundation::E_FAIL;
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, IPersistFile};
 use windows::Win32::UI::Shell::{
-    FOLDERID_Programs, FOLDERID_Startup, IShellLinkW, KF_FLAG_DEFAULT, SHGetKnownFolderPath, ShellLink,
+    FOLDERID_Programs,
+    FOLDERID_Startup,
+    IShellLinkW,
+    KF_FLAG_DEFAULT,
+    SHGetKnownFolderPath,
+    ShellLink,
 };
 use windows::core::{Error, HSTRING, Interface, PCWSTR, Result};
 
 use crate::com::{ComInit, take_cotaskmem_string};
 use crate::i18n::{tr, trf};
 use crate::register::{
-    self, delete_empty, delete_value, dword, is_foreign, key_exists, read_raw, remove_if_ours, set_raw, show_raw, sz,
+    self,
+    delete_empty,
+    delete_value,
+    dword,
+    is_foreign,
+    key_exists,
+    read_raw,
+    remove_if_ours,
+    set_raw,
+    show_raw,
+    sz,
 };
 
 /// The real registry base, relative to HKCU.
@@ -52,7 +67,9 @@ pub fn default_dir() -> PathBuf {
     if let Some(d) = std::env::var_os("REXPLORER_INSTALL_DIR") {
         return d.into();
     }
-    PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_default()).join("Programs").join("rexplorer")
+    PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_default())
+        .join("Programs")
+        .join("rexplorer")
 }
 
 /// `Software` (under HKCU); the undocumented `REXPLORER_REG_BASE` overrides it for tests.
@@ -77,7 +94,10 @@ fn arp(reg_base: &str) -> String {
 /// Every key rexplorer can write under `HKCU\<reg_base>`. scripts/restore-explorer.ps1 keeps the same list for a
 /// lost journal; `restore_script_knows_every_key` ties the two.
 pub fn known_keys(reg_base: &str) -> Vec<String> {
-    let mut v: Vec<String> = register::command_keys(&classes(reg_base)).into_iter().map(|(k, _)| k.to_string()).collect();
+    let mut v: Vec<String> = register::command_keys(&classes(reg_base))
+        .into_iter()
+        .map(|(k, _)| k.to_string_lossy())
+        .collect();
     v.push(app_paths(reg_base));
     v.push(arp(reg_base));
     v
@@ -94,7 +114,10 @@ pub fn runs_installed(dir: &Path) -> bool {
 
 /// The version the Apps and Features entry under `reg_base` names: the installed copy's, whoever installed it.
 pub fn installed_version(reg_base: &str) -> Option<String> {
-    register::read_sz(&HSTRING::from(arp(reg_base)), windows::core::w!("DisplayVersion"))
+    register::read_sz(
+        &HSTRING::from(arp(reg_base)),
+        windows::core::w!("DisplayVersion"),
+    )
 }
 
 /// The exe `--register` points folders, App Paths and the Startup shortcut at: the copy installed in `dir`, never
@@ -105,20 +128,33 @@ pub fn registered_exe(dir: &Path) -> Result<PathBuf> {
     if is_installed(dir) && exe.is_file() {
         Ok(exe)
     } else {
-        Err(fail(trf("inst.err.register_needs_install", &[("dir", &dir.display())])))
+        Err(fail(trf(
+            "inst.err.register_needs_install",
+            &[("dir", &dir.display())],
+        )))
     }
 }
 
 /// What `install` changes, for the confirmation dialog.
 pub fn plan(dir: &Path, reg_base: &str) -> String {
-    let mut s = format!("{}\n", trf("inst.plan.copy", &[("path", &dir.join(EXE).display())]));
+    let mut s = format!(
+        "{}\n",
+        trf("inst.plan.copy", &[("path", &dir.join(EXE).display())])
+    );
     if reg_base == REAL_REG_BASE {
         s.push_str(&format!("{}\n", tr("inst.plan.start")));
     }
-    s.push_str(&format!("\n{}\nHKCU\\{}\n", tr("inst.plan.apps"), arp(reg_base)));
+    s.push_str(&format!(
+        "\n{}\nHKCU\\{}\n",
+        tr("inst.plan.apps"),
+        arp(reg_base)
+    ));
     s.push_str(&format!(
         "\n{}",
-        trf("inst.plan.footer", &[("undo", &"rexplorer --uninstall"), ("register", &"rexplorer --register")])
+        trf(
+            "inst.plan.footer",
+            &[("undo", &"rexplorer --uninstall"), ("register", &"rexplorer --register")]
+        )
     ));
     s
 }
@@ -143,13 +179,21 @@ pub fn takeover_plan(reg_base: &str, exe: &Path) -> String {
     }
     s.push_str(&format!(
         "\n{}",
-        trf("inst.plan.give_back", &[("undo", &"rexplorer --unregister"), ("script", &r"scripts\restore-explorer.ps1")])
+        trf(
+            "inst.plan.give_back",
+            &[
+                ("undo", &"rexplorer --unregister"),
+                ("script", &r"scripts\restore-explorer.ps1")
+            ]
+        )
     ));
     s
 }
 
 fn read_record(dir: &Path, name: &str) -> Vec<String> {
-    std::fs::read_to_string(dir.join(name)).map(|t| t.lines().map(str::to_string).collect()).unwrap_or_default()
+    std::fs::read_to_string(dir.join(name))
+        .map(|t| t.lines().map(str::to_string).collect())
+        .unwrap_or_default()
 }
 
 /// What the records list as changed, one registry key or file per line, for the uninstall confirmation.
@@ -183,13 +227,20 @@ fn fail(text: String) -> Error {
 #[derive(Debug)]
 enum Undo {
     /// `prior` None: the value did not exist; else its registry type and bytes. `name` "" is the default value.
-    Value { key: String, name: &'static str, prior: Option<(u32, Vec<u8>)> },
+    Value {
+        key: String,
+        name: &'static str,
+        prior: Option<(u32, Vec<u8>)>,
+    },
     /// A key the run created: deleted again once empty.
     Key(String),
     /// A folder the run created: removed again once empty.
     Dir(PathBuf),
     /// A file the run wrote; `backup` is the file it replaced, moved aside.
-    File { path: PathBuf, backup: Option<PathBuf> },
+    File {
+        path: PathBuf,
+        backup: Option<PathBuf>,
+    },
 }
 
 /// The changes of a failed run, oldest first: `run` reverts them.
@@ -235,22 +286,36 @@ impl Rollback {
         let mut p = key;
         while !key_exists(p) {
             created.push(Undo::Key(p.to_string()));
-            let Some((parent, _)) = p.rsplit_once('\\') else { break };
+            let Some((parent, _)) = p.rsplit_once('\\') else {
+                break;
+            };
             p = parent;
         }
         // Top-most first, so the reverse replay deletes the deepest first.
         self.0.extend(created.into_iter().rev());
-        self.0.push(Undo::Value { key: key.to_string(), name, prior: read_raw(&k, PCWSTR(n.as_ptr())) });
+        self.0.push(Undo::Value {
+            key: key.to_string(),
+            name,
+            prior: read_raw(&k, PCWSTR(n.as_ptr())),
+        });
         step(name)?;
         set_raw(&k, PCWSTR(n.as_ptr()), ty, &data)
     }
 
     /// Creates `dir` and its missing parents.
     fn create_dir(&mut self, dir: &Path) -> Result<()> {
-        let created: Vec<&Path> = dir.ancestors().take_while(|d| !d.as_os_str().is_empty() && !d.exists()).collect();
+        let created: Vec<&Path> = dir
+            .ancestors()
+            .take_while(|d| !d.as_os_str().is_empty() && !d.exists())
+            .collect();
         self.0.extend(created.into_iter().rev().map(|d| Undo::Dir(d.to_path_buf())));
         step("dir")?;
-        std::fs::create_dir_all(dir).map_err(|e| fail(trf("inst.err.create_dir", &[("path", &dir.display()), ("error", &e)])))
+        std::fs::create_dir_all(dir).map_err(|e| {
+            fail(trf(
+                "inst.err.create_dir",
+                &[("path", &dir.display()), ("error", &e)],
+            ))
+        })
     }
 
     /// Writes `path` with `write`, first moving an existing file aside to `<path>.bak` (renaming works even for a
@@ -260,12 +325,20 @@ impl Rollback {
             let bak = backup_of(path);
             let _ = std::fs::remove_file(&bak);
             // The rename is atomic, so it is journaled once done: an undo for a failed rename would delete `path`.
-            std::fs::rename(path, &bak).map_err(|e| fail(trf("inst.err.move_aside", &[("path", &path.display()), ("error", &e)])))?;
+            std::fs::rename(path, &bak).map_err(|e| {
+                fail(trf(
+                    "inst.err.move_aside",
+                    &[("path", &path.display()), ("error", &e)],
+                ))
+            })?;
             Some(bak)
         } else {
             None
         };
-        self.0.push(Undo::File { path: path.to_path_buf(), backup });
+        self.0.push(Undo::File {
+            path: path.to_path_buf(),
+            backup,
+        });
         step(&path.file_name().unwrap_or_default().to_string_lossy())?;
         write()
     }
@@ -274,7 +347,9 @@ impl Rollback {
     /// cannot be deleted; it becomes `<dir>\rexplorer.old`, which `cleanup_old` deletes at the next start.
     pub fn commit(self, dir: &Path) {
         for u in self.0 {
-            if let Undo::File { backup: Some(bak), .. } = u
+            if let Undo::File {
+                backup: Some(bak), ..
+            } = u
                 && std::fs::remove_file(&bak).is_err()
             {
                 let old = dir.join(OLD);
@@ -292,33 +367,54 @@ impl Rollback {
             let (ok, what) = match u {
                 Undo::Value { key, name, prior } => {
                     let (k, n) = (HSTRING::from(&key), HSTRING::from(name));
-                    let name = if name.is_empty() { tr("inst.undo.default_value") } else { name };
+                    let name = if name.is_empty() {
+                        tr("inst.undo.default_value")
+                    } else {
+                        name
+                    };
                     match prior {
                         Some((ty, data)) => (
                             set_raw(&k, PCWSTR(n.as_ptr()), ty, &data).is_ok(),
                             trf(
                                 "inst.undo.set_back",
-                                &[("key", &format!("HKCU\\{key}")), ("name", &name), ("value", &show_raw(ty, &data))],
+                                &[
+                                    ("key", &format!("HKCU\\{key}")),
+                                    ("name", &name),
+                                    ("value", &show_raw(ty, &data)),
+                                ],
                             ),
                         ),
                         None => (
                             delete_value(&k, PCWSTR(n.as_ptr())).is_ok(),
-                            trf("inst.undo.delete", &[("key", &format!("HKCU\\{key}")), ("name", &name)]),
+                            trf(
+                                "inst.undo.delete",
+                                &[("key", &format!("HKCU\\{key}")), ("name", &name)],
+                            ),
                         ),
                     }
                 }
-                Undo::Key(k) => (!key_exists(&k) || delete_empty(&k), trf("inst.undo.delete_key", &[("key", &format!("HKCU\\{k}"))])),
-                Undo::Dir(d) => {
-                    (!d.exists() || std::fs::remove_dir(&d).is_ok(), trf("inst.undo.delete_dir", &[("path", &d.display())]))
-                }
+                Undo::Key(k) => (
+                    !key_exists(&k) || delete_empty(&k),
+                    trf("inst.undo.delete_key", &[("key", &format!("HKCU\\{k}"))]),
+                ),
+                Undo::Dir(d) => (
+                    !d.exists() || std::fs::remove_dir(&d).is_ok(),
+                    trf("inst.undo.delete_dir", &[("path", &d.display())]),
+                ),
                 Undo::File { path, backup } => {
                     let gone = !path.exists() || std::fs::remove_file(&path).is_ok();
                     match backup {
                         Some(b) => (
                             gone && std::fs::rename(&b, &path).is_ok(),
-                            trf("inst.undo.restore_file", &[("path", &path.display()), ("backup", &b.display())]),
+                            trf(
+                                "inst.undo.restore_file",
+                                &[("path", &path.display()), ("backup", &b.display())],
+                            ),
                         ),
-                        None => (gone, trf("inst.undo.delete_file", &[("path", &path.display())])),
+                        None => (
+                            gone,
+                            trf("inst.undo.delete_file", &[("path", &path.display())]),
+                        ),
                     }
                 }
             };
@@ -330,7 +426,10 @@ impl Rollback {
         if failed.is_empty() {
             Ok(tr("inst.rolled_back").to_string())
         } else {
-            Err(fail(trf("inst.rollback_failed", &[("list", &failed.join("\n"))])))
+            Err(fail(trf(
+                "inst.rollback_failed",
+                &[("list", &failed.join("\n"))],
+            )))
         }
     }
 }
@@ -363,30 +462,49 @@ fn shortcut(target: &Path, args: &str, lnk: &Path, app_id: bool) -> Result<()> {
 /// Where the Start menu and Startup shortcuts go: (Programs, Startup). `programs` / `startup` are the undocumented
 /// `REXPLORER_PROGRAMS_DIR` / `REXPLORER_STARTUP_DIR` overrides for tests. None under a test base without both:
 /// the real Start menu is left alone.
-fn shortcut_dirs(reg_base: &str, programs: Option<OsString>, startup: Option<OsString>) -> Result<Option<(PathBuf, PathBuf)>> {
+fn shortcut_dirs(
+    reg_base: &str,
+    programs: Option<OsString>,
+    startup: Option<OsString>,
+) -> Result<Option<(PathBuf, PathBuf)>> {
     match (programs, startup) {
         (Some(p), Some(s)) => Ok(Some((p.into(), s.into()))),
         _ if reg_base != REAL_REG_BASE => Ok(None),
         (p, s) => {
-            let or_known = |o: Option<OsString>, id: &windows::core::GUID| o.map_or_else(|| known_folder(id), |d| Ok(d.into()));
-            Ok(Some((or_known(p, &FOLDERID_Programs)?, or_known(s, &FOLDERID_Startup)?)))
+            let or_known = |o: Option<OsString>, id: &windows::core::GUID| {
+                o.map_or_else(|| known_folder(id), |d| Ok(d.into()))
+            };
+            Ok(Some((
+                or_known(p, &FOLDERID_Programs)?,
+                or_known(s, &FOLDERID_Startup)?,
+            )))
         }
     }
 }
 
 fn env_shortcut_dirs(reg_base: &str) -> Result<Option<(PathBuf, PathBuf)>> {
-    shortcut_dirs(reg_base, std::env::var_os("REXPLORER_PROGRAMS_DIR"), std::env::var_os("REXPLORER_STARTUP_DIR"))
+    shortcut_dirs(
+        reg_base,
+        std::env::var_os("REXPLORER_PROGRAMS_DIR"),
+        std::env::var_os("REXPLORER_STARTUP_DIR"),
+    )
 }
 
 /// Runs `apply` with a journal: Ok keeps the changes, Err carries their rollback.
-fn journaled(dir: &Path, apply: impl FnOnce(&mut Rollback) -> Result<String>) -> std::result::Result<String, Failed> {
+fn journaled(
+    dir: &Path,
+    apply: impl FnOnce(&mut Rollback) -> Result<String>,
+) -> std::result::Result<String, Failed> {
     let mut journal = Rollback(vec![]);
     match apply(&mut journal) {
         Ok(summary) => {
             journal.commit(dir);
             Ok(summary)
         }
-        Err(error) => Err(Failed { error, rollback: journal }),
+        Err(error) => Err(Failed {
+            error,
+            rollback: journal,
+        }),
     }
 }
 
@@ -395,7 +513,9 @@ fn record_missing_keys(rec: &mut Vec<String>, leaf: &str) {
     let mut k = leaf;
     while !key_exists(k) {
         push(rec, format!("key {k}"));
-        let Some((parent, _)) = k.rsplit_once('\\') else { break };
+        let Some((parent, _)) = k.rsplit_once('\\') else {
+            break;
+        };
         k = parent;
     }
 }
@@ -413,11 +533,21 @@ fn ensure_dir(dir: &Path, rec: &mut Vec<String>, journal: &mut Rollback) -> Resu
 
 /// Writes the record `<dir>\<name>` even after a failure, so that keeping the changes leaves the undo able to revert
 /// them; then reports `result`.
-fn save(dir: &Path, name: &str, rec: &[String], journal: &mut Rollback, result: Result<()>) -> Result<()> {
+fn save(
+    dir: &Path,
+    name: &str,
+    rec: &[String],
+    journal: &mut Rollback,
+    result: Result<()>,
+) -> Result<()> {
     let record = dir.join(name);
     let wrote = journal.file(&record, || {
-        std::fs::write(&record, rec.join("\n") + "\n")
-            .map_err(|e| fail(trf("inst.err.write", &[("path", &record.display()), ("error", &e)])))
+        std::fs::write(&record, rec.join("\n") + "\n").map_err(|e| {
+            fail(trf(
+                "inst.err.write",
+                &[("path", &record.display()), ("error", &e)],
+            ))
+        })
     });
     result?;
     wrote?;
@@ -427,15 +557,29 @@ fn save(dir: &Path, name: &str, rec: &[String], journal: &mut Rollback, result: 
 /// Installs the running exe into `dir` as a normal program (exe, Start menu shortcut, Apps and Features entry under
 /// `HKCU\<reg_base>`). Returns a summary. On failure the `Failed` carries the rollback of what had changed by then.
 pub fn install(dir: &Path, reg_base: &str) -> std::result::Result<String, Failed> {
-    let links = env_shortcut_dirs(reg_base).map_err(|error| Failed { error, rollback: Rollback(vec![]) })?;
+    let links = env_shortcut_dirs(reg_base).map_err(|error| Failed {
+        error,
+        rollback: Rollback(vec![]),
+    })?;
     install_to(dir, reg_base, links.as_ref().map(|(p, _)| p.as_path()))
 }
 
-fn install_to(dir: &Path, reg_base: &str, programs: Option<&Path>) -> std::result::Result<String, Failed> {
-    journaled(dir, |journal| apply_program(dir, reg_base, programs, journal))
+fn install_to(
+    dir: &Path,
+    reg_base: &str,
+    programs: Option<&Path>,
+) -> std::result::Result<String, Failed> {
+    journaled(dir, |journal| {
+        apply_program(dir, reg_base, programs, journal)
+    })
 }
 
-fn apply_program(dir: &Path, reg_base: &str, programs: Option<&Path>, journal: &mut Rollback) -> Result<String> {
+fn apply_program(
+    dir: &Path,
+    reg_base: &str,
+    programs: Option<&Path>,
+    journal: &mut Rollback,
+) -> Result<String> {
     let ap = arp(reg_base);
     let target = dir.join(EXE);
     let mut rec = read_record(dir, RECORD);
@@ -443,11 +587,19 @@ fn apply_program(dir: &Path, reg_base: &str, programs: Option<&Path>, journal: &
     let mut summary = vec![];
     let result = (|| -> Result<()> {
         ensure_dir(dir, &mut rec, journal)?;
-        let src = std::env::current_exe().map_err(|e| fail(trf("inst.err.no_exe", &[("error", &e)])))?;
+        let src =
+            std::env::current_exe().map_err(|e| fail(trf("inst.err.no_exe", &[("error", &e)])))?;
         push(&mut rec, format!("file {}", target.display()));
         if !same_file(&src, &target) {
             let copy = || std::fs::copy(&src, &target).map(|_| ());
-            journal.file(&target, || copy().map_err(|e| fail(trf("inst.err.copy", &[("path", &target.display()), ("error", &e)]))))?;
+            journal.file(&target, || {
+                copy().map_err(|e| {
+                    fail(trf(
+                        "inst.err.copy",
+                        &[("path", &target.display()), ("error", &e)],
+                    ))
+                })
+            })?;
         }
         summary.push(trf("inst.sum.copied", &[("path", &target.display())]));
         if let Some(programs) = programs {
@@ -463,7 +615,10 @@ fn apply_program(dir: &Path, reg_base: &str, programs: Option<&Path>, journal: &
             ("Publisher", sz(PUBLISHER)),
             ("InstallLocation", sz(&dir.display().to_string())),
             ("DisplayIcon", sz(&exe)),
-            ("UninstallString", sz(&format!("\"{exe}\" --uninstall --quiet"))),
+            (
+                "UninstallString",
+                sz(&format!("\"{exe}\" --uninstall --quiet")),
+            ),
             ("NoModify", dword(1)),
             ("NoRepair", dword(1)),
         ];
@@ -471,8 +626,14 @@ fn apply_program(dir: &Path, reg_base: &str, programs: Option<&Path>, journal: &
             push(&mut rec, format!("named {ap}|{name}"));
             journal.set(&ap, name, v)?;
         }
-        summary.push(trf("inst.sum.apps", &[("uninstall", &"rexplorer --uninstall")]));
-        summary.push(trf("inst.sum.still_explorer", &[("register", &"rexplorer --register")]));
+        summary.push(trf(
+            "inst.sum.apps",
+            &[("uninstall", &"rexplorer --uninstall")],
+        ));
+        summary.push(trf(
+            "inst.sum.still_explorer",
+            &[("register", &"rexplorer --register")],
+        ));
         Ok(())
     })();
     save(dir, RECORD, &rec, journal, result)?;
@@ -483,24 +644,49 @@ fn apply_program(dir: &Path, reg_base: &str, programs: Option<&Path>, journal: &
 /// desktop helper at sign-in), journaled in `<dir>\takeover.txt`. Refuses, changing nothing, when another program
 /// already overrides one of the entry points. On failure the `Failed` carries the rollback.
 pub fn take_over(dir: &Path, reg_base: &str, exe: &Path) -> std::result::Result<String, Failed> {
-    let links = env_shortcut_dirs(reg_base).map_err(|error| Failed { error, rollback: Rollback(vec![]) })?;
+    let links = env_shortcut_dirs(reg_base).map_err(|error| Failed {
+        error,
+        rollback: Rollback(vec![]),
+    })?;
     take_over_to(dir, reg_base, exe, links.as_ref().map(|(_, s)| s.as_path()))
 }
 
-fn take_over_to(dir: &Path, reg_base: &str, exe: &Path, startup: Option<&Path>) -> std::result::Result<String, Failed> {
-    journaled(dir, |journal| apply_takeover(dir, reg_base, exe, startup, journal))
+fn take_over_to(
+    dir: &Path,
+    reg_base: &str,
+    exe: &Path,
+    startup: Option<&Path>,
+) -> std::result::Result<String, Failed> {
+    journaled(dir, |journal| {
+        apply_takeover(dir, reg_base, exe, startup, journal)
+    })
 }
 
-fn apply_takeover(dir: &Path, reg_base: &str, exe: &Path, startup: Option<&Path>, journal: &mut Rollback) -> Result<String> {
+fn apply_takeover(
+    dir: &Path,
+    reg_base: &str,
+    exe: &Path,
+    startup: Option<&Path>,
+    journal: &mut Rollback,
+) -> Result<String> {
     let classes = classes(reg_base);
     let ap = app_paths(reg_base);
     if let Some(k) = register::foreign_override(&classes) {
-        return Err(fail(trf("inst.err.overrides", &[("key", &format!("HKCU\\{k}"))])));
+        return Err(fail(trf(
+            "inst.err.overrides",
+            &[("key", &format!("HKCU\\{}", k.display()))],
+        )));
     }
     if is_foreign(&HSTRING::from(&ap)) {
-        return Err(fail(trf("inst.err.answers", &[("key", &format!("HKCU\\{ap}"))])));
+        return Err(fail(trf(
+            "inst.err.answers",
+            &[("key", &format!("HKCU\\{ap}"))],
+        )));
     }
-    let commands: Vec<String> = register::command_keys(&classes).into_iter().map(|(k, _)| k.to_string()).collect();
+    let commands: Vec<String> = register::command_keys(&classes)
+        .into_iter()
+        .map(|(k, _)| k.to_string_lossy())
+        .collect();
     let mut rec = read_record(dir, TAKEOVER);
     for leaf in commands.iter().chain(Some(&ap)) {
         record_missing_keys(&mut rec, leaf);
@@ -512,13 +698,17 @@ fn apply_takeover(dir: &Path, reg_base: &str, exe: &Path, startup: Option<&Path>
             push(&mut rec, format!("value {k}"));
         }
         for (k, name, value) in register::writes(&classes, exe) {
-            journal.set(&k.to_string(), name, sz(&value))?;
+            journal.set(&k.to_string_lossy(), name, sz(&value))?;
         }
         register::notify();
         summary.push(tr("inst.sum.open").to_string());
         push(&mut rec, format!("value {ap}"));
         journal.set(&ap, "", sz(&exe.display().to_string()))?;
-        journal.set(&ap, "Path", sz(&exe.parent().unwrap_or(dir).display().to_string()))?;
+        journal.set(
+            &ap,
+            "Path",
+            sz(&exe.parent().unwrap_or(dir).display().to_string()),
+        )?;
         summary.push(trf("inst.sum.app_paths", &[("explorer", &"explorer.exe")]));
         if let Some(startup) = startup {
             let lnk = startup.join(DESKTOP_LNK);
@@ -538,7 +728,11 @@ fn apply_takeover(dir: &Path, reg_base: &str, exe: &Path, startup: Option<&Path>
 /// under `reg_base` (`known_keys`), empty keys on the way to them, and its file names in `dirs`.
 fn revert(rec: &[String], keep: &[PathBuf], reg_base: &str, dirs: &[&Path]) -> Result<Vec<String>> {
     let lines = |kind: &str| -> Vec<String> {
-        rec.iter().filter_map(|l| l.strip_prefix(kind).and_then(|r| r.strip_prefix(' ')).map(str::to_string)).collect()
+        rec.iter()
+            .filter_map(|l| {
+                l.strip_prefix(kind).and_then(|r| r.strip_prefix(' ')).map(str::to_string)
+            })
+            .collect()
     };
     let known = known_keys(reg_base);
     let mut left = vec![];
@@ -554,12 +748,17 @@ fn revert(rec: &[String], keep: &[PathBuf], reg_base: &str, dirs: &[&Path]) -> R
             delete_value(&HSTRING::from(k), PCWSTR(HSTRING::from(n).as_ptr()))?;
         }
     }
-    let mut keys: Vec<String> = lines("key").into_iter().filter(|k| is_our_key(&known, k, true)).collect();
+    let mut keys: Vec<String> =
+        lines("key").into_iter().filter(|k| is_our_key(&known, k, true)).collect();
     keys.sort_by_key(|k| std::cmp::Reverse(k.len()));
     for k in &keys {
         delete_empty(k);
     }
-    for f in lines("file").iter().map(PathBuf::from).filter(|f| !keep.contains(f) && is_our_file(f, dirs)) {
+    for f in lines("file")
+        .iter()
+        .map(PathBuf::from)
+        .filter(|f| !keep.contains(f) && is_our_file(f, dirs))
+    {
         let _ = std::fs::remove_file(f);
     }
     Ok(left)
@@ -569,7 +768,9 @@ fn revert(rec: &[String], keep: &[PathBuf], reg_base: &str, dirs: &[&Path]) -> R
 fn is_our_key(known: &[String], key: &str, parents: bool) -> bool {
     known.iter().any(|k| {
         k.eq_ignore_ascii_case(key)
-            || (parents && k.as_bytes().get(key.len()) == Some(&b'\\') && k.get(..key.len()).is_some_and(|p| p.eq_ignore_ascii_case(key)))
+            || (parents
+                && k.as_bytes().get(key.len()) == Some(&b'\\')
+                && k.get(..key.len()).is_some_and(|p| p.eq_ignore_ascii_case(key)))
     })
 }
 
@@ -579,7 +780,9 @@ const OUR_FILES: [&str; 6] = [EXE, OLD, RECORD, TAKEOVER, START_LNK, DESKTOP_LNK
 /// One of `OUR_FILES` directly in one of `dirs`.
 fn is_our_file(path: &Path, dirs: &[&Path]) -> bool {
     let folder = |p: &Path| p.to_string_lossy().trim_end_matches(['\\', '/']).to_lowercase();
-    path.file_name().and_then(|n| n.to_str()).is_some_and(|n| OUR_FILES.iter().any(|o| o.eq_ignore_ascii_case(n)))
+    path.file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| OUR_FILES.iter().any(|o| o.eq_ignore_ascii_case(n)))
         && path.parent().is_some_and(|p| dirs.iter().any(|d| folder(d) == folder(p)))
 }
 
@@ -602,7 +805,9 @@ fn remove_dirs(rec: &[String], dir: &Path) {
         .iter()
         .filter_map(|l| l.strip_prefix("dir "))
         .map(Path::new)
-        .filter(|d| d.is_absolute() && !d.components().any(|c| c == std::path::Component::ParentDir))
+        .filter(|d| {
+            d.is_absolute() && !d.components().any(|c| c == std::path::Component::ParentDir)
+        })
         .filter_map(real)
         .filter(|d| removable(d, &dir, local.as_deref()))
         .collect();
@@ -613,14 +818,19 @@ fn remove_dirs(rec: &[String], dir: &Path) {
 
 /// `d` is the install folder `dir`, or an ancestor of it strictly below `local`; never a root. All canonical.
 fn removable(d: &Path, dir: &Path, local: Option<&Path>) -> bool {
-    d.parent().is_some() && (d == dir || local.is_some_and(|l| dir.starts_with(d) && d.starts_with(l) && d != l))
+    d.parent().is_some()
+        && (d == dir || local.is_some_and(|l| dir.starts_with(d) && d.starts_with(l) && d != l))
 }
 
 /// Gives folders back to Windows Explorer: reverts what `<dir>\takeover.txt` lists. Without it (an older build's
 /// `--register`, or a lost record) removes the values of `known_keys` that name rexplorer and the desktop helper's
 /// Startup shortcut. Leaves the program installed. Returns a summary.
 pub fn give_back(dir: &Path, reg_base: &str) -> Result<String> {
-    give_back_in(dir, reg_base, env_shortcut_dirs(reg_base).ok().flatten().as_ref())
+    give_back_in(
+        dir,
+        reg_base,
+        env_shortcut_dirs(reg_base).ok().flatten().as_ref(),
+    )
 }
 
 /// `give_back` with the (Programs, Startup) folders the shortcuts went to.
@@ -648,7 +858,11 @@ fn give_back_in(dir: &Path, reg_base: &str, links: Option<&(PathBuf, PathBuf)>) 
 /// Gives folders back to Explorer first, then reverts what `<dir>\install.txt` lists: the Apps and Features entry,
 /// the keys install created (only if empty), the files, the exe last. Returns a summary.
 pub fn uninstall(dir: &Path, reg_base: &str) -> Result<String> {
-    uninstall_in(dir, reg_base, env_shortcut_dirs(reg_base).ok().flatten().as_ref())
+    uninstall_in(
+        dir,
+        reg_base,
+        env_shortcut_dirs(reg_base).ok().flatten().as_ref(),
+    )
 }
 
 /// `uninstall` with the (Programs, Startup) folders the shortcuts went to.
@@ -660,12 +874,20 @@ fn uninstall_in(dir: &Path, reg_base: &str, links: Option<&(PathBuf, PathBuf)>) 
         return if had_takeover {
             Ok(given_back)
         } else {
-            Err(fail(trf("inst.err.not_installed", &[("dir", &dir.display()), ("record", &RECORD)])))
+            Err(fail(trf(
+                "inst.err.not_installed",
+                &[("dir", &dir.display()), ("record", &RECORD)],
+            )))
         };
     }
     let exe = dir.join(EXE);
     let mut summary = vec![given_back];
-    summary.extend(revert(&rec, std::slice::from_ref(&exe), reg_base, &file_dirs(dir, links))?);
+    summary.extend(revert(
+        &rec,
+        std::slice::from_ref(&exe),
+        reg_base,
+        &file_dirs(dir, links),
+    )?);
     register::notify();
     if reg_base == REAL_REG_BASE {
         let _com = crate::com::ComInit::sta();
@@ -676,7 +898,8 @@ fn uninstall_in(dir: &Path, reg_base: &str, links: Option<&(PathBuf, PathBuf)>) 
     for (i, f) in [exe.clone(), dir.join(OLD)].iter().enumerate() {
         if f.exists() && std::fs::remove_file(f).is_err() {
             // Running: it can still be moved out of the way; the next rexplorer start deletes it.
-            let aside = std::env::temp_dir().join(format!("rexplorer-{}-{i}.old", std::process::id()));
+            let aside =
+                std::env::temp_dir().join(format!("rexplorer-{}-{i}.old", std::process::id()));
             if std::fs::rename(f, &aside).is_err() {
                 summary.push(trf("inst.un.close", &[("path", &f.display())]));
             }
@@ -719,7 +942,16 @@ fn remove_old_in(dir: &Path) {
 
 /// Update now's folders in `dir` (`rexplorer-update-<pid>-<hex>`) whose rexplorer is gone: closed or crashed mid-update.
 fn remove_update_dirs_in(dir: &Path) {
-    let digits = |t: &str, hex: bool| !t.is_empty() && t.bytes().all(|b| if hex { b.is_ascii_hexdigit() } else { b.is_ascii_digit() });
+    let digits = |t: &str, hex: bool| {
+        !t.is_empty()
+            && t.bytes().all(|b| {
+                if hex {
+                    b.is_ascii_hexdigit()
+                } else {
+                    b.is_ascii_digit()
+                }
+            })
+    };
     for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
         let name = e.file_name().to_string_lossy().into_owned();
         let pid = name
@@ -739,19 +971,26 @@ fn remove_update_dirs_in(dir: &Path) {
 /// Deletes copies moved aside by `install` (next to the exe) and `uninstall` (in %TEMP%), and Update now's folders
 /// left in the install folder. Touches the disk: call on a worker thread.
 pub fn cleanup_old() {
-    if let Some(dir) = std::env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf)) {
+    if let Some(dir) = std::env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf))
+    {
         remove_old_in(&dir);
     }
     remove_update_dirs_in(&default_dir());
     // Same name as archive_view::extract_dir(): one subfolder per archive version. A day old is past any app that
     // still has one of its files open (another instance, or a scratch profile, may be using the recent ones).
     let old = std::time::SystemTime::now() - std::time::Duration::from_secs(24 * 3600);
-    for e in std::fs::read_dir(std::env::temp_dir().join("rexplorer-archive")).into_iter().flatten().flatten() {
+    for e in std::fs::read_dir(std::env::temp_dir().join("rexplorer-archive"))
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
         if e.metadata().and_then(|m| m.modified()).is_ok_and(|t| t < old) {
             let _ = std::fs::remove_dir_all(e.path());
         }
     }
-    let Ok(entries) = std::fs::read_dir(std::env::temp_dir()) else { return };
+    let Ok(entries) = std::fs::read_dir(std::env::temp_dir()) else {
+        return;
+    };
     for e in entries.flatten() {
         let name = e.file_name().to_string_lossy().to_lowercase();
         if name.starts_with("rexplorer-") && name.ends_with(".old") {
@@ -768,10 +1007,11 @@ pub fn cleanup_old() {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::register::read_default;
     use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RegDeleteTreeW};
     use windows::core::w;
+
+    use super::*;
+    use crate::register::read_default;
 
     /// A scratch registry root (its own, so parallel tests never share a key a rollback deletes) and install dir.
     struct Scratch {
@@ -782,9 +1022,18 @@ mod tests {
 
     impl Scratch {
         fn new(tag: &str) -> Self {
-            let root = format!(r"Software\rexplorer-test-rollback-{tag}-{}", std::process::id());
-            let dir = std::env::temp_dir().join(format!("rexplorer-rollback-{tag}-{}", std::process::id())).join("app");
-            let s = Scratch { base: format!(r"{root}\Software"), root, dir };
+            let root = format!(
+                r"Software\rexplorer-test-rollback-{tag}-{}",
+                std::process::id()
+            );
+            let dir = std::env::temp_dir()
+                .join(format!("rexplorer-rollback-{tag}-{}", std::process::id()))
+                .join("app");
+            let s = Scratch {
+                base: format!(r"{root}\Software"),
+                root,
+                dir,
+            };
             s.clean();
             s
         }
@@ -796,7 +1045,19 @@ mod tests {
 
         /// Every value install or take-over writes that exists now, as `key\name=data` lines.
         fn registry(&self) -> Vec<String> {
-            let names = ["", "DelegateExecute", "Path", "DisplayName", "DisplayVersion", "Publisher", "InstallLocation", "DisplayIcon", "UninstallString", "NoModify", "NoRepair"];
+            let names = [
+                "",
+                "DelegateExecute",
+                "Path",
+                "DisplayName",
+                "DisplayVersion",
+                "Publisher",
+                "InstallLocation",
+                "DisplayIcon",
+                "UninstallString",
+                "NoModify",
+                "NoRepair",
+            ];
             let mut out = vec![];
             for k in known_keys(&self.base) {
                 for name in names {
@@ -809,13 +1070,30 @@ mod tests {
             out
         }
 
+        /// Uninstall removes the scratch parent only when TEMP sits below LOCALAPPDATA (the
+        /// removable() safety rule); elsewhere the empty parent staying is correct behavior.
+        fn parent_removable(&self) -> bool {
+            let real = |p: &Path| std::fs::canonicalize(p).ok();
+            match (
+                real(self.dir.parent().unwrap()),
+                std::env::var_os("LOCALAPPDATA").and_then(|l| real(Path::new(&l))),
+            ) {
+                (Some(parent), Some(local)) => parent.starts_with(&local) && parent != local,
+                _ => false,
+            }
+        }
+
         fn exe(&self) -> PathBuf {
             self.dir.join(EXE)
         }
 
         fn failing(&self, at: &'static str, takeover: bool) -> Failed {
             FAIL_AT.set(Some(at));
-            let r = if takeover { take_over(&self.dir, &self.base, &self.exe()) } else { install(&self.dir, &self.base) };
+            let r = if takeover {
+                take_over(&self.dir, &self.base, &self.exe())
+            } else {
+                install(&self.dir, &self.base)
+            };
             FAIL_AT.set(None);
             r.expect_err("the run was made to fail")
         }
@@ -831,7 +1109,14 @@ mod tests {
     fn only_a_run_s_own_temp_folders_name_its_pid() {
         assert_eq!(run_pid("rexplorer-show-42"), Some(42));
         assert_eq!(run_pid("rexplorer-sftp-42-0123456789abcdef"), Some(42));
-        for other in ["rexplorer-sftp-exit-42", "rexplorer-sftp-42", "rexplorer-sftp-42-xyz", "rexplorer-sftp-+42-0123456789abcdef", "rexplorer-show-42-1", "rexplorer-sftp-test"] {
+        for other in [
+            "rexplorer-sftp-exit-42",
+            "rexplorer-sftp-42",
+            "rexplorer-sftp-42-xyz",
+            "rexplorer-sftp-+42-0123456789abcdef",
+            "rexplorer-show-42-1",
+            "rexplorer-sftp-test",
+        ] {
             assert_eq!(run_pid(other), None, "{other}");
         }
     }
@@ -854,7 +1139,11 @@ mod tests {
         for n in kept.iter().chain([&format!("rexplorer-update-{gone}-1a2b")]) {
             std::fs::create_dir(s.dir.join(n)).unwrap();
         }
-        std::fs::write(s.dir.join(format!("rexplorer-update-{gone}-1a2b")).join("rexplorer.exe"), "x").unwrap();
+        std::fs::write(
+            s.dir.join(format!("rexplorer-update-{gone}-1a2b")).join("rexplorer.exe"),
+            "x",
+        )
+        .unwrap();
         let file = format!("rexplorer-update-{gone}-1a2c");
         std::fs::write(s.dir.join(&file), "a file, not a folder").unwrap();
         remove_update_dirs_in(&s.dir);
@@ -879,7 +1168,10 @@ mod tests {
         let s = Scratch::new("version");
         assert_eq!(installed_version(&s.base), None);
         install(&s.dir, &s.base).unwrap();
-        assert_eq!(installed_version(&s.base).as_deref(), Some(env!("CARGO_PKG_VERSION")));
+        assert_eq!(
+            installed_version(&s.base).as_deref(),
+            Some(env!("CARGO_PKG_VERSION"))
+        );
         register::set_sz(&HSTRING::from(arp(&s.base)), w!("DisplayVersion"), "1.2.3").unwrap();
         assert_eq!(installed_version(&s.base).as_deref(), Some("1.2.3"));
     }
@@ -888,11 +1180,23 @@ mod tests {
     fn rollback_after_a_fresh_install_removes_everything() {
         let s = Scratch::new("fresh");
         let failed = s.failing("end", false);
-        assert!(s.exe().is_file() && is_installed(&s.dir), "the install got to its end");
+        assert!(
+            s.exe().is_file() && is_installed(&s.dir),
+            "the install got to its end"
+        );
         assert_eq!(s.registry().len(), 8, "{:?}", s.registry());
         failed.rollback.run().unwrap();
-        assert!(!key_exists(&s.root), "every key the install created is gone");
-        assert!(!s.dir.parent().unwrap().exists(), "the install dir and the parent it created are gone");
+        assert!(
+            !key_exists(&s.root),
+            "every key the install created is gone"
+        );
+        assert!(!s.dir.exists(), "the install dir is gone");
+        if s.parent_removable() {
+            assert!(
+                !s.dir.parent().unwrap().exists(),
+                "the parent it created below LOCALAPPDATA is gone"
+            );
+        }
     }
 
     #[test]
@@ -907,16 +1211,30 @@ mod tests {
         let (ty, data) = dword(0);
         set_raw(&ap, w!("NoRepair"), ty, &data).unwrap();
         let before = s.registry();
-        assert!(before.iter().any(|v| v.ends_with(r"\NoRepair=4:0")), "{before:?}");
+        assert!(
+            before.iter().any(|v| v.ends_with(r"\NoRepair=4:0")),
+            "{before:?}"
+        );
         // Fails at install.txt, the last step: the exe and every value are rewritten by then.
         let failed = s.failing(RECORD, false);
-        assert_ne!(std::fs::read(s.exe()).unwrap(), b"previous exe", "the update replaced the exe");
+        assert_ne!(
+            std::fs::read(s.exe()).unwrap(),
+            b"previous exe",
+            "the update replaced the exe"
+        );
         assert_ne!(s.registry(), before, "the update rewrote values");
         failed.rollback.run().unwrap();
         assert_eq!(std::fs::read(s.exe()).unwrap(), b"previous exe");
-        assert_eq!(std::fs::read_to_string(s.dir.join(RECORD)).unwrap(), "previous record\n");
+        assert_eq!(
+            std::fs::read_to_string(s.dir.join(RECORD)).unwrap(),
+            "previous record\n"
+        );
         assert_eq!(s.registry(), before);
-        assert_eq!(files(&s.dir), ["install.txt", "rexplorer.exe"], "no backups left");
+        assert_eq!(
+            files(&s.dir),
+            ["install.txt", "rexplorer.exe"],
+            "no backups left"
+        );
     }
 
     #[test]
@@ -926,7 +1244,10 @@ mod tests {
         let before = s.registry();
         assert_eq!(before.len(), 10);
         let failed = s.failing("Path", true);
-        assert!(s.registry().iter().any(|v| v.contains(&s.dir.display().to_string())), "the take-over rewrote values");
+        assert!(
+            s.registry().iter().any(|v| v.contains(&s.dir.display().to_string())),
+            "the take-over rewrote values"
+        );
         failed.rollback.run().unwrap();
         assert_eq!(s.registry(), before);
         assert!(!key_exists(&app_paths(&s.base)) && !s.dir.exists());
@@ -936,26 +1257,59 @@ mod tests {
     fn plan_and_summaries_keep_paths_and_commands_verbatim() {
         let dir = Path::new(r"C:\x\app");
         let real = plan(dir, REAL_REG_BASE);
-        for want in [r"Copy rexplorer to C:\x\app\rexplorer.exe", "Start menu", r"HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\rexplorer", "rexplorer --uninstall", "rexplorer --register", "HKLM"] {
+        for want in [
+            r"Copy rexplorer to C:\x\app\rexplorer.exe",
+            "Start menu",
+            r"HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\rexplorer",
+            "rexplorer --uninstall",
+            "rexplorer --register",
+            "HKLM",
+        ] {
             assert!(real.contains(want), "{want}\n{real}");
         }
         for not in ["Classes", "App Paths", "Win+E"] {
-            assert!(!real.contains(not), "the standalone plan changes no association: {not}\n{real}");
+            assert!(
+                !real.contains(not),
+                "the standalone plan changes no association: {not}\n{real}"
+            );
         }
-        assert!(!plan(dir, r"Software\rexplorer-test").contains("Start menu"), "a test base leaves the Start menu alone");
+        assert!(
+            !plan(dir, r"Software\rexplorer-test").contains("Start menu"),
+            "a test base leaves the Start menu alone"
+        );
         let tp = takeover_plan(REAL_REG_BASE, &dir.join(EXE));
-        for want in [r"HKCU\Software\Classes\{Folder, Directory, Drive}\shell\open\command", register::EXPLORER_CLSID, r"HKCU\Software\Microsoft\Windows\CurrentVersion\App Paths\explorer.exe", r#""C:\x\app\rexplorer.exe""#, "rexplorer --unregister", r"scripts\restore-explorer.ps1", "desktop"] {
+        for want in [
+            r"HKCU\Software\Classes\{Folder, Directory, Drive}\shell\open\command",
+            register::EXPLORER_CLSID,
+            r"HKCU\Software\Microsoft\Windows\CurrentVersion\App Paths\explorer.exe",
+            r#""C:\x\app\rexplorer.exe""#,
+            "rexplorer --unregister",
+            r"scripts\restore-explorer.ps1",
+            "desktop",
+        ] {
             assert!(tp.contains(want), "{want}\n{tp}");
         }
         let s = Scratch::new("summary");
         let sum = install(&s.dir, &s.base).unwrap();
-        assert!(sum.starts_with("Copied to ") && sum.contains("Windows Explorer still opens folders"), "{sum}");
+        assert!(
+            sum.starts_with("Copied to ") && sum.contains("Windows Explorer still opens folders"),
+            "{sum}"
+        );
         let sum = take_over(&s.dir, &s.base, &s.exe()).unwrap();
-        assert!(sum.contains("Programs that start explorer.exe by name get rexplorer"), "{sum}");
+        assert!(
+            sum.contains("Programs that start explorer.exe by name get rexplorer"),
+            "{sum}"
+        );
         let un = uninstall(&s.dir, &s.base).unwrap();
-        assert!(un.contains("open Windows Explorer again") && un.contains("Removed "), "{un}");
+        assert!(
+            un.contains("open Windows Explorer again") && un.contains("Removed "),
+            "{un}"
+        );
         let err = uninstall(&s.dir, &s.base).unwrap_err().message();
-        assert!(err.contains("is not installed in") && err.contains("install.txt"), "{err}");
+        assert!(
+            err.contains("is not installed in") && err.contains("install.txt"),
+            "{err}"
+        );
     }
 
     #[test]
@@ -967,13 +1321,19 @@ mod tests {
         let held = std::fs::OpenOptions::new().read(true).share_mode(0).open(s.exe()).unwrap();
         let err = failed.rollback.run().unwrap_err().message();
         drop(held);
-        assert!(err.starts_with("Roll back could not restore these; fix them by hand:"), "{err}");
+        assert!(
+            err.starts_with("Roll back could not restore these; fix them by hand:"),
+            "{err}"
+        );
         assert!(err.contains("rexplorer.exe: delete it"), "{err}");
     }
 
     fn files(dir: &Path) -> Vec<String> {
-        let mut v: Vec<String> =
-            std::fs::read_dir(dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        let mut v: Vec<String> = std::fs::read_dir(dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
         v.sort();
         v
     }
@@ -994,7 +1354,8 @@ mod tests {
 
     /// Maps `exe` as an image, like a running exe: it can be renamed but not deleted until `FreeLibrary`.
     fn run_image(exe: &Path) -> isize {
-        let image = unsafe { LoadLibraryExW(PCWSTR(HSTRING::from(exe.as_os_str()).as_ptr()), 0, 0x20) };
+        let image =
+            unsafe { LoadLibraryExW(PCWSTR(HSTRING::from(exe.as_os_str()).as_ptr()), 0, 0x20) };
         assert_ne!(image, 0);
         image
     }
@@ -1008,19 +1369,42 @@ mod tests {
         install(&s.dir, &s.base).unwrap();
         unsafe { FreeLibrary(image) };
         for (p, bytes) in user {
-            assert_eq!(std::fs::read(&p).unwrap(), bytes, "settings carry over: {}", p.display());
+            assert_eq!(
+                std::fs::read(&p).unwrap(),
+                bytes,
+                "settings carry over: {}",
+                p.display()
+            );
         }
-        assert_eq!(files(&s.dir), ["install.txt", "rexplorer.exe", "rexplorer.old"]);
+        assert_eq!(
+            files(&s.dir),
+            ["install.txt", "rexplorer.exe", "rexplorer.old"]
+        );
         remove_old_in(&s.dir);
-        assert_eq!(files(&s.dir), ["install.txt", "rexplorer.exe"], "the next start deletes the old copy");
+        assert_eq!(
+            files(&s.dir),
+            ["install.txt", "rexplorer.exe"],
+            "the next start deletes the old copy"
+        );
     }
 
     /// Settings, themes and the session file as the app keeps them (outside the install dir), plus their bytes.
     fn user_files(s: &Scratch) -> Vec<(PathBuf, Vec<u8>)> {
         let data = s.dir.parent().unwrap().join("appdata");
         std::fs::create_dir_all(data.join("themes")).unwrap();
-        let paths = [data.join("settings.ini"), data.join("themes").join("mine.ini"), data.join("session.ini")];
-        paths.into_iter().map(|p| { std::fs::write(&p, format!("keep {}", p.display())).unwrap(); let b = std::fs::read(&p).unwrap(); (p, b) }).collect()
+        let paths = [
+            data.join("settings.ini"),
+            data.join("themes").join("mine.ini"),
+            data.join("session.ini"),
+        ];
+        paths
+            .into_iter()
+            .map(|p| {
+                std::fs::write(&p, format!("keep {}", p.display())).unwrap();
+                let b = std::fs::read(&p).unwrap();
+                (p, b)
+            })
+            .collect()
     }
 
     /// #64 and #65 from a 0.1.4 install: its one record holds the folder keys and the Startup shortcut and there is no
@@ -1036,7 +1420,11 @@ mod tests {
         assert!(!key_exists(&s.root));
         // What 0.1.4 left: keys, folder, exe, the verbs and App Paths, both shortcuts, and install.txt listing them.
         let (classes, ap) = (classes(&s.base), app_paths(&s.base));
-        let leaves: Vec<String> = register::command_keys(&classes).into_iter().map(|(k, _)| k.to_string()).chain(Some(ap.clone())).collect();
+        let leaves: Vec<String> = register::command_keys(&classes)
+            .into_iter()
+            .map(|(k, _)| k.to_string_lossy())
+            .chain(Some(ap.clone()))
+            .collect();
         let mut rec = vec![];
         for leaf in &leaves {
             record_missing_keys(&mut rec, leaf);
@@ -1044,8 +1432,18 @@ mod tests {
         std::fs::create_dir_all(&s.dir).unwrap();
         std::fs::copy(std::env::current_exe().unwrap(), s.exe()).unwrap();
         register::register(&classes, &s.exe()).unwrap();
-        register::set_sz(&HSTRING::from(&ap), PCWSTR::null(), &s.exe().display().to_string()).unwrap();
-        register::set_sz(&HSTRING::from(&ap), w!("Path"), &s.dir.display().to_string()).unwrap();
+        register::set_sz(
+            &HSTRING::from(&ap),
+            PCWSTR::null(),
+            &s.exe().display().to_string(),
+        )
+        .unwrap();
+        register::set_sz(
+            &HSTRING::from(&ap),
+            w!("Path"),
+            &s.dir.display().to_string(),
+        )
+        .unwrap();
         let (start_lnk, desktop_lnk) = (programs.join(START_LNK), startup.join(DESKTOP_LNK));
         for f in [&start_lnk, &desktop_lnk] {
             std::fs::write(f, "0.1.4 shortcut").unwrap();
@@ -1059,34 +1457,77 @@ mod tests {
 
         install_to(&s.dir, &s.base, Some(&programs)).unwrap();
         let record = std::fs::read_to_string(s.dir.join(RECORD)).unwrap();
-        assert!(rec.iter().all(|l| record.lines().any(|r| r == l)), "the upgrade keeps every line of the old record\n{record}");
-        assert!(record.contains(&format!("named {}|DisplayName", arp(&s.base))), "{record}");
-        assert!(desktop_lnk.is_file(), "the upgrade does not touch the Startup shortcut");
+        assert!(
+            rec.iter().all(|l| record.lines().any(|r| r == l)),
+            "the upgrade keeps every line of the old record\n{record}"
+        );
+        assert!(
+            record.contains(&format!("named {}|DisplayName", arp(&s.base))),
+            "{record}"
+        );
+        assert!(
+            desktop_lnk.is_file(),
+            "the upgrade does not touch the Startup shortcut"
+        );
 
         let links = (programs.clone(), startup.clone());
         give_back_in(&s.dir, &s.base, Some(&links)).unwrap();
-        assert_eq!(s.registry().len(), 8, "only the Apps and Features entry is left: {:?}", s.registry());
+        assert_eq!(
+            s.registry().len(),
+            8,
+            "only the Apps and Features entry is left: {:?}",
+            s.registry()
+        );
         assert!(s.exe().is_file(), "--unregister leaves the program");
 
         uninstall_in(&s.dir, &s.base, Some(&links)).unwrap();
-        assert!(!start_lnk.exists() && !desktop_lnk.exists(), "both shortcuts, the Startup one from the old record");
+        assert!(
+            !start_lnk.exists() && !desktop_lnk.exists(),
+            "both shortcuts, the Startup one from the old record"
+        );
         assert_eq!(s.registry(), Vec::<String>::new());
-        assert!(!key_exists(&s.root), "the base is as before the old install");
+        assert!(
+            !key_exists(&s.root),
+            "the base is as before the old install"
+        );
         assert!(!s.dir.exists());
         for (p, bytes) in user {
-            assert_eq!(std::fs::read(&p).unwrap(), bytes, "{} is untouched", p.display());
+            assert_eq!(
+                std::fs::read(&p).unwrap(),
+                bytes,
+                "{} is untouched",
+                p.display()
+            );
         }
     }
 
     #[test]
     fn shortcut_folders_come_from_the_overrides_or_stay_off_under_a_test_base() {
-        let (p, s) = (|| Some(OsString::from(r"C:\scratch\Programs")), || Some(OsString::from(r"C:\scratch\Startup")));
-        let both = Some((PathBuf::from(r"C:\scratch\Programs"), PathBuf::from(r"C:\scratch\Startup")));
-        assert_eq!(shortcut_dirs(r"Software\rexplorer-test", p(), s()).unwrap(), both);
+        let (p, s) = (
+            || Some(OsString::from(r"C:\scratch\Programs")),
+            || Some(OsString::from(r"C:\scratch\Startup")),
+        );
+        let both = Some((
+            PathBuf::from(r"C:\scratch\Programs"),
+            PathBuf::from(r"C:\scratch\Startup"),
+        ));
+        assert_eq!(
+            shortcut_dirs(r"Software\rexplorer-test", p(), s()).unwrap(),
+            both
+        );
         assert_eq!(shortcut_dirs(REAL_REG_BASE, p(), s()).unwrap(), both);
-        assert_eq!(shortcut_dirs(r"Software\rexplorer-test", p(), None).unwrap(), None);
-        assert_eq!(shortcut_dirs(r"Software\rexplorer-test", None, s()).unwrap(), None);
-        assert_eq!(shortcut_dirs(r"Software\rexplorer-test", None, None).unwrap(), None);
+        assert_eq!(
+            shortcut_dirs(r"Software\rexplorer-test", p(), None).unwrap(),
+            None
+        );
+        assert_eq!(
+            shortcut_dirs(r"Software\rexplorer-test", None, s()).unwrap(),
+            None
+        );
+        assert_eq!(
+            shortcut_dirs(r"Software\rexplorer-test", None, None).unwrap(),
+            None
+        );
     }
 
     /// #64 and #65 in a scratch folder: install (Start menu shortcut only), take over (Startup shortcut), update over
@@ -1101,23 +1542,52 @@ mod tests {
         let (start_lnk, desktop_lnk) = (programs.join(START_LNK), startup.join(DESKTOP_LNK));
         install_to(&s.dir, &s.base, Some(&programs)).unwrap();
         let record = std::fs::read_to_string(s.dir.join(RECORD)).unwrap();
-        assert!(start_lnk.is_file() && record.contains(&format!("file {}", start_lnk.display())), "{record}");
-        assert!(!desktop_lnk.exists(), "a standalone install adds no desktop helper");
-        assert_eq!(crate::jumplist::link_app_id(&start_lnk).as_deref(), Some(crate::jumplist::APP_ID), "the Start shortcut shares the windows' taskbar ID");
+        assert!(
+            start_lnk.is_file() && record.contains(&format!("file {}", start_lnk.display())),
+            "{record}"
+        );
+        assert!(
+            !desktop_lnk.exists(),
+            "a standalone install adds no desktop helper"
+        );
+        assert_eq!(
+            crate::jumplist::link_app_id(&start_lnk).as_deref(),
+            Some(crate::jumplist::APP_ID),
+            "the Start shortcut shares the windows' taskbar ID"
+        );
         take_over_to(&s.dir, &s.base, &s.exe(), Some(&startup)).unwrap();
         let record = std::fs::read_to_string(s.dir.join(TAKEOVER)).unwrap();
-        assert!(desktop_lnk.is_file() && record.contains(&format!("file {}", desktop_lnk.display())), "{record}");
+        assert!(
+            desktop_lnk.is_file() && record.contains(&format!("file {}", desktop_lnk.display())),
+            "{record}"
+        );
         let image = run_image(&s.exe());
         install_to(&s.dir, &s.base, Some(&programs)).unwrap();
-        assert_eq!(files(&s.dir), ["install.txt", "rexplorer.exe", "rexplorer.old", "takeover.txt"], "the running copy is moved aside");
+        assert_eq!(
+            files(&s.dir),
+            ["install.txt", "rexplorer.exe", "rexplorer.old", "takeover.txt"],
+            "the running copy is moved aside"
+        );
         let me = std::fs::read(std::env::current_exe().unwrap()).unwrap();
-        assert!(std::fs::read(s.exe()).unwrap() == me, "the next launch runs the new copy");
+        assert!(
+            std::fs::read(s.exe()).unwrap() == me,
+            "the next launch runs the new copy"
+        );
         unsafe { FreeLibrary(image) };
         uninstall_in(&s.dir, &s.base, Some(&(programs.clone(), startup.clone()))).unwrap();
-        assert!(!start_lnk.exists() && !desktop_lnk.exists(), "both shortcuts are gone");
+        assert!(
+            !start_lnk.exists() && !desktop_lnk.exists(),
+            "both shortcuts are gone"
+        );
         assert_eq!(s.registry(), Vec::<String>::new());
-        assert!(!key_exists(&s.root), "every key the install created is gone");
-        assert!(!s.dir.exists(), "the exe, the old copy, both records and the folder are gone");
+        assert!(
+            !key_exists(&s.root),
+            "every key the install created is gone"
+        );
+        assert!(
+            !s.dir.exists(),
+            "the exe, the old copy, both records and the folder are gone"
+        );
     }
 
     #[test]
@@ -1125,21 +1595,41 @@ mod tests {
         let s = Scratch::new("standalone");
         install(&s.dir, &s.base).unwrap();
         assert!(s.exe().is_file() && is_installed(&s.dir));
-        for k in register::command_keys(&classes(&s.base)).into_iter().map(|(k, _)| k.to_string()).chain(Some(app_paths(&s.base))) {
-            assert!(!key_exists(&k), "a standalone install writes no association: {k}");
+        for k in register::command_keys(&classes(&s.base))
+            .into_iter()
+            .map(|(k, _)| k.to_string_lossy())
+            .chain(Some(app_paths(&s.base)))
+        {
+            assert!(
+                !key_exists(&k),
+                "a standalone install writes no association: {k}"
+            );
         }
         assert!(!key_exists(&classes(&s.base)));
         let ap = HSTRING::from(arp(&s.base));
         let exe = s.exe().display().to_string();
         assert_eq!(read_raw(&ap, w!("NoModify")), Some(dword(1)));
         assert_eq!(read_raw(&ap, w!("NoRepair")), Some(dword(1)));
-        assert_eq!(register::read_sz(&ap, w!("UninstallString")), Some(format!("\"{exe}\" --uninstall --quiet")));
+        assert_eq!(
+            register::read_sz(&ap, w!("UninstallString")),
+            Some(format!("\"{exe}\" --uninstall --quiet"))
+        );
         assert_eq!(register::read_sz(&ap, w!("DisplayIcon")), Some(exe.clone()));
-        assert_eq!(register::read_sz(&ap, w!("InstallLocation")), Some(s.dir.display().to_string()));
-        assert_eq!(register::read_sz(&ap, w!("DisplayName")).as_deref(), Some("rexplorer"));
+        assert_eq!(
+            register::read_sz(&ap, w!("InstallLocation")),
+            Some(s.dir.display().to_string())
+        );
+        assert_eq!(
+            register::read_sz(&ap, w!("DisplayName")).as_deref(),
+            Some("rexplorer")
+        );
         take_over(&s.dir, &s.base, &s.exe()).unwrap();
         for (k, _) in register::command_keys(&classes(&s.base)) {
-            assert!(read_default(&k).is_some_and(|v| v.contains(&exe)), "{k}");
+            assert!(
+                read_default(&k).is_some_and(|v| v.contains(&exe)),
+                "{}",
+                k.display()
+            );
         }
         assert!(read_default(&HSTRING::from(app_paths(&s.base))).is_some());
         // A second take-over (after an update) keeps the record of what the first one created.
@@ -1150,16 +1640,36 @@ mod tests {
         let g = give_back(&s.dir, &s.base).unwrap();
         assert!(g.contains("another program"), "{g}");
         assert_eq!(read_default(&drive).as_deref(), Some(r"C:\other.exe %1"));
-        assert!(!key_exists(&app_paths(&s.base)) && !key_exists(&format!(r"{}\CLSID", classes(&s.base))));
-        assert!(s.exe().is_file() && key_exists(&arp(&s.base)) && !s.dir.join(TAKEOVER).exists(), "the program stays");
+        assert!(
+            !key_exists(&app_paths(&s.base))
+                && !key_exists(&format!(r"{}\CLSID", classes(&s.base)))
+        );
+        assert!(
+            s.exe().is_file() && key_exists(&arp(&s.base)) && !s.dir.join(TAKEOVER).exists(),
+            "the program stays"
+        );
         // Refused while another program overrides a verb, changing nothing.
         let refused = take_over(&s.dir, &s.base, &s.exe()).unwrap_err();
-        assert!(refused.rollback.is_empty() && refused.error.message().contains("Another program"), "{}", refused.error.message());
+        assert!(
+            refused.rollback.is_empty() && refused.error.message().contains("Another program"),
+            "{}",
+            refused.error.message()
+        );
         assert!(!key_exists(&app_paths(&s.base)));
         register::delete_value(&drive, PCWSTR::null()).unwrap();
         uninstall(&s.dir, &s.base).unwrap();
-        assert!(!key_exists(&arp(&s.base)) && !s.dir.parent().unwrap().exists());
-        assert!(uninstall(&s.dir, &s.base).is_err(), "nothing left to uninstall");
+        assert!(!key_exists(&arp(&s.base)), "the ARP key is gone");
+        assert!(!s.dir.exists(), "the install dir is gone");
+        if s.parent_removable() {
+            assert!(
+                !s.dir.parent().unwrap().exists(),
+                "the parent below LOCALAPPDATA is gone"
+            );
+        }
+        assert!(
+            uninstall(&s.dir, &s.base).is_err(),
+            "nothing left to uninstall"
+        );
     }
 
     #[test]
@@ -1168,14 +1678,26 @@ mod tests {
         let dir = local.join(r"Programs\rexplorer");
         assert!(removable(&dir, &dir, Some(local)));
         assert!(removable(&local.join("Programs"), &dir, Some(local)));
-        for not in [local.to_path_buf(), local.join("Other"), PathBuf::from(r"C:\Users\u"), PathBuf::from(r"C:\")] {
+        for not in [
+            local.to_path_buf(),
+            local.join("Other"),
+            PathBuf::from(r"C:\Users\u"),
+            PathBuf::from(r"C:\"),
+        ] {
             assert!(!removable(&not, &dir, Some(local)), "{}", not.display());
         }
-        assert!(!removable(&local.join("Programs"), &dir, None), "no %LOCALAPPDATA%: only the install folder");
-        assert!(!removable(Path::new(r"C:\"), Path::new(r"C:\"), Some(local)), "never a drive root");
+        assert!(
+            !removable(&local.join("Programs"), &dir, None),
+            "no %LOCALAPPDATA%: only the install folder"
+        );
+        assert!(
+            !removable(Path::new(r"C:\"), Path::new(r"C:\"), Some(local)),
+            "never a drive root"
+        );
 
         // On disk, a record with a foreign folder, one reached through `..` and a relative one: only ours goes.
-        let root = std::env::temp_dir().join(format!("rexplorer-remove-dirs-{}", std::process::id()));
+        let root =
+            std::env::temp_dir().join(format!("rexplorer-remove-dirs-{}", std::process::id()));
         let (ours, foreign) = (root.join("app"), root.join("elsewhere"));
         std::fs::create_dir_all(&ours).unwrap();
         std::fs::create_dir_all(&foreign).unwrap();
@@ -1187,7 +1709,10 @@ mod tests {
         ];
         remove_dirs(&rec, &ours);
         assert!(!ours.exists(), "the install folder, empty, is removed");
-        assert!(foreign.is_dir(), "a folder that is not ours stays, however the record names it");
+        assert!(
+            foreign.is_dir(),
+            "a folder that is not ours stays, however the record names it"
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -1210,12 +1735,20 @@ mod tests {
         std::fs::create_dir_all(&s.dir).unwrap();
         let elsewhere = s.dir.parent().unwrap().join("elsewhere");
         std::fs::create_dir_all(&elsewhere).unwrap();
-        let (other, ours, foreign_exe) = (s.dir.join("notes.txt"), s.dir.join(DESKTOP_LNK), elsewhere.join(EXE));
+        let (other, ours, foreign_exe) = (
+            s.dir.join("notes.txt"),
+            s.dir.join(DESKTOP_LNK),
+            elsewhere.join(EXE),
+        );
         for f in [&other, &ours, &foreign_exe] {
             std::fs::write(f, "x").unwrap();
         }
         // A value of another program's key, an empty key that is not on the way to one of ours, and our own entry.
-        let (foreign, empty, ap) = (format!(r"{}\Run", s.base), format!(r"{}\Other", s.base), arp(&s.base));
+        let (foreign, empty, ap) = (
+            format!(r"{}\Run", s.base),
+            format!(r"{}\Other", s.base),
+            arp(&s.base),
+        );
         register::set_sz(&HSTRING::from(&foreign), w!("DisplayName"), "theirs").unwrap();
         register::set_sz(&HSTRING::from(&empty), w!("x"), "y").unwrap();
         register::delete_value(&HSTRING::from(&empty), w!("x")).unwrap();
@@ -1229,28 +1762,54 @@ mod tests {
             format!("key {empty}"),
         ];
         revert(&rec, &[], &s.base, &[&s.dir]).unwrap();
-        assert!(other.is_file(), "a record naming another file deletes nothing");
-        assert!(foreign_exe.is_file(), "nor rexplorer.exe in a folder install never writes to");
+        assert!(
+            other.is_file(),
+            "a record naming another file deletes nothing"
+        );
+        assert!(
+            foreign_exe.is_file(),
+            "nor rexplorer.exe in a folder install never writes to"
+        );
         assert!(!ours.exists());
-        assert_eq!(register::read_sz(&HSTRING::from(&foreign), w!("DisplayName")).as_deref(), Some("theirs"), "another key's value stays");
+        assert_eq!(
+            register::read_sz(&HSTRING::from(&foreign), w!("DisplayName")).as_deref(),
+            Some("theirs"),
+            "another key's value stays"
+        );
         assert!(key_exists(&empty), "another empty key stays");
-        assert_eq!(register::read_sz(&HSTRING::from(&ap), w!("DisplayName")), None, "the entry's own value goes");
+        assert_eq!(
+            register::read_sz(&HSTRING::from(&ap), w!("DisplayName")),
+            None,
+            "the entry's own value goes"
+        );
         let script = include_str!("../../../scripts/restore-explorer.ps1");
-        let list = format!("$OurFiles = @({})", OUR_FILES.map(|f| format!("'{f}'")).join(", "));
-        assert!(script.contains(&list), "restore-explorer.ps1 keeps the same list: {list}");
+        let list = format!(
+            "$OurFiles = @({})",
+            OUR_FILES.map(|f| format!("'{f}'")).join(", ")
+        );
+        assert!(
+            script.contains(&list),
+            "restore-explorer.ps1 keeps the same list: {list}"
+        );
     }
 
     #[test]
     fn register_uses_only_the_installed_copy() {
         let s = Scratch::new("registered");
         let err = registered_exe(&s.dir).unwrap_err().message();
-        assert!(err.contains(&s.dir.display().to_string()) && err.contains("--install"), "{err}");
+        assert!(
+            err.contains(&s.dir.display().to_string()) && err.contains("--install"),
+            "{err}"
+        );
         // An exe without the install record is no install either.
         std::fs::create_dir_all(&s.dir).unwrap();
         std::fs::write(s.exe(), "exe").unwrap();
         assert!(registered_exe(&s.dir).is_err());
         install(&s.dir, &s.base).unwrap();
-        assert_eq!(registered_exe(&s.dir).unwrap().canonicalize().unwrap(), s.exe().canonicalize().unwrap());
+        assert_eq!(
+            registered_exe(&s.dir).unwrap().canonicalize().unwrap(),
+            s.exe().canonicalize().unwrap()
+        );
     }
 
     #[test]
@@ -1258,11 +1817,22 @@ mod tests {
         let s = Scratch::new("takeonly");
         take_over(&s.dir, &s.base, Path::new(r"C:\dev\rexplorer.exe")).unwrap();
         assert!(s.dir.join(TAKEOVER).is_file() && !is_installed(&s.dir));
-        assert!(recorded(&s.dir).iter().any(|l| l.ends_with(r"Folder\shell\open\command")), "{:?}", recorded(&s.dir));
+        assert!(
+            recorded(&s.dir).iter().any(|l| l.ends_with(r"Folder\shell\open\command")),
+            "{:?}",
+            recorded(&s.dir)
+        );
         // Uninstall still gives back, and reports success since something was undone.
         uninstall(&s.dir, &s.base).unwrap();
         assert_eq!(s.registry(), Vec::<String>::new());
-        assert!(!key_exists(&s.root) && !s.dir.parent().unwrap().exists());
+        assert!(!key_exists(&s.root), "the scratch registry root is gone");
+        assert!(!s.dir.exists(), "the install dir is gone");
+        if s.parent_removable() {
+            assert!(
+                !s.dir.parent().unwrap().exists(),
+                "the parent below LOCALAPPDATA is gone"
+            );
+        }
     }
 
     /// scripts/restore-explorer.ps1 works without the exe or its records, from its own copy of `known_keys`.
@@ -1271,11 +1841,17 @@ mod tests {
         let script = include_str!("../../../scripts/restore-explorer.ps1");
         for k in known_keys("BASE") {
             let rel = k.strip_prefix(r"BASE\").unwrap();
-            assert!(script.contains(&format!("'{rel}'")), "restore-explorer.ps1 misses '{rel}'");
+            assert!(
+                script.contains(&format!("'{rel}'")),
+                "restore-explorer.ps1 misses '{rel}'"
+            );
         }
         for name in [RECORD, TAKEOVER, START_LNK, DESKTOP_LNK] {
             assert!(script.contains(name), "restore-explorer.ps1 misses {name}");
         }
-        assert!(script.contains(&format!("'{}'", crate::jumplist::APP_ID)), "restore-explorer.ps1 misses the jump list's app id");
+        assert!(
+            script.contains(&format!("'{}'", crate::jumplist::APP_ID)),
+            "restore-explorer.ps1 misses the jump list's app id"
+        );
     }
 }

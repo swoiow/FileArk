@@ -3,25 +3,33 @@
 #![allow(dead_code)]
 use std::ffi::c_void;
 use std::io::Read;
-use rexplorer_core::i18n::tr;
 use std::mem::size_of;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Once};
 use std::time::SystemTime;
 
-use rexplorer_core::access;
 use rexplorer_core::com::{ComInit, Pidl};
+use rexplorer_core::i18n::tr;
 use rexplorer_core::preview::{self, Kind, Preview};
-use rexplorer_core::{images, settings::Theme};
-use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
+use rexplorer_core::settings::Theme;
+use rexplorer_core::{access, images};
+use windows::Win32::Foundation::{
+    COLORREF,
+    HINSTANCE,
+    HWND,
+    LPARAM,
+    LRESULT,
+    PROPERTYKEY,
+    RECT,
+    WPARAM,
+};
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Accessibility::{ROLE_SYSTEM_PANE, ROLE_SYSTEM_STATICTEXT};
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
-use windows::Win32::UI::WindowsAndMessaging::*;
-use windows::Win32::Foundation::PROPERTYKEY;
 use windows::Win32::UI::Shell::{IShellItem2, SHCreateItemFromParsingName};
+use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{GUID, HSTRING, PCWSTR, Result, w};
 
 /// Reserved for the parent's notifications; the pane currently sends none.
@@ -86,7 +94,12 @@ fn store(path: &Path, st: Stamp, set: impl FnOnce(&mut Entry)) {
         if c.len() >= CACHE_MAX {
             c.remove(0);
         }
-        c.push(Entry { path: path.to_path_buf(), stamp: st, text: None, thumb: None });
+        c.push(Entry {
+            path: path.to_path_buf(),
+            stamp: st,
+            text: None,
+            thumb: None,
+        });
         c.len() - 1
     });
     set(&mut c[i]);
@@ -111,14 +124,23 @@ fn cached_text(path: &Path) -> Option<String> {
 fn cached_thumb(key: Option<&Path>, abs: &Pidl, size: i32) -> Option<Thumb> {
     let key = key.and_then(|p| Some((p, stamp(p)?)));
     if let Some((p, st)) = key
-        && let Some(t) = lookup(p, st, |e| e.thumb.as_ref().filter(|(sz, _)| *sz == size).map(|(_, t)| t.clone())) {
-            return Some(t);
-        }
+        && let Some(t) = lookup(p, st, |e| {
+            e.thumb.as_ref().filter(|(sz, _)| *sz == size).map(|(_, t)| t.clone())
+        })
+    {
+        return Some(t);
+    }
     let b = images::thumbnail(abs, size).ok()?;
     // Straight alpha from the shell; AlphaBlend expects premultiplied or the edges halo.
     images::premultiply(b);
     let mut bm = BITMAP::default();
-    unsafe { GetObjectW(b.into(), size_of::<BITMAP>() as i32, Some(&mut bm as *mut _ as *mut c_void)) };
+    unsafe {
+        GetObjectW(
+            b.into(),
+            size_of::<BITMAP>() as i32,
+            Some(&mut bm as *mut _ as *mut c_void),
+        )
+    };
     let t = (Arc::new(Bmp(b)), bm.bmWidth, bm.bmHeight);
     if let Some((p, st)) = key {
         store(p, st, |e| e.thumb = Some((size, t.clone())));
@@ -228,7 +250,11 @@ fn format_size(n: u64) -> String {
         v /= 1024.0;
         i += 1;
     }
-    format!("{} {}", format!("{v:.1}").replace('.', rexplorer_core::i18n::tr("num.decimal")), U[i])
+    format!(
+        "{} {}",
+        format!("{v:.1}").replace('.', rexplorer_core::i18n::tr("num.decimal")),
+        U[i]
+    )
 }
 
 /// UTF-8 lossy, BOM stripped, every line break normalised to CRLF for the Edit control.
@@ -344,8 +370,18 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 | WS_VSCROLL
                 | WINDOW_STYLE((ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL) as u32);
             match CreateWindowExW(
-                WINDOW_EX_STYLE(0), w!("EDIT"), PCWSTR::null(), style, 0, 0, 0, 0,
-                Some(hwnd), None, Some(hinst), None,
+                WINDOW_EX_STYLE(0),
+                w!("EDIT"),
+                PCWSTR::null(),
+                style,
+                0,
+                0,
+                0,
+                0,
+                Some(hwnd),
+                None,
+                Some(hinst),
+                None,
             ) {
                 Ok(e) => {
                     // The text preview's read-only box has no label (#21).
@@ -361,7 +397,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             LRESULT(0)
         }
         WM_ERASEBKGND => LRESULT(1),
-        WM_GETOBJECT if access::is_client(lparam) => (*s).acc.get_or_insert_with(|| access::Server::new(hwnd)).answer(wparam),
+        WM_GETOBJECT if access::is_client(lparam) => {
+            (*s).acc.get_or_insert_with(|| access::Server::new(hwnd)).answer(wparam)
+        }
         access::WM_ACC_ITEMS if access::own_send(hwnd, msg, lparam) => {
             acc_tree(hwnd, &*s, &mut *(lparam.0 as *mut access::Tree));
             LRESULT(1)
@@ -387,7 +425,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             LRESULT(0)
         }
         PV_READY => {
-            let Some(ready) = READY.take(hwnd) else { return LRESULT(0) };
+            let Some(ready) = READY.take(hwnd) else {
+                return LRESULT(0);
+            };
             // Cache only: a file that cannot be cached (vanished) would otherwise spawn a worker per PV_READY.
             // A handler already showing stays (a stale PV_READY must not open a second one), and so does a
             // completion for a file no longer shown (it would re-run a folder thumbnail on the UI thread).
@@ -402,14 +442,17 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             LRESULT(0)
         }
         PV_DIMS => {
-            let Some((path, text)) = DIMS.take(hwnd) else { return LRESULT(0) };
+            let Some((path, text)) = DIMS.take(hwnd) else {
+                return LRESULT(0);
+            };
             let shown = (*s).subject.as_ref().and_then(|sub| sub.path.as_ref()) == Some(&path);
             if let (Some(d), true) = (&mut (*s).details, shown)
-                && !d.rows.iter().any(|r| r.0 == tr("preview.dimensions")) {
-                    d.rows.push((tr("preview.dimensions"), text));
-                    announce(hwnd, s);
-                    let _ = InvalidateRect(Some(hwnd), None, false);
-                }
+                && !d.rows.iter().any(|r| r.0 == tr("preview.dimensions"))
+            {
+                d.rows.push((tr("preview.dimensions"), text));
+                announce(hwnd, s);
+                let _ = InvalidateRect(Some(hwnd), None, false);
+            }
             LRESULT(0)
         }
         WM_DESTROY => {
@@ -439,14 +482,32 @@ unsafe fn content_rect(hwnd: HWND) -> RECT {
     let rc = client(hwnd);
     // A narrow pane (under 240 px at 96 DPI) keeps 8 px of padding, a wider one 12.
     let p = scale(hwnd, if rc.right < scale(hwnd, 240) { 8 } else { 12 });
-    RECT { left: p, top: p, right: (rc.right - p).max(p), bottom: (rc.bottom - p).max(p) }
+    RECT {
+        left: p,
+        top: p,
+        right: (rc.right - p).max(p),
+        bottom: (rc.bottom - p).max(p),
+    }
 }
 
 /// Where the caption's two lines are drawn: the name, and the detail line under it, at the bottom of the card.
 unsafe fn caption_rects(hwnd: HWND) -> [RECT; 2] {
     let (c, cap) = (content_rect(hwnd), caption_height(hwnd));
     let top = c.top + (c.bottom - c.top - cap).max(1);
-    [RECT { left: c.left, top, right: c.right, bottom: top + cap / 2 }, RECT { left: c.left, top: top + cap / 2, right: c.right, bottom: top + cap }]
+    [
+        RECT {
+            left: c.left,
+            top,
+            right: c.right,
+            bottom: top + cap / 2,
+        },
+        RECT {
+            left: c.left,
+            top: top + cap / 2,
+            right: c.right,
+            bottom: top + cap,
+        },
+    ]
 }
 
 unsafe fn relayout(hwnd: HWND) {
@@ -456,7 +517,14 @@ unsafe fn relayout(hwnd: HWND) {
     }
     let rc = content_rect(hwnd);
     if !(*s).edit.is_invalid() {
-        let _ = MoveWindow((*s).edit, rc.left, rc.top, rc.right - rc.left, rc.bottom - rc.top, true);
+        let _ = MoveWindow(
+            (*s).edit,
+            rc.left,
+            rc.top,
+            rc.right - rc.left,
+            rc.bottom - rc.top,
+            true,
+        );
     }
     if let Some(p) = &(*s).preview {
         let _ = p.set_rect(rc);
@@ -483,8 +551,13 @@ unsafe fn paint(hwnd: HWND, s: *mut State) {
             let cap = caption_height(hwnd);
             let area_h = (c.bottom - c.top - cap).max(1);
             // The shell may hand back a larger thumbnail than asked for: shrink it into the card.
-            let fit = ((c.right - c.left) as f64 / bw.max(1) as f64).min(area_h as f64 / bh.max(1) as f64).min(1.0);
-            let (dw, dh) = (((bw as f64 * fit) as i32).max(1), ((bh as f64 * fit) as i32).max(1));
+            let fit = ((c.right - c.left) as f64 / bw.max(1) as f64)
+                .min(area_h as f64 / bh.max(1) as f64)
+                .min(1.0);
+            let (dw, dh) = (
+                ((bw as f64 * fit) as i32).max(1),
+                ((bh as f64 * fit) as i32).max(1),
+            );
             let x = c.left + ((c.right - c.left - dw) / 2).max(0);
             let y = c.top + ((area_h - dh) / 2).max(0);
             blend(hdc, mem, &hb, (x, y, dw, dh), (bw, bh));
@@ -500,7 +573,9 @@ unsafe fn paint(hwnd: HWND, s: *mut State) {
             let [mut r1, mut r2] = caption_rects(hwnd);
             // An empty Vec<u16> hands DrawTextW the dangling pointer 0x2, which it read and faulted on (a Home entry
             // with no detail line crashed the window, 2026-11-11): empty lines are not drawn.
-            for (text, r, color) in [(&(*s).name, &mut r1, (*s).text), (&(*s).detail, &mut r2, (*s).secondary)] {
+            for (text, r, color) in
+                [(&(*s).name, &mut r1, (*s).text), (&(*s).detail, &mut r2, (*s).secondary)]
+            {
                 if !text.is_empty() {
                     SetTextColor(mem, COLORREF(color));
                     let mut t: Vec<u16> = text.encode_utf16().collect();
@@ -520,11 +595,22 @@ unsafe fn paint(hwnd: HWND, s: *mut State) {
     let _ = EndPaint(hwnd, &ps);
 }
 
-unsafe fn blend(hdc: HDC, mem: HDC, hb: &Bmp, (x, y, dw, dh): (i32, i32, i32, i32), (bw, bh): (i32, i32)) {
+unsafe fn blend(
+    hdc: HDC,
+    mem: HDC,
+    hb: &Bmp,
+    (x, y, dw, dh): (i32, i32, i32, i32),
+    (bw, bh): (i32, i32),
+) {
     let src = CreateCompatibleDC(Some(hdc));
     let prev = SelectObject(src, hb.0.into());
     crate::rtl::match_dc(src, mem);
-    let bf = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: 255, AlphaFormat: AC_SRC_ALPHA as u8 };
+    let bf = BLENDFUNCTION {
+        BlendOp: AC_SRC_OVER as u8,
+        BlendFlags: 0,
+        SourceConstantAlpha: 255,
+        AlphaFormat: AC_SRC_ALPHA as u8,
+    };
     let _ = AlphaBlend(mem, x, y, dw, dh, src, 0, 0, bw, bh, bf);
     SelectObject(src, prev);
     let _ = DeleteDC(src);
@@ -546,12 +632,25 @@ unsafe fn paint_details(hwnd: HWND, s: *mut State, hdc: HDC, mem: HDC) {
     let mut y = c.top;
     if let Some((hb, bw, bh)) = (*s).bitmap.clone() {
         let fit = (edge as f64 / bw.max(1) as f64).min(edge as f64 / bh.max(1) as f64).min(1.0);
-        let (dw, dh) = (((bw as f64 * fit) as i32).max(1), ((bh as f64 * fit) as i32).max(1));
+        let (dw, dh) = (
+            ((bw as f64 * fit) as i32).max(1),
+            ((bh as f64 * fit) as i32).max(1),
+        );
         let x = c.left + ((c.right - c.left - dw) / 2).max(0);
-        blend(hdc, mem, &hb, (x, y + ((edge - dh) / 2).max(0), dw, dh), (bw, bh));
+        blend(
+            hdc,
+            mem,
+            &hb,
+            (x, y + ((edge - dh) / 2).max(0), dw, dh),
+            (bw, bh),
+        );
         y += edge + scale(hwnd, 8);
     }
-    let font = if (*s).ui_font.is_invalid() { GetStockObject(DEFAULT_GUI_FONT) } else { (*s).ui_font.into() };
+    let font = if (*s).ui_font.is_invalid() {
+        GetStockObject(DEFAULT_GUI_FONT)
+    } else {
+        (*s).ui_font.into()
+    };
     let of = SelectObject(mem, font);
     SetBkMode(mem, TRANSPARENT);
     let fmt = DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX;
@@ -560,7 +659,12 @@ unsafe fn paint_details(hwnd: HWND, s: *mut State, hdc: HDC, mem: HDC) {
         if text.is_empty() {
             return;
         }
-        let mut r = RECT { left, top: y, right, bottom: y + h };
+        let mut r = RECT {
+            left,
+            top: y,
+            right,
+            bottom: y + h,
+        };
         SetTextColor(mem, COLORREF(color));
         let mut t: Vec<u16> = text.encode_utf16().collect();
         let f = crate::rtl::text(mem, &t, fmt);
@@ -612,7 +716,12 @@ pub fn set_fonts(hwnd: HWND, ui: HFONT, mono: HFONT) {
             return;
         }
         (*s).ui_font = ui;
-        SendMessageW((*s).edit, WM_SETFONT, Some(WPARAM(mono.0 as usize)), Some(LPARAM(1)));
+        SendMessageW(
+            (*s).edit,
+            WM_SETFONT,
+            Some(WPARAM(mono.0 as usize)),
+            Some(LPARAM(1)),
+        );
         let _ = InvalidateRect(Some(hwnd), None, false);
     }
 }
@@ -627,8 +736,11 @@ pub fn show(hwnd: HWND, subject: Option<Subject>) {
         // or set as text (setting it again re-wraps all of it): keep it.
         let same = match (&subject, &(*s).subject) {
             (Some(new), Some(old)) => {
-                (if (*s).preview.is_some() { HANDLERS.load(Ordering::Relaxed) } else { (*s).stamp.is_some() })
-                    && (*s).details.is_none()
+                (if (*s).preview.is_some() {
+                    HANDLERS.load(Ordering::Relaxed)
+                } else {
+                    (*s).stamp.is_some()
+                }) && (*s).details.is_none()
                     && new.path.is_some()
                     && new.path == old.path
                     && new.path.as_deref().and_then(stamp) == (*s).stamp
@@ -653,7 +765,10 @@ pub fn show(hwnd: HWND, subject: Option<Subject>) {
 /// caption's name and detail line.
 fn spoken(s: &State) -> Vec<String> {
     let lines: Vec<String> = match &s.details {
-        Some(d) => [d.heading.clone(), d.sub.clone()].into_iter().chain(d.rows.iter().map(|(l, v)| format!("{l}: {v}"))).collect(),
+        Some(d) => [d.heading.clone(), d.sub.clone()]
+            .into_iter()
+            .chain(d.rows.iter().map(|(l, v)| format!("{l}: {v}")))
+            .collect(),
         None => vec![s.name.clone(), s.detail.clone()],
     };
     lines.into_iter().filter(|t| !t.is_empty()).collect()
@@ -677,15 +792,33 @@ unsafe fn announce(hwnd: HWND, s: *mut State) {
 
 unsafe fn acc_tree(hwnd: HWND, s: &State, t: &mut access::Tree) {
     let lines = spoken(s);
-    t.name = if s.note.is_empty() { lines.first().cloned().unwrap_or_else(|| tr("preview.pane_name").into()) } else { s.note.clone() };
+    t.name = if s.note.is_empty() {
+        lines.first().cloned().unwrap_or_else(|| tr("preview.pane_name").into())
+    } else {
+        s.note.clone()
+    };
     t.role = ROLE_SYSTEM_PANE;
     // The caption's lines are where they are drawn; the details rows are not laid out anywhere a reader can ask, so
     // each stands for the whole pane.
     let whole = client(hwnd);
-    let caption = if s.details.is_none() { caption_rects(hwnd).to_vec() } else { Vec::new() };
-    let drawn = [&s.name, &s.detail].into_iter().zip(caption).filter(|(text, _)| !text.is_empty()).map(|(_, r)| r);
+    let caption = if s.details.is_none() {
+        caption_rects(hwnd).to_vec()
+    } else {
+        Vec::new()
+    };
+    let drawn = [&s.name, &s.detail]
+        .into_iter()
+        .zip(caption)
+        .filter(|(text, _)| !text.is_empty())
+        .map(|(_, r)| r);
     for (name, rect) in lines.into_iter().zip(drawn.chain(std::iter::repeat(whole))) {
-        t.items.push(access::Item { name, role: ROLE_SYSTEM_STATICTEXT, state: STATE_SYSTEM_READONLY, rect, ..Default::default() });
+        t.items.push(access::Item {
+            name,
+            role: ROLE_SYSTEM_STATICTEXT,
+            state: STATE_SYSTEM_READONLY,
+            rect,
+            ..Default::default()
+        });
     }
 }
 
@@ -719,7 +852,9 @@ pub fn show_details(hwnd: HWND, subject: Option<Subject>, text: DetailsText, dim
                 std::thread::spawn(move || {
                     crate::ui::background_priority();
                     let _com = ComInit::mta();
-                    let Some(text) = image_dimensions(&path) else { return };
+                    let Some(text) = image_dimensions(&path) else {
+                        return;
+                    };
                     let _ = DIMS.post(notify, PV_DIMS, (path, text));
                 });
             }
@@ -732,7 +867,9 @@ pub fn show_details(hwnd: HWND, subject: Option<Subject>, text: DetailsText, dim
 
 /// The shell wraps dates and "2 x 3" in direction marks; they show as boxes in some fonts and break comparisons.
 pub fn strip_marks(s: &str) -> String {
-    s.chars().filter(|c| !matches!(c, '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}')).collect()
+    s.chars()
+        .filter(|c| !matches!(c, '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}'))
+        .collect()
 }
 
 /// Reading a cloud placeholder's properties would download it (RECALL_ON_DATA_ACCESS or OFFLINE).
@@ -743,13 +880,19 @@ fn dims_allowed(attrs: u32) -> bool {
 /// "2 x 3" for a local image, from the shell's property system; call it off the UI thread.
 fn image_dimensions(path: &Path) -> Option<String> {
     use std::os::windows::fs::MetadataExt;
-    const PKEY_IMAGE_DIMENSIONS: PROPERTYKEY = PROPERTYKEY { fmtid: GUID::from_u128(0x6444048F_4C8B_11D1_8B70_080036B11A03), pid: 13 };
+    const PKEY_IMAGE_DIMENSIONS: PROPERTYKEY = PROPERTYKEY {
+        fmtid: GUID::from_u128(0x6444048F_4C8B_11D1_8B70_080036B11A03),
+        pid: 13,
+    };
     if !dims_allowed(std::fs::metadata(path).ok()?.file_attributes()) {
         return None;
     }
     unsafe {
-        let item: IShellItem2 = SHCreateItemFromParsingName(&HSTRING::from(path.as_os_str()), None).ok()?;
-        let text = strip_marks(&rexplorer_core::com::take_cotaskmem_string(item.GetString(&PKEY_IMAGE_DIMENSIONS).ok()?));
+        let item: IShellItem2 =
+            SHCreateItemFromParsingName(&HSTRING::from(path.as_os_str()), None).ok()?;
+        let text = strip_marks(&rexplorer_core::com::take_cotaskmem_string(
+            item.GetString(&PKEY_IMAGE_DIMENSIONS).ok()?,
+        ));
         (!text.is_empty()).then_some(text)
     }
 }
@@ -776,7 +919,13 @@ unsafe fn present(hwnd: HWND, s: *mut State, sub: &Subject, spawn: bool) {
     };
     let start = |kind: Kind| {
         if spawn {
-            fetch(path.to_path_buf(), sub.abs_pidl.clone(), size, kind, hwnd.0 as isize);
+            fetch(
+                path.to_path_buf(),
+                sub.abs_pidl.clone(),
+                size,
+                kind,
+                hwnd.0 as isize,
+            );
         }
     };
     if kind == Kind::Text {
@@ -788,8 +937,13 @@ unsafe fn present(hwnd: HWND, s: *mut State, sub: &Subject, spawn: bool) {
                     let _ = SetWindowTextW((*s).edit, &HSTRING::from(t));
                     (*s).stamp = st;
                     // A reader hears whose text this is, not just "Preview".
-                    let file = std::path::Path::new(path).file_name().map(|n| n.to_string_lossy().into_owned());
-                    let _ = rexplorer_core::access::set_name((*s).edit, file.as_deref().unwrap_or(tr("preview.pane_name")));
+                    let file = std::path::Path::new(path)
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned());
+                    let _ = rexplorer_core::access::set_name(
+                        (*s).edit,
+                        file.as_deref().unwrap_or(tr("preview.pane_name")),
+                    );
                 }
                 let _ = ShowWindow((*s).edit, SW_SHOW);
                 return;
@@ -808,7 +962,9 @@ unsafe fn present(hwnd: HWND, s: *mut State, sub: &Subject, spawn: bool) {
     // Image, None, and every failure above: thumbnail plus caption.
     (*s).bitmap = match key.and_then(|p| Some((p, stamp(p)?))) {
         Some((p, st)) => {
-            let hit = lookup(p, st, |e| e.thumb.as_ref().filter(|(sz, _)| *sz == size).map(|(_, t)| t.clone()));
+            let hit = lookup(p, st, |e| {
+                e.thumb.as_ref().filter(|(sz, _)| *sz == size).map(|(_, t)| t.clone())
+            });
             if hit.is_none() && kind != Kind::Text {
                 start(Kind::Image);
             }
@@ -836,7 +992,14 @@ pub fn note(hwnd: HWND, text: &str) {
 
 pub fn set_rect(hwnd: HWND, rect: RECT) {
     unsafe {
-        let _ = MoveWindow(hwnd, rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top, true);
+        let _ = MoveWindow(
+            hwnd,
+            rect.left,
+            rect.top,
+            rect.right - rect.left,
+            rect.bottom - rect.top,
+            true,
+        );
         relayout(hwnd);
     }
 }
@@ -853,9 +1016,10 @@ pub fn has_bitmap(hwnd: HWND) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use rexplorer_core::com::ComInit;
     use windows::Win32::UI::Shell::SHParseDisplayName;
+
+    use super::*;
 
     #[test]
     fn details_values_start_past_the_widest_label() {
@@ -887,13 +1051,36 @@ mod tests {
 
     #[test]
     fn accessible_pane_and_name_changes() {
-        use crate::acc_test::*;
         use windows::Win32::UI::Accessibility::*;
+
+        use crate::acc_test::*;
         let _com = ComInit::sta();
         unsafe {
-            let parent = CreateWindowExW(WINDOW_EX_STYLE(0), w!("STATIC"), PCWSTR::null(), WS_POPUP, 0, 0, 800, 600, None, None, None, None).unwrap();
+            let parent = CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                w!("STATIC"),
+                PCWSTR::null(),
+                WS_POPUP,
+                0,
+                0,
+                800,
+                600,
+                None,
+                None,
+                None,
+                None,
+            )
+            .unwrap();
             let pane = create(parent, 7).unwrap();
-            set_rect(pane, RECT { left: 0, top: 0, right: 400, bottom: 500 });
+            set_rect(
+                pane,
+                RECT {
+                    left: 0,
+                    top: 0,
+                    right: 400,
+                    bottom: 500,
+                },
+            );
             let acc = object(pane);
             assert_eq!(root(&acc).name, "Preview", "never an empty name");
             assert_eq!(root(&acc).role, ROLE_SYSTEM_PANE);
@@ -904,22 +1091,49 @@ mod tests {
             (*state(pane)).detail = "Text, 1 KB".into();
             announce(pane, state(pane));
             let ev = hk.take();
-            assert!(ev.contains(&(EVENT_OBJECT_NAMECHANGE, pane, 0)) && ev.contains(&(EVENT_OBJECT_NAMECHANGE, pane, 1)) && ev.contains(&(EVENT_OBJECT_NAMECHANGE, pane, 2)), "{ev:?}");
+            assert!(
+                ev.contains(&(EVENT_OBJECT_NAMECHANGE, pane, 0))
+                    && ev.contains(&(EVENT_OBJECT_NAMECHANGE, pane, 1))
+                    && ev.contains(&(EVENT_OBJECT_NAMECHANGE, pane, 2)),
+                "{ev:?}"
+            );
             assert_eq!(root(&acc).name, "a.txt");
             let k = kids(&acc);
-            assert_eq!([k[0].name.as_str(), k[1].name.as_str()], ["a.txt", "Text, 1 KB"]);
-            assert!(k.iter().all(|k| k.role == ROLE_SYSTEM_STATICTEXT && k.state & STATE_SYSTEM_READONLY != 0));
+            assert_eq!(
+                [k[0].name.as_str(), k[1].name.as_str()],
+                ["a.txt", "Text, 1 KB"]
+            );
+            assert!(
+                k.iter()
+                    .all(|k| k.role == ROLE_SYSTEM_STATICTEXT
+                        && k.state & STATE_SYSTEM_READONLY != 0)
+            );
             announce(pane, state(pane));
             assert!(hk.take().is_empty(), "nothing changed, nothing raised");
             // Details mode: heading, sub line, rows.
-            show_details(pane, None, DetailsText { heading: "3 items selected".into(), sub: String::new(), rows: vec![("Size", "5 KB".into())] }, false);
+            show_details(
+                pane,
+                None,
+                DetailsText {
+                    heading: "3 items selected".into(),
+                    sub: String::new(),
+                    rows: vec![("Size", "5 KB".into())],
+                },
+                false,
+            );
             assert!(hk.take().contains(&(EVENT_OBJECT_NAMECHANGE, pane, 0)));
-            assert_eq!(kids(&acc).iter().map(|k| k.name.clone()).collect::<Vec<_>>(), ["3 items selected", "Size: 5 KB"]);
+            assert_eq!(
+                kids(&acc).iter().map(|k| k.name.clone()).collect::<Vec<_>>(),
+                ["3 items selected", "Size: 5 KB"]
+            );
             show(pane, None);
             assert!(hk.take().contains(&(EVENT_OBJECT_NAMECHANGE, pane, 0)));
             assert_eq!(root(&acc).name, "Preview");
             // Alt+P: a live region change on the pane, whose name says it for a few seconds, hidden or shown.
-            let _live = hook_range(EVENT_OBJECT_LIVEREGIONCHANGED, EVENT_OBJECT_LIVEREGIONCHANGED);
+            let _live = hook_range(
+                EVENT_OBJECT_LIVEREGIONCHANGED,
+                EVENT_OBJECT_LIVEREGIONCHANGED,
+            );
             for (shown, text) in [(false, "Preview pane hidden"), (true, "Preview pane shown")] {
                 let _ = ShowWindow(pane, if shown { SW_SHOW } else { SW_HIDE });
                 note(pane, text);
@@ -946,7 +1160,10 @@ mod tests {
 
     #[test]
     fn details_pure_helpers() {
-        assert_eq!(strip_marks("\u{200e}1/2/2026\u{200f} \u{202a}3:04\u{202c}"), "1/2/2026 3:04");
+        assert_eq!(
+            strip_marks("\u{200e}1/2/2026\u{200f} \u{202a}3:04\u{202c}"),
+            "1/2/2026 3:04"
+        );
         assert!(dims_allowed(0x20));
         assert!(!dims_allowed(0x0040_0000));
         assert!(!dims_allowed(0x1000));
@@ -979,22 +1196,54 @@ mod tests {
             SHParseDisplayName(&HSTRING::from(bmp.as_os_str()), None, &mut pi, 0, None).unwrap();
             Pidl::from_raw(pi)
         };
-        let text = |h: &str| DetailsText { heading: h.into(), sub: String::new(), rows: vec![] };
+        let text = |h: &str| DetailsText {
+            heading: h.into(),
+            sub: String::new(),
+            rows: vec![],
+        };
         unsafe {
             let parent = CreateWindowExW(
-                WINDOW_EX_STYLE(0), w!("STATIC"), PCWSTR::null(), WS_OVERLAPPEDWINDOW,
-                0, 0, 800, 600, None, None, None, None,
+                WINDOW_EX_STYLE(0),
+                w!("STATIC"),
+                PCWSTR::null(),
+                WS_OVERLAPPEDWINDOW,
+                0,
+                0,
+                800,
+                600,
+                None,
+                None,
+                None,
+                None,
             )
             .unwrap();
             let pane = create(parent, 7).unwrap();
-            set_rect(pane, RECT { left: 0, top: 0, right: 400, bottom: 500 });
+            set_rect(
+                pane,
+                RECT {
+                    left: 0,
+                    top: 0,
+                    right: 400,
+                    bottom: 500,
+                },
+            );
             pump();
 
             show_details(pane, None, text("3 items selected"), false);
-            assert_eq!(details_of(pane).map(|d| d.0).as_deref(), Some("3 items selected"));
+            assert_eq!(
+                details_of(pane).map(|d| d.0).as_deref(),
+                Some("3 items selected")
+            );
             assert!(!has_bitmap(pane));
 
-            let subject = Subject { path: Some(bmp.clone()), abs_pidl: abs, name: "p.bmp".into(), is_folder: false, size: Some(78), type_text: "BMP".into() };
+            let subject = Subject {
+                path: Some(bmp.clone()),
+                abs_pidl: abs,
+                name: "p.bmp".into(),
+                is_folder: false,
+                size: Some(78),
+                type_text: "BMP".into(),
+            };
             show_details(pane, Some(subject), text("p.bmp"), true);
             let mut dims = None;
             for _ in 0..300 {
@@ -1019,7 +1268,8 @@ mod tests {
     #[test]
     fn show_text_folder_and_clear() {
         let _com = ComInit::sta();
-        let dir = std::env::temp_dir().join(format!("rexplorer-preview_pane-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("rexplorer-preview_pane-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("a.txt");
         std::fs::write(&file, "hola\nmundo").unwrap();
@@ -1032,18 +1282,43 @@ mod tests {
         };
         unsafe {
             let parent = CreateWindowExW(
-                WINDOW_EX_STYLE(0), w!("STATIC"), PCWSTR::null(), WS_OVERLAPPEDWINDOW,
-                0, 0, 800, 600, None, None, None, None,
+                WINDOW_EX_STYLE(0),
+                w!("STATIC"),
+                PCWSTR::null(),
+                WS_OVERLAPPEDWINDOW,
+                0,
+                0,
+                800,
+                600,
+                None,
+                None,
+                None,
+                None,
             )
             .unwrap();
             let pane = create(parent, 7).unwrap();
-            set_rect(pane, RECT { left: 0, top: 0, right: 400, bottom: 500 });
+            set_rect(
+                pane,
+                RECT {
+                    left: 0,
+                    top: 0,
+                    right: 400,
+                    bottom: 500,
+                },
+            );
             pump();
 
-            show(pane, Some(Subject {
-                path: Some(file.clone()), abs_pidl: parse(&file), name: "a.txt".into(),
-                is_folder: false, size: Some(10), type_text: "Text".into(),
-            }));
+            show(
+                pane,
+                Some(Subject {
+                    path: Some(file.clone()),
+                    abs_pidl: parse(&file),
+                    name: "a.txt".into(),
+                    is_folder: false,
+                    size: Some(10),
+                    type_text: "Text".into(),
+                }),
+            );
             // The text arrives from a worker through PV_READY.
             for _ in 0..200 {
                 pump();
@@ -1056,17 +1331,31 @@ mod tests {
 
             // The same file version again leaves the Edit's text alone.
             let _ = SetWindowTextW(GetWindow(pane, GW_CHILD).unwrap(), w!("kept"));
-            show(pane, Some(Subject {
-                path: Some(file.clone()), abs_pidl: parse(&file), name: "a.txt".into(),
-                is_folder: false, size: Some(10), type_text: "Text".into(),
-            }));
+            show(
+                pane,
+                Some(Subject {
+                    path: Some(file.clone()),
+                    abs_pidl: parse(&file),
+                    name: "a.txt".into(),
+                    is_folder: false,
+                    size: Some(10),
+                    type_text: "Text".into(),
+                }),
+            );
             pump();
             assert_eq!(edit_text(pane), "kept");
 
-            show(pane, Some(Subject {
-                path: Some(dir.clone()), abs_pidl: parse(&dir), name: "d".into(),
-                is_folder: true, size: None, type_text: "Folder".into(),
-            }));
+            show(
+                pane,
+                Some(Subject {
+                    path: Some(dir.clone()),
+                    abs_pidl: parse(&dir),
+                    name: "d".into(),
+                    is_folder: true,
+                    size: None,
+                    type_text: "Folder".into(),
+                }),
+            );
             pump();
             assert!(has_bitmap(pane));
             assert_eq!(edit_text(pane), "");

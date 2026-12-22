@@ -13,23 +13,47 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use windows::Win32::Foundation::{CloseHandle, FILETIME, GENERIC_WRITE, HANDLE, HMODULE, SYSTEMTIME};
+use windows::Win32::Foundation::{
+    CloseHandle,
+    FILETIME,
+    GENERIC_WRITE,
+    HANDLE,
+    HMODULE,
+    SYSTEMTIME,
+};
 use windows::Win32::Storage::FileSystem::{
-    CREATE_NEW, CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_BEGIN, FILE_SHARE_MODE, SetFilePointerEx, WriteFile,
+    CREATE_NEW,
+    CreateFileW,
+    FILE_ATTRIBUTE_NORMAL,
+    FILE_BEGIN,
+    FILE_SHARE_MODE,
+    SetFilePointerEx,
+    WriteFile,
 };
 use windows::Win32::System::Diagnostics::Debug::{
-    EXCEPTION_EXECUTE_HANDLER, EXCEPTION_POINTERS, MINIDUMP_EXCEPTION_INFORMATION, MiniDumpNormal, MiniDumpWriteDump,
+    EXCEPTION_EXECUTE_HANDLER,
+    EXCEPTION_POINTERS,
+    MINIDUMP_EXCEPTION_INFORMATION,
+    MiniDumpNormal,
+    MiniDumpWriteDump,
     SetUnhandledExceptionFilter,
 };
 use windows::Win32::System::LibraryLoader::{
-    GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, GetModuleFileNameW,
+    GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
+    GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+    GetModuleFileNameW,
     GetModuleHandleExW,
 };
-use windows::Win32::System::Time::FileTimeToSystemTime;
 use windows::Win32::System::Threading::{
-    CreateProcessW, GetCurrentProcess, GetCurrentProcessId, GetCurrentThreadId, PROCESS_CREATION_FLAGS,
-    PROCESS_INFORMATION, STARTUPINFOW,
+    CreateProcessW,
+    GetCurrentProcess,
+    GetCurrentProcessId,
+    GetCurrentThreadId,
+    PROCESS_CREATION_FLAGS,
+    PROCESS_INFORMATION,
+    STARTUPINFOW,
 };
+use windows::Win32::System::Time::FileTimeToSystemTime;
 use windows::core::{HSTRING, PCWSTR, PWSTR};
 
 /// Prebuilt command line. `CreateProcessW` may write into it, so it is mutable; the crash path
@@ -119,7 +143,11 @@ const KEEP_DUMPS: usize = 10;
 
 /// `%LOCALAPPDATA%\rexplorer\crashes`, falling back to the temp dir.
 pub fn crash_dir() -> PathBuf {
-    std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir).join("rexplorer").join("crashes")
+    std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir)
+        .join("rexplorer")
+        .join("crashes")
 }
 
 /// Whether the crashes folder holds a dump, for the offer after a recovery.
@@ -198,7 +226,9 @@ static SEH_PATH: OnceLock<PathBuf> = OnceLock::new();
 
 fn seh_bytes(r: &SehRecord) -> &[u8] {
     // SAFETY: plain-data repr(C) struct with explicit padding, read as bytes for its own size.
-    unsafe { std::slice::from_raw_parts((r as *const SehRecord).cast::<u8>(), size_of::<SehRecord>()) }
+    unsafe {
+        std::slice::from_raw_parts((r as *const SehRecord).cast::<u8>(), size_of::<SehRecord>())
+    }
 }
 
 fn parse_seh(bytes: &[u8]) -> Option<SehRecord> {
@@ -226,7 +256,10 @@ fn code_name(code: u32) -> Option<&'static str> {
 /// `time` (Unix seconds) as UTC, or the bare number when Windows cannot convert it.
 fn utc(time: u64) -> String {
     let ticks = time.saturating_add(11_644_473_600).saturating_mul(10_000_000);
-    let ft = FILETIME { dwLowDateTime: ticks as u32, dwHighDateTime: (ticks >> 32) as u32 };
+    let ft = FILETIME {
+        dwLowDateTime: ticks as u32,
+        dwHighDateTime: (ticks >> 32) as u32,
+    };
     let mut st = SYSTEMTIME::default();
     // SAFETY: both pointers are to locals.
     match unsafe { FileTimeToSystemTime(&ft, &mut st) } {
@@ -246,7 +279,11 @@ fn seh_report(r: &SehRecord) -> String {
     let place = if r.module_base == 0 || module_len == 0 {
         "module: not resolved".to_string()
     } else {
-        format!("module: {}+{:#x}", String::from_utf16_lossy(&r.module[..module_len]), r.address.wrapping_sub(r.module_base))
+        format!(
+            "module: {}+{:#x}",
+            String::from_utf16_lossy(&r.module[..module_len]),
+            r.address.wrapping_sub(r.module_base)
+        )
     };
     format!(
         "rexplorer {}\nexception {:#010X}{name} at {:#018X}\n{place}\nthread {}\ntime {}\n",
@@ -261,10 +298,16 @@ fn seh_report(r: &SehRecord) -> String {
 /// Turns each finished `.seh` record in `dir` into the `.txt` beside its `.dmp`. An empty record (a run that did
 /// not crash) is deleted; one still open by a running process cannot be read and is left alone.
 fn convert_seh_records(dir: &Path) {
-    let records = std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| {
-        p.extension().is_some_and(|e| e.eq_ignore_ascii_case("seh"))
-            && p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("rexplorer-"))
-    });
+    let records =
+        std::fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| {
+                p.extension().is_some_and(|e| e.eq_ignore_ascii_case("seh"))
+                    && p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("rexplorer-"))
+            });
     for path in records {
         // Never read a file of another size whole; a live run's record is locked, so removing it fails.
         if std::fs::metadata(&path).map_or(true, |m| m.len() != size_of::<SehRecord>() as u64) {
@@ -304,7 +347,8 @@ fn write_record(info: *const EXCEPTION_POINTERS) {
         put_record(file, rec);
         // The module lookup can block on a loader lock the dying process holds: the record above is on disk first.
         let mut module = HMODULE::default();
-        let flags = GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT;
+        let flags =
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT;
         if GetModuleHandleExW(flags, PCWSTR(ex.ExceptionAddress.cast()), &mut module).is_ok() {
             rec.module_base = module.0 as u64;
             GetModuleFileNameW(Some(module), &mut rec.module);
@@ -343,7 +387,15 @@ fn write_dump(info: *const EXCEPTION_POINTERS) {
     };
     // SAFETY: `info` is the filter's own exception record (or null), valid for this call; the handle is closed here.
     unsafe {
-        let Ok(file) = CreateFileW(path, GENERIC_WRITE.0, FILE_SHARE_MODE(0), None, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, None) else {
+        let Ok(file) = CreateFileW(
+            path,
+            GENERIC_WRITE.0,
+            FILE_SHARE_MODE(0),
+            None,
+            CREATE_NEW,
+            FILE_ATTRIBUTE_NORMAL,
+            None,
+        ) else {
             return;
         };
         let ex = MINIDUMP_EXCEPTION_INFORMATION {
@@ -352,7 +404,15 @@ fn write_dump(info: *const EXCEPTION_POINTERS) {
             ClientPointers: false.into(),
         };
         let ex = (!info.is_null()).then_some(&ex as *const _);
-        let _ = MiniDumpWriteDump(GetCurrentProcess(), GetCurrentProcessId(), file, MiniDumpNormal, ex, None, None);
+        let _ = MiniDumpWriteDump(
+            GetCurrentProcess(),
+            GetCurrentProcessId(),
+            file,
+            MiniDumpNormal,
+            ex,
+            None,
+            None,
+        );
         let _ = CloseHandle(file);
     }
 }
@@ -379,15 +439,32 @@ pub fn install(relaunch_args: &[String]) {
     let _ = DUMP.set(HSTRING::from(stem.with_extension("dmp").as_os_str()));
     let seh = HSTRING::from(stem.with_extension("seh").as_os_str());
     // SAFETY: plain file open; the handle stays open for the life of the process.
-    if let Ok(h) = unsafe { CreateFileW(&seh, GENERIC_WRITE.0, FILE_SHARE_MODE(0), None, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, None) } {
+    if let Ok(h) = unsafe {
+        CreateFileW(
+            &seh,
+            GENERIC_WRITE.0,
+            FILE_SHARE_MODE(0),
+            None,
+            CREATE_NEW,
+            FILE_ATTRIBUTE_NORMAL,
+            None,
+        )
+    } {
         let _ = SEH_PATH.set(stem.with_extension("seh"));
         SEH_FILE.store(h.0 as isize, Ordering::SeqCst);
     }
     std::panic::set_hook(Box::new(|info| {
         // The dump of a panic carries no exception record: the message and stack go in a text report beside it.
         if let Some(dump) = DUMP.get() {
-            let report = format!("rexplorer {}\n{info}\n\n{}", env!("CARGO_PKG_VERSION"), std::backtrace::Backtrace::force_capture());
-            let _ = std::fs::write(PathBuf::from(dump.to_os_string()).with_extension("txt"), report);
+            let report = format!(
+                "rexplorer {}\n{info}\n\n{}",
+                env!("CARGO_PKG_VERSION"),
+                std::backtrace::Backtrace::force_capture()
+            );
+            let _ = std::fs::write(
+                PathBuf::from(dump.to_os_string()).with_extension("txt"),
+                report,
+            );
         }
         log(&format!("panic: {info}"));
         on_crash(std::ptr::null());
@@ -420,7 +497,10 @@ pub fn relaunch() -> bool {
     let Some(cmd) = CMDLINE.get() else {
         return false;
     };
-    let si = STARTUPINFOW { cb: size_of::<STARTUPINFOW>() as u32, ..Default::default() };
+    let si = STARTUPINFOW {
+        cb: size_of::<STARTUPINFOW>() as u32,
+        ..Default::default()
+    };
     let mut pi = PROCESS_INFORMATION::default();
     // SAFETY: the buffer is NUL-terminated and owned by a static; CreateProcessW may modify it.
     unsafe {
@@ -486,14 +566,19 @@ pub fn log(line: &str) {
 /// Past this size the log starts again, so it never grows without bound.
 const LOG_MAX: u64 = 64 * 1024;
 
-fn log_to(path: &Path, line: &str) {
+pub(crate) fn log_to(path: &Path, line: &str) {
     use std::io::Write;
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
     let full = std::fs::metadata(path).is_ok_and(|m| m.len() > LOG_MAX);
     let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
-    let file = std::fs::OpenOptions::new().create(true).write(true).append(!full).truncate(full).open(path);
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .append(!full)
+        .truncate(full)
+        .open(path);
     if let Ok(mut f) = file {
         let _ = writeln!(f, "{now} {line}");
     }
@@ -505,7 +590,10 @@ mod tests {
 
     #[test]
     fn command_line_quotes_parts() {
-        let v = command_line(Path::new(r"C:\a b\x.exe"), &["--recover".into(), r"C:\p q".into()]);
+        let v = command_line(
+            Path::new(r"C:\a b\x.exe"),
+            &["--recover".into(), r"C:\p q".into()],
+        );
         assert_eq!(*v.last().unwrap(), 0);
         let s = String::from_utf16(&v[..v.len() - 1]).unwrap();
         assert_eq!(s, r#""C:\a b\x.exe" "--recover" "C:\p q""#);
@@ -513,20 +601,35 @@ mod tests {
 
     #[test]
     fn command_line_round_trips_through_argv() {
-        let args: Vec<String> = [r"C:\", r"D:\a b\", r#"x"y"#, r#"a\"b"#, r"a\\b", "", r"\\server\share\"].map(String::from).into();
+        let args: Vec<String> =
+            [r"C:\", r"D:\a b\", r#"x"y"#, r#"a\"b"#, r"a\\b", "", r"\\server\share\"]
+                .map(String::from)
+                .into();
         let v = command_line(Path::new(r"C:\a b\x.exe"), &args);
         let mut n = 0;
-        let argv = unsafe { windows::Win32::UI::Shell::CommandLineToArgvW(PCWSTR(v.as_ptr()), &mut n) };
-        let got: Vec<String> = (0..n as usize).map(|i| unsafe { (*argv.add(i)).to_string().unwrap() }).collect();
-        unsafe { windows::Win32::Foundation::LocalFree(Some(windows::Win32::Foundation::HLOCAL(argv as _))) };
+        let argv =
+            unsafe { windows::Win32::UI::Shell::CommandLineToArgvW(PCWSTR(v.as_ptr()), &mut n) };
+        let got: Vec<String> = (0..n as usize)
+            .map(|i| unsafe { (*argv.add(i)).to_string().unwrap() })
+            .collect();
+        unsafe {
+            windows::Win32::Foundation::LocalFree(Some(windows::Win32::Foundation::HLOCAL(
+                argv as _,
+            )))
+        };
         assert_eq!(got[0], r"C:\a b\x.exe");
         assert_eq!(&got[1..], &args[..]);
     }
 
     #[test]
     fn only_the_newest_dumps_are_kept() {
-        let names: Vec<PathBuf> =
-            ["rexplorer-00000000100-7.dmp", "rexplorer-00000000200-3.dmp", "rexplorer-00000000300-9.dmp"].map(PathBuf::from).into();
+        let names: Vec<PathBuf> = [
+            "rexplorer-00000000100-7.dmp",
+            "rexplorer-00000000200-3.dmp",
+            "rexplorer-00000000300-9.dmp",
+        ]
+        .map(PathBuf::from)
+        .into();
         assert_eq!(excess(&names, 2), &names[..1]);
         assert!(excess(&names, 3).is_empty());
         assert!(excess(&names[..1], 9).is_empty());
@@ -536,11 +639,22 @@ mod tests {
     fn only_our_own_dumps_are_listed() {
         let dir = std::env::temp_dir().join(format!("rexplorer-dumps-{}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
-        for name in ["rexplorer-00000000200-1.dmp", "rexplorer-00000000100-1.DMP", "rexplorer-00000000100-1.txt", "other.dmp"] {
+        for name in [
+            "rexplorer-00000000200-1.dmp",
+            "rexplorer-00000000100-1.DMP",
+            "rexplorer-00000000100-1.txt",
+            "other.dmp",
+        ] {
             std::fs::write(dir.join(name), b"").unwrap();
         }
-        let names: Vec<_> = dumps(&dir).iter().map(|p| p.file_name().unwrap().to_string_lossy().into_owned()).collect();
-        assert_eq!(names, ["rexplorer-00000000100-1.DMP", "rexplorer-00000000200-1.dmp"]);
+        let names: Vec<_> = dumps(&dir)
+            .iter()
+            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            names,
+            ["rexplorer-00000000100-1.DMP", "rexplorer-00000000200-1.dmp"]
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -549,17 +663,29 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("rexplorer-crash-{}", std::process::id()));
         let p = dir.join("sub").join("last-folder.txt");
         save_state_to(&p, "shell:MyComputerFolder");
-        assert_eq!(read_state_from(&p).as_deref(), Some("shell:MyComputerFolder"));
+        assert_eq!(
+            read_state_from(&p).as_deref(),
+            Some("shell:MyComputerFolder")
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn second_crash_within_the_guard_goes_to_explorer() {
         assert_eq!(should_relaunch(None, 1000, 60), ((1, 1000), true));
-        assert_eq!(should_relaunch(Some((1, 1000)), 1030, 60), ((2, 1030), false));
-        assert_eq!(should_relaunch(Some((2, 1030)), 1031, 60), ((3, 1031), false));
+        assert_eq!(
+            should_relaunch(Some((1, 1000)), 1030, 60),
+            ((2, 1030), false)
+        );
+        assert_eq!(
+            should_relaunch(Some((2, 1030)), 1031, 60),
+            ((3, 1031), false)
+        );
         // Outside the window the count starts again.
-        assert_eq!(should_relaunch(Some((1, 1000)), 1060, 60), ((1, 1060), true));
+        assert_eq!(
+            should_relaunch(Some((1, 1000)), 1060, 60),
+            ((1, 1060), true)
+        );
     }
 
     #[test]
@@ -569,11 +695,17 @@ mod tests {
         log_to(&p, "one");
         log_to(&p, "two");
         let text = std::fs::read_to_string(&p).unwrap();
-        assert_eq!(text.lines().map(|l| l.split_once(' ').unwrap().1).collect::<Vec<_>>(), ["one", "two"]);
+        assert_eq!(
+            text.lines().map(|l| l.split_once(' ').unwrap().1).collect::<Vec<_>>(),
+            ["one", "two"]
+        );
         std::fs::write(&p, vec![b'x'; LOG_MAX as usize + 1]).unwrap();
         log_to(&p, "three");
         assert!(std::fs::read_to_string(&p).unwrap().ends_with(" three\n"));
-        assert!(std::fs::metadata(&p).unwrap().len() < 100, "a full log starts again");
+        assert!(
+            std::fs::metadata(&p).unwrap().len() < 100,
+            "a full log starts again"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -582,7 +714,15 @@ mod tests {
         for (d, s) in module.iter_mut().zip(r"C:\x\bad.dll".encode_utf16()) {
             *d = s;
         }
-        SehRecord { code: 0xC000_0005, address: 0x7FF0_0000_1234, module_base: 0x7FF0_0000_0000, thread: 42, time: 0, module, ..SEH_EMPTY }
+        SehRecord {
+            code: 0xC000_0005,
+            address: 0x7FF0_0000_1234,
+            module_base: 0x7FF0_0000_0000,
+            thread: 42,
+            time: 0,
+            module,
+            ..SEH_EMPTY
+        }
     }
 
     #[test]
@@ -596,11 +736,25 @@ mod tests {
                 env!("CARGO_PKG_VERSION")
             )
         );
-        let unresolved = SehRecord { code: 0x1234, module_base: 0, ..sample_record() };
-        assert!(seh_report(&unresolved).contains("exception 0x00001234 at"), "an unknown code has no name");
+        let unresolved = SehRecord {
+            code: 0x1234,
+            module_base: 0,
+            ..sample_record()
+        };
+        assert!(
+            seh_report(&unresolved).contains("exception 0x00001234 at"),
+            "an unknown code has no name"
+        );
         assert!(seh_report(&unresolved).contains("module: not resolved"));
-        assert!(parse_seh(&[]).is_none(), "an empty record (a run that did not crash) is no report");
-        assert_eq!(utc(u64::MAX), u64::MAX.to_string(), "a bad time falls back to the number, no overflow");
+        assert!(
+            parse_seh(&[]).is_none(),
+            "an empty record (a run that did not crash) is no report"
+        );
+        assert_eq!(
+            utc(u64::MAX),
+            u64::MAX.to_string(),
+            "a bad time falls back to the number, no overflow"
+        );
         assert!(parse_seh(&seh_bytes(&sample_record())[1..]).is_none());
     }
 
@@ -610,7 +764,15 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("rexplorer-00000000100-1.seh");
         let h = unsafe {
-            CreateFileW(&HSTRING::from(path.as_os_str()), GENERIC_WRITE.0, FILE_SHARE_MODE(0), None, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, None)
+            CreateFileW(
+                &HSTRING::from(path.as_os_str()),
+                GENERIC_WRITE.0,
+                FILE_SHARE_MODE(0),
+                None,
+                CREATE_NEW,
+                FILE_ATTRIBUTE_NORMAL,
+                None,
+            )
         }
         .unwrap();
         let slot = AtomicIsize::new(h.0 as isize);
@@ -627,31 +789,60 @@ mod tests {
     fn seh_records_become_reports_and_are_removed() {
         let dir = std::env::temp_dir().join(format!("rexplorer-seh-{}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
-        std::fs::write(dir.join("rexplorer-00000000100-1.seh"), seh_bytes(&sample_record())).unwrap();
+        std::fs::write(
+            dir.join("rexplorer-00000000100-1.seh"),
+            seh_bytes(&sample_record()),
+        )
+        .unwrap();
         std::fs::write(dir.join("rexplorer-00000000200-1.seh"), b"").unwrap();
-        std::fs::write(dir.join("rexplorer-00000000300-1.seh"), seh_bytes(&sample_record())).unwrap();
+        std::fs::write(
+            dir.join("rexplorer-00000000300-1.seh"),
+            seh_bytes(&sample_record()),
+        )
+        .unwrap();
         std::fs::write(dir.join("rexplorer-00000000300-1.txt"), "panic report").unwrap();
         let mut big = seh_bytes(&sample_record()).to_vec();
         big.resize(1 << 20, 0);
         std::fs::write(dir.join("rexplorer-00000000400-1.seh"), big).unwrap();
         convert_seh_records(&dir);
-        assert!(!dir.join("rexplorer-00000000400-1.txt").exists(), "a file of another size is no record");
-        assert!(std::fs::read_to_string(dir.join("rexplorer-00000000100-1.txt")).unwrap().contains("access violation"));
-        assert!(!dir.join("rexplorer-00000000200-1.txt").exists(), "an empty record makes no report");
-        assert_eq!(std::fs::read_to_string(dir.join("rexplorer-00000000300-1.txt")).unwrap(), "panic report");
-        let left = std::fs::read_dir(&dir).unwrap().flatten().filter(|e| e.path().extension().is_some_and(|x| x == "seh")).count();
+        assert!(
+            !dir.join("rexplorer-00000000400-1.txt").exists(),
+            "a file of another size is no record"
+        );
+        assert!(
+            std::fs::read_to_string(dir.join("rexplorer-00000000100-1.txt"))
+                .unwrap()
+                .contains("access violation")
+        );
+        assert!(
+            !dir.join("rexplorer-00000000200-1.txt").exists(),
+            "an empty record makes no report"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.join("rexplorer-00000000300-1.txt")).unwrap(),
+            "panic report"
+        );
+        let left = std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.path().extension().is_some_and(|x| x == "seh"))
+            .count();
         assert_eq!(left, 0);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn recoveries_are_counted_in_the_file() {
-        let dir = std::env::temp_dir().join(format!("rexplorer-crash-count-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("rexplorer-crash-count-{}", std::process::id()));
         let p = dir.join("crash-count.txt");
         assert!(record_recovery_at(&p, 60));
         assert!(!record_recovery_at(&p, 60));
         let _ = std::fs::remove_file(&p);
-        assert!(record_recovery_at(&p, 60), "a clean start (file removed) resets the count");
+        assert!(
+            record_recovery_at(&p, 60),
+            "a clean start (file removed) resets the count"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

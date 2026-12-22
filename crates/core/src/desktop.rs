@@ -2,41 +2,78 @@
 //! selecting, and the View / Sort by settings of its background menu. The view lives in explorer.exe;
 //! `IShellWindows` hands out proxies to it.
 
-use windows::Win32::Foundation::{E_FAIL, HWND, POINT};
+use std::ffi::c_void;
+
+use windows::Win32::Foundation::{E_FAIL, HWND, LPARAM, POINT, PROPERTYKEY, WPARAM};
+use windows::Win32::Graphics::Gdi::ClientToScreen;
 use windows::Win32::System::Com::{CLSCTX_LOCAL_SERVER, CoCreateInstance, IServiceProvider};
 use windows::Win32::System::Variant::{VARIANT, VT_I4};
-use std::ffi::c_void;
-use windows::Win32::Graphics::Gdi::ClientToScreen;
 use windows::Win32::UI::Accessibility::{AccessibleObjectFromWindow, IAccessible};
+use windows::Win32::UI::Controls::{
+    LVM_GETITEMCOUNT,
+    LVM_GETNEXTITEM,
+    LVNI_FOCUSED,
+    LVNI_SELECTED,
+};
 use windows::Win32::UI::Shell::{
-    CSIDL_DESKTOP, FolderItems2, IShellBrowser, IShellFolderViewDual, IShellView, IShellWindows, SID_STopLevelBrowser, SVGIO_BACKGROUND,
-    SVSI_DESELECTOTHERS, SVSI_FOCUSED, SVSI_SELECT, SWC_DESKTOP, SWFO_NEEDDISPATCH, ShellWindows,
+    CSIDL_DESKTOP,
+    FOLDERFLAGS,
+    FVM_ICON,
+    FWF_AUTOARRANGE,
+    FWF_SNAPTOGRID,
+    FolderItems2,
+    IFolderView2,
+    IShellBrowser,
+    IShellFolderViewDual,
+    IShellView,
+    IShellWindows,
+    SID_STopLevelBrowser,
+    SORT_ASCENDING,
+    SORTCOLUMN,
+    SVGIO_BACKGROUND,
+    SVSI_DESELECTOTHERS,
+    SVSI_EDIT,
+    SVSI_FOCUSED,
+    SVSI_SELECT,
+    SWC_DESKTOP,
+    SWFO_NEEDDISPATCH,
+    ShellWindows,
 };
-use windows::Win32::Foundation::{LPARAM, WPARAM};
-use windows::Win32::UI::Controls::{LVM_GETITEMCOUNT, LVM_GETNEXTITEM, LVNI_FOCUSED, LVNI_SELECTED};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetClassNameW, GetParent, GetShellWindow, GetWindowThreadProcessId, OBJID_CLIENT, SMTO_ABORTIFHUNG, SendMessageTimeoutW,
+    GetClassNameW,
+    GetParent,
+    GetShellWindow,
+    GetWindowThreadProcessId,
+    OBJID_CLIENT,
+    SMTO_ABORTIFHUNG,
+    SendMessageTimeoutW,
 };
-use windows::Win32::Foundation::PROPERTYKEY;
-use windows::Win32::UI::Shell::{FOLDERFLAGS, FVM_ICON, FWF_AUTOARRANGE, FWF_SNAPTOGRID, IFolderView2, SORT_ASCENDING, SORTCOLUMN, SVSI_EDIT};
 use windows::core::{GUID, Interface, Result};
 
 use crate::com::Pidl;
 
 /// The View menu's icon sizes, as Explorer offers them on the desktop (label keys; the app translates).
-pub const ICON_SIZES: [(&str, i32); 3] = [("desk.large_icons", 96), ("desk.medium_icons", 48), ("desk.small_icons", 32)];
+pub const ICON_SIZES: [(&str, i32); 3] =
+    [("desk.large_icons", 96), ("desk.medium_icons", 48), ("desk.small_icons", 32)];
 /// The View menu's arrangement switches.
-pub const ARRANGE: [(&str, FOLDERFLAGS); 2] = [("desk.auto_arrange", FWF_AUTOARRANGE), ("desk.align_grid", FWF_SNAPTOGRID)];
+pub const ARRANGE: [(&str, FOLDERFLAGS); 2] =
+    [("desk.auto_arrange", FWF_AUTOARRANGE), ("desk.align_grid", FWF_SNAPTOGRID)];
 
 const fn pkey(g: u128, pid: u32) -> PROPERTYKEY {
-    PROPERTYKEY { fmtid: GUID::from_u128(g), pid }
+    PROPERTYKEY {
+        fmtid: GUID::from_u128(g),
+        pid,
+    }
 }
 const STORAGE: u128 = 0xB725F130_47EF_101A_A5F1_02608C9EEBAC;
 /// The Sort by menu: System.ItemNameDisplay, System.Size, System.ItemTypeText, System.DateModified.
 pub const SORT_KEYS: [(&str, PROPERTYKEY); 4] = [
     ("col.name", pkey(STORAGE, 10)),
     ("col.size", pkey(STORAGE, 12)),
-    ("desk.item_type", pkey(0x28636AA6_953D_11D2_B5D6_00C04FD918D0, 11)),
+    (
+        "desk.item_type",
+        pkey(0x28636AA6_953D_11D2_B5D6_00C04FD918D0, 11),
+    ),
     ("col.date_modified", pkey(STORAGE, 14)),
 ];
 
@@ -49,10 +86,17 @@ impl DesktopView {
     /// The desktop's view in the running shell; fails when Explorer is not the shell or is restarting.
     pub fn find() -> Result<DesktopView> {
         unsafe {
-            let windows: IShellWindows = CoCreateInstance(&ShellWindows, None, CLSCTX_LOCAL_SERVER)?;
+            let windows: IShellWindows =
+                CoCreateInstance(&ShellWindows, None, CLSCTX_LOCAL_SERVER)?;
             let loc = VARIANT::from(CSIDL_DESKTOP as i32);
             let mut hwnd = 0;
-            let disp = windows.FindWindowSW(&loc, &VARIANT::default(), SWC_DESKTOP, &mut hwnd, SWFO_NEEDDISPATCH)?;
+            let disp = windows.FindWindowSW(
+                &loc,
+                &VARIANT::default(),
+                SWC_DESKTOP,
+                &mut hwnd,
+                SWFO_NEEDDISPATCH,
+            )?;
             let sp: IServiceProvider = disp.cast()?;
             let browser: IShellBrowser = sp.QueryService(&SID_STopLevelBrowser)?;
             let shell_view = browser.QueryActiveShellView()?;
@@ -65,7 +109,13 @@ impl DesktopView {
     pub fn index_at(list: HWND, pt: POINT) -> Option<usize> {
         unsafe {
             let mut acc: Option<IAccessible> = None;
-            AccessibleObjectFromWindow(list, OBJID_CLIENT.0 as u32, &IAccessible::IID, &mut acc as *mut _ as *mut *mut c_void).ok()?;
+            AccessibleObjectFromWindow(
+                list,
+                OBJID_CLIENT.0 as u32,
+                &IAccessible::IID,
+                &mut acc as *mut _ as *mut *mut c_void,
+            )
+            .ok()?;
             let child = acc?.accHitTest(pt.x, pt.y).ok()?;
             // Child ids of a list view are its item indices plus one; 0 is the list itself.
             let v = &child.Anonymous.Anonymous;
@@ -105,7 +155,17 @@ impl DesktopView {
     /// How many items desktop list `list` holds, None when it does not answer within a second.
     pub fn count(list: HWND) -> Option<usize> {
         let mut out = 0usize;
-        let sent = unsafe { SendMessageTimeoutW(list, LVM_GETITEMCOUNT, WPARAM(0), LPARAM(0), SMTO_ABORTIFHUNG, 1000, Some(&mut out)) };
+        let sent = unsafe {
+            SendMessageTimeoutW(
+                list,
+                LVM_GETITEMCOUNT,
+                WPARAM(0),
+                LPARAM(0),
+                SMTO_ABORTIFHUNG,
+                1000,
+                Some(&mut out),
+            )
+        };
         (sent.0 != 0).then_some(out)
     }
 
@@ -121,7 +181,10 @@ impl DesktopView {
         unsafe {
             match index {
                 Some(i) if selection.contains(&i) => Ok(()),
-                Some(i) => self.shell_view.SelectItem(self.item(i)?.as_ptr(), (SVSI_SELECT.0 | SVSI_DESELECTOTHERS.0 | SVSI_FOCUSED.0) as u32),
+                Some(i) => self.shell_view.SelectItem(
+                    self.item(i)?.as_ptr(),
+                    (SVSI_SELECT.0 | SVSI_DESELECTOTHERS.0 | SVSI_FOCUSED.0) as u32,
+                ),
                 None => self.shell_view.SelectItem(std::ptr::null(), SVSI_DESELECTOTHERS.0 as u32),
             }
         }
@@ -149,12 +212,20 @@ impl DesktopView {
 
     pub fn toggle_flag(&self, flag: FOLDERFLAGS) -> Result<()> {
         let on = self.has_flag(flag)?;
-        unsafe { self.view.SetCurrentFolderFlags(flag.0 as u32, if on { 0 } else { flag.0 as u32 }) }
+        unsafe {
+            self.view
+                .SetCurrentFolderFlags(flag.0 as u32, if on { 0 } else { flag.0 as u32 })
+        }
     }
 
     /// Arranges the icons by `key`, ascending, as the Sort by menu does.
     pub fn sort_by(&self, key: PROPERTYKEY) -> Result<()> {
-        unsafe { self.view.SetSortColumns(&[SORTCOLUMN { propkey: key, direction: SORT_ASCENDING }]) }
+        unsafe {
+            self.view.SetSortColumns(&[SORTCOLUMN {
+                propkey: key,
+                direction: SORT_ASCENDING,
+            }])
+        }
     }
 
     pub fn refresh(&self) -> Result<()> {
@@ -172,7 +243,7 @@ impl DesktopView {
             let items: FolderItems2 = dual.SelectedItems()?.cast()?;
             let mut selected = Vec::new();
             for i in 0..items.Count()? {
-                selected.push(items.Item(&VARIANT::from(i))?.Path()?.to_string());
+                selected.push(items.Item(&VARIANT::from(i))?.Path()?.display().to_string());
             }
             if !same_items(&selected, paths) {
                 return Err(E_FAIL.into());
@@ -198,7 +269,15 @@ fn same_items(a: &[String], b: &[String]) -> bool {
 fn next_item(list: HWND, from: isize, flags: u32) -> Option<isize> {
     let mut out = 0usize;
     let sent = unsafe {
-        SendMessageTimeoutW(list, LVM_GETNEXTITEM, WPARAM(from as usize), LPARAM(flags as isize), SMTO_ABORTIFHUNG, 1000, Some(&mut out))
+        SendMessageTimeoutW(
+            list,
+            LVM_GETNEXTITEM,
+            WPARAM(from as usize),
+            LPARAM(flags as isize),
+            SMTO_ABORTIFHUNG,
+            1000,
+            Some(&mut out),
+        )
     };
     (sent.0 != 0).then_some(out as isize)
 }
@@ -208,7 +287,9 @@ fn next_item(list: HWND, from: isize, flags: u32) -> Option<isize> {
 /// Safe inside a low-level hook: GetParent, GetClassNameW, GetWindowThreadProcessId and GetShellWindow read window
 /// data and send no message.
 pub fn is_desktop_list(hwnd: HWND) -> bool {
-    let Some((classes, owners)) = chain(hwnd) else { return false };
+    let Some((classes, owners)) = chain(hwnd) else {
+        return false;
+    };
     let shell = unsafe { GetShellWindow() };
     let shell_pid = if shell.is_invalid() { 0 } else { owner(shell) };
     is_shell_desktop_list(classes.each_ref().map(String::as_str), owners, shell_pid)
@@ -250,15 +331,27 @@ mod tests {
     fn only_the_shells_own_list_is_the_desktop() {
         let real = ["SysListView32", "SHELLDLL_DefView", "Progman"];
         assert!(is_shell_desktop_list(real, [7, 7, 7], 7));
-        assert!(is_shell_desktop_list(["SysListView32", "SHELLDLL_DefView", "WorkerW"], [7, 7, 7], 7));
+        assert!(is_shell_desktop_list(
+            ["SysListView32", "SHELLDLL_DefView", "WorkerW"],
+            [7, 7, 7],
+            7
+        ));
         // The same class chain built by another program, or a list of its own planted inside the shell's view.
         assert!(!is_shell_desktop_list(real, [9, 9, 9], 7));
         assert!(!is_shell_desktop_list(real, [9, 7, 7], 7));
         assert!(!is_shell_desktop_list(real, [7, 7, 9], 7));
         // No shell window: nothing is the desktop.
         assert!(!is_shell_desktop_list(real, [0, 0, 0], 0));
-        assert!(!is_shell_desktop_list(["SysListView32", "SHELLDLL_DefView", "CabinetWClass"], [7, 7, 7], 7));
-        assert!(!is_shell_desktop_list(["SysTreeView32", "SHELLDLL_DefView", "Progman"], [7, 7, 7], 7));
+        assert!(!is_shell_desktop_list(
+            ["SysListView32", "SHELLDLL_DefView", "CabinetWClass"],
+            [7, 7, 7],
+            7
+        ));
+        assert!(!is_shell_desktop_list(
+            ["SysTreeView32", "SHELLDLL_DefView", "Progman"],
+            [7, 7, 7],
+            7
+        ));
     }
 
     #[test]
@@ -266,23 +359,56 @@ mod tests {
         // Windows of this process with the desktop's class names: the chain matches, the owner does not. The host is
         // message-only and nothing is shown, so no other program (FindWindow, EnumWindows, a click) can come upon them.
         use windows::Win32::UI::WindowsAndMessaging::{
-            CreateWindowExW, DefWindowProcW, DestroyWindow, HWND_MESSAGE, RegisterClassW, WINDOW_EX_STYLE, WINDOW_STYLE, WNDCLASSW,
+            CreateWindowExW,
+            DefWindowProcW,
+            DestroyWindow,
+            HWND_MESSAGE,
+            RegisterClassW,
+            WINDOW_EX_STYLE,
+            WINDOW_STYLE,
+            WNDCLASSW,
             WS_CHILD,
         };
         use windows::core::{PCWSTR, w};
-        unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> windows::Win32::Foundation::LRESULT {
+        unsafe extern "system" fn proc(
+            h: HWND,
+            m: u32,
+            w: WPARAM,
+            l: LPARAM,
+        ) -> windows::Win32::Foundation::LRESULT {
             unsafe { DefWindowProcW(h, m, w, l) }
         }
         let make = |class: PCWSTR, parent: HWND, style: WINDOW_STYLE| unsafe {
-            RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(proc), lpszClassName: class, ..Default::default() });
-            CreateWindowExW(WINDOW_EX_STYLE(0), class, None, style, 0, 0, 1, 1, Some(parent), None, None, None).unwrap()
+            RegisterClassW(&WNDCLASSW {
+                lpfnWndProc: Some(proc),
+                lpszClassName: class,
+                ..Default::default()
+            });
+            CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                class,
+                None,
+                style,
+                0,
+                0,
+                1,
+                1,
+                Some(parent),
+                None,
+                None,
+                None,
+            )
+            .unwrap()
         };
         let host = make(w!("Progman"), HWND_MESSAGE, WINDOW_STYLE(0));
         let view = make(w!("SHELLDLL_DefView"), host, WS_CHILD);
         let list = make(w!("SysListView32"), view, WS_CHILD);
         let (classes, owners) = chain(list).unwrap();
         let me = std::process::id();
-        assert!(is_shell_desktop_list(classes.each_ref().map(String::as_str), owners, me), "{classes:?} {owners:?}");
+        assert!(
+            is_shell_desktop_list(classes.each_ref().map(String::as_str), owners, me),
+            "{classes:?} {owners:?}"
+        );
         assert!(!is_desktop_list(list));
         unsafe { DestroyWindow(host).unwrap() };
     }
@@ -290,10 +416,19 @@ mod tests {
     #[test]
     fn selections_compare_as_sets_of_paths() {
         let v = |s: &[&str]| s.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        assert!(same_items(&v(&[r"C:\Users\me\Desktop\a.txt", r"C:\Users\me\Desktop\B"]), &v(&[r"c:\users\me\desktop\b", r"C:\Users\me\Desktop\a.txt"])));
+        assert!(same_items(
+            &v(&[r"C:\Users\me\Desktop\a.txt", r"C:\Users\me\Desktop\B"]),
+            &v(&[r"c:\users\me\desktop\b", r"C:\Users\me\Desktop\a.txt"])
+        ));
         assert!(same_items(&[], &[]));
         assert!(!same_items(&v(&[r"C:\d\a.txt"]), &v(&[r"C:\d\b.txt"])));
-        assert!(!same_items(&v(&[r"C:\d\a.txt", r"C:\d\b.txt"]), &v(&[r"C:\d\a.txt"])));
-        assert!(!same_items(&v(&[r"C:\d\a.txt", r"C:\d\a.txt"]), &v(&[r"C:\d\a.txt", r"C:\d\b.txt"])));
+        assert!(!same_items(
+            &v(&[r"C:\d\a.txt", r"C:\d\b.txt"]),
+            &v(&[r"C:\d\a.txt"])
+        ));
+        assert!(!same_items(
+            &v(&[r"C:\d\a.txt", r"C:\d\a.txt"]),
+            &v(&[r"C:\d\a.txt", r"C:\d\b.txt"])
+        ));
     }
 }

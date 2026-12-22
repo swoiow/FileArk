@@ -18,21 +18,55 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Once};
 
-use rexplorer_core::access;
-use rexplorer_core::i18n::tr;
 use rexplorer_core::com::{ComInit, Pidl, strret_to_string};
 use rexplorer_core::fuzzy::Recent;
+use rexplorer_core::i18n::tr;
 use rexplorer_core::settings::Theme;
-use rexplorer_core::{ShellFolder, ShellItem, images};
-use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, PROPERTYKEY, RECT, WPARAM};
+use rexplorer_core::{ShellFolder, ShellItem, access, images};
+use windows::Win32::Foundation::{
+    COLORREF,
+    HWND,
+    LPARAM,
+    LRESULT,
+    POINT,
+    PROPERTYKEY,
+    RECT,
+    WPARAM,
+};
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::Accessibility::{ROLE_SYSTEM_LIST, ROLE_SYSTEM_LISTITEM, ROLE_SYSTEM_PAGETAB};
+use windows::Win32::UI::Accessibility::{
+    ROLE_SYSTEM_LIST,
+    ROLE_SYSTEM_LISTITEM,
+    ROLE_SYSTEM_PAGETAB,
+};
 use windows::Win32::UI::Controls::{NMHDR, SetScrollInfo, WC_EDITW, WM_MOUSELEAVE};
 use windows::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetDoubleClickTime, GetFocus, GetKeyState, SetFocus, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VIRTUAL_KEY, VK_A, VK_CONTROL, VK_DOWN, VK_END,
-    VK_DELETE, VK_ESCAPE, VK_F2, VK_HOME, VK_LEFT, VK_NEXT, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE, VK_UP,
+    GetDoubleClickTime,
+    GetFocus,
+    GetKeyState,
+    SetFocus,
+    TME_LEAVE,
+    TRACKMOUSEEVENT,
+    TrackMouseEvent,
+    VIRTUAL_KEY,
+    VK_A,
+    VK_CONTROL,
+    VK_DELETE,
+    VK_DOWN,
+    VK_END,
+    VK_ESCAPE,
+    VK_F2,
+    VK_HOME,
+    VK_LEFT,
+    VK_NEXT,
+    VK_PRIOR,
+    VK_RETURN,
+    VK_RIGHT,
+    VK_SHIFT,
+    VK_SPACE,
+    VK_UP,
 };
 use windows::Win32::UI::Shell::Common::SHELLDETAILS;
 use windows::Win32::UI::Shell::{DefSubclassProc, IShellFolder, IShellFolder2, SetWindowSubclass};
@@ -113,7 +147,11 @@ pub enum Filter {
 /// The pills, left to right: filter, label key, the key of the table's text when nothing matches.
 const PILLS: [(Filter, &str, &str); 3] = [
     (Filter::Recent, "home.pill_recent", "home.empty_recent"),
-    (Filter::Favorites, "home.pill_favorites", "home.empty_favorites"),
+    (
+        Filter::Favorites,
+        "home.pill_favorites",
+        "home.empty_favorites",
+    ),
     (Filter::Shared, "home.pill_shared", "home.empty_shared"),
 ];
 
@@ -136,7 +174,10 @@ pub struct Content {
 }
 
 const fn pkey(g: u128, pid: u32) -> PROPERTYKEY {
-    PROPERTYKEY { fmtid: GUID::from_u128(g), pid }
+    PROPERTYKEY {
+        fmtid: GUID::from_u128(g),
+        pid,
+    }
 }
 const STORAGE: u128 = 0xB725F130_47EF_101A_A5F1_02608C9EEBAC;
 const NAME: PROPERTYKEY = pkey(STORAGE, 10);
@@ -165,13 +206,24 @@ const STATUS: PROPERTYKEY = pkey(0xE77E90DF_6271_4F5B_834F_2DD1F245DDA4, 2);
 /// The table: Name, then these. Home's own first columns (Size, Type, Date modified, Account, Activity) hold
 /// text only for cloud files, so local files take theirs from their own folder.
 const CELLS: [PROPERTYKEY; 5] = [MODIFIED, TYPE_KEY, SIZE_KEY, ACTIVITY, STATUS];
-const FALLBACK: [&str; 6] = ["col.name", "col.date_modified", "col.type", "col.size", "home.col_activity", "home.col_status"];
+const FALLBACK: [&str; 6] = [
+    "col.name",
+    "col.date_modified",
+    "col.type",
+    "col.size",
+    "home.col_activity",
+    "home.col_status",
+];
 /// Per column (`FALLBACK` order): whether a first sort on it is descending (newest, largest first), as Explorer's.
 const DESC_FIRST: [bool; 6] = [false, true, false, true, false, false];
 
 /// What a cell sorts by: the raw date (yyyy/mm/dd:hh:mm:ss, which sorts as text) and byte count, else its text.
 fn sort_key(it: &ShellItem, k: &PROPERTYKEY, text: &str) -> String {
-    if same(k, &MODIFIED) || same(k, &SIZE_KEY) { it.property_text(k).unwrap_or_default() } else { text.to_string() }
+    if same(k, &MODIFIED) || same(k, &SIZE_KEY) {
+        it.property_text(k).unwrap_or_default()
+    } else {
+        text.to_string()
+    }
 }
 /// SFGAO_FOLDER and SFGAO_STREAM (a .zip is both: a file, not a tile).
 const SFGAO_FOLDER: u32 = 0x2000_0000;
@@ -183,7 +235,9 @@ fn same(a: &PROPERTYKEY, b: &PROPERTYKEY) -> bool {
 
 /// Property key, shell column index and (localized) title of each column `folder` offers.
 fn columns_by_key(folder: &IShellFolder) -> Vec<(PROPERTYKEY, u32, String)> {
-    let Ok(f2) = folder.cast::<IShellFolder2>() else { return Vec::new() };
+    let Ok(f2) = folder.cast::<IShellFolder2>() else {
+        return Vec::new();
+    };
     let mut out = Vec::new();
     for c in 0..64 {
         let mut k = PROPERTYKEY::default();
@@ -266,7 +320,9 @@ fn parent_label(path: &str, profile: &str) -> String {
     if !is_fs_path(path) {
         return String::new();
     }
-    let Some(k) = path.trim_end_matches('\\').rfind('\\') else { return String::new() };
+    let Some(k) = path.trim_end_matches('\\').rfind('\\') else {
+        return String::new();
+    };
     let parent = &path[..k];
     let p = profile.trim_end_matches('\\');
     if p.is_empty() {
@@ -276,7 +332,9 @@ fn parent_label(path: &str, profile: &str) -> String {
         return tr(STORED_LOCALLY).to_string();
     }
     match (parent.get(..p.len()), parent.get(p.len()..)) {
-        (Some(head), Some(rest)) if head.eq_ignore_ascii_case(p) && rest.starts_with('\\') => rest[1..].to_string(),
+        (Some(head), Some(rest)) if head.eq_ignore_ascii_case(p) && rest.starts_with('\\') => {
+            rest[1..].to_string()
+        }
         _ => parent.to_string(),
     }
 }
@@ -286,15 +344,27 @@ fn parent_label(path: &str, profile: &str) -> String {
 /// are read through their own folder.
 pub fn build(folder: &ShellFolder, items: &[ShellItem]) -> Content {
     let cols = columns_by_key(&folder.folder);
-    let find = |cols: &[(PROPERTYKEY, u32, String)], k: &PROPERTYKEY| cols.iter().find(|c| same(&c.0, k)).map(|c| (c.1, c.2.clone()));
-    let columns = [NAME].iter().chain(&CELLS).zip(FALLBACK).map(|(k, f)| find(&cols, k).map(|c| c.1).filter(|t| !t.is_empty()).unwrap_or_else(|| tr(f).to_string()));
+    let find = |cols: &[(PROPERTYKEY, u32, String)], k: &PROPERTYKEY| {
+        cols.iter().find(|c| same(&c.0, k)).map(|c| (c.1, c.2.clone()))
+    };
+    let columns = [NAME].iter().chain(&CELLS).zip(FALLBACK).map(|(k, f)| {
+        find(&cols, k)
+            .map(|c| c.1)
+            .filter(|t| !t.is_empty())
+            .unwrap_or_else(|| tr(f).to_string())
+    });
     let profile = std::env::var("USERPROFILE").unwrap_or_default();
     let mut tiles = Vec::new();
     let mut rows: Vec<(String, Entry)> = Vec::new();
     // The columns of each local file's folder, mapped once per folder rather than once per row.
     let mut by_dir: HashMap<String, Vec<(PROPERTYKEY, u32, String)>> = HashMap::new();
     let show_cloud = SHOW_CLOUD.load(Ordering::Relaxed);
-    let hidden = HIDDEN.lock().unwrap_or_else(|e| e.into_inner()).as_mut().map(hidden_keys).unwrap_or_default();
+    let hidden = HIDDEN
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_mut()
+        .map(hidden_keys)
+        .unwrap_or_default();
     for item in items {
         let key = item.parsing_name();
         let attrs = item.attributes(SFGAO_FOLDER | SFGAO_STREAM);
@@ -322,7 +392,9 @@ pub fn build(folder: &ShellFolder, items: &[ShellItem]) -> Content {
         e.pinned = pinned == Some(true);
         e.shared = is_shared(item.property_text(&GROUPING).as_deref());
         e.recent = !e.pinned && !e.shared;
-        if (e.recent && !SHOW_RECENT.load(Ordering::Relaxed)) || !shown(&e.key, e.shared, show_cloud, &hidden) {
+        if (e.recent && !SHOW_RECENT.load(Ordering::Relaxed))
+            || !shown(&e.key, e.shared, show_cloud, &hidden)
+        {
             continue;
         }
         // Home lists a file once per group it is in (a favorite that is also recent, a shared file opened lately).
@@ -350,7 +422,11 @@ pub fn build(folder: &ShellFolder, items: &[ShellItem]) -> Content {
                     Some((dir, h.item))
                 });
                 o.as_ref()
-                    .and_then(|(d, it)| find(&by_dir[d], k).map(|(i, _)| it.detail(i)).map(|t| (t.clone(), sort_key(it, k, &t))))
+                    .and_then(|(d, it)| {
+                        find(&by_dir[d], k)
+                            .map(|(i, _)| it.detail(i))
+                            .map(|t| (t.clone(), sort_key(it, k, &t)))
+                    })
                     .unwrap_or_default()
             })
             .unzip();
@@ -358,7 +434,11 @@ pub fn build(folder: &ShellFolder, items: &[ShellItem]) -> Content {
         rows.push((item.property_text(&ACCESSED).unwrap_or_default(), e));
     }
     rows.sort_by(|a, b| b.0.cmp(&a.0));
-    Content { columns: columns.collect(), tiles, rows: rows.into_iter().map(|(_, e)| e).collect() }
+    Content {
+        columns: columns.collect(),
+        tiles,
+        rows: rows.into_iter().map(|(_, e)| e).collect(),
+    }
 }
 
 // ---- geometry (96-DPI units, scaled) ---------------------------------------------------------------
@@ -397,14 +477,31 @@ pub struct Layout {
 /// the display scale only: 20 px of padding (12 on a narrow page or past 150 % text), tiles 240 to 300 px wide by the
 /// text size, as many per row as fit, stretched evenly up to 340; a tile is as tall as its two lines need. The
 /// pills, header and rows hold text and follow the text size.
-pub fn layout(width: i32, tiles: usize, rows: usize, pill_ws: &[i32], dpi: u32, pct: u32, line: i32) -> Layout {
+pub fn layout(
+    width: i32,
+    tiles: usize,
+    rows: usize,
+    pill_ws: &[i32],
+    dpi: u32,
+    pct: u32,
+    line: i32,
+) -> Layout {
     let d = |v: i32| scale(v, dpi);
     let s = |v: i32| scale(v, (dpi * pct + 50) / 100);
-    let pad = if width * 96 / dpi.max(1) as i32 <= 600 || pct > 150 { d(12) } else { d(PAD) };
+    let pad = if width * 96 / dpi.max(1) as i32 <= 600 || pct > 150 {
+        d(12)
+    } else {
+        d(PAD)
+    };
     let (left, right) = (pad, (width - pad).max(pad + 1));
     let mut y = pad;
     // The title is 13 pt to the body's 10.
-    let title = RECT { left, top: y, right, bottom: y + d(TITLE_H).max(line * 13 / 10 + d(8)) };
+    let title = RECT {
+        left,
+        top: y,
+        right,
+        bottom: y + d(TITLE_H).max(line * 13 / 10 + d(8)),
+    };
     y = title.bottom + d(4);
     let inner = right - left;
     let target = d((TILE_W + 48 * (pct as i32 - 100) / 100).clamp(TILE_W, 300));
@@ -415,7 +512,12 @@ pub fn layout(width: i32, tiles: usize, rows: usize, pill_ws: &[i32], dpi: u32, 
         .map(|i| {
             let (c, r) = (i as i32 % per_row, i as i32 / per_row);
             let (x, top) = (left + c * (tile_w + d(GAP)), y + r * (tile_h + d(GAP)));
-            RECT { left: x, top, right: x + tile_w, bottom: top + tile_h }
+            RECT {
+                left: x,
+                top,
+                right: x + tile_w,
+                bottom: top + tile_h,
+            }
         })
         .collect();
     y = tile_rects.last().map_or(y, |r| r.bottom) + d(SECTION_GAP);
@@ -423,18 +525,49 @@ pub fn layout(width: i32, tiles: usize, rows: usize, pill_ws: &[i32], dpi: u32, 
     let pills: Vec<RECT> = pill_ws
         .iter()
         .map(|&w| {
-            let r = RECT { left: x, top: y, right: x + w, bottom: y + s(PILL_H) };
+            let r = RECT {
+                left: x,
+                top: y,
+                right: x + w,
+                bottom: y + s(PILL_H),
+            };
             x = r.right + d(GAP);
             r
         })
         .collect();
     y += s(PILL_H) + d(8);
-    let header = RECT { left, top: y, right, bottom: y + s(HEADER_H) };
+    let header = RECT {
+        left,
+        top: y,
+        right,
+        bottom: y + s(HEADER_H),
+    };
     y = header.bottom;
-    let row_rects: Vec<RECT> = (0..rows as i32).map(|i| RECT { left, top: y + i * s(ROW_H), right, bottom: y + (i + 1) * s(ROW_H) }).collect();
-    let empty = RECT { left, top: y, right, bottom: y + if rows == 0 { s(ROW_H) } else { 0 } };
+    let row_rects: Vec<RECT> = (0..rows as i32)
+        .map(|i| RECT {
+            left,
+            top: y + i * s(ROW_H),
+            right,
+            bottom: y + (i + 1) * s(ROW_H),
+        })
+        .collect();
+    let empty = RECT {
+        left,
+        top: y,
+        right,
+        bottom: y + if rows == 0 { s(ROW_H) } else { 0 },
+    };
     y = row_rects.last().map_or(empty.bottom, |r| r.bottom);
-    Layout { title, tiles: tile_rects, per_row: per_row as usize, pills, header, rows: row_rects, empty, height: y + pad }
+    Layout {
+        title,
+        tiles: tile_rects,
+        per_row: per_row as usize,
+        pills,
+        header,
+        rows: row_rects,
+        empty,
+        height: y + pad,
+    }
 }
 
 /// A tile's name line, subtitle line and pin slot: the two lines (4 apart) centred as a block 62 px from the tile's
@@ -442,18 +575,53 @@ pub fn layout(width: i32, tiles: usize, rows: usize, pill_ws: &[i32], dpi: u32, 
 fn tile_parts(r: RECT, dpi: u32, line: i32, pinned: bool) -> [RECT; 3] {
     let d = |v: i32| scale(v, dpi);
     let top = r.top + (r.bottom - r.top - (2 * line + d(4))) / 2;
-    let pin = RECT { left: r.right - d(32), top: r.top, right: r.right - d(12), bottom: r.bottom };
-    let right = if pinned { pin.left - d(4) } else { r.right - d(12) };
+    let pin = RECT {
+        left: r.right - d(32),
+        top: r.top,
+        right: r.right - d(12),
+        bottom: r.bottom,
+    };
+    let right = if pinned {
+        pin.left - d(4)
+    } else {
+        r.right - d(12)
+    };
     let left = r.left + d(62);
-    [RECT { left, top, right, bottom: top + line }, RECT { left, top: top + line + d(4), right, bottom: top + 2 * line + d(4) }, pin]
+    [
+        RECT {
+            left,
+            top,
+            right,
+            bottom: top + line,
+        },
+        RECT {
+            left,
+            top: top + line + d(4),
+            right,
+            bottom: top + 2 * line + d(4),
+        },
+        pin,
+    ]
 }
 
 /// Left edge of each table column in `left..right`: the name takes 45%, the others share the rest.
 fn column_lefts(left: i32, right: i32, n: usize) -> Vec<i32> {
     let w = right - left;
     let name = w * 45 / 100;
-    let rest = if n > 1 { (w - name) / (n as i32 - 1) } else { 0 };
-    (0..n).map(|i| if i == 0 { left } else { left + name + (i as i32 - 1) * rest }).collect()
+    let rest = if n > 1 {
+        (w - name) / (n as i32 - 1)
+    } else {
+        0
+    };
+    (0..n)
+        .map(|i| {
+            if i == 0 {
+                left
+            } else {
+                left + name + (i as i32 - 1) * rest
+            }
+        })
+        .collect()
 }
 
 /// The table column under x, from the columns' left edges (`column_lefts`); None left of the first.
@@ -472,16 +640,30 @@ pub fn next_sort(cur: Option<(usize, bool)>, col: usize, flip: bool) -> (usize, 
 
 /// What row `e` sorts by in column `col`: the name, else `sort_keys[col - 1]`.
 fn sort_text(e: &Entry, col: usize) -> &str {
-    if col == 0 { &e.name } else { e.sort_keys.get(col - 1).map_or("", |k| k.as_str()) }
+    if col == 0 {
+        &e.name
+    } else {
+        e.sort_keys.get(col - 1).map_or("", |k| k.as_str())
+    }
 }
 
 /// Orders `shown` (row indices) by `key(row, column)` in natural order (StrCmpLogicalW, as Explorer); ties keep their
 /// order. None keeps the shell's (newest opened first).
-fn order<'a>(shown: &mut [usize], sort: Option<(usize, bool)>, key: impl Fn(usize, usize) -> &'a str) {
+fn order<'a>(
+    shown: &mut [usize],
+    sort: Option<(usize, bool)>,
+    key: impl Fn(usize, usize) -> &'a str,
+) {
     let Some((col, desc)) = sort else { return };
     // StrCmpLogicalW is the system's comparison, not proven a total order: the shared sort cannot panic on it.
     let order = rexplorer_core::folder::sort_order(shown, |&a, &b| {
-        let o = unsafe { windows::Win32::UI::Shell::StrCmpLogicalW(&HSTRING::from(key(a, col)), &HSTRING::from(key(b, col))) }.cmp(&0);
+        let o = unsafe {
+            windows::Win32::UI::Shell::StrCmpLogicalW(
+                &HSTRING::from(key(a, col)),
+                &HSTRING::from(key(b, col)),
+            )
+        }
+        .cmp(&0);
         if desc { o.reverse() } else { o }
     });
     let sorted: Vec<usize> = order.iter().map(|&i| shown[i]).collect();
@@ -490,7 +672,13 @@ fn order<'a>(shown: &mut [usize], sort: Option<(usize, bool)>, key: impl Fn(usiz
 
 /// Keyboard move over `n` entries (`tiles` tiles in rows of `per_row`, then the table's rows): Left/Right and
 /// Up/Down step one entry, except Up/Down over tiles, which move a whole row of them; Home, End.
-fn step(n: usize, tiles: usize, per_row: usize, focus: Option<usize>, key: VIRTUAL_KEY) -> Option<usize> {
+fn step(
+    n: usize,
+    tiles: usize,
+    per_row: usize,
+    focus: Option<usize>,
+    key: VIRTUAL_KEY,
+) -> Option<usize> {
     if n == 0 {
         return None;
     }
@@ -501,7 +689,13 @@ fn step(n: usize, tiles: usize, per_row: usize, focus: Option<usize>, key: VIRTU
         VK_UP if focus.is_some() => match f {
             // The first table row goes back to the first tile of the last row of tiles.
             f if f == tiles && tiles > 0 => tiles - 1 - (tiles - 1) % per_row,
-            f if f < tiles => if f >= per_row { f - per_row } else { f },
+            f if f < tiles => {
+                if f >= per_row {
+                    f - per_row
+                } else {
+                    f
+                }
+            }
             f => f.saturating_sub(1),
         },
         VK_DOWN if focus.is_some() => match f {
@@ -509,7 +703,13 @@ fn step(n: usize, tiles: usize, per_row: usize, focus: Option<usize>, key: VIRTU
             // A shorter last row below: its last tile.
             f if f < tiles && f / per_row < (tiles - 1) / per_row => tiles - 1,
             // The last row of tiles: the first table row, if any.
-            f if f < tiles => if tiles < n { tiles } else { f },
+            f if f < tiles => {
+                if tiles < n {
+                    tiles
+                } else {
+                    f
+                }
+            }
             f => (f + 1).min(n - 1),
         },
         VK_HOME => 0,
@@ -520,7 +720,13 @@ fn step(n: usize, tiles: usize, per_row: usize, focus: Option<usize>, key: VIRTU
 
 /// A keyboard move to entry `to`: Shift extends from the anchor (Ctrl keeps the rest, else only the range stays),
 /// Ctrl alone only moves the outline, plain selects `to` alone and anchors there.
-fn key_select(selected: &mut [bool], anchor: &mut Option<usize>, to: usize, ctrl: bool, shift: bool) {
+fn key_select(
+    selected: &mut [bool],
+    anchor: &mut Option<usize>,
+    to: usize,
+    ctrl: bool,
+    shift: bool,
+) {
     if shift {
         let a = anchor.filter(|&a| a < selected.len()).unwrap_or(to);
         if !ctrl {
@@ -536,7 +742,13 @@ fn key_select(selected: &mut [bool], anchor: &mut Option<usize>, to: usize, ctrl
 
 /// Whether Up/Down from entry `focus` goes to the filter pills, which sit between the tiles and the rows: Up from
 /// the first row, Down from the last row of tiles.
-fn to_pills(n: usize, tiles: usize, per_row: usize, focus: Option<usize>, key: VIRTUAL_KEY) -> bool {
+fn to_pills(
+    n: usize,
+    tiles: usize,
+    per_row: usize,
+    focus: Option<usize>,
+    key: VIRTUAL_KEY,
+) -> bool {
     match (focus, key) {
         (Some(f), VK_UP) => f == tiles && f < n,
         (Some(f), VK_DOWN) => f < tiles && f / per_row.max(1) == (tiles - 1) / per_row.max(1),
@@ -628,12 +840,20 @@ impl State {
     /// Icon slot of entry `e`.
     fn slot(&self, e: usize) -> Option<usize> {
         let n = self.content.tiles.len();
-        if e < n { Some(e) } else { self.shown.get(e - n).map(|r| n + r) }
+        if e < n {
+            Some(e)
+        } else {
+            self.shown.get(e - n).map(|r| n + r)
+        }
     }
 
     fn slot_entry(&self, slot: usize) -> Option<&Entry> {
         let n = self.content.tiles.len();
-        if slot < n { self.content.tiles.get(slot) } else { self.content.rows.get(slot - n) }
+        if slot < n {
+            self.content.tiles.get(slot)
+        } else {
+            self.content.rows.get(slot - n)
+        }
     }
 
     fn icon(&self, e: usize) -> Option<HBITMAP> {
@@ -643,7 +863,9 @@ impl State {
     /// Applies the filter and the sort: the rows it shows, nothing selected.
     fn refilter(&mut self) {
         let f = self.filter;
-        self.shown = (0..self.content.rows.len()).filter(|&r| f.shows(&self.content.rows[r])).collect();
+        self.shown = (0..self.content.rows.len())
+            .filter(|&r| f.shows(&self.content.rows[r]))
+            .collect();
         let rows = &self.content.rows;
         order(&mut self.shown, self.sort, |r, c| sort_text(&rows[r], c));
         self.selected = vec![false; self.count()];
@@ -698,7 +920,13 @@ pub fn create(parent: HWND, id: usize) -> Result<HWND> {
             scroll: 0,
             theme: Theme::light(),
             font: HFONT::default(),
-            fonts: Fonts { dpi: 0, title: HFONT::default(), bold: HFONT::default(), glyph: HFONT::default(), small_glyph: HFONT::default() },
+            fonts: Fonts {
+                dpi: 0,
+                title: HFONT::default(),
+                bold: HFONT::default(),
+                glyph: HFONT::default(),
+                small_glyph: HFONT::default(),
+            },
             generation: Arc::new(AtomicU64::new(0)),
             edit: HWND::default(),
             edit_entry: 0,
@@ -753,14 +981,19 @@ pub fn set_content(hwnd: HWND, mut content: Content) {
         let n_old = s.content.tiles.len();
         for (slot, icon) in std::mem::take(&mut s.icons).into_iter().enumerate() {
             if let (Some(bmp), Some(entry)) = (icon, s.slot_entry(slot))
-                && let Some(prev) = old.insert((slot < n_old, entry.key.clone()), bmp) {
-                    let _ = DeleteObject(prev.into());
-                }
+                && let Some(prev) = old.insert((slot < n_old, entry.key.clone()), bmp)
+            {
+                let _ = DeleteObject(prev.into());
+            }
         }
         s.content = content;
         let n_tiles = s.content.tiles.len();
         let slots = n_tiles + s.content.rows.len();
-        s.icons = (0..slots).map(|slot| s.slot_entry(slot).and_then(|x| old.remove(&(slot < n_tiles, x.key.clone())))).collect();
+        s.icons = (0..slots)
+            .map(|slot| {
+                s.slot_entry(slot).and_then(|x| old.remove(&(slot < n_tiles, x.key.clone())))
+            })
+            .collect();
         for bmp in old.into_values() {
             let _ = DeleteObject(bmp.into());
         }
@@ -772,7 +1005,15 @@ pub fn set_content(hwnd: HWND, mut content: Content) {
         let dpi = GetDpiForWindow(hwnd);
         let wanted: Vec<(usize, Pidl, i32)> = (0..slots)
             .filter(|&slot| s.icons[slot].is_none())
-            .filter_map(|slot| s.slot_entry(slot).map(|x| (slot, x.abs.clone(), scale(if slot < n_tiles { 40 } else { 20 }, dpi))))
+            .filter_map(|slot| {
+                s.slot_entry(slot).map(|x| {
+                    (
+                        slot,
+                        x.abs.clone(),
+                        scale(if slot < n_tiles { 40 } else { 20 }, dpi),
+                    )
+                })
+            })
             .collect();
         if !wanted.is_empty() {
             let (latest, target) = (s.generation.clone(), hwnd.0 as isize);
@@ -782,10 +1023,16 @@ pub fn set_content(hwnd: HWND, mut content: Content) {
                     if latest.load(Ordering::SeqCst) != generation {
                         return;
                     }
-                    let Ok(bmp) = images::icon(&abs, size) else { continue };
+                    let Ok(bmp) = images::icon(&abs, size) else {
+                        continue;
+                    };
                     images::premultiply(bmp);
                     // WM_NCDESTROY bumps the generation before its drain: an icon queued after that comes back here.
-                    if let Err((_, _, bmp)) = ICONS.post_while(target, HM_ICON, (generation, slot, bmp), || latest.load(Ordering::SeqCst) == generation) {
+                    if let Err((_, _, bmp)) =
+                        ICONS.post_while(target, HM_ICON, (generation, slot, bmp), || {
+                            latest.load(Ordering::SeqCst) == generation
+                        })
+                    {
                         let _ = DeleteObject(bmp.into());
                     }
                 }
@@ -855,7 +1102,10 @@ pub fn set_sort(hwnd: HWND, sort: Option<(usize, bool)>) {
 
 /// Orders the rows again after a sort change, keeping the selected items and the focus.
 unsafe fn resort(hwnd: HWND, s: &mut State) {
-    let sel: Vec<usize> = (0..s.count()).filter(|&e| s.selected[e]).filter_map(|e| s.entry(e).map(|x| x.index)).collect();
+    let sel: Vec<usize> = (0..s.count())
+        .filter(|&e| s.selected[e])
+        .filter_map(|e| s.entry(e).map(|x| x.index))
+        .collect();
     let focus = s.focus.and_then(|e| s.entry(e)).map(|x| x.index);
     s.refilter();
     for e in 0..s.count() {
@@ -870,8 +1120,13 @@ unsafe fn resort(hwnd: HWND, s: &mut State) {
 /// The selected entries as listing indices, and the focused one.
 pub fn selection(hwnd: HWND) -> (Vec<usize>, Option<usize>) {
     unsafe {
-        let Some(s) = state(hwnd) else { return (Vec::new(), None) };
-        let sel = (0..s.count()).filter(|&e| s.selected[e]).filter_map(|e| s.entry(e).map(|x| x.index)).collect();
+        let Some(s) = state(hwnd) else {
+            return (Vec::new(), None);
+        };
+        let sel = (0..s.count())
+            .filter(|&e| s.selected[e])
+            .filter_map(|e| s.entry(e).map(|x| x.index))
+            .collect();
         (sel, s.focus.and_then(|e| s.entry(e)).map(|x| x.index))
     }
 }
@@ -883,7 +1138,11 @@ pub fn drag_mark(hwnd: HWND, pt: Option<POINT>) {
         let Some(s) = state(hwnd) else { return };
         let h = pt.and_then(|mut p| {
             let _ = ScreenToClient(hwnd, &mut p);
-            entry_at(hwnd, s, LPARAM(((p.y as isize) << 16) | (p.x as isize & 0xFFFF)))
+            entry_at(
+                hwnd,
+                s,
+                LPARAM(((p.y as isize) << 16) | (p.x as isize & 0xFFFF)),
+            )
         });
         if s.hover != h {
             s.hover = h;
@@ -898,7 +1157,11 @@ pub fn tile_key_at_screen(hwnd: HWND, x: i32, y: i32) -> Option<String> {
         let s = state(hwnd)?;
         let mut p = POINT { x, y };
         let _ = ScreenToClient(hwnd, &mut p);
-        let e = entry_at(hwnd, s, LPARAM(((p.y as isize) << 16) | (p.x as isize & 0xFFFF)))?;
+        let e = entry_at(
+            hwnd,
+            s,
+            LPARAM(((p.y as isize) << 16) | (p.x as isize & 0xFFFF)),
+        )?;
         s.content.tiles.get(e).map(|t| t.key.clone())
     }
 }
@@ -907,24 +1170,51 @@ pub fn tile_key_at_screen(hwnd: HWND, x: i32, y: i32) -> Option<String> {
 pub fn begin_rename(hwnd: HWND, index: usize) -> bool {
     unsafe {
         let Some(s) = state(hwnd) else { return false };
-        let Some(e) = s.by_index(index) else { return false };
+        let Some(e) = s.by_index(index) else {
+            return false;
+        };
         end_edit(hwnd, s, 0);
         ensure_visible(hwnd, s, e);
         let r = name_rect(hwnd, s, e);
         let (name, key) = s.entry(e).map(|x| (x.name.clone(), x.key.clone())).unwrap_or_default();
         let text = HSTRING::from(name.as_str());
         let style = WS_CHILD | WS_VISIBLE | WS_BORDER | WINDOW_STYLE(ES_AUTOHSCROLL as u32);
-        let Ok(edit) = CreateWindowExW(WINDOW_EX_STYLE(0), WC_EDITW, PCWSTR(text.as_ptr()), style, r.left, r.top, r.right - r.left, r.bottom - r.top, Some(hwnd), None, None, None) else {
+        let Ok(edit) = CreateWindowExW(
+            WINDOW_EX_STYLE(0),
+            WC_EDITW,
+            PCWSTR(text.as_ptr()),
+            style,
+            r.left,
+            r.top,
+            r.right - r.left,
+            r.bottom - r.top,
+            Some(hwnd),
+            None,
+            None,
+            None,
+        ) else {
             return false;
         };
         s.edit = edit;
         s.edit_entry = e;
-        SendMessageW(edit, WM_SETFONT, Some(WPARAM(s.font.0 as usize)), Some(LPARAM(1)));
+        SendMessageW(
+            edit,
+            WM_SETFONT,
+            Some(WPARAM(s.font.0 as usize)),
+            Some(LPARAM(1)),
+        );
         // A file's name is selected without the extension it shows (none when the shell hides it), as Explorer does.
         let file = key.rsplit('\\').next().unwrap_or_default();
-        let stem = (e >= s.content.tiles.len()).then(|| crate::source::stem_len(&name, file)).flatten();
+        let stem = (e >= s.content.tiles.len())
+            .then(|| crate::source::stem_len(&name, file))
+            .flatten();
         let end = stem.map_or(-1, |n| n as isize);
-        SendMessageW(edit, windows::Win32::UI::Controls::EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(end)));
+        SendMessageW(
+            edit,
+            windows::Win32::UI::Controls::EM_SETSEL,
+            Some(WPARAM(0)),
+            Some(LPARAM(end)),
+        );
         let _ = SetWindowSubclass(edit, Some(edit_subclass), 1, hwnd.0 as usize);
         crate::edit::attach(edit);
         let _ = SetFocus(Some(edit));
@@ -940,10 +1230,17 @@ pub fn menu_point(hwnd: HWND) -> windows::Win32::Foundation::POINT {
     unsafe {
         let mut client = RECT::default();
         let _ = GetClientRect(hwnd, &mut client);
-        let named = state(hwnd).and_then(|s| s.focus.filter(|&e| s.selected[e]).map(|e| name_rect(hwnd, s, e)));
+        let named = state(hwnd)
+            .and_then(|s| s.focus.filter(|&e| s.selected[e]).map(|e| name_rect(hwnd, s, e)));
         let mut pt = match named {
-            Some(r) if r.bottom > client.top && r.top < client.bottom => POINT { x: r.left, y: r.bottom.min(client.bottom) },
-            _ => POINT { x: client.left, y: client.top },
+            Some(r) if r.bottom > client.top && r.top < client.bottom => POINT {
+                x: r.left,
+                y: r.bottom.min(client.bottom),
+            },
+            _ => POINT {
+                x: client.left,
+                y: client.top,
+            },
         };
         let _ = ClientToScreen(hwnd, &mut pt);
         pt
@@ -954,11 +1251,23 @@ pub fn rename_text(hwnd: HWND) -> String {
     unsafe { state(hwnd).map(|s| s.rename_text.clone()).unwrap_or_default() }
 }
 
-unsafe extern "system" fn edit_subclass(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM, _id: usize, data: usize) -> LRESULT {
+unsafe extern "system" fn edit_subclass(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    _id: usize,
+    data: usize,
+) -> LRESULT {
     let home = HWND(data as *mut c_void);
     match msg {
         WM_KEYDOWN if wparam.0 == VK_RETURN.0 as usize || wparam.0 == VK_ESCAPE.0 as usize => {
-            let _ = PostMessageW(Some(home), HM_END_EDIT, WPARAM((wparam.0 == VK_RETURN.0 as usize) as usize), LPARAM(0));
+            let _ = PostMessageW(
+                Some(home),
+                HM_END_EDIT,
+                WPARAM((wparam.0 == VK_RETURN.0 as usize) as usize),
+                LPARAM(0),
+            );
             LRESULT(0)
         }
         // No beep for Enter and Escape in a single-line Edit.
@@ -985,7 +1294,9 @@ unsafe fn end_edit(hwnd: HWND, s: &mut State, how: usize) {
     if how == 1 {
         let _ = SetFocus(Some(hwnd));
     }
-    let Some((index, name)) = s.entry(s.edit_entry).map(|x| (x.index, x.name.clone())) else { return };
+    let Some((index, name)) = s.entry(s.edit_entry).map(|x| (x.index, x.name.clone())) else {
+        return;
+    };
     if how == 0 || text.trim().is_empty() || text == name {
         return;
     }
@@ -1004,8 +1315,20 @@ unsafe fn notify(hwnd: HWND, code: u32, index: usize) {
     // No state reference is used after notifying: the parent may do anything, including destroying us.
     if let Ok(parent) = GetParent(hwnd) {
         let id = GetDlgCtrlID(hwnd) as usize;
-        let nm = NmHome { hdr: NMHDR { hwndFrom: hwnd, idFrom: id, code }, index };
-        access::send_own(parent, WM_NOTIFY, WPARAM(id), LPARAM(&nm as *const _ as isize));
+        let nm = NmHome {
+            hdr: NMHDR {
+                hwndFrom: hwnd,
+                idFrom: id,
+                code,
+            },
+            index,
+        };
+        access::send_own(
+            parent,
+            WM_NOTIFY,
+            WPARAM(id),
+            LPARAM(&nm as *const _ as isize),
+        );
     }
 }
 
@@ -1016,7 +1339,11 @@ unsafe fn client(hwnd: HWND) -> RECT {
 }
 
 unsafe fn ui_font(s: &State) -> HFONT {
-    if s.font.is_invalid() { HFONT(GetStockObject(DEFAULT_GUI_FONT).0) } else { s.font }
+    if s.font.is_invalid() {
+        HFONT(GetStockObject(DEFAULT_GUI_FONT).0)
+    } else {
+        s.font
+    }
 }
 
 unsafe fn ensure_fonts(s: &mut State, dpi: u32) {
@@ -1060,12 +1387,24 @@ unsafe fn current_layout(hwnd: HWND, s: &State) -> Layout {
     let mut wr = RECT::default();
     let _ = GetWindowRect(hwnd, &mut wr);
     let width = wr.right - wr.left - GetSystemMetricsForDpi(SM_CXVSCROLL, dpi);
-    layout(width, s.content.tiles.len(), s.shown.len(), &pill_widths(hwnd, s), dpi, theme::text_scale(), theme::line(dpi))
+    layout(
+        width,
+        s.content.tiles.len(),
+        s.shown.len(),
+        &pill_widths(hwnd, s),
+        dpi,
+        theme::text_scale(),
+        theme::line(dpi),
+    )
 }
 
 /// Content rectangle of entry `e`.
 fn entry_rect(l: &Layout, n_tiles: usize, e: usize) -> RECT {
-    if e < n_tiles { l.tiles[e] } else { l.rows.get(e - n_tiles).copied().unwrap_or_default() }
+    if e < n_tiles {
+        l.tiles[e]
+    } else {
+        l.rows.get(e - n_tiles).copied().unwrap_or_default()
+    }
 }
 
 /// Client rectangle of entry `e`'s name (where the rename edit goes).
@@ -1081,9 +1420,19 @@ unsafe fn name_rect(hwnd: HWND, s: &State, e: usize) -> RECT {
         (name.left, name.top, name.right, name.bottom)
     } else {
         let cols = column_lefts(r.left, r.right, s.content.columns.len().max(1));
-        (r.left + sc(42), r.top + sc(4), cols.get(1).copied().unwrap_or(r.right) - sc(8), r.top + sc(26))
+        (
+            r.left + sc(42),
+            r.top + sc(4),
+            cols.get(1).copied().unwrap_or(r.right) - sc(8),
+            r.top + sc(26),
+        )
     };
-    RECT { left, top: top - s.scroll, right, bottom: bottom - s.scroll }
+    RECT {
+        left,
+        top: top - s.scroll,
+        right,
+        bottom: bottom - s.scroll,
+    }
 }
 
 unsafe fn sync_scroll(hwnd: HWND, s: &mut State) {
@@ -1116,7 +1465,11 @@ unsafe fn ensure_visible(hwnd: HWND, s: &mut State, e: usize) {
     let r = entry_rect(&l, s.content.tiles.len(), e);
     let page = client(hwnd).bottom;
     // The rows sit under the table header: keep it in view above the first row.
-    let top = if e == s.content.tiles.len() { l.pills.first().map_or(r.top, |p| p.top) } else { r.top };
+    let top = if e == s.content.tiles.len() {
+        l.pills.first().map_or(r.top, |p| p.top)
+    } else {
+        r.top
+    };
     if top < s.scroll {
         scroll_to(hwnd, s, top - scale(8, GetDpiForWindow(hwnd)));
     } else if r.bottom > s.scroll + page {
@@ -1126,7 +1479,10 @@ unsafe fn ensure_visible(hwnd: HWND, s: &mut State, e: usize) {
 
 /// Entry under client point (x, y).
 unsafe fn entry_at(hwnd: HWND, s: &State, lparam: LPARAM) -> Option<usize> {
-    let (x, y) = (lparam.0 as i16 as i32, (lparam.0 >> 16) as i16 as i32 + s.scroll);
+    let (x, y) = (
+        lparam.0 as i16 as i32,
+        (lparam.0 >> 16) as i16 as i32 + s.scroll,
+    );
     let l = current_layout(hwnd, s);
     let inside = |r: &RECT| x >= r.left && x < r.right && y >= r.top && y < r.bottom;
     (0..s.count()).find(|&e| inside(&entry_rect(&l, s.content.tiles.len(), e)))
@@ -1190,7 +1546,14 @@ unsafe fn pill_key(hwnd: HWND, s: &mut State, p: usize, key: VIRTUAL_KEY, ctrl: 
         VK_RIGHT => s.pill = Some((p + 1).min(PILLS.len() - 1)),
         VK_SPACE | VK_RETURN => return pick_pill(hwnd, s, p),
         _ => {
-            let Some(e) = from_pills(s.count(), s.content.tiles.len(), current_layout(hwnd, s).per_row, key) else { return };
+            let Some(e) = from_pills(
+                s.count(),
+                s.content.tiles.len(),
+                current_layout(hwnd, s).per_row,
+                key,
+            ) else {
+                return;
+            };
             s.pill = None;
             key_select(&mut s.selected, &mut s.anchor, e, ctrl, shift);
             s.focus = Some(e);
@@ -1244,11 +1607,28 @@ fn take_drag_image_grant(hwnd: HWND) -> bool {
 /// Answers DI_GETDRAGIMAGE with a copy of the dragged entry's icon (the helper owns it), the pointer at its center.
 /// shortcut: one icon for any number of entries; Explorer stacks several and adds a count.
 unsafe fn drag_image(s: &State, di: &mut windows::Win32::UI::Shell::SHDRAGIMAGE) -> bool {
-    let e = s.focus.filter(|&e| s.selected.get(e) == Some(&true)).or_else(|| s.selected.iter().position(|&b| b));
-    let Some(bmp) = e.and_then(|e| s.icon(e)) else { return false };
-    let Ok(copy) = CopyImage(windows::Win32::Foundation::HANDLE(bmp.0), IMAGE_BITMAP, 0, 0, LR_CREATEDIBSECTION) else { return false };
+    let e = s
+        .focus
+        .filter(|&e| s.selected.get(e) == Some(&true))
+        .or_else(|| s.selected.iter().position(|&b| b));
+    let Some(bmp) = e.and_then(|e| s.icon(e)) else {
+        return false;
+    };
+    let Ok(copy) = CopyImage(
+        windows::Win32::Foundation::HANDLE(bmp.0),
+        IMAGE_BITMAP,
+        0,
+        0,
+        LR_CREATEDIBSECTION,
+    ) else {
+        return false;
+    };
     let mut bm = BITMAP::default();
-    GetObjectW(HGDIOBJ(copy.0), size_of::<BITMAP>() as i32, Some(&mut bm as *mut _ as *mut c_void));
+    GetObjectW(
+        HGDIOBJ(copy.0),
+        size_of::<BITMAP>() as i32,
+        Some(&mut bm as *mut _ as *mut c_void),
+    );
     let (w, h) = (bm.bmWidth, bm.bmHeight.abs());
     di.sizeDragImage = windows::Win32::Foundation::SIZE { cx: w, cy: h };
     di.ptOffset = POINT { x: w / 2, y: h / 2 };
@@ -1262,20 +1642,42 @@ unsafe fn drag_image(s: &State, di: &mut windows::Win32::UI::Shell::SHDRAGIMAGE)
 unsafe fn acc_tree(hwnd: HWND, s: &State, t: &mut access::Tree) {
     let l = current_layout(hwnd, s);
     let nt = s.content.tiles.len();
-    let up = |r: RECT| RECT { top: r.top - s.scroll, bottom: r.bottom - s.scroll, ..r };
+    let up = |r: RECT| RECT {
+        top: r.top - s.scroll,
+        bottom: r.bottom - s.scroll,
+        ..r
+    };
     t.name = tr("home.window_name").into();
     t.role = ROLE_SYSTEM_LIST;
     t.focusable = true;
     t.focus = s.pill.map(|p| nt + p).or(s.focus.map(|e| acc_index(nt, e)));
     let item = |e: usize| {
         let x = s.entry(e)?;
-        let description = if e < nt { String::new() } else { std::iter::once(&x.subtitle).chain(&x.cells).filter(|c| !c.is_empty()).cloned().collect::<Vec<_>>().join(", ") };
+        let description = if e < nt {
+            String::new()
+        } else {
+            std::iter::once(&x.subtitle)
+                .chain(&x.cells)
+                .filter(|c| !c.is_empty())
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
         Some(access::Item {
             // A tile's second line in its name only: Narrator reads the name alone, NVDA the description after it too.
-            name: if e < nt && !x.subtitle.is_empty() { format!("{}, {}", x.name, x.subtitle) } else { x.name.clone() },
+            name: if e < nt && !x.subtitle.is_empty() {
+                format!("{}, {}", x.name, x.subtitle)
+            } else {
+                x.name.clone()
+            },
             description,
             role: ROLE_SYSTEM_LISTITEM,
-            state: STATE_SYSTEM_SELECTABLE | if s.selected[e] { STATE_SYSTEM_SELECTED } else { 0 },
+            state: STATE_SYSTEM_SELECTABLE
+                | if s.selected[e] {
+                    STATE_SYSTEM_SELECTED
+                } else {
+                    0
+                },
             rect: up(entry_rect(&l, nt, e)),
             action: tr("tb.action_open"),
             ..Default::default()
@@ -1286,7 +1688,12 @@ unsafe fn acc_tree(hwnd: HWND, s: &State, t: &mut access::Tree) {
         t.items.push(access::Item {
             name: tr(label).into(),
             role: ROLE_SYSTEM_PAGETAB,
-            state: STATE_SYSTEM_SELECTABLE | if s.filter == *f { STATE_SYSTEM_SELECTED } else { 0 },
+            state: STATE_SYSTEM_SELECTABLE
+                | if s.filter == *f {
+                    STATE_SYSTEM_SELECTED
+                } else {
+                    0
+                },
             rect: l.pills.get(i).copied().map_or_else(RECT::default, up),
             action: tr("tb.action_select"),
             ..Default::default()
@@ -1328,7 +1735,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         }
         return DefWindowProcW(hwnd, msg, wparam, lparam);
     }
-    let Some(s) = state(hwnd) else { return DefWindowProcW(hwnd, msg, wparam, lparam) };
+    let Some(s) = state(hwnd) else {
+        return DefWindowProcW(hwnd, msg, wparam, lparam);
+    };
     // Read now: a notification below may destroy the page.
     let outer = s.theme.background;
     match msg {
@@ -1340,7 +1749,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             let _ = InvalidateRect(Some(hwnd), None, false);
         }
         WM_PAINT => paint(hwnd, s),
-        WM_GETOBJECT if access::is_client(lparam) => return s.acc.get_or_insert_with(|| access::Server::new(hwnd)).answer(wparam),
+        WM_GETOBJECT if access::is_client(lparam) => {
+            return s.acc.get_or_insert_with(|| access::Server::new(hwnd)).answer(wparam);
+        }
         access::WM_ACC_ITEMS if access::own_send(hwnd, msg, lparam) => {
             acc_tree(hwnd, s, &mut *(lparam.0 as *mut access::Tree));
             return LRESULT(1);
@@ -1369,7 +1780,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             let mut buf = [0u16; 1024];
             let n = GetWindowTextW(hwnd, &mut buf) as usize;
             let want = String::from_utf16_lossy(&buf[..n]);
-            let Some(e) = (0..s.count()).find(|&e| s.entry(e).is_some_and(|x| x.name == want || x.key.eq_ignore_ascii_case(&want))) else {
+            let Some(e) = (0..s.count()).find(|&e| {
+                s.entry(e).is_some_and(|x| x.name == want || x.key.eq_ignore_ascii_case(&want))
+            }) else {
                 return LRESULT(-1);
             };
             select_only(s, Some(e));
@@ -1384,21 +1797,37 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             let l = current_layout(hwnd, s);
             let dpi = theme::text_dpi(GetDpiForWindow(hwnd));
             let r = if wparam.0 == 0xFFFF {
-                RECT { top: l.header.bottom, bottom: client(hwnd).bottom + s.scroll, ..l.header }
+                RECT {
+                    top: l.header.bottom,
+                    bottom: client(hwnd).bottom + s.scroll,
+                    ..l.header
+                }
             } else if let Some(t) = l.tiles.get(wparam.0) {
                 let sub = &s.content.tiles[wparam.0].subtitle;
                 if sub.is_empty() || sub == tr(STORED_LOCALLY) {
                     return LRESULT(0);
                 }
-                RECT { left: t.left + scale(62, dpi), top: t.top + scale(30, dpi), right: t.right - scale(8, dpi), bottom: t.top + scale(50, dpi) }
+                RECT {
+                    left: t.left + scale(62, dpi),
+                    top: t.top + scale(30, dpi),
+                    right: t.right - scale(8, dpi),
+                    bottom: t.top + scale(50, dpi),
+                }
             } else {
                 return LRESULT(-1);
             };
             let p = |v: i32| (v as i16 as u16) as u64;
-            return LRESULT((p(r.left) | p(r.top - s.scroll) << 16 | p(r.right) << 32 | p(r.bottom - s.scroll) << 48) as isize);
+            return LRESULT(
+                (p(r.left)
+                    | p(r.top - s.scroll) << 16
+                    | p(r.right) << 32
+                    | p(r.bottom - s.scroll) << 48) as isize,
+            );
         }
         HM_ICON => {
-            let Some((generation, slot, bmp)) = ICONS.take(hwnd) else { return LRESULT(0) };
+            let Some((generation, slot, bmp)) = ICONS.take(hwnd) else {
+                return LRESULT(0);
+            };
             if generation == s.generation.load(Ordering::SeqCst) && slot < s.icons.len() {
                 if let Some(old) = s.icons[slot].replace(bmp) {
                     let _ = DeleteObject(old.into());
@@ -1432,7 +1861,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         WM_VSCROLL => {
             let dpi = theme::text_dpi(GetDpiForWindow(hwnd));
             let page = client(hwnd).bottom;
-            let mut si = SCROLLINFO { cbSize: size_of::<SCROLLINFO>() as u32, fMask: SIF_ALL, ..Default::default() };
+            let mut si = SCROLLINFO {
+                cbSize: size_of::<SCROLLINFO>() as u32,
+                fMask: SIF_ALL,
+                ..Default::default()
+            };
             let _ = GetScrollInfo(hwnd, SB_VERT, &mut si);
             let y = match SCROLLBAR_COMMAND((wparam.0 & 0xFFFF) as i32) {
                 SB_LINEUP => s.scroll - scale(ROW_H, dpi),
@@ -1449,14 +1882,18 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         WM_MOUSEWHEEL => {
             cancel_rename(hwnd, s);
             let delta = (wparam.0 >> 16) as i16 as i32;
-            let y = s.scroll - delta * 3 * scale(ROW_H, theme::text_dpi(GetDpiForWindow(hwnd))) / 120;
+            let y =
+                s.scroll - delta * 3 * scale(ROW_H, theme::text_dpi(GetDpiForWindow(hwnd))) / 120;
             scroll_to(hwnd, s, y);
         }
         WM_MOUSEMOVE => {
             if let Some((px, py)) = s.press {
                 let (x, y) = (lparam.0 as i16 as i32, (lparam.0 >> 16) as i16 as i32);
                 // MK_LBUTTON or MK_RBUTTON: the button is still down (a right drag gets the shell's Copy / Move menu).
-                if wparam.0 & 3 != 0 && ((x - px).abs() > GetSystemMetrics(SM_CXDRAG) || (y - py).abs() > GetSystemMetrics(SM_CYDRAG)) {
+                if wparam.0 & 3 != 0
+                    && ((x - px).abs() > GetSystemMetrics(SM_CXDRAG)
+                        || (y - py).abs() > GetSystemMetrics(SM_CYDRAG))
+                {
                     s.press = None;
                     cancel_rename(hwnd, s);
                     notify(hwnd, HN_DRAG, 0);
@@ -1464,7 +1901,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 }
             }
             if !s.tracking {
-                let mut tme = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: hwnd, dwHoverTime: 0 };
+                let mut tme = TRACKMOUSEEVENT {
+                    cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                    dwFlags: TME_LEAVE,
+                    hwndTrack: hwnd,
+                    dwHoverTime: 0,
+                };
                 s.tracking = TrackMouseEvent(&mut tme).is_ok();
             }
             let h = entry_at(hwnd, s, lparam);
@@ -1485,9 +1927,16 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             s.pill = None;
             let _ = SetFocus(Some(hwnd));
             if msg == WM_LBUTTONDOWN {
-                let (x, y) = (lparam.0 as i16 as i32, (lparam.0 >> 16) as i16 as i32 + s.scroll);
+                let (x, y) = (
+                    lparam.0 as i16 as i32,
+                    (lparam.0 >> 16) as i16 as i32 + s.scroll,
+                );
                 let l = current_layout(hwnd, s);
-                if let Some(i) = l.pills.iter().position(|p| x >= p.left && x < p.right && y >= p.top && y < p.bottom) {
+                if let Some(i) = l
+                    .pills
+                    .iter()
+                    .position(|p| x >= p.left && x < p.right && y >= p.top && y < p.bottom)
+                {
                     // The keyboard carries on from the clicked pill.
                     s.pill = Some(i);
                     pick_pill(hwnd, s, i);
@@ -1496,7 +1945,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 // A click on a column title sorts by it, as Explorer's header does.
                 let h = l.header;
                 if x >= h.left && x < h.right && y >= h.top && y < h.bottom {
-                    if let Some(c) = column_at(&column_lefts(h.left, h.right, s.content.columns.len().max(1)), x).filter(|&c| c < s.content.columns.len()) {
+                    if let Some(c) = column_at(
+                        &column_lefts(h.left, h.right, s.content.columns.len().max(1)),
+                        x,
+                    )
+                    .filter(|&c| c < s.content.columns.len())
+                    {
                         s.sort = Some(next_sort(s.sort, c, true));
                         resort(hwnd, s);
                     }
@@ -1509,10 +1963,16 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             // Clicking the name of the only selected entry again renames it (when the release is not a drag or a double-click).
             let (cx, cy) = (lparam.0 as i16 as i32, (lparam.0 >> 16) as i16 as i32);
             s.again = hit.filter(|&e| {
-                msg == WM_LBUTTONDOWN && !ctrl && !shift && s.selected[e] && s.selected.iter().filter(|&&b| b).count() == 1 && s.edit.is_invalid() && {
-                    let r = name_rect(hwnd, s, e);
-                    cx >= r.left && cx < r.right && cy >= r.top && cy < r.bottom
-                }
+                msg == WM_LBUTTONDOWN
+                    && !ctrl
+                    && !shift
+                    && s.selected[e]
+                    && s.selected.iter().filter(|&&b| b).count() == 1
+                    && s.edit.is_invalid()
+                    && {
+                        let r = name_rect(hwnd, s, e);
+                        cx >= r.left && cx < r.right && cy >= r.top && cy < r.bottom
+                    }
             });
             match hit {
                 Some(e) if msg == WM_LBUTTONDOWN && ctrl => {
@@ -1533,14 +1993,21 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         }
         WM_LBUTTONUP => {
             let again = s.again.take();
-            if s.press.take().is_some() && let Some(e) = again.filter(|&e| entry_at(hwnd, s, lparam) == Some(e)) {
+            if s.press.take().is_some()
+                && let Some(e) = again.filter(|&e| entry_at(hwnd, s, lparam) == Some(e))
+            {
                 let _ = SetTimer(Some(hwnd), RENAME_TIMER, GetDoubleClickTime(), None);
                 s.rename_at = Some(e);
             }
         }
         WM_TIMER if wparam.0 == RENAME_TIMER => {
             let _ = KillTimer(Some(hwnd), RENAME_TIMER);
-            let index = s.rename_at.take().filter(|&e| s.selected.get(e) == Some(&true) && GetFocus() == hwnd).and_then(|e| s.entry(e)).map(|x| x.index);
+            let index = s
+                .rename_at
+                .take()
+                .filter(|&e| s.selected.get(e) == Some(&true) && GetFocus() == hwnd)
+                .and_then(|e| s.entry(e))
+                .map(|x| x.index);
             // begin_rename reads the state itself: `s` is not used after it.
             if let Some(index) = index {
                 let _ = begin_rename(hwnd, index);
@@ -1549,18 +2016,25 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         WM_LBUTTONDBLCLK => {
             cancel_rename(hwnd, s);
             s.press = None;
-            if let Some(index) = entry_at(hwnd, s, lparam).and_then(|e| s.entry(e)).map(|x| x.index) {
+            if let Some(index) = entry_at(hwnd, s, lparam).and_then(|e| s.entry(e)).map(|x| x.index)
+            {
                 notify(hwnd, HN_ACTIVATE, index);
             }
         }
         // Shift+F10 and the Menu key: the focused entry's menu, else the background's.
         WM_CONTEXTMENU if lparam.0 as i32 == -1 => {
-            let index = s.focus.filter(|&e| s.pill.is_none() && s.selected[e]).and_then(|e| s.entry(e)).map_or(usize::MAX, |x| x.index);
+            let index = s
+                .focus
+                .filter(|&e| s.pill.is_none() && s.selected[e])
+                .and_then(|e| s.entry(e))
+                .map_or(usize::MAX, |x| x.index);
             notify(hwnd, HN_CONTEXT_KEY, index);
         }
         WM_RBUTTONUP => {
             s.press = None;
-            let index = entry_at(hwnd, s, lparam).and_then(|e| s.entry(e)).map_or(usize::MAX, |x| x.index);
+            let index = entry_at(hwnd, s, lparam)
+                .and_then(|e| s.entry(e))
+                .map_or(usize::MAX, |x| x.index);
             notify(hwnd, HN_CONTEXT, index);
         }
         WM_KEYDOWN => {
@@ -1569,8 +2043,18 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             let ctrl = GetKeyState(VK_CONTROL.0 as i32) < 0;
             let shift = GetKeyState(VK_SHIFT.0 as i32) < 0;
             match key {
-                VK_UP | VK_DOWN | VK_LEFT | VK_RIGHT | VK_SPACE | VK_RETURN if s.pill.is_some() => pill_key(hwnd, s, s.pill.unwrap_or_default(), key, ctrl, shift),
-                VK_UP | VK_DOWN if to_pills(s.count(), s.content.tiles.len(), current_layout(hwnd, s).per_row, s.focus, key) => {
+                VK_UP | VK_DOWN | VK_LEFT | VK_RIGHT | VK_SPACE | VK_RETURN if s.pill.is_some() => {
+                    pill_key(hwnd, s, s.pill.unwrap_or_default(), key, ctrl, shift)
+                }
+                VK_UP | VK_DOWN
+                    if to_pills(
+                        s.count(),
+                        s.content.tiles.len(),
+                        current_layout(hwnd, s).per_row,
+                        s.focus,
+                        key,
+                    ) =>
+                {
                     s.pill = PILLS.iter().position(|p| p.0 == s.filter);
                     let _ = InvalidateRect(Some(hwnd), None, false);
                     announce(hwnd, s);
@@ -1582,11 +2066,20 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     let to = match key {
                         // A page: Up/Down until the entry's top has moved by the page's height.
                         VK_PRIOR | VK_NEXT => {
-                            let (arrow, page) = if key == VK_NEXT { (VK_DOWN, 1) } else { (VK_UP, -1) };
-                            let (mut e, top0) = (s.focus, s.focus.map_or(0, |f| entry_rect(&l, nt, f).top));
-                            while let Some(next) = step(n, nt, l.per_row, e, arrow).filter(|&x| Some(x) != e) {
+                            let (arrow, page) = if key == VK_NEXT {
+                                (VK_DOWN, 1)
+                            } else {
+                                (VK_UP, -1)
+                            };
+                            let (mut e, top0) =
+                                (s.focus, s.focus.map_or(0, |f| entry_rect(&l, nt, f).top));
+                            while let Some(next) =
+                                step(n, nt, l.per_row, e, arrow).filter(|&x| Some(x) != e)
+                            {
                                 e = Some(next);
-                                if (entry_rect(&l, nt, next).top - top0) * page >= client(hwnd).bottom {
+                                if (entry_rect(&l, nt, next).top - top0) * page
+                                    >= client(hwnd).bottom
+                                {
                                     break;
                                 }
                             }
@@ -1637,12 +2130,23 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         }
         WM_CHAR => {
             let now = GetMessageTime() as u32;
-            let (typed, needle) = crate::list::type_ahead(&s.typed, s.typed_at, now, char::from_u32(wparam.0 as u32).unwrap_or('\0'));
+            let (typed, needle) = crate::list::type_ahead(
+                &s.typed,
+                s.typed_at,
+                now,
+                char::from_u32(wparam.0 as u32).unwrap_or('\0'),
+            );
             if !needle.is_empty() {
                 s.typed = typed;
                 s.typed_at = now;
-                let start = if needle.chars().count() == 1 { s.focus.map_or(0, |f| f + 1) } else { s.focus.unwrap_or(0) };
-                let found = crate::list::find_prefix(s.count(), start, true, &needle, |e| s.entry(e).map(|x| x.name.clone()).unwrap_or_default());
+                let start = if needle.chars().count() == 1 {
+                    s.focus.map_or(0, |f| f + 1)
+                } else {
+                    s.focus.unwrap_or(0)
+                };
+                let found = crate::list::find_prefix(s.count(), start, true, &needle, |e| {
+                    s.entry(e).map(|x| x.name.clone()).unwrap_or_default()
+                });
                 if let Some(e) = found {
                     s.pill = None;
                     select_only(s, Some(e));
@@ -1677,7 +2181,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             && !windows::Win32::UI::WindowsAndMessaging::InSendMessage().as_bool()
             && take_drag_image_grant(hwnd) =>
         {
-            return LRESULT(drag_image(s, &mut *(lparam.0 as *mut windows::Win32::UI::Shell::SHDRAGIMAGE)) as isize);
+            return LRESULT(drag_image(
+                s,
+                &mut *(lparam.0 as *mut windows::Win32::UI::Shell::SHDRAGIMAGE),
+            ) as isize);
         }
         _ => {
             let r = DefWindowProcW(hwnd, msg, wparam, lparam);
@@ -1702,7 +2209,12 @@ unsafe fn text(dc: HDC, s: &str, r: RECT, flags: DRAW_TEXT_FORMAT) {
 
 unsafe fn draw_bitmap(dc: HDC, bmp: HBITMAP, x: i32, y: i32, size: i32) {
     let mut bm = BITMAP::default();
-    if GetObjectW(bmp.into(), size_of::<BITMAP>() as i32, Some(&mut bm as *mut _ as *mut c_void)) == 0 {
+    if GetObjectW(
+        bmp.into(),
+        size_of::<BITMAP>() as i32,
+        Some(&mut bm as *mut _ as *mut c_void),
+    ) == 0
+    {
         return;
     }
     let (w, h) = (bm.bmWidth, bm.bmHeight.abs());
@@ -1712,8 +2224,25 @@ unsafe fn draw_bitmap(dc: HDC, bmp: HBITMAP, x: i32, y: i32, size: i32) {
     let src = CreateCompatibleDC(Some(dc));
     let old = SelectObject(src, bmp.into());
     crate::rtl::match_dc(src, dc);
-    let bf = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: 255, AlphaFormat: AC_SRC_ALPHA as u8 };
-    let _ = AlphaBlend(dc, x + (size - dw) / 2, y + (size - dh) / 2, dw, dh, src, 0, 0, w, h, bf);
+    let bf = BLENDFUNCTION {
+        BlendOp: AC_SRC_OVER as u8,
+        BlendFlags: 0,
+        SourceConstantAlpha: 255,
+        AlphaFormat: AC_SRC_ALPHA as u8,
+    };
+    let _ = AlphaBlend(
+        dc,
+        x + (size - dw) / 2,
+        y + (size - dh) / 2,
+        dw,
+        dh,
+        src,
+        0,
+        0,
+        w,
+        h,
+        bf,
+    );
     SelectObject(src, old);
     let _ = DeleteDC(src);
 }
@@ -1737,7 +2266,11 @@ unsafe fn paint(hwnd: HWND, s: &mut State) {
     SetBkMode(dc, TRANSPARENT);
     // Positions inside the boxes follow the text size like `current_layout`; icons stay at the window's DPI.
     let sc = |v: i32| scale(v, theme::text_dpi(dpi));
-    let dy = |r: RECT| RECT { top: r.top - s.scroll, bottom: r.bottom - s.scroll, ..r };
+    let dy = |r: RECT| RECT {
+        top: r.top - s.scroll,
+        bottom: r.bottom - s.scroll,
+        ..r
+    };
     let one = DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS;
     let ui = ui_font(s);
     let focused = GetFocus() == hwnd;
@@ -1745,7 +2278,11 @@ unsafe fn paint(hwnd: HWND, s: &mut State) {
     // Contrast: the keyboard focus is a rectangle, hover an outline, selection always the full HIGHLIGHT.
     let fill_for = |e: usize| -> Option<u32> {
         if picked(e) {
-            Some(if focused || t.contrast.is_some() { t.selection } else { theme::blend(t.selection, t.surface, 0.4) })
+            Some(if focused || t.contrast.is_some() {
+                t.selection
+            } else {
+                theme::blend(t.selection, t.surface, 0.4)
+            })
         } else if s.hover == Some(e) {
             Some(theme::hover(t))
         } else {
@@ -1772,9 +2309,25 @@ unsafe fn paint(hwnd: HWND, s: &mut State) {
     let title = dy(l.title);
     SetTextColor(dc, COLORREF(t.text));
     SelectObject(dc, s.fonts.glyph.into());
-    text(dc, "\u{E70D}", RECT { right: title.left + sc(20), ..title }, one);
+    text(
+        dc,
+        "\u{E70D}",
+        RECT {
+            right: title.left + sc(20),
+            ..title
+        },
+        one,
+    );
     SelectObject(dc, s.fonts.title.into());
-    text(dc, tr("home.quick_access"), RECT { left: title.left + sc(24), ..title }, one);
+    text(
+        dc,
+        tr("home.quick_access"),
+        RECT {
+            left: title.left + sc(24),
+            ..title
+        },
+        one,
+    );
 
     let n = s.content.tiles.len();
     for (i, e) in s.content.tiles.iter().enumerate() {
@@ -1786,13 +2339,24 @@ unsafe fn paint(hwnd: HWND, s: &mut State) {
             theme::fill_round(dc, &r, c, sc(8));
         }
         hot(dc, i, &r, sc(8));
-        let sel = |c: u32| if picked(i) { theme::on_selection(t, c) } else { c };
+        let sel = |c: u32| {
+            if picked(i) {
+                theme::on_selection(t, c)
+            } else {
+                c
+            }
+        };
         let (icon, x) = (scale(40, dpi), r.left + scale(12, dpi));
         let iy = r.top + (r.bottom - r.top - icon) / 2;
         match s.icon(i) {
             Some(b) => draw_bitmap(dc, b, x, iy, icon),
             None => {
-                let ph = RECT { left: x, top: iy, right: x + icon, bottom: iy + icon };
+                let ph = RECT {
+                    left: x,
+                    top: iy,
+                    right: x + icon,
+                    bottom: iy + icon,
+                };
                 theme::fill_round(dc, &ph, theme::hover(t), sc(6));
                 if let Some(c) = t.contrast {
                     theme::outline_round(dc, &ph, c.gray, sc(6), 1);
@@ -1821,17 +2385,49 @@ unsafe fn paint(hwnd: HWND, s: &mut State) {
             theme::fill_round(dc, &p, t.selection, (p.bottom - p.top) / 2);
             // The active filter's mark beside its fill: a 2 px accent line along the lower edge.
             let inset = sc(12).min((p.right - p.left) / 5).max((p.bottom - p.top) / 2);
-            theme::fill_round(dc, &RECT { left: p.left + inset, top: p.bottom - sc(2).max(1), right: p.right - inset, bottom: p.bottom }, theme::on_selection(t, t.accent), 0);
+            theme::fill_round(
+                dc,
+                &RECT {
+                    left: p.left + inset,
+                    top: p.bottom - sc(2).max(1),
+                    right: p.right - inset,
+                    bottom: p.bottom,
+                },
+                theme::on_selection(t, t.accent),
+                0,
+            );
         }
-        SetTextColor(dc, COLORREF(if on { theme::on_selection(t, t.text) } else { t.secondary_text }));
+        SetTextColor(
+            dc,
+            COLORREF(if on {
+                theme::on_selection(t, t.text)
+            } else {
+                t.secondary_text
+            }),
+        );
         text(dc, tr(label), p, one | DT_CENTER);
         if focused && s.pill == Some(i) {
             if t.contrast.is_some() {
                 SetTextColor(dc, COLORREF(t.text));
                 SetBkColor(dc, COLORREF(t.surface));
-                let _ = DrawFocusRect(dc, &RECT { left: p.left + 1, top: p.top + 1, right: p.right - 1, bottom: p.bottom - 1 });
+                let _ = DrawFocusRect(
+                    dc,
+                    &RECT {
+                        left: p.left + 1,
+                        top: p.top + 1,
+                        right: p.right - 1,
+                        bottom: p.bottom - 1,
+                    },
+                );
             } else {
-                theme::focus_ring(dc, &p, t, if on { t.selection } else { t.surface }, (p.bottom - p.top) / 2, dpi);
+                theme::focus_ring(
+                    dc,
+                    &p,
+                    t,
+                    if on { t.selection } else { t.surface },
+                    (p.bottom - p.top) / 2,
+                    dpi,
+                );
             }
         }
     }
@@ -1843,40 +2439,105 @@ unsafe fn paint(hwnd: HWND, s: &mut State) {
         let left = cols[c] + if c == 0 { sc(12) } else { 0 };
         let sorted = s.sort.filter(|&(k, _)| k == c);
         let arrow = if sorted.is_some() { sc(14) } else { 0 };
-        text(dc, title, RECT { left, right: col_right(c) - arrow, ..header }, one);
+        text(
+            dc,
+            title,
+            RECT {
+                left,
+                right: col_right(c) - arrow,
+                ..header
+            },
+            one,
+        );
         if let Some((_, desc)) = sorted {
             SelectObject(dc, s.fonts.small_glyph.into());
-            text(dc, if desc { "\u{E70D}" } else { "\u{E70E}" }, RECT { left: col_right(c) - arrow, right: col_right(c), ..header }, one);
+            text(
+                dc,
+                if desc { "\u{E70D}" } else { "\u{E70E}" },
+                RECT {
+                    left: col_right(c) - arrow,
+                    right: col_right(c),
+                    ..header
+                },
+                one,
+            );
             SelectObject(dc, ui.into());
         }
     }
     if s.shown.is_empty() {
         let empty = PILLS.iter().find(|p| p.0 == s.filter).map_or("", |p| tr(p.2));
-        text(dc, empty, RECT { left: header.left + sc(12), ..dy(l.empty) }, one);
+        text(
+            dc,
+            empty,
+            RECT {
+                left: header.left + sc(12),
+                ..dy(l.empty)
+            },
+            one,
+        );
     }
     for (i, e) in s.shown.iter().map(|&r| &s.content.rows[r]).enumerate() {
         let r = dy(l.rows[i]);
         if r.bottom < 0 || r.top > ch {
             continue;
         }
-        let pill = RECT { top: r.top + sc(1), bottom: r.bottom - sc(1), ..r };
+        let pill = RECT {
+            top: r.top + sc(1),
+            bottom: r.bottom - sc(1),
+            ..r
+        };
         if let Some(c) = fill_for(n + i) {
             theme::fill_round(dc, &pill, c, sc(6));
         }
         hot(dc, n + i, &pill, sc(6));
-        let sel = |c: u32| if picked(n + i) { theme::on_selection(t, c) } else { c };
+        let sel = |c: u32| {
+            if picked(n + i) {
+                theme::on_selection(t, c)
+            } else {
+                c
+            }
+        };
         let (icon, x) = (scale(20, dpi), r.left + sc(12));
         if let Some(b) = s.icon(n + i) {
             draw_bitmap(dc, b, x, r.top + (r.bottom - r.top - icon) / 2, icon);
         }
         let tx = r.left + sc(42);
         SetTextColor(dc, COLORREF(sel(t.text)));
-        text(dc, &e.name, RECT { left: tx, top: r.top + sc(4), right: col_right(0), bottom: r.top + sc(26) }, one);
+        text(
+            dc,
+            &e.name,
+            RECT {
+                left: tx,
+                top: r.top + sc(4),
+                right: col_right(0),
+                bottom: r.top + sc(26),
+            },
+            one,
+        );
         SetTextColor(dc, COLORREF(sel(t.secondary_text)));
-        text(dc, &e.subtitle, RECT { left: tx, top: r.top + sc(24), right: col_right(0), bottom: r.top + sc(44) }, one);
+        text(
+            dc,
+            &e.subtitle,
+            RECT {
+                left: tx,
+                top: r.top + sc(24),
+                right: col_right(0),
+                bottom: r.top + sc(44),
+            },
+            one,
+        );
         SetTextColor(dc, COLORREF(sel(t.text)));
         for (c, cell) in e.cells.iter().enumerate().take(cols.len().saturating_sub(1)) {
-            text(dc, cell, RECT { left: cols[c + 1], right: col_right(c + 1), ..r }, one);
+            text(
+                dc,
+                cell,
+                RECT {
+                    left: cols[c + 1],
+                    right: col_right(c + 1),
+                    ..r
+                },
+                one,
+            );
         }
     }
 
@@ -1897,20 +2558,42 @@ mod tests {
         let none = HashSet::new();
         let (local, unc, cloud) = (r"C:\Users\x\a.txt", r"\\srv\share\b.txt", "C7827.mp4");
         for show_cloud in [true, false] {
-            assert!(shown(local, false, show_cloud, &none), "a local file always shows");
-            assert!(shown(unc, false, show_cloud, &none), "so does a network file");
-            assert_eq!(shown(cloud, false, show_cloud, &none), show_cloud, "a cloud recent file follows the switch");
-            assert_eq!(shown(r"C:\Users\x\s.docx", true, show_cloud, &none), show_cloud, "so does a file shared with the user");
+            assert!(
+                shown(local, false, show_cloud, &none),
+                "a local file always shows"
+            );
+            assert!(
+                shown(unc, false, show_cloud, &none),
+                "so does a network file"
+            );
+            assert_eq!(
+                shown(cloud, false, show_cloud, &none),
+                show_cloud,
+                "a cloud recent file follows the switch"
+            );
+            assert_eq!(
+                shown(r"C:\Users\x\s.docx", true, show_cloud, &none),
+                show_cloud,
+                "so does a file shared with the user"
+            );
         }
-        let hidden: HashSet<String> = ["c7827.mp4".to_string(), r"c:\users\x\a.txt".to_string()].into();
-        assert!(!shown(cloud, false, true, &hidden), "a hidden row never shows");
-        assert!(!shown(r"C:\USERS\X\A.TXT", false, true, &hidden), "matched ignoring case");
+        let hidden: HashSet<String> =
+            ["c7827.mp4".to_string(), r"c:\users\x\a.txt".to_string()].into();
+        assert!(
+            !shown(cloud, false, true, &hidden),
+            "a hidden row never shows"
+        );
+        assert!(
+            !shown(r"C:\USERS\X\A.TXT", false, true, &hidden),
+            "matched ignoring case"
+        );
         assert!(shown(unc, false, true, &hidden));
     }
 
     #[test]
     fn hidden_list_round_trips_ignoring_case() {
-        let dir = std::env::temp_dir().join(format!("rexplorer-home-hidden-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("rexplorer-home-hidden-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("home_hidden.txt");
         let _ = std::fs::remove_file(&path);
@@ -1919,11 +2602,22 @@ mod tests {
         edit_hidden(&mut r, &["C7827.mp4".into(), r"C:\a\B.txt".into()], true);
         // Another window's view of the file.
         let mut other = Recent::load_capped(path.clone(), HIDDEN_CAP);
-        assert_eq!(hidden_keys(&mut other), HashSet::from(["c7827.mp4".to_string(), r"c:\a\b.txt".to_string()]));
+        assert_eq!(
+            hidden_keys(&mut other),
+            HashSet::from(["c7827.mp4".to_string(), r"c:\a\b.txt".to_string()])
+        );
         edit_hidden(&mut other, &["c7827.MP4".into()], false);
-        assert_eq!(hidden_keys(&mut r), HashSet::from([r"c:\a\b.txt".to_string()]), "shown again ignoring case, seen by the first");
+        assert_eq!(
+            hidden_keys(&mut r),
+            HashSet::from([r"c:\a\b.txt".to_string()]),
+            "shown again ignoring case, seen by the first"
+        );
         edit_hidden(&mut r, &[r"c:\A\b.txt".into()], true);
-        assert_eq!(std::fs::read_to_string(&path).unwrap().lines().count(), 1, "hiding again does not repeat it");
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap().lines().count(),
+            1,
+            "hiding again does not repeat it"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1944,13 +2638,37 @@ mod tests {
             shared: false,
         };
         unsafe {
-            let parent = CreateWindowExW(WINDOW_EX_STYLE(0), w!("STATIC"), PCWSTR::null(), WS_OVERLAPPEDWINDOW, 0, 0, 1000, 700, None, None, None, None).unwrap();
+            let parent = CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                w!("STATIC"),
+                PCWSTR::null(),
+                WS_OVERLAPPEDWINDOW,
+                0,
+                0,
+                1000,
+                700,
+                None,
+                None,
+                None,
+                None,
+            )
+            .unwrap();
             let h = create(parent, 9).unwrap();
             let _ = MoveWindow(h, 0, 0, 956, 600, false);
-            set_content(h, Content { columns: vec!["Name".into()], tiles: vec![entry(0, "C:/t", false, true)], rows: vec![entry(1, "C:/r.txt", true, false)] });
+            set_content(
+                h,
+                Content {
+                    columns: vec!["Name".into()],
+                    tiles: vec![entry(0, "C:/t", false, true)],
+                    rows: vec![entry(1, "C:/r.txt", true, false)],
+                },
+            );
             let l = current_layout(h, state(h).unwrap());
             let screen = |r: RECT| {
-                let mut p = windows::Win32::Foundation::POINT { x: r.left + 10, y: r.top + 10 };
+                let mut p = windows::Win32::Foundation::POINT {
+                    x: r.left + 10,
+                    y: r.top + 10,
+                };
                 let _ = ClientToScreen(h, &mut p);
                 p
             };
@@ -1964,7 +2682,10 @@ mod tests {
 
     #[test]
     fn the_drag_image_grant_is_one_request_of_one_window() {
-        let (a, b) = (HWND(std::ptr::without_provenance_mut(0x10)), HWND(std::ptr::without_provenance_mut(0x20)));
+        let (a, b) = (
+            HWND(std::ptr::without_provenance_mut(0x10)),
+            HWND(std::ptr::without_provenance_mut(0x20)),
+        );
         assert!(!take_drag_image_grant(a), "no drag");
         let g = grant_drag_image(a);
         assert!(!take_drag_image_grant(b), "another window's request");
@@ -1985,23 +2706,66 @@ mod tests {
     #[test]
     fn sort_picks_and_orders_rows() {
         // Name ascending first, Date modified and Size descending first; a click on the same column flips, the menu keeps.
-        assert_eq!((next_sort(None, 0, true), next_sort(None, 1, true), next_sort(None, 3, false)), ((0, false), (1, true), (3, true)));
-        assert_eq!((next_sort(Some((1, true)), 1, true), next_sort(Some((1, true)), 1, false)), ((1, false), (1, true)));
-        assert_eq!(next_sort(Some((1, false)), 2, true), (2, false), "another column starts in its own direction");
+        assert_eq!(
+            (
+                next_sort(None, 0, true),
+                next_sort(None, 1, true),
+                next_sort(None, 3, false)
+            ),
+            ((0, false), (1, true), (3, true))
+        );
+        assert_eq!(
+            (
+                next_sort(Some((1, true)), 1, true),
+                next_sort(Some((1, true)), 1, false)
+            ),
+            ((1, false), (1, true))
+        );
+        assert_eq!(
+            next_sort(Some((1, false)), 2, true),
+            (2, false),
+            "another column starts in its own direction"
+        );
         assert_eq!(next_sort(None, 9, true), (9, false));
         // Per row: the name, then the sort keys of Date modified, Type and Size.
-        let rows = [["b10.txt", "2026/01/02:10:00:00.000", "", "900"], ["B2.txt", "2025/12/31:23:00:00.000", "", "10000"], ["a.txt", "", "", "5"]];
+        let rows = [
+            ["b10.txt", "2026/01/02:10:00:00.000", "", "900"],
+            ["B2.txt", "2025/12/31:23:00:00.000", "", "10000"],
+            ["a.txt", "", "", "5"],
+        ];
         let sorted = |sort| {
             let mut shown = vec![0, 1, 2];
-            order(&mut shown, sort, |r, c| rows[r].get(c).copied().unwrap_or(""));
+            order(&mut shown, sort, |r, c| {
+                rows[r].get(c).copied().unwrap_or("")
+            });
             shown
         };
         assert_eq!(sorted(None), [0, 1, 2], "the shell's order");
-        assert_eq!(sorted(Some((0, false))), [2, 1, 0], "names in natural order, case-insensitive");
-        assert_eq!(sorted(Some((1, true))), [0, 1, 2], "newest first; no date last");
+        assert_eq!(
+            sorted(Some((0, false))),
+            [2, 1, 0],
+            "names in natural order, case-insensitive"
+        );
+        assert_eq!(
+            sorted(Some((1, true))),
+            [0, 1, 2],
+            "newest first; no date last"
+        );
         assert_eq!(sorted(Some((3, true))), [1, 0, 2], "sizes as numbers");
-        assert_eq!(sorted(Some((7, false))), [0, 1, 2], "a column past the keys keeps the order");
-        assert_eq!((column_at(&[0, 450, 633], 10), column_at(&[0, 450, 633], 500), column_at(&[0, 450, 633], 9999), column_at(&[5], 0)), (Some(0), Some(1), Some(2), None));
+        assert_eq!(
+            sorted(Some((7, false))),
+            [0, 1, 2],
+            "a column past the keys keeps the order"
+        );
+        assert_eq!(
+            (
+                column_at(&[0, 450, 633], 10),
+                column_at(&[0, 450, 633], 500),
+                column_at(&[0, 450, 633], 9999),
+                column_at(&[5], 0)
+            ),
+            (Some(0), Some(1), Some(2), None)
+        );
     }
 
     #[test]
@@ -2027,14 +2791,30 @@ mod tests {
     #[test]
     fn subtitles_relative_to_the_profile() {
         let p = r"C:\Users\v";
-        assert_eq!(parent_label(r"C:\Users\v\Escritorio\project\dist", p), r"Escritorio\project");
+        assert_eq!(
+            parent_label(r"C:\Users\v\Escritorio\project\dist", p),
+            r"Escritorio\project"
+        );
         assert_eq!(parent_label(r"C:\Users\v\Downloads", p), "Stored locally");
-        assert_eq!(parent_label(r"C:\Users\v\Downloads\a.txt", r"C:\Users\v\"), "Downloads");
-        assert_eq!(parent_label(r"C:\Users\vx\a.txt", p), r"C:\Users\vx", "a name prefix is no parent");
+        assert_eq!(
+            parent_label(r"C:\Users\v\Downloads\a.txt", r"C:\Users\v\"),
+            "Downloads"
+        );
+        assert_eq!(
+            parent_label(r"C:\Users\vx\a.txt", p),
+            r"C:\Users\vx",
+            "a name prefix is no parent"
+        );
         assert_eq!(parent_label(r"D:\x\y.txt", p), r"D:\x");
-        assert_eq!(parent_label("::{645FF040-5081-101B-9F08-00AA002F954E}", p), "");
+        assert_eq!(
+            parent_label("::{645FF040-5081-101B-9F08-00AA002F954E}", p),
+            ""
+        );
         assert_eq!(parent_label("a.mp4", p), "");
-        assert_eq!(parent_label(r"C:\Users\vé\ñ\a.txt", r"C:\Users\v"), r"C:\Users\vé\ñ");
+        assert_eq!(
+            parent_label(r"C:\Users\vé\ñ\a.txt", r"C:\Users\v"),
+            r"C:\Users\vé\ñ"
+        );
     }
 
     /// `layout` at 100 % text with a 17 px line.
@@ -2051,26 +2831,57 @@ mod tests {
         assert_eq!(l.tiles[0].bottom - l.tiles[0].top, 20 + 98 + 5);
         // A tile's lines stay inside it, the pin slot after them.
         let [name, sub, pin] = tile_parts(l.tiles[0], 120, 49, true);
-        assert!(name.top >= l.tiles[0].top && sub.bottom <= l.tiles[0].bottom && name.right < pin.left && pin.right < l.tiles[0].right);
+        assert!(
+            name.top >= l.tiles[0].top
+                && sub.bottom <= l.tiles[0].bottom
+                && name.right < pin.left
+                && pin.right < l.tiles[0].right
+        );
     }
 
     #[test]
     fn layout_wraps_tiles_and_stacks_sections() {
         // 2 * 20 padding: 916 px hold three 240 px targets, stretched to 300 each with gaps of 8.
         let l = layout5(956, 4, 2, &[80, 90, 70], 96);
-        assert_eq!((l.tiles[0].left, l.tiles[2].left, l.tiles[3].left), (20, 636, 20));
+        assert_eq!(
+            (l.tiles[0].left, l.tiles[2].left, l.tiles[3].left),
+            (20, 636, 20)
+        );
         assert_eq!(l.tiles[3].top, l.tiles[0].bottom + 8);
         assert_eq!(l.pills[0].top, l.tiles[3].bottom + 20);
-        assert_eq!((l.pills[0].right - l.pills[0].left, l.pills[1].left, l.pills[2].left), (80, 108, 206), "side by side, 8 apart");
+        assert_eq!(
+            (
+                l.pills[0].right - l.pills[0].left,
+                l.pills[1].left,
+                l.pills[2].left
+            ),
+            (80, 108, 206),
+            "side by side, 8 apart"
+        );
         assert_eq!(l.rows[0].top, l.header.bottom);
         assert_eq!(l.rows[1].bottom - l.rows[1].top, 48);
         assert_eq!(l.height, l.rows[1].bottom + 20);
         // Too narrow for one: still one per row.
         let l = layout5(200, 2, 0, &[80], 96);
-        assert_eq!((l.tiles[1].left, l.tiles[1].top), (12, l.tiles[0].bottom + 8));
-        assert_eq!((l.tiles[0].left, l.tiles[0].right), (12, 188), "and no wider than the pane, inside its (narrow) padding");
-        assert_eq!(l.empty.bottom - l.empty.top, 48, "the empty line takes a row");
-        assert_eq!(layout5(1912, 4, 2, &[80], 192).tiles[0].right - layout5(1912, 4, 2, &[80], 192).tiles[0].left, 600);
+        assert_eq!(
+            (l.tiles[1].left, l.tiles[1].top),
+            (12, l.tiles[0].bottom + 8)
+        );
+        assert_eq!(
+            (l.tiles[0].left, l.tiles[0].right),
+            (12, 188),
+            "and no wider than the pane, inside its (narrow) padding"
+        );
+        assert_eq!(
+            l.empty.bottom - l.empty.top,
+            48,
+            "the empty line takes a row"
+        );
+        assert_eq!(
+            layout5(1912, 4, 2, &[80], 192).tiles[0].right
+                - layout5(1912, 4, 2, &[80], 192).tiles[0].left,
+            600
+        );
     }
 
     #[test]
@@ -2085,7 +2896,10 @@ mod tests {
                 assert!(r.left >= 12 * dpi as i32 / 96 && r.bottom <= l.height);
                 assert_eq!((r.top == l.tiles[0].top), i < l.per_row);
                 assert_eq!(r.left == l.tiles[0].left, i % l.per_row == 0);
-                assert!(l.tiles[..i].iter().all(|o| o.right <= r.left || o.left >= r.right || o.bottom <= r.top || o.top >= r.bottom));
+                assert!(l.tiles[..i].iter().all(|o| o.right <= r.left
+                    || o.left >= r.right
+                    || o.bottom <= r.top
+                    || o.top >= r.bottom));
             }
             assert!(l.pills[0].top >= l.tiles[8].bottom);
         }
@@ -2102,12 +2916,40 @@ mod tests {
         assert_eq!(step(5, 5, 1, Some(2), VK_HOME), Some(0));
         assert_eq!(step(0, 0, 1, None, VK_DOWN), None);
         // No tiles at all (nothing pinned, frequent folders hidden): the first row stays put.
-        assert_eq!((step(3, 0, 3, Some(0), VK_UP), step(3, 0, 3, Some(0), VK_PRIOR)), (Some(0), Some(0)));
+        assert_eq!(
+            (
+                step(3, 0, 3, Some(0), VK_UP),
+                step(3, 0, 3, Some(0), VK_PRIOR)
+            ),
+            (Some(0), Some(0))
+        );
         // 7 tiles in rows of 3 (0 1 2 / 3 4 5 / 6), then 2 table rows (7, 8).
         let k = |f, key| step(9, 7, 3, Some(f), key);
-        assert_eq!((k(1, VK_DOWN), k(4, VK_DOWN), k(5, VK_DOWN)), (Some(4), Some(6), Some(6)), "a short last row: its last tile");
-        assert_eq!((k(0, VK_DOWN), k(4, VK_UP), k(1, VK_UP), k(2, VK_RIGHT), k(3, VK_LEFT)), (Some(3), Some(1), Some(1), Some(3), Some(2)));
-        assert_eq!((k(6, VK_DOWN), k(7, VK_UP), k(7, VK_DOWN), k(8, VK_UP), k(8, VK_DOWN)), (Some(7), Some(6), Some(8), Some(7), Some(8)));
+        assert_eq!(
+            (k(1, VK_DOWN), k(4, VK_DOWN), k(5, VK_DOWN)),
+            (Some(4), Some(6), Some(6)),
+            "a short last row: its last tile"
+        );
+        assert_eq!(
+            (
+                k(0, VK_DOWN),
+                k(4, VK_UP),
+                k(1, VK_UP),
+                k(2, VK_RIGHT),
+                k(3, VK_LEFT)
+            ),
+            (Some(3), Some(1), Some(1), Some(3), Some(2))
+        );
+        assert_eq!(
+            (
+                k(6, VK_DOWN),
+                k(7, VK_UP),
+                k(7, VK_DOWN),
+                k(8, VK_UP),
+                k(8, VK_DOWN)
+            ),
+            (Some(7), Some(6), Some(8), Some(7), Some(8))
+        );
         // The first table row goes up to the first tile of the last row of tiles.
         assert_eq!(step(9, 6, 3, Some(6), VK_UP), Some(3));
         assert_eq!(column_lefts(0, 1000, 4), [0, 450, 633, 816]);
@@ -2115,7 +2957,12 @@ mod tests {
 
     static LAST: std::sync::Mutex<Vec<(u32, usize)>> = std::sync::Mutex::new(Vec::new());
 
-    unsafe extern "system" fn parent_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    unsafe extern "system" fn parent_proc(
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
         if msg == WM_NOTIFY {
             let nm = &*(lparam.0 as *const NmHome);
             LAST.lock().unwrap().push((nm.hdr.code, nm.index));
@@ -2124,17 +2971,30 @@ mod tests {
         DefWindowProcW(hwnd, msg, wparam, lparam)
     }
 
+    // env: real shell/font state of this machine; gated where the machine cannot provide it.
     #[test]
     fn real_home_content_and_the_window() {
         let _com = ComInit::sta();
         // The real Home folder: its pinned folders become tiles (on any machine: Quick Access pins some).
-        let home = ShellFolder::parse("shell:::{F874310E-B6B7-47DC-BC84-B9E6B38F5903}").unwrap();
+        // Some Windows installs have no Home namespace; the app omits it there, and so does this test.
+        let Ok(home) = ShellFolder::parse("shell:::{F874310E-B6B7-47DC-BC84-B9E6B38F5903}") else {
+            return;
+        };
         let items = home.enumerate().unwrap();
         // ShellItem::property_bool reads System.Home.IsPinned, a VT_BOOL, on every folder of Home.
-        assert!(items.iter().filter(|i| i.is_folder()).all(|i| i.property_bool(&IS_PINNED).is_some()));
+        assert!(
+            items
+                .iter()
+                .filter(|i| i.is_folder())
+                .all(|i| i.property_bool(&IS_PINNED).is_some())
+        );
         let mut c = build(&home, &items);
         assert!(!c.tiles.is_empty(), "Home has pinned folders");
-        assert_eq!(c.columns.len(), 6, "Name, Date modified, Type, Size, Activity, Status");
+        assert_eq!(
+            c.columns.len(),
+            6,
+            "Name, Date modified, Type, Size, Activity, Status"
+        );
         assert!(c.rows.iter().all(|r| r.cells.len() == 5 && r.sort_keys.len() == 5));
         for (i, e) in c.tiles.iter_mut().chain(c.rows.iter_mut()).enumerate() {
             e.index = 100 + i;
@@ -2145,15 +3005,37 @@ mod tests {
         let favorites = c.rows.iter().filter(|r| r.pinned).count();
         unsafe {
             let hinst = GetModuleHandleW(None).unwrap().into();
-            let wc = WNDCLASSW { lpfnWndProc: Some(parent_proc), hInstance: hinst, lpszClassName: w!("RexHomeTestParent"), ..Default::default() };
+            let wc = WNDCLASSW {
+                lpfnWndProc: Some(parent_proc),
+                hInstance: hinst,
+                lpszClassName: w!("RexHomeTestParent"),
+                ..Default::default()
+            };
             RegisterClassW(&wc);
-            let parent = CreateWindowExW(WINDOW_EX_STYLE(0), w!("RexHomeTestParent"), PCWSTR::null(), WS_OVERLAPPEDWINDOW, 0, 0, 1000, 700, None, None, Some(hinst), None).unwrap();
+            let parent = CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                w!("RexHomeTestParent"),
+                PCWSTR::null(),
+                WS_OVERLAPPEDWINDOW,
+                0,
+                0,
+                1000,
+                700,
+                None,
+                None,
+                Some(hinst),
+                None,
+            )
+            .unwrap();
             let h = create(parent, 9).unwrap();
             let _ = MoveWindow(h, 0, 0, 956, 600, false);
             set_theme(h, &Theme::dark());
             let reload = c.clone();
             set_content(h, c);
-            assert_eq!(SendMessageW(h, HM_COUNTS, None, None).0 as usize, (nt << 16) | recent.len());
+            assert_eq!(
+                SendMessageW(h, HM_COUNTS, None, None).0 as usize,
+                (nt << 16) | recent.len()
+            );
             set_selection(h, &[100], Some(100));
             assert_eq!(selection(h), (vec![100], Some(100)));
             // A click on the second tile selects it and tells the parent; a double-click activates it.
@@ -2165,19 +3047,48 @@ mod tests {
             SendMessageW(h, WM_LBUTTONDBLCLK, Some(WPARAM(1)), Some(at));
             let want = if nt > 1 { 101 } else { 100 };
             assert_eq!(selection(h).0, vec![want]);
-            assert_eq!(*LAST.lock().unwrap(), vec![(HN_SELCHANGE, 0), (HN_ACTIVATE, want)]);
+            assert_eq!(
+                *LAST.lock().unwrap(),
+                vec![(HN_SELCHANGE, 0), (HN_ACTIVATE, want)]
+            );
             // Keys: End goes to the last entry, Ctrl+A is not pressed here so other keys go to the parent.
             SendMessageW(h, WM_KEYDOWN, Some(WPARAM(VK_END.0 as usize)), None);
-            assert_eq!(selection(h).1, Some(recent.last().copied().unwrap_or(100 + nt - 1)));
+            assert_eq!(
+                selection(h).1,
+                Some(recent.last().copied().unwrap_or(100 + nt - 1))
+            );
             // Space selects the focused entry alone.
             let focus = state(h).unwrap().focus.unwrap();
             SendMessageW(h, WM_KEYDOWN, Some(WPARAM(VK_SPACE.0 as usize)), None);
-            assert_eq!(state(h).unwrap().selected.iter().enumerate().filter(|(_, on)| **on).map(|(e, _)| e).collect::<Vec<_>>(), vec![focus]);
+            assert_eq!(
+                state(h)
+                    .unwrap()
+                    .selected
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, on)| **on)
+                    .map(|(e, _)| e)
+                    .collect::<Vec<_>>(),
+                vec![focus]
+            );
             // A letter jumps to the next entry whose name starts with it, from the entry after the focus.
-            let names: Vec<String> = (0..state(h).unwrap().count()).map(|e| state(h).unwrap().entry(e).unwrap().name.clone()).collect();
+            let names: Vec<String> = (0..state(h).unwrap().count())
+                .map(|e| state(h).unwrap().entry(e).unwrap().name.clone())
+                .collect();
             if let Some(letter) = names[0].chars().next().filter(|c| c.is_alphanumeric()) {
-                let want = crate::list::find_prefix(names.len(), focus + 1, true, &letter.to_lowercase().to_string(), |e| names[e].clone());
-                SendMessageW(h, WM_CHAR, Some(WPARAM(letter.to_lowercase().next().unwrap() as usize)), None);
+                let want = crate::list::find_prefix(
+                    names.len(),
+                    focus + 1,
+                    true,
+                    &letter.to_lowercase().to_string(),
+                    |e| names[e].clone(),
+                );
+                SendMessageW(
+                    h,
+                    WM_CHAR,
+                    Some(WPARAM(letter.to_lowercase().next().unwrap() as usize)),
+                    None,
+                );
                 assert_eq!(state(h).unwrap().focus, want);
             }
             SendMessageW(h, WM_KEYDOWN, Some(WPARAM(VK_END.0 as usize)), None);
@@ -2200,7 +3111,10 @@ mod tests {
             SendMessageW(h, WM_LBUTTONDOWN, Some(WPARAM(1)), Some(at));
             assert_eq!(filter(h), Filter::Favorites);
             assert_eq!(LAST.lock().unwrap().first(), Some(&(HN_FILTER, 1)));
-            assert_eq!(SendMessageW(h, HM_COUNTS, None, None).0 as usize & 0xFFFF, favorites);
+            assert_eq!(
+                SendMessageW(h, HM_COUNTS, None, None).0 as usize & 0xFFFF,
+                favorites
+            );
             // The test hook selects an entry by its name.
             let name = HSTRING::from(state(h).unwrap().content.tiles[0].name.as_str());
             let _ = SetWindowTextW(h, PCWSTR(name.as_ptr()));
@@ -2211,10 +3125,24 @@ mod tests {
                 let l = current_layout(h, state(h).unwrap());
                 let r = l.tiles[0];
                 let (x, y) = (r.left + 10, r.top + 10);
-                let (down, up) = if right { (WM_RBUTTONDOWN, WM_RBUTTONUP) } else { (WM_LBUTTONDOWN, WM_LBUTTONUP) };
-                SendMessageW(h, down, Some(WPARAM(if right { 2 } else { 1 })), Some(LPARAM(((y as isize) << 16) | x as isize)));
+                let (down, up) = if right {
+                    (WM_RBUTTONDOWN, WM_RBUTTONUP)
+                } else {
+                    (WM_LBUTTONDOWN, WM_LBUTTONUP)
+                };
+                SendMessageW(
+                    h,
+                    down,
+                    Some(WPARAM(if right { 2 } else { 1 })),
+                    Some(LPARAM(((y as isize) << 16) | x as isize)),
+                );
                 LAST.lock().unwrap().clear();
-                SendMessageW(h, WM_MOUSEMOVE, Some(WPARAM(keys)), Some(LPARAM(((y as isize) << 16) | (x + dx) as isize)));
+                SendMessageW(
+                    h,
+                    WM_MOUSEMOVE,
+                    Some(WPARAM(keys)),
+                    Some(LPARAM(((y as isize) << 16) | (x + dx) as isize)),
+                );
                 SendMessageW(h, up, None, None);
                 LAST.lock().unwrap().contains(&(HN_DRAG, 0))
             };
@@ -2228,10 +3156,20 @@ mod tests {
             // A reload between the press and the move drops the press: the entry under it may be another item now.
             let r = current_layout(h, state(h).unwrap()).tiles[0];
             let (x, y) = (r.left + 10, r.top + 10);
-            SendMessageW(h, WM_LBUTTONDOWN, Some(WPARAM(1)), Some(LPARAM(((y as isize) << 16) | x as isize)));
+            SendMessageW(
+                h,
+                WM_LBUTTONDOWN,
+                Some(WPARAM(1)),
+                Some(LPARAM(((y as isize) << 16) | x as isize)),
+            );
             set_content(h, reload);
             LAST.lock().unwrap().clear();
-            SendMessageW(h, WM_MOUSEMOVE, Some(WPARAM(1)), Some(LPARAM(((y as isize) << 16) | (x + 40) as isize)));
+            SendMessageW(
+                h,
+                WM_MOUSEMOVE,
+                Some(WPARAM(1)),
+                Some(LPARAM(((y as isize) << 16) | (x + 40) as isize)),
+            );
             assert!(!LAST.lock().unwrap().contains(&(HN_DRAG, 0)));
             assert!(state(h).unwrap().again.is_none() && state(h).unwrap().rename_at.is_none());
             DestroyWindow(parent).unwrap();
@@ -2242,7 +3180,12 @@ mod tests {
         static ACC_NOTES: std::cell::RefCell<Vec<(u32, usize)>> = const { std::cell::RefCell::new(Vec::new()) };
     }
 
-    unsafe extern "system" fn acc_parent(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    unsafe extern "system" fn acc_parent(
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
         if msg == WM_NOTIFY {
             let nm = &*(lparam.0 as *const NmHome);
             ACC_NOTES.with(|n| n.borrow_mut().push((nm.hdr.code, nm.index)));
@@ -2270,11 +3213,31 @@ mod tests {
         assert!(to_pills(9, 7, 3, Some(6), VK_DOWN), "the last row of tiles");
         assert!(!to_pills(9, 7, 3, Some(3), VK_DOWN));
         assert!(to_pills(9, 7, 3, Some(7), VK_UP), "the first row");
-        assert!(!to_pills(9, 7, 3, Some(8), VK_UP) && !to_pills(9, 7, 3, None, VK_UP) && !to_pills(9, 7, 3, Some(6), VK_LEFT));
-        assert!(to_pills(7, 7, 3, Some(6), VK_DOWN), "no rows: the pills still take the focus");
-        assert!(!to_pills(2, 0, 3, Some(0), VK_DOWN), "no tiles: Down stays in the rows");
-        assert_eq!((from_pills(9, 7, 3, VK_UP), from_pills(9, 7, 3, VK_DOWN)), (Some(6), Some(7)));
-        assert_eq!((from_pills(9, 6, 3, VK_UP), from_pills(6, 6, 3, VK_DOWN), from_pills(2, 0, 3, VK_UP)), (Some(3), None, None));
+        assert!(
+            !to_pills(9, 7, 3, Some(8), VK_UP)
+                && !to_pills(9, 7, 3, None, VK_UP)
+                && !to_pills(9, 7, 3, Some(6), VK_LEFT)
+        );
+        assert!(
+            to_pills(7, 7, 3, Some(6), VK_DOWN),
+            "no rows: the pills still take the focus"
+        );
+        assert!(
+            !to_pills(2, 0, 3, Some(0), VK_DOWN),
+            "no tiles: Down stays in the rows"
+        );
+        assert_eq!(
+            (from_pills(9, 7, 3, VK_UP), from_pills(9, 7, 3, VK_DOWN)),
+            (Some(6), Some(7))
+        );
+        assert_eq!(
+            (
+                from_pills(9, 6, 3, VK_UP),
+                from_pills(6, 6, 3, VK_DOWN),
+                from_pills(2, 0, 3, VK_UP)
+            ),
+            (Some(3), None, None)
+        );
     }
 
     #[test]
@@ -2295,29 +3258,78 @@ mod tests {
         };
         unsafe {
             let hinst = GetModuleHandleW(None).unwrap().into();
-            let wc = WNDCLASSW { lpfnWndProc: Some(acc_parent), hInstance: hinst, lpszClassName: w!("RexHomePillParent"), ..Default::default() };
+            let wc = WNDCLASSW {
+                lpfnWndProc: Some(acc_parent),
+                hInstance: hinst,
+                lpszClassName: w!("RexHomePillParent"),
+                ..Default::default()
+            };
             RegisterClassW(&wc);
-            let parent = CreateWindowExW(WINDOW_EX_STYLE(0), w!("RexHomePillParent"), PCWSTR::null(), WS_OVERLAPPEDWINDOW, 0, 0, 1000, 700, None, None, Some(hinst), None).unwrap();
+            let parent = CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                w!("RexHomePillParent"),
+                PCWSTR::null(),
+                WS_OVERLAPPEDWINDOW,
+                0,
+                0,
+                1000,
+                700,
+                None,
+                None,
+                Some(hinst),
+                None,
+            )
+            .unwrap();
             let h = create(parent, 9).unwrap();
             let _ = MoveWindow(h, 0, 0, 956, 600, false);
-            set_content(h, Content { columns: vec!["Name".into()], tiles: vec![entry(100, false)], rows: vec![entry(101, true), entry(102, false)] });
-            let key = |k: VIRTUAL_KEY| SendMessageW(h, WM_KEYDOWN, Some(WPARAM(k.0 as usize)), None);
+            set_content(
+                h,
+                Content {
+                    columns: vec!["Name".into()],
+                    tiles: vec![entry(100, false)],
+                    rows: vec![entry(101, true), entry(102, false)],
+                },
+            );
+            let key =
+                |k: VIRTUAL_KEY| SendMessageW(h, WM_KEYDOWN, Some(WPARAM(k.0 as usize)), None);
             SendMessageW(h, WM_SETFOCUS, None, None);
-            assert_eq!((state(h).unwrap().focus, state(h).unwrap().pill), (Some(0), None), "the focus shows on the first entry");
+            assert_eq!(
+                (state(h).unwrap().focus, state(h).unwrap().pill),
+                (Some(0), None),
+                "the focus shows on the first entry"
+            );
             key(VK_DOWN);
-            assert_eq!(state(h).unwrap().pill, Some(0), "Down from the tiles: the active pill");
+            assert_eq!(
+                state(h).unwrap().pill,
+                Some(0),
+                "Down from the tiles: the active pill"
+            );
             key(VK_RIGHT);
             ACC_NOTES.with(|n| n.borrow_mut().clear());
             key(VK_SPACE);
             assert_eq!(filter(h), Filter::Favorites);
-            assert_eq!(ACC_NOTES.with(|n| n.borrow().first().copied()), Some((HN_FILTER, 1)));
-            assert_eq!(state(h).unwrap().pill, Some(1), "Space keeps the keyboard on the pill");
+            assert_eq!(
+                ACC_NOTES.with(|n| n.borrow().first().copied()),
+                Some((HN_FILTER, 1))
+            );
+            assert_eq!(
+                state(h).unwrap().pill,
+                Some(1),
+                "Space keeps the keyboard on the pill"
+            );
             assert!(on_pill(h));
             ACC_NOTES.with(|n| n.borrow_mut().clear());
             key(VK_DELETE);
-            assert!(ACC_NOTES.with(|n| n.borrow().is_empty()), "Delete on a pill leaves the selection alone");
+            assert!(
+                ACC_NOTES.with(|n| n.borrow().is_empty()),
+                "Delete on a pill leaves the selection alone"
+            );
             key(VK_DOWN);
-            assert_eq!((state(h).unwrap().pill, selection(h).0), (None, vec![102]), "Down: the first row, selected");
+            assert_eq!(
+                (state(h).unwrap().pill, selection(h).0),
+                (None, vec![102]),
+                "Down: the first row, selected"
+            );
             key(VK_UP);
             assert_eq!(state(h).unwrap().pill, Some(1));
             key(VK_UP);
@@ -2326,13 +3338,27 @@ mod tests {
             let (icon, _) = crate::views::dib(40, 40).unwrap();
             state(h).unwrap().icons[0] = Some(icon);
             let mut di = windows::Win32::UI::Shell::SHDRAGIMAGE::default();
-            let ask = |di: &mut windows::Win32::UI::Shell::SHDRAGIMAGE| SendMessageW(h, drag_image_message(), None, Some(LPARAM(di as *mut _ as isize))).0;
+            let ask = |di: &mut windows::Win32::UI::Shell::SHDRAGIMAGE| {
+                SendMessageW(
+                    h,
+                    drag_image_message(),
+                    None,
+                    Some(LPARAM(di as *mut _ as isize)),
+                )
+                .0
+            };
             assert_eq!(ask(&mut di), 0, "no drag started from Home: not answered");
             assert!(di.hbmpDragImage.is_invalid());
             let grant = grant_drag_image(h);
             assert_eq!(ask(&mut di), 1);
-            assert_eq!((di.sizeDragImage.cx, di.sizeDragImage.cy, di.ptOffset.x), (40, 40, 20));
-            assert!(!di.hbmpDragImage.is_invalid() && di.hbmpDragImage != icon, "a copy: the helper deletes it");
+            assert_eq!(
+                (di.sizeDragImage.cx, di.sizeDragImage.cy, di.ptOffset.x),
+                (40, 40, 20)
+            );
+            assert!(
+                !di.hbmpDragImage.is_invalid() && di.hbmpDragImage != icon,
+                "a copy: the helper deletes it"
+            );
             let _ = DeleteObject(di.hbmpDragImage.into());
             assert_eq!(ask(&mut di), 0, "one answer per drag");
             drop(grant);
@@ -2362,12 +3388,29 @@ mod tests {
         };
         unsafe {
             let style = WS_OVERLAPPEDWINDOW;
-            let parent = CreateWindowExW(WINDOW_EX_STYLE(0), w!("STATIC"), PCWSTR::null(), style, 0, 0, 1000, 700, None, None, None, None);
+            let parent = CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                w!("STATIC"),
+                PCWSTR::null(),
+                style,
+                0,
+                0,
+                1000,
+                700,
+                None,
+                None,
+                None,
+                None,
+            );
             let parent = parent.unwrap();
             let h = create(parent, 9).unwrap();
             let _ = MoveWindow(h, 0, 0, 956, 600, false);
             let tiles = || vec![entry(100), entry(101), entry(102)];
-            let content = || Content { columns: vec!["Name".into()], tiles: tiles(), rows: Vec::new() };
+            let content = || Content {
+                columns: vec!["Name".into()],
+                tiles: tiles(),
+                rows: Vec::new(),
+            };
             set_content(h, content());
             let _ = SetFocus(Some(h));
             assert_eq!(GetFocus(), h);
@@ -2375,15 +3418,20 @@ mod tests {
             set_content(h, content());
             set_selection(h, &[], None);
             SendMessageW(h, WM_KEYDOWN, Some(WPARAM(VK_RIGHT.0 as usize)), None);
-            assert_eq!(selection(h).0, vec![101], "the first Right moves on from the first tile");
+            assert_eq!(
+                selection(h).0,
+                vec![101],
+                "the first Right moves on from the first tile"
+            );
             let _ = DestroyWindow(parent);
         }
     }
 
     #[test]
     fn accessible_tiles_pills_and_rows() {
-        use crate::acc_test::*;
         use windows::Win32::UI::Accessibility::IAccessible;
+
+        use crate::acc_test::*;
         let _com = ComInit::sta();
         let abs = ShellFolder::parse(std::env::temp_dir().to_str().unwrap()).unwrap().pidl;
         let entry = |index: usize, name: &str, subtitle: &str, recent: bool| Entry {
@@ -2400,9 +3448,28 @@ mod tests {
         };
         unsafe {
             let hinst = GetModuleHandleW(None).unwrap().into();
-            let wc = WNDCLASSW { lpfnWndProc: Some(acc_parent), hInstance: hinst, lpszClassName: w!("RexHomeAccParent"), ..Default::default() };
+            let wc = WNDCLASSW {
+                lpfnWndProc: Some(acc_parent),
+                hInstance: hinst,
+                lpszClassName: w!("RexHomeAccParent"),
+                ..Default::default()
+            };
             RegisterClassW(&wc);
-            let parent = CreateWindowExW(WINDOW_EX_STYLE(0), w!("RexHomeAccParent"), PCWSTR::null(), WS_OVERLAPPEDWINDOW, 0, 0, 1000, 700, None, None, Some(hinst), None).unwrap();
+            let parent = CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                w!("RexHomeAccParent"),
+                PCWSTR::null(),
+                WS_OVERLAPPEDWINDOW,
+                0,
+                0,
+                1000,
+                700,
+                None,
+                None,
+                Some(hinst),
+                None,
+            )
+            .unwrap();
             let h = create(parent, 9).unwrap();
             let _ = MoveWindow(h, 0, 0, 956, 600, false);
             set_content(
@@ -2421,25 +3488,63 @@ mod tests {
             // Tiles, pills and recent rows are three sets ("2 of 2", "1 of 3", ...); the scroll bar is not ours.
             let u = uia_kids(h);
             assert_eq!(
-                u.iter().filter(|k| names.contains(&k.0.as_str())).map(|k| (k.0.as_str(), k.1, k.2)).collect::<Vec<_>>(),
-                [("T0", 1, 2), ("T1, Docs", 2, 2), ("Recent", 1, 3), ("Favorites", 2, 3), ("Shared", 3, 3), ("r0.txt", 1, 2), ("r1.txt", 2, 2)]
+                u.iter()
+                    .filter(|k| names.contains(&k.0.as_str()))
+                    .map(|k| (k.0.as_str(), k.1, k.2))
+                    .collect::<Vec<_>>(),
+                [
+                    ("T0", 1, 2),
+                    ("T1, Docs", 2, 2),
+                    ("Recent", 1, 3),
+                    ("Favorites", 2, 3),
+                    ("Shared", 3, 3),
+                    ("r0.txt", 1, 2),
+                    ("r1.txt", 2, 2)
+                ]
             );
             assert_eq!(
                 k.iter().map(|k| k.role).collect::<Vec<_>>(),
-                [ROLE_SYSTEM_LISTITEM, ROLE_SYSTEM_LISTITEM, ROLE_SYSTEM_PAGETAB, ROLE_SYSTEM_PAGETAB, ROLE_SYSTEM_PAGETAB, ROLE_SYSTEM_LISTITEM, ROLE_SYSTEM_LISTITEM]
+                [
+                    ROLE_SYSTEM_LISTITEM,
+                    ROLE_SYSTEM_LISTITEM,
+                    ROLE_SYSTEM_PAGETAB,
+                    ROLE_SYSTEM_PAGETAB,
+                    ROLE_SYSTEM_PAGETAB,
+                    ROLE_SYSTEM_LISTITEM,
+                    ROLE_SYSTEM_LISTITEM
+                ]
             );
             assert_ne!(k[2].state & STATE_SYSTEM_SELECTED, 0);
             assert_eq!(k[3].state & STATE_SYSTEM_SELECTED, 0);
-            assert_eq!(k[1].description, "", "not again as the description: NVDA would read the second line twice");
+            assert_eq!(
+                k[1].description, "",
+                "not again as the description: NVDA would read the second line twice"
+            );
             assert_eq!(k[5].description, "x");
             let want = screen(h, entry_rect(&current_layout(h, state(h).unwrap()), 2, 0));
-            assert_eq!((k[0].rect.left, k[0].rect.top, k[0].rect.right, k[0].rect.bottom), (want.left, want.top, want.right, want.bottom));
+            assert_eq!(
+                (
+                    k[0].rect.left,
+                    k[0].rect.top,
+                    k[0].rect.right,
+                    k[0].rect.bottom
+                ),
+                (want.left, want.top, want.right, want.bottom)
+            );
             let r0 = root(&acc);
             assert_eq!((r0.name.as_str(), r0.role), ("Home", ROLE_SYSTEM_LIST));
-            assert_ne!(r0.state & windows::Win32::UI::Controls::STATE_SYSTEM_FOCUSABLE.0, 0);
+            assert_ne!(
+                r0.state & windows::Win32::UI::Controls::STATE_SYSTEM_FOCUSABLE.0,
+                0
+            );
             let hk = hook();
             set_selection(h, &[101], Some(101));
-            let sel = |acc: &IAccessible| kids(acc).iter().map(|k| k.state & STATE_SYSTEM_SELECTED != 0).collect::<Vec<_>>();
+            let sel = |acc: &IAccessible| {
+                kids(acc)
+                    .iter()
+                    .map(|k| k.state & STATE_SYSTEM_SELECTED != 0)
+                    .collect::<Vec<_>>()
+            };
             assert_eq!(&sel(&acc)[..2], [false, true]);
             assert!(hk.take().contains(&(EVENT_OBJECT_SELECTION, h, 2)));
             SendMessageW(h, WM_KEYDOWN, Some(WPARAM(VK_LEFT.0 as usize)), None);
@@ -2455,13 +3560,19 @@ mod tests {
             ACC_NOTES.with(|n| n.borrow_mut().clear());
             let hk = hook();
             invoke(&acc, 4).unwrap();
-            assert_eq!(ACC_NOTES.with(|n| n.borrow().clone()), [(HN_FILTER, 1), (HN_SELCHANGE, 0)]);
+            assert_eq!(
+                ACC_NOTES.with(|n| n.borrow().clone()),
+                [(HN_FILTER, 1), (HN_SELCHANGE, 0)]
+            );
             assert_eq!(filter(h), Filter::Favorites);
             assert_eq!(kids(&acc).len(), 5);
             assert!(hk.take().contains(&(EVENT_OBJECT_REORDER, h, 0)));
             drop(hk);
             DestroyWindow(parent).unwrap();
-            assert_eq!(acc.accChildCount().unwrap_err().code(), windows::Win32::Foundation::CO_E_OBJNOTCONNECTED);
+            assert_eq!(
+                acc.accChildCount().unwrap_err().code(),
+                windows::Win32::Foundation::CO_E_OBJNOTCONNECTED
+            );
         }
     }
 }

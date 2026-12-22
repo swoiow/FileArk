@@ -11,11 +11,12 @@
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use super::*;
-use crate::own_cols::Own;
 use rexplorer_core::i18n::tr;
 use rexplorer_core::tags::{self, Change, Parsed, Saved, Tagged, Tags};
 use rexplorer_core::undo::Op;
+
+use super::*;
+use crate::own_cols::Own;
 
 #[derive(Default)]
 pub(crate) struct Store {
@@ -74,11 +75,20 @@ fn lock_store(p: &Path) -> std::io::Result<std::fs::File> {
     if let Some(dir) = p.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    let open = || std::fs::OpenOptions::new().create(true).truncate(false).write(true).share_mode(0).open(p.with_extension("lock"));
+    let open = || {
+        std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .share_mode(0)
+            .open(p.with_extension("lock"))
+    };
     for _ in 0..10 {
         match open() {
             // ERROR_SHARING_VIOLATION: another window holds it for its own write.
-            Err(e) if e.raw_os_error() == Some(32) => std::thread::sleep(std::time::Duration::from_millis(3)),
+            Err(e) if e.raw_os_error() == Some(32) => {
+                std::thread::sleep(std::time::Duration::from_millis(3))
+            }
             result => return result,
         }
     }
@@ -97,7 +107,9 @@ impl Store {
 
     /// A cell of the Tags or Note column for `path`: the tags, or the note's first line.
     pub(crate) fn cell(&self, own: Own, path: &str) -> String {
-        let Some(e) = self.tags.get(path) else { return String::new() };
+        let Some(e) = self.tags.get(path) else {
+            return String::new();
+        };
         match own {
             Own::Tags => e.tags.join(", "),
             Own::Note => e.note.lines().next().unwrap_or_default().to_string(),
@@ -164,7 +176,11 @@ impl Store {
                 if changed {
                     self.pending.extend(changes);
                 }
-                return if changed { Err(Refused::Unsaved) } else { Ok(false) };
+                return if changed {
+                    Err(Refused::Unsaved)
+                } else {
+                    Ok(false)
+                };
             }
         };
         self.newer = false;
@@ -224,11 +240,24 @@ pub(crate) unsafe fn selection(app: *mut App) -> Option<Vec<String>> {
         return None;
     }
     let paths: Vec<String> = match crate::nav::source(app)? {
-        Source::Shell(l) if !nav::is_home(l) && Path::new(&l.folder.parsing_name).is_dir() => rows.iter().filter_map(|&i| l.items.get(i)).map(|it| it.parsing_name()).collect(),
-        Source::Search(s) => rows.iter().filter_map(|&i| s.rows.get(i)).filter(|r| r.item.attributes(SFGAO_FILESYSTEM) != 0).map(|r| r.item.parsing_name()).collect(),
+        Source::Shell(l) if !nav::is_home(l) && Path::new(&l.folder.parsing_name).is_dir() => rows
+            .iter()
+            .filter_map(|&i| l.items.get(i))
+            .map(|it| it.parsing_name())
+            .collect(),
+        Source::Search(s) => rows
+            .iter()
+            .filter_map(|&i| s.rows.get(i))
+            .filter(|r| r.item.attributes(SFGAO_FILESYSTEM) != 0)
+            .map(|r| r.item.parsing_name())
+            .collect(),
         _ => return None,
     };
-    (paths.len() == rows.len() && paths.iter().all(|p| tags::path_ok(p) && !rexplorer_core::menu::in_recycle_bin(p))).then_some(paths)
+    (paths.len() == rows.len()
+        && paths
+            .iter()
+            .all(|p| tags::path_ok(p) && !rexplorer_core::menu::in_recycle_bin(p)))
+    .then_some(paths)
 }
 
 /// Whether "Remove tags and note" has something to remove in the selection.
@@ -238,7 +267,16 @@ pub(crate) unsafe fn can_remove(app: *mut App) -> bool {
 
 /// Saves `changes`, recorded for Undo as one entry; the list redrawn. Says why when they could not be saved.
 unsafe fn change(app: *mut App, changes: Vec<Change>) {
-    let paths: Vec<String> = changes.iter().filter_map(|c| if let Change::Set { path, .. } = c { Some(path.clone()) } else { None }).collect();
+    let paths: Vec<String> = changes
+        .iter()
+        .filter_map(|c| {
+            if let Change::Set { path, .. } = c {
+                Some(path.clone())
+            } else {
+                None
+            }
+        })
+        .collect();
     let before = store(app).tags.saved(&paths);
     match store(app).commit(changes) {
         Ok(false) => {}
@@ -262,7 +300,10 @@ pub(crate) unsafe fn edit(app: *mut App) {
     let s = store(app);
     let items: Vec<crate::tags_dialog::Item> = s.tags.saved(&paths).0;
     let (used, read_only) = (s.tags.all_tags(), s.newer);
-    let Some(changes) = crate::tags_dialog::run((*app).hwnd, &(*app).theme, items, used, read_only) else { return };
+    let Some(changes) = crate::tags_dialog::run((*app).hwnd, &(*app).theme, items, used, read_only)
+    else {
+        return;
+    };
     if !changes.is_empty() {
         change(app, changes);
     }
@@ -275,7 +316,15 @@ pub(crate) unsafe fn remove(app: *mut App) {
         return;
     };
     store(app).fresh();
-    let changes: Vec<Change> = paths.into_iter().filter(|p| store(app).get(p).is_some()).map(|path| Change::Set { path, tags: Vec::new(), note: String::new() }).collect();
+    let changes: Vec<Change> = paths
+        .into_iter()
+        .filter(|p| store(app).get(p).is_some())
+        .map(|path| Change::Set {
+            path,
+            tags: Vec::new(),
+            note: String::new(),
+        })
+        .collect();
     if changes.is_empty() {
         let _ = MessageBeep(MB_OK);
         return;
@@ -311,7 +360,10 @@ pub(crate) unsafe fn moved(app: *mut App, pairs: &[(String, String)]) {
     let changes: Vec<Change> = pairs
         .iter()
         .filter(|(f, t)| tags::path_ok(f) && tags::path_ok(t) && s.tags.any_at_or_below(f))
-        .map(|(from, to)| Change::Move { from: from.clone(), to: to.clone() })
+        .map(|(from, to)| Change::Move {
+            from: from.clone(),
+            to: to.clone(),
+        })
         .collect();
     if !changes.is_empty() && store(app).commit(changes).is_ok_and(|c| c) {
         repaint(app);
@@ -332,13 +384,26 @@ pub(crate) fn moves_of(ops: &[Op]) -> Vec<(String, String)> {
 /// WM_SHELL_CHANGE / WM_SHELL_GONE: a rename (or a move within a volume, which the shell reports as one) of an item, or
 /// of a folder, in a folder a tab watches.
 pub(crate) unsafe fn on_change(app: *mut App, event: u32, items: &[rexplorer_core::com::Pidl]) {
-    use windows::Win32::UI::Shell::{SHCNE_RENAMEFOLDER, SHCNE_RENAMEITEM, SHGetNameFromIDList, SIGDN_DESKTOPABSOLUTEPARSING};
+    use windows::Win32::UI::Shell::{
+        SHCNE_RENAMEFOLDER,
+        SHCNE_RENAMEITEM,
+        SHGetNameFromIDList,
+        SIGDN_DESKTOPABSOLUTEPARSING,
+    };
     let s = store(app);
-    if event & (SHCNE_RENAMEITEM.0 | SHCNE_RENAMEFOLDER.0) != 0 && let [old, new] = items {
-        let name = |p: &rexplorer_core::com::Pidl| SHGetNameFromIDList(p.as_ptr(), SIGDN_DESKTOPABSOLUTEPARSING).ok().map(|s| rexplorer_core::com::take_cotaskmem_string(s));
+    if event & (SHCNE_RENAMEITEM.0 | SHCNE_RENAMEFOLDER.0) != 0
+        && let [old, new] = items
+    {
+        let name = |p: &rexplorer_core::com::Pidl| {
+            SHGetNameFromIDList(p.as_ptr(), SIGDN_DESKTOPABSOLUTEPARSING)
+                .ok()
+                .map(|s| rexplorer_core::com::take_cotaskmem_string(s))
+        };
         if let (Some(from), Some(to)) = (name(old), name(new)) {
             s.fresh();
-            let tracked = event & SHCNE_RENAMEITEM.0 != 0 && s.get(&from).is_some() && !from.eq_ignore_ascii_case(&to);
+            let tracked = event & SHCNE_RENAMEITEM.0 != 0
+                && s.get(&from).is_some()
+                && !from.eq_ignore_ascii_case(&to);
             moved(app, &[(from.clone(), to.clone())]);
             if tracked && let Some(entry) = store(app).get(&to).cloned() {
                 store(app).recent.push((std::time::Instant::now(), from, to, entry));
@@ -355,12 +420,19 @@ impl Store {
         self.fresh_at(file);
         let mut back = Vec::new();
         self.recent.retain(|(when, original, backup, entry)| {
-            if when.elapsed().as_secs() >= 10 || self.tags.get(backup) != Some(entry) || self.tags.get(original).is_some() {
+            if when.elapsed().as_secs() >= 10
+                || self.tags.get(backup) != Some(entry)
+                || self.tags.get(original).is_some()
+            {
                 return false;
             }
             // A normal rename, even if a new file takes the former name, keeps its tags.
-            if matches!(Path::new(backup).try_exists(), Ok(false)) && Path::new(original).is_file() {
-                back.push(Change::Move { from: backup.clone(), to: original.clone() });
+            if matches!(Path::new(backup).try_exists(), Ok(false)) && Path::new(original).is_file()
+            {
+                back.push(Change::Move {
+                    from: backup.clone(),
+                    to: original.clone(),
+                });
                 return false;
             }
             true
@@ -381,7 +453,11 @@ mod tests {
     }
 
     fn set(path: &str, tag: &str) -> Change {
-        Change::Set { path: path.into(), tags: vec![tag.into()], note: String::new() }
+        Change::Set {
+            path: path.into(),
+            tags: vec![tag.into()],
+            note: String::new(),
+        }
     }
 
     #[test]
@@ -405,7 +481,12 @@ mod tests {
         assert!(a.get("C:\\b.txt").is_some());
         assert!(!a.fresh_at(&p), "unchanged since: not read again");
         // The same move seen twice (rexplorer's own rename, then the shell's notification): one write.
-        let mv = || vec![Change::Move { from: "C:\\a.txt".into(), to: "C:\\c.txt".into() }];
+        let mv = || {
+            vec![Change::Move {
+                from: "C:\\a.txt".into(),
+                to: "C:\\c.txt".into(),
+            }]
+        };
         assert_eq!(a.commit_at(&p, mv()), Ok(true));
         let after = std::fs::read(&p).unwrap();
         assert_eq!(b.commit_at(&p, mv()), Ok(false));
@@ -421,7 +502,12 @@ mod tests {
         let mut s = Store::default();
         std::fs::write(&backup, b"prior").unwrap();
         s.commit_at(&p, vec![set(&backup, "kept")]).unwrap();
-        s.recent.push((std::time::Instant::now(), original.clone(), backup.clone(), s.get(&backup).unwrap().clone()));
+        s.recent.push((
+            std::time::Instant::now(),
+            original.clone(),
+            backup.clone(),
+            s.get(&backup).unwrap().clone(),
+        ));
         assert!(!s.recover_saves(&p));
         std::fs::write(&original, b"saved").unwrap();
         std::fs::remove_file(&backup).unwrap();
@@ -439,7 +525,10 @@ mod tests {
         let mut s = Store::default();
         s.fresh_at(&p);
         assert!(s.newer && s.tags.is_empty());
-        assert_eq!(s.commit_at(&p, vec![set("C:\\a.txt", "x")]), Err(Refused::Newer));
+        assert_eq!(
+            s.commit_at(&p, vec![set("C:\\a.txt", "x")]),
+            Err(Refused::Newer)
+        );
         assert_eq!(std::fs::read_to_string(&p).unwrap(), text);
         let _ = std::fs::remove_dir_all(p.parent().unwrap());
     }
@@ -447,7 +536,21 @@ mod tests {
     #[test]
     fn moves_come_from_renames_and_moves_undone() {
         let id = (1, [0; 16]);
-        let ops = [Op::Rename { from: "C:\\a".into(), to: "C:\\b".into(), id }, Op::Moved(vec![("C:\\x".into(), "D:\\x".into(), id)]), Op::Created(vec![])];
-        assert_eq!(moves_of(&ops), [("C:\\a".to_string(), "C:\\b".to_string()), ("C:\\x".to_string(), "D:\\x".to_string())]);
+        let ops = [
+            Op::Rename {
+                from: "C:\\a".into(),
+                to: "C:\\b".into(),
+                id,
+            },
+            Op::Moved(vec![("C:\\x".into(), "D:\\x".into(), id)]),
+            Op::Created(vec![]),
+        ];
+        assert_eq!(
+            moves_of(&ops),
+            [
+                ("C:\\a".to_string(), "C:\\b".to_string()),
+                ("C:\\x".to_string(), "D:\\x".to_string())
+            ]
+        );
     }
 }

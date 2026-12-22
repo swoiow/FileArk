@@ -5,17 +5,19 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use rexplorer_core::com::ComInit;
+use rexplorer_core::com::{ComInit, Pidl};
 use rexplorer_core::folder::ShellFolder;
 use rexplorer_core::i18n::{tr, trf};
 use rexplorer_core::item::ShellItem;
-use rexplorer_core::com::Pidl;
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::InvalidateRect;
 use windows::Win32::Storage::FileSystem::{GetDiskFreeSpaceExW, GetDriveTypeW};
 use windows::Win32::UI::Controls::{LVIR_LABEL, LVM_GETITEMRECT, NMLVCUSTOMDRAW};
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
-use windows::Win32::UI::Shell::{SFBS_FLAGS_TRUNCATE_UNDISPLAYED_DECIMAL_DIGITS, StrFormatByteSizeEx};
+use windows::Win32::UI::Shell::{
+    SFBS_FLAGS_TRUNCATE_UNDISPLAYED_DECIMAL_DIGITS,
+    StrFormatByteSizeEx,
+};
 use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, SendMessageW, WM_APP};
 use windows::core::{HSTRING, PCWSTR};
 
@@ -48,7 +50,10 @@ fn is_key(key: windows::Win32::Foundation::PROPERTYKEY, of: (u128, u32)) -> bool
 }
 
 /// The shell column a folder with no remembered view groups by: This PC by item type, Network by category.
-pub(crate) fn default_group(folder: &ShellFolder, columns: &[rexplorer_core::folder::Column]) -> Option<u32> {
+pub(crate) fn default_group(
+    folder: &ShellFolder,
+    columns: &[rexplorer_core::folder::Column],
+) -> Option<u32> {
     let of = if is_this_pc(&folder.parsing_name) {
         ITEM_TYPE_TEXT
     } else if is_network(&folder.parsing_name) {
@@ -56,17 +61,22 @@ pub(crate) fn default_group(folder: &ShellFolder, columns: &[rexplorer_core::fol
     } else {
         return None;
     };
-    columns.iter().map(|c| c.index).find(|&i| folder.column_key(i).is_some_and(|k| is_key(k, of)))
+    columns
+        .iter()
+        .map(|c| c.index)
+        .find(|&i| folder.column_key(i).is_some_and(|k| is_key(k, of)))
 }
 
 /// Whether grouping This PC by shell column `index` is Explorer's drive grouping.
 pub(crate) fn is_drive_grouping(folder: &ShellFolder, index: u32) -> bool {
-    is_this_pc(&folder.parsing_name) && folder.column_key(index).is_some_and(|k| is_key(k, ITEM_TYPE_TEXT))
+    is_this_pc(&folder.parsing_name)
+        && folder.column_key(index).is_some_and(|k| is_key(k, ITEM_TYPE_TEXT))
 }
 
 /// Whether grouping Network by shell column `index` is by category (an item without one goes under "Other").
 pub(crate) fn is_category_grouping(folder: &ShellFolder, index: u32) -> bool {
-    is_network(&folder.parsing_name) && folder.column_key(index).is_some_and(|k| is_key(k, CATEGORY))
+    is_network(&folder.parsing_name)
+        && folder.column_key(index).is_some_and(|k| is_key(k, CATEGORY))
 }
 
 // ---- This PC's groups --------------------------------------------------------------------------
@@ -79,7 +89,8 @@ pub(crate) enum PcGroup {
     Folders,
 }
 
-pub(crate) const PC_GROUP_LABELS: [&str; 3] = ["group.pc.devices", "group.pc.network", "group.pc.folders"];
+pub(crate) const PC_GROUP_LABELS: [&str; 3] =
+    ["group.pc.devices", "group.pc.network", "group.pc.folders"];
 
 /// The group of an item of This PC. `drive` is the drive type when the parsing name is a drive root; `file_system`
 /// is whether the item is a file system folder.
@@ -88,7 +99,12 @@ pub(crate) fn pc_group(drive: Option<u32>, file_system: bool, parsing: &str) -> 
         Some(DRIVE_REMOTE) => PcGroup::NetworkLocations,
         Some(_) => PcGroup::Devices,
         // A media server or a share by its address; a phone's name starts with \\?\ and stays a device.
-        None if (parsing.starts_with(r"\\") && !parsing.starts_with(r"\\?\")) || parsing.contains("://") || parsing.starts_with("uuid:") => PcGroup::NetworkLocations,
+        None if (parsing.starts_with(r"\\") && !parsing.starts_with(r"\\?\"))
+            || parsing.contains("://")
+            || parsing.starts_with("uuid:") =>
+        {
+            PcGroup::NetworkLocations
+        }
         None if file_system && !parsing.starts_with("::") => PcGroup::Folders,
         None => PcGroup::Devices,
     }
@@ -97,7 +113,8 @@ pub(crate) fn pc_group(drive: Option<u32>, file_system: bool, parsing: &str) -> 
 /// `C:\` for a drive root (any case), else None.
 pub(crate) fn drive_root(parsing: &str) -> Option<String> {
     let b = parsing.as_bytes();
-    (b.len() == 3 && b[0].is_ascii_alphabetic() && &b[1..] == b":\\").then(|| parsing.to_ascii_uppercase())
+    (b.len() == 3 && b[0].is_ascii_alphabetic() && &b[1..] == b":\\")
+        .then(|| parsing.to_ascii_uppercase())
 }
 
 fn drive_type(root: &str) -> u32 {
@@ -108,7 +125,11 @@ fn drive_type(root: &str) -> u32 {
 pub(crate) fn group_of(item: &ShellItem) -> PcGroup {
     use windows::Win32::System::SystemServices::SFGAO_FILESYSTEM;
     let parsing = item.parsing_name();
-    pc_group(drive_root(&parsing).map(|r| drive_type(&r)), item.attributes(SFGAO_FILESYSTEM.0) & SFGAO_FILESYSTEM.0 != 0, &parsing)
+    pc_group(
+        drive_root(&parsing).map(|r| drive_type(&r)),
+        item.attributes(SFGAO_FILESYSTEM.0) & SFGAO_FILESYSTEM.0 != 0,
+        &parsing,
+    )
 }
 
 // ---- free space --------------------------------------------------------------------------------
@@ -135,12 +156,23 @@ pub(crate) fn is_low(s: Space) -> bool {
 
 /// "{free} free of {total}", both formatted as the shell does in Details.
 pub(crate) fn space_line(s: Space) -> String {
-    trf("status.space_free", &[("free", &byte_size(s.free)), ("total", &byte_size(s.total))])
+    trf(
+        "status.space_free",
+        &[("free", &byte_size(s.free)), ("total", &byte_size(s.total))],
+    )
 }
 
 fn byte_size(bytes: u64) -> String {
     let mut buf = [0u16; 32];
-    if unsafe { StrFormatByteSizeEx(bytes, SFBS_FLAGS_TRUNCATE_UNDISPLAYED_DECIMAL_DIGITS, &mut buf) }.is_err() {
+    if unsafe {
+        StrFormatByteSizeEx(
+            bytes,
+            SFBS_FLAGS_TRUNCATE_UNDISPLAYED_DECIMAL_DIGITS,
+            &mut buf,
+        )
+    }
+    .is_err()
+    {
         return crate::statusbar::format_size(bytes);
     }
     String::from_utf16_lossy(&buf[..buf.iter().position(|&c| c == 0).unwrap_or(buf.len())])
@@ -165,7 +197,15 @@ pub(crate) struct SpaceRead {
 fn disk_space(root: &str) -> Option<Space> {
     let (mut total, mut free) = (0u64, 0u64);
     let root = HSTRING::from(root);
-    unsafe { GetDiskFreeSpaceExW(PCWSTR(root.as_ptr()), None, Some(&mut total), Some(&mut free)) }.ok()?;
+    unsafe {
+        GetDiskFreeSpaceExW(
+            PCWSTR(root.as_ptr()),
+            None,
+            Some(&mut total),
+            Some(&mut free),
+        )
+    }
+    .ok()?;
     (total > 0).then_some(Space { total, free })
 }
 
@@ -176,7 +216,10 @@ pub(crate) unsafe fn read_space(app: *mut App, items: &[ShellItem]) {
     let sp = &mut (*app).space;
     sp.read += 1;
     let (read, hwnd) = (sp.read, (*app).hwnd.0 as isize);
-    let (remote, local): (Vec<String>, Vec<String>) = items.iter().filter_map(|i| drive_root(&i.parsing_name())).partition(|r| drive_type(r) == DRIVE_REMOTE);
+    let (remote, local): (Vec<String>, Vec<String>) = items
+        .iter()
+        .filter_map(|i| drive_root(&i.parsing_name()))
+        .partition(|r| drive_type(r) == DRIVE_REMOTE);
     let spawn = |roots: Vec<String>| {
         if !roots.is_empty() {
             std::thread::spawn(move || {
@@ -222,7 +265,12 @@ unsafe fn drive_row(app: *mut App, p: &crate::dual::PaneRef, i: usize) -> Option
 /// Text of a drive's tile line: the first is the total size, for a screen reader (the bar is painted in its place), the
 /// second says the free space. A drive that has not answered (or has no media) shows no lines, and the shell is not
 /// asked: its numbers may block.
-pub(crate) unsafe fn tile_text(app: *mut App, p: &crate::dual::PaneRef, i: usize, sub: usize) -> Option<String> {
+pub(crate) unsafe fn tile_text(
+    app: *mut App,
+    p: &crate::dual::PaneRef,
+    i: usize,
+    sub: usize,
+) -> Option<String> {
     let root = drive_row(app, p, i)?;
     let lines = crate::views::tile_columns(View::Tiles, nav::source_of(app, p.tab)?.column_count());
     let at = lines.iter().position(|&c| c as usize == sub)?;
@@ -235,8 +283,16 @@ pub(crate) unsafe fn tile_text(app: *mut App, p: &crate::dual::PaneRef, i: usize
 }
 
 /// Whether column `sub` of row `i` is the line the bar is painted in: its text is not drawn.
-pub(crate) unsafe fn is_bar_line(app: *mut App, p: &crate::dual::PaneRef, i: usize, sub: usize) -> bool {
-    has_bar(app, p, i) && nav::source_of(app, p.tab).is_some_and(|s| crate::views::tile_columns(View::Tiles, s.column_count()).first() == Some(&(sub as u32)))
+pub(crate) unsafe fn is_bar_line(
+    app: *mut App,
+    p: &crate::dual::PaneRef,
+    i: usize,
+    sub: usize,
+) -> bool {
+    has_bar(app, p, i)
+        && nav::source_of(app, p.tab).is_some_and(|s| {
+            crate::views::tile_columns(View::Tiles, s.column_count()).first() == Some(&(sub as u32))
+        })
 }
 
 /// Whether row `i` gets a bar (the list asks for its post-paint stage).
@@ -250,26 +306,57 @@ pub(crate) unsafe fn has_bar(app: *mut App, p: &crate::dual::PaneRef, i: usize) 
 pub(crate) unsafe fn draw_bar(app: *mut App, p: &crate::dual::PaneRef, cd: &NMLVCUSTOMDRAW) {
     use windows::Win32::Graphics::Gdi::{CreateSolidBrush, DeleteObject, FillRect};
     let i = cd.nmcd.dwItemSpec;
-    let Some(s) = row_space(app, p, i) else { return };
+    let Some(s) = row_space(app, p, i) else {
+        return;
+    };
     let (list, t) = (p.list, &(*app).theme);
     // The label rectangle spans the name and its two lines; the bar sits on the second of three equal rows.
-    let mut label = RECT { left: LVIR_LABEL as i32, ..Default::default() };
-    SendMessageW(list, LVM_GETITEMRECT, Some(WPARAM(i)), Some(LPARAM(&mut label as *mut _ as isize)));
+    let mut label = RECT {
+        left: LVIR_LABEL as i32,
+        ..Default::default()
+    };
+    SendMessageW(
+        list,
+        LVM_GETITEMRECT,
+        Some(WPARAM(i)),
+        Some(LPARAM(&mut label as *mut _ as isize)),
+    );
     let dpi = GetDpiForWindow(list) as i32;
     let (h, radius) = (12 * dpi / 96, 3 * dpi / 96);
     let line = (label.bottom - label.top) / 3;
     let top = label.top + line + (line - h) / 2;
-    let track = RECT { left: label.left, top, right: label.right - 4 * dpi / 96, bottom: top + h };
+    let track = RECT {
+        left: label.left,
+        top,
+        right: label.right - 4 * dpi / 96,
+        bottom: top + h,
+    };
     let selected = cd.nmcd.uItemState.0 & windows::Win32::UI::Controls::CDIS_SELECTED.0 != 0;
     let dc = cd.nmcd.hdc;
     match t.contrast {
         Some(_) => {
-            let ink = if selected { theme::on_selection(t, t.text) } else { t.text };
+            let ink = if selected {
+                theme::on_selection(t, t.text)
+            } else {
+                t.text
+            };
             theme::outline_round(dc, &track, ink, radius, (dpi / 96).max(1));
-            let used = RECT { right: track.left + used_width(s, track.right - track.left), ..track };
+            let used = RECT {
+                right: track.left + used_width(s, track.right - track.left),
+                ..track
+            };
             if used.right > used.left {
                 let b = CreateSolidBrush(COLORREF(ink));
-                FillRect(dc, &RECT { left: used.left + 2, top: used.top + 2, right: used.right - 2, bottom: used.bottom - 2 }, b);
+                FillRect(
+                    dc,
+                    &RECT {
+                        left: used.left + 2,
+                        top: used.top + 2,
+                        right: used.right - 2,
+                        bottom: used.bottom - 2,
+                    },
+                    b,
+                );
                 let _ = DeleteObject(b.into());
             }
         }
@@ -278,7 +365,15 @@ pub(crate) unsafe fn draw_bar(app: *mut App, p: &crate::dual::PaneRef, cd: &NMLV
             let w = used_width(s, track.right - track.left);
             if w > 0 {
                 let color = if is_low(s) { 0x001C_2BC4 } else { t.accent };
-                theme::fill_round(dc, &RECT { right: track.left + w.max(2 * radius), ..track }, color, radius);
+                theme::fill_round(
+                    dc,
+                    &RECT {
+                        right: track.left + w.max(2 * radius),
+                        ..track
+                    },
+                    color,
+                    radius,
+                );
             }
         }
     }
@@ -360,7 +455,10 @@ fn run(hwnd: isize) {
                 true
             });
         }
-        if attempt == 2 || with(|c| c.seen.len()) > before || started.elapsed() > Duration::from_secs(10) {
+        if attempt == 2
+            || with(|c| c.seen.len()) > before
+            || started.elapsed() > Duration::from_secs(10)
+        {
             break;
         }
         std::thread::sleep(Duration::from_secs(1));
@@ -402,7 +500,15 @@ pub(crate) fn searching() -> bool {
 
 /// What the collector found so far, as Network's items: each device once, by parsing name.
 pub(crate) fn devices(folder: &ShellFolder) -> Vec<ShellItem> {
-    with(|c| c.found.iter().map(|(_, pidl)| ShellItem { parent: folder.folder.clone(), pidl: pidl.clone() }).collect())
+    with(|c| {
+        c.found
+            .iter()
+            .map(|(_, pidl)| ShellItem {
+                parent: folder.folder.clone(),
+                pidl: pidl.clone(),
+            })
+            .collect()
+    })
 }
 
 /// WM_DEVICES: a new device, or the end of a run (devices may be gone), makes the open Network listings reload the way
@@ -410,7 +516,8 @@ pub(crate) fn devices(folder: &ShellFolder) -> Vec<ShellItem> {
 pub(crate) unsafe fn on_devices(app: *mut App) {
     let mut active = false;
     for (n, t) in (*app).tabs.iter_mut().enumerate() {
-        if matches!(&t.source, Some(crate::source::Source::Shell(l)) if is_network(&l.folder.parsing_name)) {
+        if matches!(&t.source, Some(crate::source::Source::Shell(l)) if is_network(&l.folder.parsing_name))
+        {
             t.dirty = true;
             active |= n == (*app).active;
         }
@@ -443,12 +550,33 @@ mod tests {
         const REMOVABLE: u32 = 2;
         assert_eq!(pc_group(Some(FIXED), true, r"C:\"), PcGroup::Devices);
         assert_eq!(pc_group(Some(REMOVABLE), true, r"E:\"), PcGroup::Devices);
-        assert_eq!(pc_group(Some(DRIVE_REMOTE), true, r"Z:\"), PcGroup::NetworkLocations, "a mapped drive");
-        assert_eq!(pc_group(None, false, r"\\?\usb#vid_18d1&pid_4ee1#0123"), PcGroup::Devices, "a phone");
-        assert_eq!(pc_group(None, false, "uuid:00000000-0000-0000-0000-000000000000"), PcGroup::NetworkLocations, "a media server");
-        assert_eq!(pc_group(None, true, r"\\server\share"), PcGroup::NetworkLocations);
-        assert_eq!(pc_group(None, true, r"C:\Users\x\Documents"), PcGroup::Folders);
-        assert_eq!(pc_group(None, false, "::{59031a47-3f72-44a7-89c5-5595fe6b30ee}"), PcGroup::Devices);
+        assert_eq!(
+            pc_group(Some(DRIVE_REMOTE), true, r"Z:\"),
+            PcGroup::NetworkLocations,
+            "a mapped drive"
+        );
+        assert_eq!(
+            pc_group(None, false, r"\\?\usb#vid_18d1&pid_4ee1#0123"),
+            PcGroup::Devices,
+            "a phone"
+        );
+        assert_eq!(
+            pc_group(None, false, "uuid:00000000-0000-0000-0000-000000000000"),
+            PcGroup::NetworkLocations,
+            "a media server"
+        );
+        assert_eq!(
+            pc_group(None, true, r"\\server\share"),
+            PcGroup::NetworkLocations
+        );
+        assert_eq!(
+            pc_group(None, true, r"C:\Users\x\Documents"),
+            PcGroup::Folders
+        );
+        assert_eq!(
+            pc_group(None, false, "::{59031a47-3f72-44a7-89c5-5595fe6b30ee}"),
+            PcGroup::Devices
+        );
     }
 
     #[test]
@@ -479,15 +607,27 @@ mod tests {
         let t0 = Instant::now();
         let later = |s| t0 + Duration::from_secs(s);
         assert!(may_start(false, None, t0, false), "the first time");
-        assert!(!may_start(true, None, t0, true), "one at a time, even for F5");
-        assert!(!may_start(false, Some(t0), later(60), false), "60 s exactly is not more");
+        assert!(
+            !may_start(true, None, t0, true),
+            "one at a time, even for F5"
+        );
+        assert!(
+            !may_start(false, Some(t0), later(60), false),
+            "60 s exactly is not more"
+        );
         assert!(may_start(false, Some(t0), later(61), false));
         assert!(may_start(false, Some(t0), later(1), true), "F5");
     }
 
     #[test]
     fn the_free_space_line_uses_the_shells_sizes() {
-        let line = space_line(Space { total: 500 << 30, free: 100 << 30 });
-        assert!(line.contains("100") && line.contains("500") && line.contains("GB"), "{line}");
+        let line = space_line(Space {
+            total: 500 << 30,
+            free: 100 << 30,
+        });
+        assert!(
+            line.contains("100") && line.contains("500") && line.contains("GB"),
+            "{line}"
+        );
     }
 }

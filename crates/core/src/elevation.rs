@@ -7,13 +7,29 @@ use std::os::windows::ffi::OsStrExt;
 
 use windows::Win32::Foundation::{CloseHandle, E_FAIL, HANDLE};
 use windows::Win32::Security::{
-    DuplicateTokenEx, GetTokenInformation, SecurityImpersonation, TOKEN_ADJUST_DEFAULT, TOKEN_ADJUST_SESSIONID,
-    TOKEN_ASSIGN_PRIMARY, TOKEN_DUPLICATE, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation, TokenPrimary,
+    DuplicateTokenEx,
+    GetTokenInformation,
+    SecurityImpersonation,
+    TOKEN_ADJUST_DEFAULT,
+    TOKEN_ADJUST_SESSIONID,
+    TOKEN_ASSIGN_PRIMARY,
+    TOKEN_DUPLICATE,
+    TOKEN_ELEVATION,
+    TOKEN_QUERY,
+    TokenElevation,
+    TokenPrimary,
 };
 use windows::Win32::System::Environment::GetCommandLineW;
 use windows::Win32::System::Threading::{
-    CREATE_PROCESS_LOGON_FLAGS, CREATE_UNICODE_ENVIRONMENT, CreateProcessWithTokenW, GetCurrentProcess, OpenProcess,
-    OpenProcessToken, PROCESS_INFORMATION, PROCESS_QUERY_INFORMATION, STARTUPINFOW,
+    CREATE_PROCESS_LOGON_FLAGS,
+    CREATE_UNICODE_ENVIRONMENT,
+    CreateProcessWithTokenW,
+    GetCurrentProcess,
+    OpenProcess,
+    OpenProcessToken,
+    PROCESS_INFORMATION,
+    PROCESS_QUERY_INFORMATION,
+    STARTUPINFOW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{GetShellWindow, GetWindowThreadProcessId};
 use windows::core::{Error, HSTRING, PCWSTR, PWSTR, Result};
@@ -22,7 +38,16 @@ unsafe fn token_elevated(tok: HANDLE) -> bool {
     let mut e = TOKEN_ELEVATION::default();
     let mut n = 0u32;
     let size = size_of::<TOKEN_ELEVATION>() as u32;
-    unsafe { GetTokenInformation(tok, TokenElevation, Some(&mut e as *mut _ as *mut c_void), size, &mut n) }.is_ok()
+    unsafe {
+        GetTokenInformation(
+            tok,
+            TokenElevation,
+            Some(&mut e as *mut _ as *mut c_void),
+            size,
+            &mut n,
+        )
+    }
+    .is_ok()
         && e.TokenIsElevated != 0
 }
 
@@ -55,8 +80,19 @@ pub fn relaunch_unelevated() -> Result<()> {
         let _ = CloseHandle(process);
         opened?;
         let mut primary = HANDLE::default();
-        let access = TOKEN_QUERY | TOKEN_DUPLICATE | TOKEN_ASSIGN_PRIMARY | TOKEN_ADJUST_DEFAULT | TOKEN_ADJUST_SESSIONID;
-        let dup = DuplicateTokenEx(tok, access, None, SecurityImpersonation, TokenPrimary, &mut primary);
+        let access = TOKEN_QUERY
+            | TOKEN_DUPLICATE
+            | TOKEN_ASSIGN_PRIMARY
+            | TOKEN_ADJUST_DEFAULT
+            | TOKEN_ADJUST_SESSIONID;
+        let dup = DuplicateTokenEx(
+            tok,
+            access,
+            None,
+            SecurityImpersonation,
+            TokenPrimary,
+            &mut primary,
+        );
         let _ = CloseHandle(tok);
         dup?;
         if token_elevated(primary) {
@@ -71,7 +107,8 @@ pub fn relaunch_unelevated() -> Result<()> {
                 return Err(Error::new(E_FAIL, e.to_string()));
             }
         };
-        let mut cmd: Vec<u16> = GetCommandLineW().as_wide().iter().copied().chain(Some(0)).collect();
+        let mut cmd: Vec<u16> =
+            GetCommandLineW().as_wide().iter().copied().chain(Some(0)).collect();
         // This process's environment, not the shell user's profile: APPDATA and REXPLORER_* overrides carry over.
         let mut env: Vec<u16> = std::env::vars_os()
             .flat_map(|(k, v)| {
@@ -82,7 +119,10 @@ pub fn relaunch_unelevated() -> Result<()> {
             })
             .chain(Some(0))
             .collect();
-        let si = STARTUPINFOW { cb: size_of::<STARTUPINFOW>() as u32, ..Default::default() };
+        let si = STARTUPINFOW {
+            cb: size_of::<STARTUPINFOW>() as u32,
+            ..Default::default()
+        };
         let mut pi = PROCESS_INFORMATION::default();
         let started = CreateProcessWithTokenW(
             primary,

@@ -22,15 +22,16 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 
-use super::*;
-use crate::mailbox::Mailbox;
-use crate::nav::listing;
-use crate::views::View;
 use rexplorer_core::folder::Column;
 use rexplorer_core::hash;
 use rexplorer_core::i18n::tr;
 use rexplorer_core::item::ShellItem;
 use windows::Win32::UI::Shell::Common::SHCOLSTATE_TYPE_STR;
+
+use super::*;
+use crate::mailbox::Mailbox;
+use crate::nav::listing;
+use crate::views::View;
 
 /// The own columns' keys: shell column indices past any folder's (core's `all_columns` asks up to 1000), within 16
 /// bits (the header menu's ids are 1 + index below 0x10001, and a sort column goes in CompareIDs' low word).
@@ -73,7 +74,13 @@ impl Own {
             Own::Note => (tr("col.note"), 32),
             Own::Compare => (tr("col.compare"), 14),
         };
-        Column { index: self.index(), title: title.to_string(), width_chars, right_align: false, kind: SHCOLSTATE_TYPE_STR }
+        Column {
+            index: self.index(),
+            title: title.to_string(),
+            width_chars,
+            right_align: false,
+            kind: SHCOLSTATE_TYPE_STR,
+        }
     }
 }
 
@@ -84,13 +91,23 @@ pub(crate) fn is_own(index: u32) -> bool {
 
 /// The own columns a listing of `folder` (its parsing name) offers: file system folders only. Any thread.
 pub(crate) fn offered(folder: &str) -> Vec<Column> {
-    if crate::ui::is_fs_path(folder) { Own::OFFERED.map(Own::column).to_vec() } else { Vec::new() }
+    if crate::ui::is_fs_path(folder) {
+        Own::OFFERED.map(Own::column).to_vec()
+    } else {
+        Vec::new()
+    }
 }
 
 /// Row `i`'s text in column `own` of pane `p`'s listing, `item` a copy of the row's item. Never reads the disk or
 /// waits: a value not known yet is asked of the pane's worker (only for a row on screen or a screen away) and shows as
 /// pending.
-pub(crate) unsafe fn text(app: *mut App, p: &mut crate::dual::PaneRef, own: Own, i: usize, item: &ShellItem) -> String {
+pub(crate) unsafe fn text(
+    app: *mut App,
+    p: &mut crate::dual::PaneRef,
+    own: Own,
+    i: usize,
+    item: &ShellItem,
+) -> String {
     match own {
         Own::Sha256 => {
             if p.views.view != View::Details || crate::source::named_folder(item) {
@@ -125,7 +142,9 @@ unsafe fn near_screen(list: HWND, i: usize) -> bool {
 /// shown, stops. A reload of the same folder keeps it.
 pub(crate) unsafe fn shown(app: *mut App) {
     crate::tags::fresh(app);
-    let want = listing(app).filter(|l| l.columns.iter().any(|c| c.index == Own::Sha256.index())).map(|l| l.folder.parsing_name.clone());
+    let want = listing(app)
+        .filter(|l| l.columns.iter().any(|c| c.index == Own::Sha256.index()))
+        .map(|l| l.folder.parsing_name.clone());
     (*app).views.own.showing(want.unwrap_or_default());
 }
 
@@ -138,7 +157,9 @@ pub(crate) fn forget(views: &mut crate::views::Views, names: &[String]) {
 
 /// WM_OWN_VALUE: keeps the value and repaints the list, whose rows on screen read their cells again (from what is known).
 pub(crate) unsafe fn on_value(app: *mut App) {
-    let Some(done) = DONE.take((*app).hwnd) else { return };
+    let Some(done) = DONE.take((*app).hwnd) else {
+        return;
+    };
     crate::instance::signal_hashed((*app).hwnd, HASHED.load(Ordering::Relaxed));
     match done {
         Done::Copy(text) => copied(app, &text),
@@ -158,8 +179,13 @@ pub(crate) unsafe fn on_value(app: *mut App) {
 
 /// Whether "Copy SHA-256" has something to copy: a selected file (no folder) in a file system folder.
 pub(crate) unsafe fn can_copy(app: *mut App) -> bool {
-    let Some(l) = listing(app).filter(|l| crate::ui::is_fs_path(&l.folder.parsing_name)) else { return false };
-    crate::list::selected_indices((*app).list).iter().filter_map(|&i| l.items.get(i)).any(|it| !crate::source::named_folder(it))
+    let Some(l) = listing(app).filter(|l| crate::ui::is_fs_path(&l.folder.parsing_name)) else {
+        return false;
+    };
+    crate::list::selected_indices((*app).list)
+        .iter()
+        .filter_map(|&i| l.items.get(i))
+        .any(|it| !crate::source::named_folder(it))
 }
 
 /// "Copy SHA-256": the selected files' digests on the clipboard, one line per file (a single file: the digest alone;
@@ -176,7 +202,12 @@ pub(crate) unsafe fn copy(app: *mut App) {
         .filter(|it| !crate::source::named_folder(it))
         .map(|it| {
             let path = it.parsing_name();
-            let known = (*app).views.own.sha.as_ref().and_then(|h| h.fresh(&path, crate::source::pidl_bytes(&it.pidl)));
+            let known = (*app)
+                .views
+                .own
+                .sha
+                .as_ref()
+                .and_then(|h| h.fresh(&path, crate::source::pidl_bytes(&it.pidl)));
             (it.file_name(), path, known)
         })
         .collect();
@@ -313,18 +344,29 @@ impl Hashes {
         std::thread::spawn(move || {
             crate::ui::background_priority();
             while let Some(ask) = next(&q, &stopped) {
-                let Some((found, read)) = compute(&ask) else { continue };
+                let Some((found, read)) = compute(&ask) else {
+                    continue;
+                };
                 if read {
                     HASHED.fetch_add(1, Ordering::Relaxed);
                 }
-                let _ = DONE.post_while(hwnd, WM_OWN_VALUE, Done::Value(id, found), || !stopped.load(Ordering::SeqCst));
+                let _ = DONE.post_while(hwnd, WM_OWN_VALUE, Done::Value(id, found), || {
+                    !stopped.load(Ordering::SeqCst)
+                });
             }
         });
         Hashes::idle(id, queue, stop)
     }
 
     fn idle(id: usize, queue: Queue, stop: Arc<AtomicBool>) -> Hashes {
-        Hashes { id, known: HashMap::new(), asked: HashSet::new(), queue, cancel: Arc::default(), stop }
+        Hashes {
+            id,
+            known: HashMap::new(),
+            asked: HashSet::new(),
+            queue,
+            cancel: Arc::default(),
+            stop,
+        }
     }
 
     /// The value to show for `path` with these PIDL bytes now (None: pending). One not known for this PIDL is asked
@@ -338,7 +380,12 @@ impl Hashes {
         let shown = known.map(|k| k.value.clone());
         if near && self.asked.insert(key.clone()) {
             let prev = known.and_then(|k| k.stamp.map(|s| (s, k.value.clone())));
-            let ask = Ask { path: key, pidl: pidl.to_vec(), prev, cancel: self.cancel.clone() };
+            let ask = Ask {
+                path: key,
+                pidl: pidl.to_vec(),
+                prev,
+                cancel: self.cancel.clone(),
+            };
             let (m, cv) = &*self.queue;
             m.lock().unwrap_or_else(|e| e.into_inner()).push(ask);
             cv.notify_one();
@@ -356,7 +403,14 @@ impl Hashes {
         if self.known.len() >= MAX_KNOWN {
             self.known.clear();
         }
-        self.known.insert(f.path, Known { pidl: f.pidl, stamp: f.stamp, value: f.value });
+        self.known.insert(
+            f.path,
+            Known {
+                pidl: f.pidl,
+                stamp: f.stamp,
+                value: f.value,
+            },
+        );
     }
 
     /// Nothing asked so far is read: what is queued goes, the file being read stops.
@@ -404,7 +458,15 @@ fn compute(ask: &Ask) -> Option<(Found, bool)> {
     if let (Some(now), Some((was, value))) = (now, &ask.prev)
         && now == *was
     {
-        return Some((Found { path: ask.path.clone(), pidl: ask.pidl.clone(), stamp: Some(now), value: value.clone() }, false));
+        return Some((
+            Found {
+                path: ask.path.clone(),
+                pidl: ask.pidl.clone(),
+                stamp: Some(now),
+                value: value.clone(),
+            },
+            false,
+        ));
     }
     let value = match hash::file(Path::new(&ask.path), u64::MAX, &ask.cancel) {
         Err(e) if e.kind() == io::ErrorKind::Interrupted => return None,
@@ -413,7 +475,15 @@ fn compute(ask: &Ask) -> Option<(Found, bool)> {
     };
     // Written while it was read: no size and time are kept, so a reload (another PIDL) reads it again, never reuses it.
     let stamp = now.filter(|&s| stamp(&ask.path) == Some(s));
-    Some((Found { path: ask.path.clone(), pidl: ask.pidl.clone(), stamp, value }, true))
+    Some((
+        Found {
+            path: ask.path.clone(),
+            pidl: ask.pidl.clone(),
+            stamp,
+            value,
+        },
+        true,
+    ))
 }
 
 #[cfg(test)]
@@ -421,7 +491,8 @@ mod tests {
     use super::*;
 
     fn temp(tag: &str) -> std::path::PathBuf {
-        let d = std::env::temp_dir().join(format!("rexplorer-own-cols-{tag}-{}", std::process::id()));
+        let d =
+            std::env::temp_dir().join(format!("rexplorer-own-cols-{tag}-{}", std::process::id()));
         std::fs::create_dir_all(&d).unwrap();
         d
     }
@@ -437,12 +508,24 @@ mod tests {
     fn keys_are_past_every_shell_column_and_within_16_bits() {
         assert_eq!(Own::of(Own::Sha256.index()), Some(Own::Sha256));
         assert_eq!((Own::Tags.index(), Own::Note.index()), (0xF001, 0xF002));
-        assert!(Own::ALL.iter().all(|o| is_own(o.index()) && o.index() > 1000 && 1 + (o.index() as usize) < 0x10001 && Own::of(o.index()) == Some(*o)));
+        assert!(Own::ALL.iter().all(|o| is_own(o.index())
+            && o.index() > 1000
+            && 1 + (o.index() as usize) < 0x10001
+            && Own::of(o.index()) == Some(*o)));
         assert_eq!(Own::Compare.index(), 0xF003);
-        assert!(!is_own(0) && !is_own(999) && !is_own(0x10000) && is_own(0xF004), "a newer build's own column is still own");
+        assert!(
+            !is_own(0) && !is_own(999) && !is_own(0x10000) && is_own(0xF004),
+            "a newer build's own column is still own"
+        );
         assert_eq!(Own::of(0xF004), None);
-        assert_eq!(offered("C:\\x").iter().map(|c| c.index).collect::<Vec<_>>(), [BASE, BASE + 1, BASE + 2]);
-        assert!(offered("::{20D04FE0-3AEA-1069-A2D8-08002B30309D}").is_empty() && offered("ftp://h/").is_empty());
+        assert_eq!(
+            offered("C:\\x").iter().map(|c| c.index).collect::<Vec<_>>(),
+            [BASE, BASE + 1, BASE + 2]
+        );
+        assert!(
+            offered("::{20D04FE0-3AEA-1069-A2D8-08002B30309D}").is_empty()
+                && offered("ftp://h/").is_empty()
+        );
         assert_eq!(offered("\\\\server\\share").len(), 3);
     }
 
@@ -454,10 +537,21 @@ mod tests {
         std::fs::write(d.join("a.txt"), "x").unwrap();
         let zip = d.join("z.zip");
         // The smallest valid zip: an empty end-of-central-directory record.
-        std::fs::write(&zip, [0x50, 0x4b, 5, 6, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]).unwrap();
-        for f in [d.display().to_string(), zip.display().to_string(), "::{20D04FE0-3AEA-1069-A2D8-08002B30309D}".to_string()] {
+        std::fs::write(
+            &zip,
+            [0x50, 0x4b, 5, 6, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        )
+        .unwrap();
+        for f in [
+            d.display().to_string(),
+            zip.display().to_string(),
+            "::{20D04FE0-3AEA-1069-A2D8-08002B30309D}".to_string(),
+        ] {
             let folder = rexplorer_core::folder::ShellFolder::parse(&f).unwrap();
-            assert!(folder.columns_at(&[Own::Sha256.index(), LAST]).is_empty(), "{f}");
+            assert!(
+                folder.columns_at(&[Own::Sha256.index(), LAST]).is_empty(),
+                "{f}"
+            );
             assert!(folder.all_columns().iter().all(|c| !is_own(c.index)), "{f}");
         }
         let _ = std::fs::remove_dir_all(&d);
@@ -467,27 +561,54 @@ mod tests {
     fn a_value_shows_for_its_pidl_and_is_asked_once_for_a_row_near_the_screen() {
         let mut h = Hashes::idle(0, Arc::default(), Arc::default());
         assert_eq!(h.show("C:\\A.txt", b"p1", false), None);
-        assert!(h.queue.0.lock().unwrap().is_empty(), "a row far from the screen asks nothing");
+        assert!(
+            h.queue.0.lock().unwrap().is_empty(),
+            "a row far from the screen asks nothing"
+        );
         assert_eq!(h.show("C:\\A.txt", b"p1", true), None);
         assert_eq!(h.show("C:\\A.txt", b"p1", true), None);
-        assert_eq!(h.queue.0.lock().unwrap().len(), 1, "asked once until answered");
+        assert_eq!(
+            h.queue.0.lock().unwrap().len(),
+            1,
+            "asked once until answered"
+        );
         let v = Value::Digest([7; 32]);
-        h.answered(Found { path: "C:\\A.txt".into(), pidl: b"p1".to_vec(), stamp: Some((1, 2)), value: v.clone() });
+        h.answered(Found {
+            path: "C:\\A.txt".into(),
+            pidl: b"p1".to_vec(),
+            stamp: Some((1, 2)),
+            value: v.clone(),
+        });
         assert_eq!(h.show("C:\\A.txt", b"p1", true), Some(v.clone()));
         assert_eq!(h.fresh("C:\\A.txt", b"p1"), Some(v.clone()));
-        assert_eq!(h.fresh("C:\\a.txt", b"p1"), None, "case-sensitive directories can hold both names");
+        assert_eq!(
+            h.fresh("C:\\a.txt", b"p1"),
+            None,
+            "case-sensitive directories can hold both names"
+        );
         // Reloaded with another PIDL (size or time changed, or not): the old value shows while it is checked.
         h.queue.0.lock().unwrap().clear();
         assert_eq!(h.show("C:\\A.txt", b"p2", true), Some(v.clone()));
         assert_eq!(h.fresh("C:\\A.txt", b"p2"), None);
         let asks = std::mem::take(&mut *h.queue.0.lock().unwrap());
-        assert_eq!(asks[0].prev, Some(((1, 2), v)), "the check carries the size and time it was read at");
+        assert_eq!(
+            asks[0].prev,
+            Some(((1, 2), v)),
+            "the check carries the size and time it was read at"
+        );
         // Gone to another folder: nothing asked stays queued or asked.
         h.show("c:\\b.txt", b"q", true);
         let cancel = h.cancel.clone();
         h.cancel_all();
-        assert!(cancel.load(Ordering::SeqCst) && h.queue.0.lock().unwrap().is_empty() && h.asked.is_empty());
-        assert!(!h.cancel.load(Ordering::SeqCst), "new work is not cancelled");
+        assert!(
+            cancel.load(Ordering::SeqCst)
+                && h.queue.0.lock().unwrap().is_empty()
+                && h.asked.is_empty()
+        );
+        assert!(
+            !h.cancel.load(Ordering::SeqCst),
+            "new work is not cancelled"
+        );
     }
 
     #[test]
@@ -495,10 +616,18 @@ mod tests {
         let d = temp("stamp");
         let p = d.join("f.bin").to_string_lossy().to_lowercase();
         std::fs::write(&p, "abc").unwrap();
-        let ask = |prev| Ask { path: p.clone(), pidl: Vec::new(), prev, cancel: Arc::default() };
+        let ask = |prev| Ask {
+            path: p.clone(),
+            pidl: Vec::new(),
+            prev,
+            cancel: Arc::default(),
+        };
         let (first, read) = compute(&ask(None)).unwrap();
         assert!(read);
-        assert_eq!(hex_of(&first.value), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+        assert_eq!(
+            hex_of(&first.value),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
         let was = first.stamp.unwrap();
         // Same size and time: the value known, no read (a wrong one here, to show it was not read).
         let wrong = Value::Digest([0; 32]);
@@ -508,16 +637,24 @@ mod tests {
         std::fs::write(&p, "abcd").unwrap();
         let (changed, read) = compute(&ask(Some((was, wrong.clone())))).unwrap();
         assert!(read);
-        assert_eq!(hex_of(&changed.value), "88d4266fd4e6338d13b845fcf289579d209c897823b9217da3e161936f031589");
+        assert_eq!(
+            hex_of(&changed.value),
+            "88d4266fd4e6338d13b845fcf289579d209c897823b9217da3e161936f031589"
+        );
         // Same size, a later last write: read again.
         std::fs::write(&p, "abce").unwrap();
         let f = std::fs::OpenOptions::new().write(true).open(&p).unwrap();
-        f.set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(5)).unwrap();
+        f.set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(5))
+            .unwrap();
         drop(f);
-        let (later, read) = compute(&ask(Some((changed.stamp.unwrap(), changed.value.clone())))).unwrap();
+        let (later, read) =
+            compute(&ask(Some((changed.stamp.unwrap(), changed.value.clone())))).unwrap();
         assert!(read && later.value != changed.value);
         // A cancelled read gives nothing; a file gone is unreadable.
-        let stop = Ask { cancel: Arc::new(AtomicBool::new(true)), ..ask(None) };
+        let stop = Ask {
+            cancel: Arc::new(AtomicBool::new(true)),
+            ..ask(None)
+        };
         assert!(compute(&stop).is_none());
         std::fs::remove_dir_all(&d).unwrap();
         let (gone, _) = compute(&ask(None)).unwrap();
@@ -527,7 +664,10 @@ mod tests {
     #[test]
     fn copy_text_is_the_digest_alone_or_one_line_per_file() {
         assert_eq!(copy_text(&[("a".into(), [0xab; 32])]), "ab".repeat(32));
-        assert_eq!(copy_text(&[("a".into(), [1; 32]), ("b c".into(), [2; 32])]), format!("{}  a\r\n{}  b c\r\n", "01".repeat(32), "02".repeat(32)));
+        assert_eq!(
+            copy_text(&[("a".into(), [1; 32]), ("b c".into(), [2; 32])]),
+            format!("{}  a\r\n{}  b c\r\n", "01".repeat(32), "02".repeat(32))
+        );
         assert_eq!(copy_text(&[]), "");
     }
 }

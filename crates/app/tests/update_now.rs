@@ -6,7 +6,11 @@ use rexplorer_core::update::{self, Failure};
 const RELEASE: &str = "/CodingDiego/rexplorer/releases/download/v9.8.7/";
 
 /// The release v9.8.7 as `install_release` downloads it; any other request fails the test.
-fn serve<'a>(sums: &'a str, name: &'a str, exe: &'a [u8]) -> impl Fn(&str, usize) -> Result<Vec<u8>, Failure> + 'a {
+fn serve<'a>(
+    sums: &'a str,
+    name: &'a str,
+    exe: &'a [u8],
+) -> impl Fn(&str, usize) -> Result<Vec<u8>, Failure> + 'a {
     move |path, _| match path.strip_prefix(RELEASE) {
         Some("SHA256SUMS.txt") => Ok(sums.as_bytes().to_vec()),
         Some(f) if f == name => Ok(exe.to_vec()),
@@ -16,11 +20,16 @@ fn serve<'a>(sums: &'a str, name: &'a str, exe: &'a [u8]) -> impl Fn(&str, usize
 
 /// This build's exe run with `args` under the scratch environment: whether it exited 0.
 fn rexplorer(args: &[&str]) -> bool {
-    std::process::Command::new(env!("CARGO_BIN_EXE_rexplorer")).args(args).status().unwrap().success()
+    std::process::Command::new(env!("CARGO_BIN_EXE_rexplorer"))
+        .args(args)
+        .status()
+        .unwrap()
+        .success()
 }
 
 fn reg(args: &[&str]) -> bool {
-    let exe = std::path::Path::new(&std::env::var_os("SystemRoot").unwrap()).join(r"System32\reg.exe");
+    let exe =
+        std::path::Path::new(&std::env::var_os("SystemRoot").unwrap()).join(r"System32\reg.exe");
     std::process::Command::new(exe).args(args).output().unwrap().status.success()
 }
 
@@ -48,10 +57,19 @@ fn update_now_installs_the_checked_exe_into_a_scratch_install() {
     let arp = format!(r"{key}\Software\Microsoft\Windows\CurrentVersion\Uninstall\rexplorer");
     let hex: String = update::sha256(&exe).unwrap().iter().map(|b| format!("{b:02x}")).collect();
     let name = update::asset_name([9, 8, 7]);
-    let sums = format!("{}  rexplorer-9.8.7-x64.zip\r\n{hex}  {name}\r\n", "00".repeat(32));
+    let sums = format!(
+        "{}  rexplorer-9.8.7-x64.zip\r\n{hex}  {name}\r\n",
+        "00".repeat(32)
+    );
     let temp_left = || std::fs::read_dir(&temp).unwrap().count();
     // Update now's folder sits in the install folder; any left behind there is a leak.
-    let update_left = || std::fs::read_dir(&dir).map_or(0, |d| d.flatten().filter(|e| e.file_name().to_string_lossy().starts_with(update::UPDATE_DIR)).count());
+    let update_left = || {
+        std::fs::read_dir(&dir).map_or(0, |d| {
+            d.flatten()
+                .filter(|e| e.file_name().to_string_lossy().starts_with(update::UPDATE_DIR))
+                .count()
+        })
+    };
 
     // One byte changed after the list was made: nothing runs, nothing is installed, nothing is left behind.
     let mut tampered = exe.clone();
@@ -66,7 +84,10 @@ fn update_now_installs_the_checked_exe_into_a_scratch_install() {
     // Installed as --install --quiet does, then updated twice over that copy by the downloaded exe itself.
     let installed_first = rexplorer(&["--install", "--quiet"]);
     let first = update::install_release("9.8.7", serve(&sums, &name, &exe));
-    let installed = (dir.join("install.txt").is_file(), std::fs::read(dir.join("rexplorer.exe")).ok() == Some(exe.clone()));
+    let installed = (
+        dir.join("install.txt").is_file(),
+        std::fs::read(dir.join("rexplorer.exe")).ok() == Some(exe.clone()),
+    );
     let listed = reg(&["query", &arp, "/v", "DisplayVersion"]);
     let again = update::install_release("9.8.7", serve(&sums, &name, &exe));
     let left = (update_left(), temp_left());
@@ -74,7 +95,10 @@ fn update_now_installs_the_checked_exe_into_a_scratch_install() {
     let profile_written = profile.join(r"rexplorer\settings.ini").exists();
     // A newer version installed meanwhile is left alone: an install would have put this build's version back.
     let newer = reg(&["add", &arp, "/v", "DisplayVersion", "/d", "99.0.0", "/f"]);
-    let kept = (update::install_release("9.8.7", serve(&sums, &name, &exe)), reg(&["query", &arp, "/f", "99.0.0", "/d", "/e"]));
+    let kept = (
+        update::install_release("9.8.7", serve(&sums, &name, &exe)),
+        reg(&["query", &arp, "/f", "99.0.0", "/d", "/e"]),
+    );
     // The update folder is not part of the installation: an uninstall afterwards leaves nothing.
     let uninstalled = rexplorer(&["--uninstall", "--quiet"]);
     let after = (dir.exists(), reg(&["query", &arp]));
@@ -88,9 +112,21 @@ fn update_now_installs_the_checked_exe_into_a_scratch_install() {
     assert_eq!(installed, (true, true));
     assert!(listed, "the Apps and Features entry under the scratch base");
     assert_eq!(again, Ok(()), "an update over the installed copy");
-    assert_eq!(left, (0, 0), "the update folder is deleted and nothing goes to %TEMP%");
+    assert_eq!(
+        left,
+        (0, 0),
+        "the update folder is deleted and nothing goes to %TEMP%"
+    );
     assert!(!profile_written);
-    assert_eq!((newer, kept), (true, (Ok(()), true)), "9.8.7 is not installed over 99.0.0");
+    assert_eq!(
+        (newer, kept),
+        (true, (Ok(()), true)),
+        "9.8.7 is not installed over 99.0.0"
+    );
     assert!(uninstalled, "--uninstall --quiet");
-    assert_eq!(after, (false, false), "the install folder and the Apps entry are gone");
+    assert_eq!(
+        after,
+        (false, false),
+        "the install folder and the Apps entry are gone"
+    );
 }

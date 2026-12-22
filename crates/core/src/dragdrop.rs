@@ -1,21 +1,61 @@
 //! OLE drag and drop through the shell's own data objects and drop targets.
-use std::cell::RefCell;
+use std::sync::Mutex;
 
 use windows::Win32::Foundation::{GlobalFree, HANDLE, HWND, POINT, POINTL};
-use windows::Win32::System::Threading::Sleep;
-use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, DVASPECT_CONTENT, FORMATETC, IDataObject, STGMEDIUM, STGMEDIUM_0, TYMED_HGLOBAL};
-use windows::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, RegisterClipboardFormatW, SetClipboardData};
-use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock};
-use windows::Win32::System::Ole::{
-    DROPEFFECT, DROPEFFECT_COPY, DROPEFFECT_LINK, DROPEFFECT_MOVE, DROPEFFECT_NONE,
-    IDropSource, IDropTarget, IDropTarget_Impl, OleGetClipboard, RegisterDragDrop, RevokeDragDrop, CF_HDROP, CF_UNICODETEXT,
-    ReleaseStgMedium,
+use windows::Win32::System::Com::{
+    CLSCTX_INPROC_SERVER,
+    CoCreateInstance,
+    DVASPECT_CONTENT,
+    FORMATETC,
+    IDataObject,
+    STGMEDIUM,
+    STGMEDIUM_0,
+    TYMED_HGLOBAL,
 };
-use windows::Win32::UI::Shell::{BHID_DataObject, CLSID_DragDropHelper, DROPFILES, IDropTargetHelper, IShellFolder, SHBindToParent, SHDoDragDrop};
+use windows::Win32::System::DataExchange::{
+    CloseClipboard,
+    EmptyClipboard,
+    OpenClipboard,
+    RegisterClipboardFormatW,
+    SetClipboardData,
+};
+use windows::Win32::System::Memory::{
+    GMEM_MOVEABLE,
+    GlobalAlloc,
+    GlobalLock,
+    GlobalSize,
+    GlobalUnlock,
+};
+use windows::Win32::System::Ole::{
+    CF_HDROP,
+    CF_UNICODETEXT,
+    DROPEFFECT,
+    DROPEFFECT_COPY,
+    DROPEFFECT_LINK,
+    DROPEFFECT_MOVE,
+    DROPEFFECT_NONE,
+    IDropSource,
+    IDropTarget,
+    IDropTarget_Impl,
+    OleGetClipboard,
+    RegisterDragDrop,
+    ReleaseStgMedium,
+    RevokeDragDrop,
+};
 use windows::Win32::System::SystemServices::MODIFIERKEYS_FLAGS;
-use windows::core::{Interface, Ref, Result, implement, w};
+use windows::Win32::System::Threading::Sleep;
+use windows::Win32::UI::Shell::{
+    BHID_DataObject,
+    CLSID_DragDropHelper,
+    DROPFILES,
+    IDropTargetHelper,
+    IShellFolder,
+    SHBindToParent,
+    SHDoDragDrop,
+};
+use windows::core::{AgileReference, Interface, Ref, Result, implement, w};
 
-use crate::com::Pidl;
+use crate::com::{Hwnd, Pidl, lock};
 use crate::folder::ShellFolder;
 use crate::item::ShellItem;
 
@@ -59,7 +99,13 @@ fn is_move(effect: u32) -> bool {
 /// The DWORD `data` carries in the registered format `name`; None when absent or not a memory block of 4 bytes.
 fn dword_format(data: &IDataObject, name: windows::core::PCWSTR) -> Option<u32> {
     unsafe {
-        let fmt = FORMATETC { cfFormat: RegisterClipboardFormatW(name) as u16, ptd: std::ptr::null_mut(), dwAspect: DVASPECT_CONTENT.0, lindex: -1, tymed: TYMED_HGLOBAL.0 as u32 };
+        let fmt = FORMATETC {
+            cfFormat: RegisterClipboardFormatW(name) as u16,
+            ptd: std::ptr::null_mut(),
+            dwAspect: DVASPECT_CONTENT.0,
+            lindex: -1,
+            tymed: TYMED_HGLOBAL.0 as u32,
+        };
         let mut m = data.GetData(&fmt).ok()?;
         // The data comes from any program: only a memory block of at least the 4 bytes is read.
         let mut v = None;
@@ -76,7 +122,13 @@ fn dword_format(data: &IDataObject, name: windows::core::PCWSTR) -> Option<u32> 
 /// Stores `value` in `data` as the registered format `name` (a 4-byte memory block).
 fn set_dword_format(data: &IDataObject, name: windows::core::PCWSTR, value: u32) -> Result<()> {
     unsafe {
-        let fmt = FORMATETC { cfFormat: RegisterClipboardFormatW(name) as u16, ptd: std::ptr::null_mut(), dwAspect: DVASPECT_CONTENT.0, lindex: -1, tymed: TYMED_HGLOBAL.0 as u32 };
+        let fmt = FORMATETC {
+            cfFormat: RegisterClipboardFormatW(name) as u16,
+            ptd: std::ptr::null_mut(),
+            dwAspect: DVASPECT_CONTENT.0,
+            lindex: -1,
+            tymed: TYMED_HGLOBAL.0 as u32,
+        };
         let h = GlobalAlloc(GMEM_MOVEABLE, 4)?;
         let p = GlobalLock(h) as *mut u32;
         if p.is_null() {
@@ -85,7 +137,11 @@ fn set_dword_format(data: &IDataObject, name: windows::core::PCWSTR, value: u32)
         }
         p.write_unaligned(value);
         let _ = GlobalUnlock(h);
-        let medium = STGMEDIUM { tymed: TYMED_HGLOBAL.0 as u32, u: STGMEDIUM_0 { hGlobal: h }, pUnkForRelease: std::mem::ManuallyDrop::new(None) };
+        let medium = STGMEDIUM {
+            tymed: TYMED_HGLOBAL.0 as u32,
+            u: STGMEDIUM_0 { hGlobal: h },
+            pUnkForRelease: std::mem::ManuallyDrop::new(None),
+        };
         // fRelease: the data object owns the block once SetData succeeds; after a failure it is still ours to free.
         data.SetData(&fmt, &medium, true).inspect_err(|_| {
             let _ = GlobalFree(Some(h));
@@ -96,9 +152,18 @@ fn set_dword_format(data: &IDataObject, name: windows::core::PCWSTR, value: u32)
 /// Ctrl+C / Ctrl+X: the items' data object on the clipboard, its "Preferred DropEffect" 5 (copy | link) or 2 (move),
 /// as Explorer puts them. The shell's copy verb would do the same but loads context-menu handlers on the way, and the
 /// Work Folders one (Windows 11) leaves a thread behind each time.
-pub fn to_clipboard(folder: &ShellFolder, items: &[&ShellItem], owner: HWND, cut: bool) -> Result<()> {
+pub fn to_clipboard(
+    folder: &ShellFolder,
+    items: &[&ShellItem],
+    owner: HWND,
+    cut: bool,
+) -> Result<()> {
     let data = data_object(folder, items, owner)?;
-    let effect = if cut { DROPEFFECT_MOVE.0 } else { DROPEFFECT_COPY.0 | DROPEFFECT_LINK.0 };
+    let effect = if cut {
+        DROPEFFECT_MOVE.0
+    } else {
+        DROPEFFECT_COPY.0 | DROPEFFECT_LINK.0
+    };
     set_dword_format(&data, w!("Preferred DropEffect"), effect)?;
     unsafe { windows::Win32::System::Ole::OleSetClipboard(&data) }
 }
@@ -119,9 +184,17 @@ pub fn performed_effect(data: &IDataObject) -> u32 {
 
 /// The CF_HDROP paths `data` carries; none when it has no file list.
 pub fn hdrop_paths(data: &IDataObject) -> Vec<String> {
-    let fmt = FORMATETC { cfFormat: CF_HDROP.0, ptd: std::ptr::null_mut(), dwAspect: DVASPECT_CONTENT.0, lindex: -1, tymed: TYMED_HGLOBAL.0 as u32 };
+    let fmt = FORMATETC {
+        cfFormat: CF_HDROP.0,
+        ptd: std::ptr::null_mut(),
+        dwAspect: DVASPECT_CONTENT.0,
+        lindex: -1,
+        tymed: TYMED_HGLOBAL.0 as u32,
+    };
     unsafe {
-        let Ok(mut m) = data.GetData(&fmt) else { return Vec::new() };
+        let Ok(mut m) = data.GetData(&fmt) else {
+            return Vec::new();
+        };
         let mut paths = Vec::new();
         if m.tymed == TYMED_HGLOBAL.0 as u32 {
             let h = m.u.hGlobal;
@@ -143,15 +216,19 @@ const MAX_DROP_FILES: usize = 65_536;
 /// offset must point past the header and inside the block, a string the block ends before its terminator is
 /// dropped, and at most MAX_DROP_FILES come back.
 pub fn parse_dropfiles(block: &[u8]) -> Vec<String> {
-    let field = |at: usize| block.get(at..at + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
-    let (Some(start), Some(wide)) = (field(0), field(16)) else { return Vec::new() };
+    let field =
+        |at: usize| block.get(at..at + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+    let (Some(start), Some(wide)) = (field(0), field(16)) else {
+        return Vec::new();
+    };
     let start = start as usize;
     if start < std::mem::size_of::<DROPFILES>() || start >= block.len() {
         return Vec::new();
     }
     let list = &block[start..];
     if wide != 0 {
-        let units: Vec<u16> = list.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect();
+        let units: Vec<u16> =
+            list.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect();
         terminated(&units, 0).map(String::from_utf16_lossy).collect()
     } else {
         terminated(list, 0).map(ansi_to_string).collect()
@@ -161,14 +238,28 @@ pub fn parse_dropfiles(block: &[u8]) -> Vec<String> {
 /// The strings of `units` up to the empty one that ends the list, each closed by `nul`.
 fn terminated<T: Copy + PartialEq>(units: &[T], nul: T) -> impl Iterator<Item = &[T]> {
     let end = units.iter().rposition(|u| *u == nul).unwrap_or(0);
-    units[..end].split(move |u| *u == nul).take_while(|s| !s.is_empty()).take(MAX_DROP_FILES)
+    units[..end]
+        .split(move |u| *u == nul)
+        .take_while(|s| !s.is_empty())
+        .take(MAX_DROP_FILES)
 }
 
 /// Text in the system ANSI code page (an ANSI path as DragQueryFileW converts it, a text file that is not UTF-8).
 pub(crate) fn ansi_to_string(bytes: &[u8]) -> String {
-    use windows::Win32::Globalization::{CP_ACP, MULTI_BYTE_TO_WIDE_CHAR_FLAGS, MultiByteToWideChar};
+    use windows::Win32::Globalization::{
+        CP_ACP,
+        MULTI_BYTE_TO_WIDE_CHAR_FLAGS,
+        MultiByteToWideChar,
+    };
     let mut buf = vec![0u16; bytes.len()];
-    let n = unsafe { MultiByteToWideChar(CP_ACP, MULTI_BYTE_TO_WIDE_CHAR_FLAGS(0), bytes, Some(&mut buf)) };
+    let n = unsafe {
+        MultiByteToWideChar(
+            CP_ACP,
+            MULTI_BYTE_TO_WIDE_CHAR_FLAGS(0),
+            bytes,
+            Some(&mut buf),
+        )
+    };
     String::from_utf16_lossy(&buf[..n.max(0) as usize])
 }
 
@@ -220,11 +311,16 @@ pub fn clipboard_paths() -> Vec<String> {
 /// FTP listing) give an empty list: the shell's Paste handles those.
 pub fn clipboard_paths_for_paste() -> Option<Vec<String>> {
     use windows::Win32::System::DataExchange::IsClipboardFormatAvailable;
-    read_again(clipboard_paths, || unsafe { IsClipboardFormatAvailable(CF_HDROP.0 as u32) }.is_ok())
+    read_again(clipboard_paths, || {
+        unsafe { IsClipboardFormatAvailable(CF_HDROP.0 as u32) }.is_ok()
+    })
 }
 
 /// `read` up to 10 times 30 ms apart while it finds nothing and `offered` says there is something.
-pub fn read_again(read: impl Fn() -> Vec<String>, offered: impl Fn() -> bool) -> Option<Vec<String>> {
+pub fn read_again(
+    read: impl Fn() -> Vec<String>,
+    offered: impl Fn() -> bool,
+) -> Option<Vec<String>> {
     for _ in 0..10 {
         let paths = read();
         if !paths.is_empty() || !offered() {
@@ -261,7 +357,9 @@ pub fn set_clipboard_text(owner: HWND, text: &str) -> Result<()> {
             let _ = GlobalFree(Some(block));
             return Err(windows::core::Error::from_thread());
         }
-        let set = EmptyClipboard().and_then(|()| SetClipboardData(CF_UNICODETEXT.0 as u32, Some(HANDLE(block.0))).map(|_| ()));
+        let set = EmptyClipboard().and_then(|()| {
+            SetClipboardData(CF_UNICODETEXT.0 as u32, Some(HANDLE(block.0))).map(|_| ())
+        });
         // The clipboard owns the block once SetClipboardData took it.
         if set.is_err() {
             let _ = GlobalFree(Some(block));
@@ -284,7 +382,11 @@ pub fn clear_clipboard(owner: HWND) {
 /// Runs the shell's modal drag loop for `data`, with its drag image (taken from `hwnd`, a ListView answers
 /// DI_GETDRAGIMAGE) and its drop source; returns the effect the target applied (NONE if cancelled).
 pub fn drag(data: &IDataObject, hwnd: HWND) -> Result<DROPEFFECT> {
-    drag_with(data, hwnd, DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK)
+    drag_with(
+        data,
+        hwnd,
+        DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK,
+    )
 }
 
 /// `drag` offering only `effects` (copies of archive members: a move or a link would point at a temporary file).
@@ -296,25 +398,34 @@ pub fn drag_with(data: &IDataObject, hwnd: HWND, effects: DROPEFFECT) -> Result<
 /// refusal or a cancel (the loop's DRAGDROP_S_* success codes); `Err` is a failure of the loop itself. None when a
 /// target applied an effect, by the result or by `performed` (`performed_effect`). `button_down`: whether a mouse
 /// button was still down when the loop started.
-pub fn drag_note(r: &Result<DROPEFFECT>, performed: u32, button_down: bool, ms: u128) -> Option<String> {
+pub fn drag_note(
+    r: &Result<DROPEFFECT>,
+    performed: u32,
+    button_down: bool,
+    ms: u128,
+) -> Option<String> {
     let what = match r {
         Ok(e) if *e != DROPEFFECT_NONE || performed != 0 => return None,
         Ok(_) => "no effect".to_string(),
         Err(e) => format!("failed: {e}"),
     };
-    Some(format!("drag {what}; button down at start: {button_down}; {ms} ms"))
+    Some(format!(
+        "drag {what}; button down at start: {button_down}; {ms} ms"
+    ))
 }
 
-type Pick = Box<dyn Fn(POINTL) -> Option<IDropTarget>>;
+// The callbacks are Send + Sync because 0.101's #[implement] requires both of the object holding them;
+// they still only ever run on the window's thread, where OLE calls the target.
+type Pick = Box<dyn Fn(POINTL) -> Option<IDropTarget> + Send + Sync>;
 /// Called with the dropped data just before the target runs the drop; what it returns runs after the drop with the
 /// effect the target reported (a right-drag menu's choice is known only then).
-pub type OnDrop = Box<dyn Fn(POINTL, &IDataObject) -> Option<AfterDrop>>;
-pub type AfterDrop = Box<dyn FnOnce(DROPEFFECT)>;
+pub type OnDrop = Box<dyn Fn(POINTL, &IDataObject) -> Option<AfterDrop> + Send + Sync>;
+pub type AfterDrop = Box<dyn FnOnce(DROPEFFECT) + Send + Sync>;
 /// Asked on every DragOver (before the target is picked): `Some` is a scroll to run now, with the drag image hidden.
-pub type AutoScroll = Box<dyn Fn(POINTL) -> Option<Box<dyn FnOnce()>>>;
+pub type AutoScroll = Box<dyn Fn(POINTL) -> Option<Box<dyn FnOnce() + Send + Sync>> + Send + Sync>;
 /// Where the window marks the drop target: `Some(pt)` while the target under `pt` takes the drop, None when no target
 /// does or the drag left, ended with Esc or dropped.
-pub type Mark = Box<dyn Fn(Option<POINTL>)>;
+pub type Mark = Box<dyn Fn(Option<POINTL>) + Send + Sync>;
 
 /// Which way and how fast a window scrolls for a pointer `pos` px along an axis `len` px long, at `dpi`: 0 when it
 /// is not within 24 px (96 DPI) of either end, else -1 / 1 in the inner half of that zone and -2 / 2 in the outer
@@ -324,7 +435,13 @@ pub fn edge_zone(pos: i32, len: i32, dpi: u32) -> i32 {
     if zone < 2 || len < 3 * zone {
         return 0;
     }
-    let (edge, sign) = if pos < zone { (pos, -1) } else if pos >= len - zone { (len - 1 - pos, 1) } else { return 0 };
+    let (edge, sign) = if pos < zone {
+        (pos, -1)
+    } else if pos >= len - zone {
+        (len - 1 - pos, 1)
+    } else {
+        return 0;
+    };
     sign * if edge < zone / 2 { 2 } else { 1 }
 }
 
@@ -350,15 +467,24 @@ impl EdgeScroll {
         }
         self.seen = Some(now);
         if zone == 0 {
-            *self = EdgeScroll { seen: Some(now), ..Default::default() };
+            *self = EdgeScroll {
+                seen: Some(now),
+                ..Default::default()
+            };
             return 0;
         }
         let (dir, since) = *self.since.get_or_insert((zone.signum(), now));
         if dir != zone.signum() {
-            *self = EdgeScroll { since: Some((zone.signum(), now)), seen: Some(now), ..Default::default() };
+            *self = EdgeScroll {
+                since: Some((zone.signum(), now)),
+                seen: Some(now),
+                ..Default::default()
+            };
             return 0;
         }
-        if now.duration_since(since) < Self::DWELL || self.last.is_some_and(|l| now.duration_since(l) < Self::STEP) {
+        if now.duration_since(since) < Self::DWELL
+            || self.last.is_some_and(|l| now.duration_since(l) < Self::STEP)
+        {
             return 0;
         }
         self.last = Some(now);
@@ -369,22 +495,40 @@ impl EdgeScroll {
 /// One drop target registered on a window; forwards to whichever shell target `pick` returns.
 #[implement(IDropTarget)]
 pub struct DropForwarder {
-    hwnd: HWND,
+    hwnd: Hwnd,
     pick: Pick,
     on_drop: Option<OnDrop>,
     scroll: Option<AutoScroll>,
     mark: Option<Mark>,
-    helper: Option<IDropTargetHelper>,
-    current: RefCell<Option<IDropTarget>>,
-    data: RefCell<Option<IDataObject>>,
+    // Interfaces are held as agile references and resolved at each use: a plain interface is neither
+    // Send nor Sync in 0.101, and the object holding it must be both. Resolution in the calling
+    // apartment is also the correct marshaling if OLE ever calls from another one.
+    helper: Option<AgileReference<IDropTargetHelper>>,
+    current: Mutex<Option<AgileReference<IDropTarget>>>,
+    data: Mutex<Option<AgileReference<IDataObject>>>,
 }
 
 impl DropForwarder {
     pub fn new(hwnd: HWND, pick: Pick) -> Self {
         // The shell's drag image helper keeps the image moving over our own windows.
         // It is one object for the whole process, handed to every apartment without a proxy: drive it from one thread.
-        let helper = unsafe { CoCreateInstance(&CLSID_DragDropHelper, None, CLSCTX_INPROC_SERVER) }.ok();
-        DropForwarder { hwnd, pick, on_drop: None, scroll: None, mark: None, helper, current: RefCell::new(None), data: RefCell::new(None) }
+        let helper = unsafe { CoCreateInstance(&CLSID_DragDropHelper, None, CLSCTX_INPROC_SERVER) }
+            .ok()
+            .and_then(|h: IDropTargetHelper| AgileReference::new(&h).ok());
+        DropForwarder {
+            hwnd: hwnd.into(),
+            pick,
+            on_drop: None,
+            scroll: None,
+            mark: None,
+            helper,
+            current: Mutex::new(None),
+            data: Mutex::new(None),
+        }
+    }
+
+    fn helper(&self) -> Option<IDropTargetHelper> {
+        self.helper.as_ref().and_then(|h| h.resolve().ok())
     }
 
     fn mark(&self, at: Option<POINTL>) {
@@ -401,12 +545,18 @@ impl DropForwarder {
 
 #[allow(clippy::not_unsafe_ptr_arg_deref)] // COM vtable methods: signatures fixed by IDropTarget_Impl
 impl IDropTarget_Impl for DropForwarder_Impl {
-    fn DragEnter(&self, pdataobj: Ref<IDataObject>, grfkeystate: MODIFIERKEYS_FLAGS, pt: &POINTL, pdweffect: *mut DROPEFFECT) -> Result<()> {
-        // No RefCell borrow is held across a call out: a target's Drop may pump messages and bring another drag here.
+    fn DragEnter(
+        &self,
+        pdataobj: Ref<IDataObject>,
+        grfkeystate: MODIFIERKEYS_FLAGS,
+        pt: &POINTL,
+        pdweffect: *mut DROPEFFECT,
+    ) -> Result<()> {
+        // No lock is held across a call out: a target's Drop may pump messages and bring another drag here.
         let data = pdataobj.as_ref().cloned();
-        *self.data.borrow_mut() = data.clone();
+        *lock(&self.data) = data.as_ref().and_then(|d| AgileReference::new(d).ok());
         let target = (self.pick)(*pt);
-        *self.current.borrow_mut() = target.clone();
+        *lock(&self.current) = target.as_ref().and_then(|t| AgileReference::new(t).ok());
         let r = match target {
             Some(t) => unsafe { t.DragEnter(data.as_ref(), grfkeystate, *pt, pdweffect) },
             None => {
@@ -415,25 +565,38 @@ impl IDropTarget_Impl for DropForwarder_Impl {
             }
         };
         self.mark_taken(&r, *pt, pdweffect);
-        if let Some(h) = &self.helper {
-            let _ = unsafe { h.DragEnter(self.hwnd, data.as_ref(), &POINT { x: pt.x, y: pt.y }, *pdweffect) };
+        if let Some(h) = self.helper() {
+            let _ = unsafe {
+                h.DragEnter(
+                    self.hwnd.get(),
+                    data.as_ref(),
+                    &POINT { x: pt.x, y: pt.y },
+                    *pdweffect,
+                )
+            };
         }
         r
     }
 
-    fn DragOver(&self, grfkeystate: MODIFIERKEYS_FLAGS, pt: &POINTL, pdweffect: *mut DROPEFFECT) -> Result<()> {
+    fn DragOver(
+        &self,
+        grfkeystate: MODIFIERKEYS_FLAGS,
+        pt: &POINTL,
+        pdweffect: *mut DROPEFFECT,
+    ) -> Result<()> {
         // The image must not be painted over rows that move; the row under the pointer changes, so pick runs after.
         if let Some(run) = self.scroll.as_ref().and_then(|f| f(*pt)) {
-            if let Some(h) = &self.helper {
+            if let Some(h) = self.helper() {
                 let _ = unsafe { h.Show(false) };
             }
             run();
-            if let Some(h) = &self.helper {
+            if let Some(h) = self.helper() {
                 let _ = unsafe { h.Show(true) };
             }
         }
         let target = (self.pick)(*pt);
-        let same = match (&target, &*self.current.borrow()) {
+        let current = lock(&self.current).clone().and_then(|c| c.resolve().ok());
+        let same = match (&target, &current) {
             (Some(a), Some(b)) => a.as_raw() == b.as_raw(),
             (None, None) => true,
             _ => false,
@@ -441,12 +604,15 @@ impl IDropTarget_Impl for DropForwarder_Impl {
         if !same {
             // Before the new target's DragEnter, which may fail and return here.
             self.mark(None);
-            let old = self.current.replace(target.clone());
-            if let Some(old) = old {
+            let old = std::mem::replace(
+                &mut *lock(&self.current),
+                target.as_ref().and_then(|t| AgileReference::new(t).ok()),
+            );
+            if let Some(old) = old.and_then(|o| o.resolve().ok()) {
                 let _ = unsafe { old.DragLeave() };
             }
             if let Some(t) = &target {
-                let data = self.data.borrow().clone();
+                let data = lock(&self.data).clone().and_then(|d| d.resolve().ok());
                 unsafe { t.DragEnter(data.as_ref(), grfkeystate, *pt, pdweffect)? };
             }
         }
@@ -458,7 +624,7 @@ impl IDropTarget_Impl for DropForwarder_Impl {
             }
         };
         self.mark_taken(&r, *pt, pdweffect);
-        if let Some(h) = &self.helper {
+        if let Some(h) = self.helper() {
             let _ = unsafe { h.DragOver(&POINT { x: pt.x, y: pt.y }, *pdweffect) };
         }
         r
@@ -467,25 +633,31 @@ impl IDropTarget_Impl for DropForwarder_Impl {
     fn DragLeave(&self) -> Result<()> {
         // Esc ends a drag here too.
         self.mark(None);
-        if let Some(h) = &self.helper {
+        if let Some(h) = self.helper() {
             let _ = unsafe { h.DragLeave() };
         }
-        *self.data.borrow_mut() = None;
-        let current = self.current.take();
+        *lock(&self.data) = None;
+        let current = lock(&self.current).take().and_then(|c| c.resolve().ok());
         match current {
             Some(t) => unsafe { t.DragLeave() },
             None => Ok(()),
         }
     }
 
-    fn Drop(&self, pdataobj: Ref<IDataObject>, grfkeystate: MODIFIERKEYS_FLAGS, pt: &POINTL, pdweffect: *mut DROPEFFECT) -> Result<()> {
+    fn Drop(
+        &self,
+        pdataobj: Ref<IDataObject>,
+        grfkeystate: MODIFIERKEYS_FLAGS,
+        pt: &POINTL,
+        pdweffect: *mut DROPEFFECT,
+    ) -> Result<()> {
         // First: a right-drag drop opens the shell's menu inside the forwarded Drop, and the image must be gone by then.
-        if let Some(h) = &self.helper {
+        if let Some(h) = self.helper() {
             let _ = unsafe { h.Drop(pdataobj.as_ref(), &POINT { x: pt.x, y: pt.y }, *pdweffect) };
         }
         self.mark(None);
-        *self.data.borrow_mut() = None;
-        let current = self.current.take();
+        *lock(&self.data) = None;
+        let current = lock(&self.current).take().and_then(|c| c.resolve().ok());
         // Before the target runs: the hook reads which destination names are free.
         let after = match (&current, &self.on_drop, pdataobj.as_ref()) {
             (Some(_), Some(f), Some(d)) => f(*pt, d),
@@ -499,7 +671,11 @@ impl IDropTarget_Impl for DropForwarder_Impl {
             }
         };
         if let Some(a) = after {
-            a(dropped_effect(r.is_ok(), unsafe { *pdweffect }, pdataobj.as_ref()));
+            a(dropped_effect(
+                r.is_ok(),
+                unsafe { *pdweffect },
+                pdataobj.as_ref(),
+            ));
         }
         r
     }
@@ -518,29 +694,46 @@ pub fn dropped_effect(ok: bool, shown: DROPEFFECT, data: Option<&IDataObject>) -
 /// A drop target that only reports where data was dropped (rearranging icons inside one view): it shows MOVE while
 /// the pointer is over it and ends the drop with NONE, so the drag source never deletes or moves anything.
 #[implement(IDropTarget)]
-struct PositionTarget(Box<dyn Fn(POINTL)>);
+struct PositionTarget(Box<dyn Fn(POINTL) + Send + Sync>);
 
 #[allow(clippy::not_unsafe_ptr_arg_deref)] // COM vtable methods: signatures fixed by IDropTarget_Impl
 impl IDropTarget_Impl for PositionTarget_Impl {
-    fn DragEnter(&self, _: Ref<IDataObject>, _: MODIFIERKEYS_FLAGS, _: &POINTL, pdweffect: *mut DROPEFFECT) -> Result<()> {
+    fn DragEnter(
+        &self,
+        _: Ref<IDataObject>,
+        _: MODIFIERKEYS_FLAGS,
+        _: &POINTL,
+        pdweffect: *mut DROPEFFECT,
+    ) -> Result<()> {
         unsafe { *pdweffect = DROPEFFECT_MOVE };
         Ok(())
     }
-    fn DragOver(&self, _: MODIFIERKEYS_FLAGS, _: &POINTL, pdweffect: *mut DROPEFFECT) -> Result<()> {
+    fn DragOver(
+        &self,
+        _: MODIFIERKEYS_FLAGS,
+        _: &POINTL,
+        pdweffect: *mut DROPEFFECT,
+    ) -> Result<()> {
         unsafe { *pdweffect = DROPEFFECT_MOVE };
         Ok(())
     }
     fn DragLeave(&self) -> Result<()> {
         Ok(())
     }
-    fn Drop(&self, _: Ref<IDataObject>, _: MODIFIERKEYS_FLAGS, pt: &POINTL, pdweffect: *mut DROPEFFECT) -> Result<()> {
+    fn Drop(
+        &self,
+        _: Ref<IDataObject>,
+        _: MODIFIERKEYS_FLAGS,
+        pt: &POINTL,
+        pdweffect: *mut DROPEFFECT,
+    ) -> Result<()> {
         (self.0)(*pt);
         unsafe { *pdweffect = DROPEFFECT_NONE };
         Ok(())
     }
 }
 
-pub fn position_target(on_drop: Box<dyn Fn(POINTL)>) -> IDropTarget {
+pub fn position_target(on_drop: Box<dyn Fn(POINTL) + Send + Sync>) -> IDropTarget {
     PositionTarget(on_drop).into()
 }
 
@@ -550,8 +743,20 @@ pub fn register(hwnd: HWND, pick: Pick, on_drop: Option<OnDrop>) -> Result<()> {
 }
 
 /// `register` with an auto scroll for the window (`AutoScroll`) and its mark on the target (`Mark`). Returns the target.
-pub fn register_scrolling(hwnd: HWND, pick: Pick, on_drop: Option<OnDrop>, scroll: Option<AutoScroll>, mark: Option<Mark>) -> Result<IDropTarget> {
-    let target: IDropTarget = DropForwarder { on_drop, scroll, mark, ..DropForwarder::new(hwnd, pick) }.into();
+pub fn register_scrolling(
+    hwnd: HWND,
+    pick: Pick,
+    on_drop: Option<OnDrop>,
+    scroll: Option<AutoScroll>,
+    mark: Option<Mark>,
+) -> Result<IDropTarget> {
+    let target: IDropTarget = DropForwarder {
+        on_drop,
+        scroll,
+        mark,
+        ..DropForwarder::new(hwnd, pick)
+    }
+    .into();
     unsafe { RegisterDragDrop(hwnd, &target) }.map(|_| target)
 }
 
@@ -562,10 +767,13 @@ pub fn unregister(hwnd: HWND) {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::com::ComInit;
+    use std::sync::Arc;
+
     use windows::Win32::System::SystemServices::MK_LBUTTON;
     use windows::Win32::UI::Shell::{DragQueryFileW, HDROP};
+
+    use super::*;
+    use crate::com::ComInit;
 
     /// A DROPFILES header with `start` and `wide`, then `list` as is.
     fn dropfiles(start: u32, wide: bool, list: &[u8]) -> Vec<u8> {
@@ -584,27 +792,48 @@ mod tests {
     fn parse_dropfiles_reads_a_wide_list() {
         let block = dropfiles(20, true, &wide("C:\\a.txt\0D:\\b \u{e9}\0\0"));
         assert_eq!(parse_dropfiles(&block), ["C:\\a.txt", "D:\\b \u{e9}"]);
-        assert_eq!(parse_dropfiles(&dropfiles(20, false, b"C:\\a\0C:\\b\0\0")), ["C:\\a", "C:\\b"]);
+        assert_eq!(
+            parse_dropfiles(&dropfiles(20, false, b"C:\\a\0C:\\b\0\0")),
+            ["C:\\a", "C:\\b"]
+        );
     }
 
     #[test]
     fn parse_dropfiles_rejects_a_bad_offset() {
         let list = wide("C:\\a\0\0");
         let len = 20 + list.len() as u32;
-        assert!(parse_dropfiles(&dropfiles(len, true, &list)).is_empty(), "offset at the end");
-        assert!(parse_dropfiles(&dropfiles(u32::MAX, true, &list)).is_empty(), "offset past the end");
-        assert!(parse_dropfiles(&dropfiles(19, true, &list)).is_empty(), "offset inside the header");
+        assert!(
+            parse_dropfiles(&dropfiles(len, true, &list)).is_empty(),
+            "offset at the end"
+        );
+        assert!(
+            parse_dropfiles(&dropfiles(u32::MAX, true, &list)).is_empty(),
+            "offset past the end"
+        );
+        assert!(
+            parse_dropfiles(&dropfiles(19, true, &list)).is_empty(),
+            "offset inside the header"
+        );
         assert!(parse_dropfiles(&dropfiles(0, true, &list)).is_empty());
-        assert!(parse_dropfiles(&[0u8; 19]).is_empty(), "shorter than the header");
+        assert!(
+            parse_dropfiles(&[0u8; 19]).is_empty(),
+            "shorter than the header"
+        );
     }
 
     #[test]
     fn parse_dropfiles_stops_at_the_block_end() {
-        assert_eq!(parse_dropfiles(&dropfiles(20, true, &wide("C:\\a\0C:\\partial"))), ["C:\\a"]);
+        assert_eq!(
+            parse_dropfiles(&dropfiles(20, true, &wide("C:\\a\0C:\\partial"))),
+            ["C:\\a"]
+        );
         assert!(parse_dropfiles(&dropfiles(20, true, &wide("C:\\nothing ends"))).is_empty());
         let mut odd = wide("C:\\a\0C:\\b\0");
         odd.push(b'x');
-        assert_eq!(parse_dropfiles(&dropfiles(20, true, &odd)), ["C:\\a", "C:\\b"]);
+        assert_eq!(
+            parse_dropfiles(&dropfiles(20, true, &odd)),
+            ["C:\\a", "C:\\b"]
+        );
     }
 
     #[test]
@@ -631,21 +860,30 @@ mod tests {
     }
 
     fn fixture(tag: &str) -> Fixture {
-        let dir = std::env::temp_dir().join(format!("rexplorer-dragdrop-{}-{tag}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("rexplorer-dragdrop-{}-{tag}", std::process::id()));
         std::fs::create_dir_all(dir.join("sub")).unwrap();
         std::fs::write(dir.join("a.txt"), b"x").unwrap();
         // The shell answers with long names; %TEMP% can be a short one (RUNNER~1 on CI).
         let long = std::fs::canonicalize(&dir).unwrap();
-        Fixture(std::path::PathBuf::from(long.to_string_lossy().trim_start_matches(r"\\?\")))
+        Fixture(std::path::PathBuf::from(
+            long.to_string_lossy().trim_start_matches(r"\\?\"),
+        ))
     }
 
     /// A shell target whose Drop pumps messages (the right-drag menu, a copy's progress) while another drag
     /// reaches the same window.
     #[implement(IDropTarget)]
-    struct Pumping(std::rc::Rc<RefCell<Option<IDropTarget>>>);
+    struct Pumping(Arc<Mutex<Option<AgileReference<IDropTarget>>>>);
 
     impl IDropTarget_Impl for Pumping_Impl {
-        fn DragEnter(&self, _: Ref<IDataObject>, _: MODIFIERKEYS_FLAGS, _: &POINTL, _: *mut DROPEFFECT) -> Result<()> {
+        fn DragEnter(
+            &self,
+            _: Ref<IDataObject>,
+            _: MODIFIERKEYS_FLAGS,
+            _: &POINTL,
+            _: *mut DROPEFFECT,
+        ) -> Result<()> {
             Ok(())
         }
         fn DragOver(&self, _: MODIFIERKEYS_FLAGS, _: &POINTL, _: *mut DROPEFFECT) -> Result<()> {
@@ -654,8 +892,14 @@ mod tests {
         fn DragLeave(&self) -> Result<()> {
             Ok(())
         }
-        fn Drop(&self, data: Ref<IDataObject>, keys: MODIFIERKEYS_FLAGS, _: &POINTL, _: *mut DROPEFFECT) -> Result<()> {
-            let fwd = self.0.borrow().clone().unwrap();
+        fn Drop(
+            &self,
+            data: Ref<IDataObject>,
+            keys: MODIFIERKEYS_FLAGS,
+            _: &POINTL,
+            _: *mut DROPEFFECT,
+        ) -> Result<()> {
+            let fwd = lock(&self.0).clone().unwrap().resolve().unwrap();
             let mut effect = DROPEFFECT_COPY;
             unsafe {
                 fwd.DragEnter(data.as_ref(), keys, POINTL { x: 300, y: 0 }, &mut effect)?;
@@ -671,26 +915,42 @@ mod tests {
         let fx = fixture("reenter");
         let f = ShellFolder::parse(fx.0.to_str().unwrap()).unwrap();
         let items = f.enumerate().unwrap();
-        let data = data_object(&f, &[items.iter().find(|i| !i.is_folder()).unwrap()], HWND::default()).unwrap();
-        let slot = std::rc::Rc::new(RefCell::new(None));
+        let data = data_object(
+            &f,
+            &[items.iter().find(|i| !i.is_folder()).unwrap()],
+            HWND::default(),
+        )
+        .unwrap();
+        let slot = Arc::new(Mutex::new(None));
         let inner: IDropTarget = Pumping(slot.clone()).into();
-        let fwd: IDropTarget = DropForwarder::new(HWND::default(), Box::new(move |p| (p.x < 100).then(|| inner.clone()))).into();
-        *slot.borrow_mut() = Some(fwd.clone());
+        let inner = AgileReference::new(&inner).unwrap();
+        let fwd: IDropTarget = DropForwarder::new(
+            HWND::default(),
+            Box::new(move |p| (p.x < 100).then(|| inner.resolve().ok()).flatten()),
+        )
+        .into();
+        *lock(&slot) = Some(AgileReference::new(&fwd).unwrap());
         let keys = MODIFIERKEYS_FLAGS(MK_LBUTTON.0);
         let mut effect = DROPEFFECT_COPY;
         unsafe {
             fwd.DragEnter(&data, keys, POINTL { x: 0, y: 0 }, &mut effect).unwrap();
             fwd.Drop(&data, keys, POINTL { x: 0, y: 0 }, &mut effect).unwrap();
         }
-        slot.borrow_mut().take();
+        lock(&slot).take();
     }
 
     /// A shell target that only notes its Drop.
     #[implement(IDropTarget)]
-    struct Recorder(std::rc::Rc<RefCell<Vec<&'static str>>>);
+    struct Recorder(Arc<Mutex<Vec<&'static str>>>);
 
     impl IDropTarget_Impl for Recorder_Impl {
-        fn DragEnter(&self, _: Ref<IDataObject>, _: MODIFIERKEYS_FLAGS, _: &POINTL, _: *mut DROPEFFECT) -> Result<()> {
+        fn DragEnter(
+            &self,
+            _: Ref<IDataObject>,
+            _: MODIFIERKEYS_FLAGS,
+            _: &POINTL,
+            _: *mut DROPEFFECT,
+        ) -> Result<()> {
             Ok(())
         }
         fn DragOver(&self, _: MODIFIERKEYS_FLAGS, _: &POINTL, _: *mut DROPEFFECT) -> Result<()> {
@@ -699,8 +959,14 @@ mod tests {
         fn DragLeave(&self) -> Result<()> {
             Ok(())
         }
-        fn Drop(&self, _: Ref<IDataObject>, _: MODIFIERKEYS_FLAGS, _: &POINTL, _: *mut DROPEFFECT) -> Result<()> {
-            self.0.borrow_mut().push("target");
+        fn Drop(
+            &self,
+            _: Ref<IDataObject>,
+            _: MODIFIERKEYS_FLAGS,
+            _: &POINTL,
+            _: *mut DROPEFFECT,
+        ) -> Result<()> {
+            lock(&self.0).push("target");
             Ok(())
         }
     }
@@ -712,18 +978,33 @@ mod tests {
         let fx = fixture("onDrop");
         let f = ShellFolder::parse(fx.0.to_str().unwrap()).unwrap();
         let items = f.enumerate().unwrap();
-        let data = data_object(&f, &[items.iter().find(|i| !i.is_folder()).unwrap()], HWND::default()).unwrap();
-        let log = std::rc::Rc::new(RefCell::new(Vec::new()));
+        let data = data_object(
+            &f,
+            &[items.iter().find(|i| !i.is_folder()).unwrap()],
+            HWND::default(),
+        )
+        .unwrap();
+        let log = Arc::new(Mutex::new(Vec::new()));
         let inner: IDropTarget = Recorder(log.clone()).into();
         let log2 = log.clone();
+        let inner = AgileReference::new(&inner).unwrap();
         let fwd: IDropTarget = DropForwarder {
             on_drop: Some(Box::new(move |_, _| {
-                log2.borrow_mut().push("hook");
+                lock(&log2).push("hook");
                 let log3 = log2.clone();
                 // Runs after the target, with the effect it left.
-                Some(Box::new(move |e: DROPEFFECT| log3.borrow_mut().push(if e == DROPEFFECT_LINK { "after link" } else { "after" })) as AfterDrop)
+                Some(Box::new(move |e: DROPEFFECT| {
+                    lock(&log3).push(if e == DROPEFFECT_LINK {
+                        "after link"
+                    } else {
+                        "after"
+                    })
+                }) as AfterDrop)
             })),
-            ..DropForwarder::new(HWND::default(), Box::new(move |p| (p.x < 100).then(|| inner.clone())))
+            ..DropForwarder::new(
+                HWND::default(),
+                Box::new(move |p| (p.x < 100).then(|| inner.resolve().ok()).flatten()),
+            )
         }
         .into();
         let keys = MODIFIERKEYS_FLAGS(MK_LBUTTON.0);
@@ -733,13 +1014,13 @@ mod tests {
             effect = DROPEFFECT_LINK;
             fwd.Drop(&data, keys, POINTL { x: 0, y: 0 }, &mut effect).unwrap();
         }
-        assert_eq!(*log.borrow(), ["hook", "target", "after link"]);
-        log.borrow_mut().clear();
+        assert_eq!(*lock(&log), ["hook", "target", "after link"]);
+        lock(&log).clear();
         unsafe {
             fwd.DragEnter(&data, keys, POINTL { x: 300, y: 0 }, &mut effect).unwrap();
             fwd.Drop(&data, keys, POINTL { x: 300, y: 0 }, &mut effect).unwrap();
         }
-        assert!(log.borrow().is_empty());
+        assert!(lock(&log).is_empty());
     }
 
     #[test]
@@ -749,32 +1030,44 @@ mod tests {
         let fx = fixture("scroll");
         let f = ShellFolder::parse(fx.0.to_str().unwrap()).unwrap();
         let items = f.enumerate().unwrap();
-        let data = data_object(&f, &[items.iter().find(|i| !i.is_folder()).unwrap()], HWND::default()).unwrap();
-        let log = std::rc::Rc::new(RefCell::new(Vec::new()));
+        let data = data_object(
+            &f,
+            &[items.iter().find(|i| !i.is_folder()).unwrap()],
+            HWND::default(),
+        )
+        .unwrap();
+        let log = Arc::new(Mutex::new(Vec::new()));
         let inner: IDropTarget = Recorder(log.clone()).into();
         let (pick_log, ask_log) = (log.clone(), log.clone());
+        let inner = AgileReference::new(&inner).unwrap();
         let fwd: IDropTarget = DropForwarder {
             scroll: Some(Box::new(move |p| {
-                ask_log.borrow_mut().push("asked");
+                lock(&ask_log).push("asked");
                 let run_log = ask_log.clone();
-                (p.y > 100).then(|| Box::new(move || run_log.borrow_mut().push("scrolled")) as Box<dyn FnOnce()>)
+                (p.y > 100).then(|| {
+                    Box::new(move || lock(&run_log).push("scrolled"))
+                        as Box<dyn FnOnce() + Send + Sync>
+                })
             })),
-            ..DropForwarder::new(HWND::default(), Box::new(move |_| {
-                pick_log.borrow_mut().push("pick");
-                Some(inner.clone())
-            }))
+            ..DropForwarder::new(
+                HWND::default(),
+                Box::new(move |_| {
+                    lock(&pick_log).push("pick");
+                    inner.resolve().ok()
+                }),
+            )
         }
         .into();
         let keys = MODIFIERKEYS_FLAGS(MK_LBUTTON.0);
         let mut effect = DROPEFFECT_COPY;
         unsafe {
             fwd.DragEnter(&data, keys, POINTL { x: 0, y: 0 }, &mut effect).unwrap();
-            log.borrow_mut().clear();
+            lock(&log).clear();
             fwd.DragOver(keys, POINTL { x: 0, y: 200 }, &mut effect).unwrap();
-            assert_eq!(*log.borrow(), ["asked", "scrolled", "pick"]);
-            log.borrow_mut().clear();
+            assert_eq!(*lock(&log), ["asked", "scrolled", "pick"]);
+            lock(&log).clear();
             fwd.DragOver(keys, POINTL { x: 0, y: 5 }, &mut effect).unwrap();
-            assert_eq!(*log.borrow(), ["asked", "pick"]);
+            assert_eq!(*lock(&log), ["asked", "pick"]);
             fwd.DragLeave().unwrap();
         }
     }
@@ -784,9 +1077,19 @@ mod tests {
     struct Answers(DROPEFFECT, bool);
 
     impl IDropTarget_Impl for Answers_Impl {
-        fn DragEnter(&self, _: Ref<IDataObject>, _: MODIFIERKEYS_FLAGS, _: &POINTL, e: *mut DROPEFFECT) -> Result<()> {
+        fn DragEnter(
+            &self,
+            _: Ref<IDataObject>,
+            _: MODIFIERKEYS_FLAGS,
+            _: &POINTL,
+            e: *mut DROPEFFECT,
+        ) -> Result<()> {
             unsafe { *e = self.0 };
-            if self.1 { Err(windows::Win32::Foundation::E_FAIL.into()) } else { Ok(()) }
+            if self.1 {
+                Err(windows::Win32::Foundation::E_FAIL.into())
+            } else {
+                Ok(())
+            }
         }
         fn DragOver(&self, _: MODIFIERKEYS_FLAGS, _: &POINTL, e: *mut DROPEFFECT) -> Result<()> {
             unsafe { *e = self.0 };
@@ -795,7 +1098,13 @@ mod tests {
         fn DragLeave(&self) -> Result<()> {
             Ok(())
         }
-        fn Drop(&self, _: Ref<IDataObject>, _: MODIFIERKEYS_FLAGS, _: &POINTL, e: *mut DROPEFFECT) -> Result<()> {
+        fn Drop(
+            &self,
+            _: Ref<IDataObject>,
+            _: MODIFIERKEYS_FLAGS,
+            _: &POINTL,
+            e: *mut DROPEFFECT,
+        ) -> Result<()> {
             unsafe { *e = self.0 };
             Ok(())
         }
@@ -808,24 +1117,41 @@ mod tests {
         let fx = fixture("mark");
         let f = ShellFolder::parse(fx.0.to_str().unwrap()).unwrap();
         let items = f.enumerate().unwrap();
-        let data = data_object(&f, &[items.iter().find(|i| !i.is_folder()).unwrap()], HWND::default()).unwrap();
+        let data = data_object(
+            &f,
+            &[items.iter().find(|i| !i.is_folder()).unwrap()],
+            HWND::default(),
+        )
+        .unwrap();
         // x < 100 takes the drop, 100..200 refuses it (NONE), 200..300 fails its DragEnter, beyond: no target.
-        let (takes, refuses, fails): (IDropTarget, IDropTarget, IDropTarget) = (Answers(DROPEFFECT_COPY, false).into(), Answers(DROPEFFECT_NONE, false).into(), Answers(DROPEFFECT_COPY, true).into());
-        let log = std::rc::Rc::new(RefCell::new(Vec::<Option<i32>>::new()));
+        let (takes, refuses, fails): (IDropTarget, IDropTarget, IDropTarget) = (
+            Answers(DROPEFFECT_COPY, false).into(),
+            Answers(DROPEFFECT_NONE, false).into(),
+            Answers(DROPEFFECT_COPY, true).into(),
+        );
+        let log = Arc::new(Mutex::new(Vec::<Option<i32>>::new()));
         let seen = log.clone();
+        let (takes, refuses, fails) = (
+            AgileReference::new(&takes).unwrap(),
+            AgileReference::new(&refuses).unwrap(),
+            AgileReference::new(&fails).unwrap(),
+        );
         let fwd: IDropTarget = DropForwarder {
-            mark: Some(Box::new(move |p| seen.borrow_mut().push(p.map(|p| p.x)))),
-            ..DropForwarder::new(HWND::default(), Box::new(move |p| match p.x {
-                0..100 => Some(takes.clone()),
-                100..200 => Some(refuses.clone()),
-                200..300 => Some(fails.clone()),
-                _ => None,
-            }))
+            mark: Some(Box::new(move |p| lock(&seen).push(p.map(|p| p.x)))),
+            ..DropForwarder::new(
+                HWND::default(),
+                Box::new(move |p| match p.x {
+                    0..100 => takes.resolve().ok(),
+                    100..200 => refuses.resolve().ok(),
+                    200..300 => fails.resolve().ok(),
+                    _ => None,
+                }),
+            )
         }
         .into();
         let keys = MODIFIERKEYS_FLAGS(MK_LBUTTON.0);
         let mut effect = DROPEFFECT_COPY;
-        let last = || *log.borrow().last().unwrap();
+        let last = || *lock(&log).last().unwrap();
         unsafe {
             fwd.DragEnter(&data, keys, POINTL { x: 10, y: 0 }, &mut effect).unwrap();
             assert_eq!(last(), Some(10), "a target that takes it is marked at once");
@@ -852,8 +1178,26 @@ mod tests {
     #[test]
     fn edge_zone_has_an_inner_and_an_outer_half() {
         // 96 DPI: zones of 24 px, outer half 12 px.
-        assert_eq!([edge_zone(0, 400, 96), edge_zone(11, 400, 96), edge_zone(12, 400, 96), edge_zone(23, 400, 96), edge_zone(24, 400, 96)], [-2, -2, -1, -1, 0]);
-        assert_eq!([edge_zone(375, 400, 96), edge_zone(376, 400, 96), edge_zone(387, 400, 96), edge_zone(388, 400, 96), edge_zone(399, 400, 96)], [0, 1, 1, 2, 2]);
+        assert_eq!(
+            [
+                edge_zone(0, 400, 96),
+                edge_zone(11, 400, 96),
+                edge_zone(12, 400, 96),
+                edge_zone(23, 400, 96),
+                edge_zone(24, 400, 96)
+            ],
+            [-2, -2, -1, -1, 0]
+        );
+        assert_eq!(
+            [
+                edge_zone(375, 400, 96),
+                edge_zone(376, 400, 96),
+                edge_zone(387, 400, 96),
+                edge_zone(388, 400, 96),
+                edge_zone(399, 400, 96)
+            ],
+            [0, 1, 1, 2, 2]
+        );
         assert_eq!(edge_zone(-5, 400, 96), -2, "past the top edge");
         assert_eq!(edge_zone(405, 400, 96), 2, "past the bottom edge");
         assert_eq!(edge_zone(200, 400, 96), 0);
@@ -874,9 +1218,16 @@ mod tests {
         let t0 = Instant::now();
         let at = |ms| t0 + Duration::from_millis(ms);
         let mut s = EdgeScroll::default();
-        let got: Vec<i32> = [0, 100, 299, 300, 330, 360, 420, 480].iter().map(|&ms| s.step(1, at(ms))).collect();
+        let got: Vec<i32> = [0, 100, 299, 300, 330, 360, 420, 480]
+            .iter()
+            .map(|&ms| s.step(1, at(ms)))
+            .collect();
         assert_eq!(got, [0, 0, 0, 1, 0, 1, 1, 1]);
-        assert_eq!(s.step(2, at(540)), 2, "the outer half keeps the dwell and doubles the rows");
+        assert_eq!(
+            s.step(2, at(540)),
+            2,
+            "the outer half keeps the dwell and doubles the rows"
+        );
         assert_eq!(s.step(0, at(600)), 0, "leaving the zone resets");
         assert_eq!(s.step(1, at(610)), 0);
         assert_eq!(s.step(1, at(900)), 0);
@@ -910,7 +1261,10 @@ mod tests {
         let len = unsafe { DragQueryFileW(hdrop, 0, Some(&mut buf)) } as usize;
         unsafe { ReleaseStgMedium(&mut medium) };
         assert_eq!(n, 1);
-        assert_eq!(String::from_utf16_lossy(&buf[..len]), fx.0.join("a.txt").to_str().unwrap());
+        assert_eq!(
+            String::from_utf16_lossy(&buf[..len]),
+            fx.0.join("a.txt").to_str().unwrap()
+        );
     }
 
     #[test]
@@ -922,11 +1276,28 @@ mod tests {
     #[test]
     fn drag_note_skips_applied_drops() {
         assert_eq!(drag_note(&Ok(DROPEFFECT_COPY), 0, true, 5), None);
-        assert_eq!(drag_note(&Ok(DROPEFFECT_NONE), 0, false, 3).as_deref(), Some("drag no effect; button down at start: false; 3 ms"));
+        assert_eq!(
+            drag_note(&Ok(DROPEFFECT_NONE), 0, false, 3).as_deref(),
+            Some("drag no effect; button down at start: false; 3 ms")
+        );
         // An optimized move: the target moved the files and said so only in "Performed DropEffect".
-        assert_eq!(drag_note(&Ok(DROPEFFECT_NONE), DROPEFFECT_MOVE.0, true, 3), None);
-        let n = drag_note(&Err(windows::Win32::Foundation::E_UNEXPECTED.into()), DROPEFFECT_MOVE.0, true, 9).unwrap();
-        assert!(n.starts_with("drag failed: ") && n.contains("0x8000FFFF") && n.ends_with("; button down at start: true; 9 ms"), "{n}");
+        assert_eq!(
+            drag_note(&Ok(DROPEFFECT_NONE), DROPEFFECT_MOVE.0, true, 3),
+            None
+        );
+        let n = drag_note(
+            &Err(windows::Win32::Foundation::E_UNEXPECTED.into()),
+            DROPEFFECT_MOVE.0,
+            true,
+            9,
+        )
+        .unwrap();
+        assert!(
+            n.starts_with("drag failed: ")
+                && n.contains("0x8000FFFF")
+                && n.ends_with("; button down at start: true; 9 ms"),
+            "{n}"
+        );
     }
 
     #[test]
@@ -941,7 +1312,12 @@ mod tests {
         // The effects to_clipboard writes for a cut and a copy.
         set_dword_format(&data, w!("Preferred DropEffect"), DROPEFFECT_MOVE.0).unwrap();
         assert_eq!(cut_paths(&data), [fx.0.join("a.txt").to_str().unwrap()]);
-        set_dword_format(&data, w!("Preferred DropEffect"), DROPEFFECT_COPY.0 | DROPEFFECT_LINK.0).unwrap();
+        set_dword_format(
+            &data,
+            w!("Preferred DropEffect"),
+            DROPEFFECT_COPY.0 | DROPEFFECT_LINK.0,
+        )
+        .unwrap();
         assert!(cut_paths(&data).is_empty());
     }
 
@@ -951,7 +1327,12 @@ mod tests {
         let fx = fixture("performed");
         let f = ShellFolder::parse(fx.0.to_str().unwrap()).unwrap();
         let items = f.enumerate().unwrap();
-        let data = data_object(&f, &[items.iter().find(|i| !i.is_folder()).unwrap()], HWND::default()).unwrap();
+        let data = data_object(
+            &f,
+            &[items.iter().find(|i| !i.is_folder()).unwrap()],
+            HWND::default(),
+        )
+        .unwrap();
         assert_eq!(performed_effect(&data), 0, "nothing reported yet");
         set_dword_format(&data, w!("Performed DropEffect"), DROPEFFECT_MOVE.0).unwrap();
         assert_eq!(performed_effect(&data), DROPEFFECT_MOVE.0);
@@ -962,7 +1343,10 @@ mod tests {
         let _c = ComInit::ole();
         let fx = fixture("multi");
         std::fs::write(fx.0.join("sub").join("b.txt"), b"y").unwrap();
-        let paths = vec![fx.0.join("a.txt").to_str().unwrap().to_string(), fx.0.join("sub").join("b.txt").to_str().unwrap().to_string()];
+        let paths = vec![
+            fx.0.join("a.txt").to_str().unwrap().to_string(),
+            fx.0.join("sub").join("b.txt").to_str().unwrap().to_string(),
+        ];
         assert_eq!(hdrop_paths(&data_object_of_paths(&paths).unwrap()), paths);
     }
 
@@ -978,7 +1362,13 @@ mod tests {
         let t = pidl_drop_target(&sub.pidl, HWND::default()).unwrap();
         let mut effect = DROPEFFECT_COPY | DROPEFFECT_MOVE;
         unsafe {
-            t.DragEnter(&data, MODIFIERKEYS_FLAGS(MK_LBUTTON.0), POINTL { x: 0, y: 0 }, &mut effect).unwrap();
+            t.DragEnter(
+                &data,
+                MODIFIERKEYS_FLAGS(MK_LBUTTON.0),
+                POINTL { x: 0, y: 0 },
+                &mut effect,
+            )
+            .unwrap();
             assert!(effect.0 & (DROPEFFECT_COPY | DROPEFFECT_MOVE).0 != 0);
             t.DragLeave().unwrap();
         }
@@ -1005,7 +1395,12 @@ mod tests {
         let file = items.iter().find(|i| !i.is_folder()).unwrap();
         let data = data_object(&f, &[file], HWND::default()).unwrap();
         let target = folder_drop_target(&f, HWND::default()).unwrap();
-        let fwd: IDropTarget = DropForwarder::new(HWND::default(), Box::new(move |p| (p.x < 100).then(|| target.clone()))).into();
+        let target = AgileReference::new(&target).unwrap();
+        let fwd: IDropTarget = DropForwarder::new(
+            HWND::default(),
+            Box::new(move |p| (p.x < 100).then(|| target.resolve().ok()).flatten()),
+        )
+        .into();
         let keys = MODIFIERKEYS_FLAGS(MK_LBUTTON.0);
         let mut effect = DROPEFFECT_COPY | DROPEFFECT_MOVE;
         unsafe {
@@ -1029,9 +1424,9 @@ mod tests {
 
     #[test]
     fn position_target_moves_nothing() {
-        let seen = std::rc::Rc::new(RefCell::new(Vec::new()));
+        let seen = Arc::new(Mutex::new(Vec::new()));
         let log = seen.clone();
-        let t = position_target(Box::new(move |pt| log.borrow_mut().push((pt.x, pt.y))));
+        let t = position_target(Box::new(move |pt| lock(&log).push((pt.x, pt.y))));
         let keys = MODIFIERKEYS_FLAGS(0);
         let mut e = DROPEFFECT_COPY;
         unsafe {
@@ -1043,6 +1438,6 @@ mod tests {
             t.Drop(None, keys, POINTL { x: 7, y: 8 }, &mut e).unwrap();
             assert_eq!(e, DROPEFFECT_NONE);
         }
-        assert_eq!(*seen.borrow(), [(7, 8)]);
+        assert_eq!(*lock(&seen), [(7, 8)]);
     }
 }

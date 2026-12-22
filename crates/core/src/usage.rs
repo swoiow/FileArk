@@ -13,8 +13,15 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use windows::Win32::Storage::FileSystem::{
-    FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FIND_FIRST_EX_LARGE_FETCH, FindClose, FindExInfoBasic, FindExSearchNameMatch,
-    FindFirstFileExW, FindNextFileW, WIN32_FIND_DATAW,
+    FILE_ATTRIBUTE_DIRECTORY,
+    FILE_ATTRIBUTE_REPARSE_POINT,
+    FIND_FIRST_EX_LARGE_FETCH,
+    FindClose,
+    FindExInfoBasic,
+    FindExSearchNameMatch,
+    FindFirstFileExW,
+    FindNextFileW,
+    WIN32_FIND_DATAW,
 };
 use windows::core::HSTRING;
 
@@ -45,7 +52,10 @@ pub struct Tree {
 
 impl Tree {
     pub fn new(root_name: &str) -> Tree {
-        let mut t = Tree { nodes: Vec::new(), names: String::new() };
+        let mut t = Tree {
+            nodes: Vec::new(),
+            names: String::new(),
+        };
         t.push(NONE, root_name, 0, true);
         t
     }
@@ -83,7 +93,16 @@ impl Tree {
             len -= 1;
         }
         let id = self.nodes.len() as u32;
-        self.nodes.push(Node { size, items: 0, parent, first: NONE, next: NONE, name: self.names.len() as u32, name_len: len as u16, dir });
+        self.nodes.push(Node {
+            size,
+            items: 0,
+            parent,
+            first: NONE,
+            next: NONE,
+            name: self.names.len() as u32,
+            name_len: len as u16,
+            dir,
+        });
         self.names.push_str(&name[..len]);
         id
     }
@@ -91,7 +110,8 @@ impl Tree {
     /// Adds a child of `parent` and counts its size and itself in every folder above it.
     pub fn add(&mut self, parent: u32, name: &str, size: u64, dir: bool) -> u32 {
         let id = self.push(parent, name, size, dir);
-        self.nodes[id as usize].next = std::mem::replace(&mut self.nodes[parent as usize].first, id);
+        self.nodes[id as usize].next =
+            std::mem::replace(&mut self.nodes[parent as usize].first, id);
         self.grow(parent, size as i128, 1);
         id
     }
@@ -107,7 +127,9 @@ impl Tree {
 
     /// Unlinks `id` and what is below it, and takes it out of every folder's size and count above it (after a delete).
     pub fn remove(&mut self, id: u32) {
-        let Some(&n) = self.nodes.get(id as usize) else { return };
+        let Some(&n) = self.nodes.get(id as usize) else {
+            return;
+        };
         if n.parent == NONE {
             return;
         }
@@ -142,7 +164,12 @@ impl Tree {
     /// `id`'s children, largest first; equal sizes by name, so the order is the same every time.
     pub fn by_size(&self, id: u32) -> Vec<u32> {
         let mut v: Vec<u32> = self.children(id).collect();
-        v.sort_by(|&a, &b| self.node(b).size.cmp(&self.node(a).size).then_with(|| self.name(a).cmp(self.name(b))));
+        v.sort_by(|&a, &b| {
+            self.node(b)
+                .size
+                .cmp(&self.node(a).size)
+                .then_with(|| self.name(a).cmp(self.name(b)))
+        });
         v
     }
 
@@ -214,7 +241,11 @@ fn is_link(fd: &WIN32_FIND_DATAW) -> bool {
 /// Walks the folders below `root` breadth-first (the big folders show early). `sink` gets each batch of entries and
 /// the number of folders that could not be read so far; it returns false to stop. Stops too when `cancel` is set.
 /// Returns the unreadable folders' count, or None when it stopped early.
-pub fn scan(root: &Path, cancel: &AtomicBool, sink: &mut dyn FnMut(Vec<Found>, u32) -> bool) -> Option<u32> {
+pub fn scan(
+    root: &Path,
+    cancel: &AtomicBool,
+    sink: &mut dyn FnMut(Vec<Found>, u32) -> bool,
+) -> Option<u32> {
     let mut queue: VecDeque<(u32, PathBuf)> = VecDeque::from([(0, long(root))]);
     let (mut next, mut skipped) = (1u32, 0u32);
     let mut batch = Vec::new();
@@ -226,7 +257,14 @@ pub fn scan(root: &Path, cancel: &AtomicBool, sink: &mut dyn FnMut(Vec<Found>, u
         let pattern = HSTRING::from(dir.join("*").as_os_str());
         let mut fd = WIN32_FIND_DATAW::default();
         let found = unsafe {
-            FindFirstFileExW(&pattern, FindExInfoBasic, &mut fd as *mut _ as *mut _, FindExSearchNameMatch, None, FIND_FIRST_EX_LARGE_FETCH)
+            FindFirstFileExW(
+                &pattern,
+                FindExInfoBasic,
+                &mut fd as *mut _ as *mut _,
+                FindExSearchNameMatch,
+                None,
+                FIND_FIRST_EX_LARGE_FETCH,
+            )
         };
         // Even an empty folder lists "." first, so a failure is a folder that cannot be read (access denied, gone).
         let Ok(h) = found else {
@@ -238,11 +276,20 @@ pub fn scan(root: &Path, cancel: &AtomicBool, sink: &mut dyn FnMut(Vec<Found>, u
             let name = String::from_utf16_lossy(&fd.cFileName[..len]);
             if name != "." && name != ".." && !is_link(&fd) {
                 let is_dir = fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY.0 != 0;
-                let size = if is_dir { 0 } else { ((fd.nFileSizeHigh as u64) << 32) | fd.nFileSizeLow as u64 };
+                let size = if is_dir {
+                    0
+                } else {
+                    ((fd.nFileSizeHigh as u64) << 32) | fd.nFileSizeLow as u64
+                };
                 if is_dir {
                     queue.push_back((next, dir.join(&name)));
                 }
-                batch.push(Found { parent: id, name, size, dir: is_dir });
+                batch.push(Found {
+                    parent: id,
+                    name,
+                    size,
+                    dir: is_dir,
+                });
                 next = next.saturating_add(1);
             }
             if unsafe { FindNextFileW(h, &mut fd) }.is_err() {
@@ -300,7 +347,12 @@ fn worst(sum: f64, min: f64, max: f64, side: f64) -> f64 {
 /// no overlap. Give the sizes largest first for the squarest result. A zero size gets an empty rectangle at `area`'s
 /// top left, and so does every size when they sum to zero.
 pub fn squarify(sizes: &[u64], area: Rect) -> Vec<Rect> {
-    let empty = Rect { l: area.l, t: area.t, r: area.l, b: area.t };
+    let empty = Rect {
+        l: area.l,
+        t: area.t,
+        r: area.l,
+        b: area.t,
+    };
     let mut out = vec![empty; sizes.len()];
     let live: Vec<usize> = (0..sizes.len()).filter(|&i| sizes[i] > 0).collect();
     let total: f64 = live.iter().map(|&i| sizes[i] as f64).sum();
@@ -331,22 +383,48 @@ pub fn squarify(sizes: &[u64], area: Rect) -> Vec<Rect> {
         let frac = if last { 1.0 } else { (sum / left).min(1.0) };
         let mut run = 0.0;
         if free.w() >= free.h() {
-            let x1 = if last { free.r } else { free.l + free.w() * frac };
+            let x1 = if last {
+                free.r
+            } else {
+                free.l + free.w() * frac
+            };
             let mut y = free.t;
             for k in start..end {
                 run += a(k);
-                let y1 = if k + 1 == end { free.b } else { free.t + free.h() * (run / sum) };
-                out[live[k]] = Rect { l: free.l, t: y, r: x1, b: y1 };
+                let y1 = if k + 1 == end {
+                    free.b
+                } else {
+                    free.t + free.h() * (run / sum)
+                };
+                out[live[k]] = Rect {
+                    l: free.l,
+                    t: y,
+                    r: x1,
+                    b: y1,
+                };
                 y = y1;
             }
             free.l = x1;
         } else {
-            let y1 = if last { free.b } else { free.t + free.h() * frac };
+            let y1 = if last {
+                free.b
+            } else {
+                free.t + free.h() * frac
+            };
             let mut x = free.l;
             for k in start..end {
                 run += a(k);
-                let x1 = if k + 1 == end { free.r } else { free.l + free.w() * (run / sum) };
-                out[live[k]] = Rect { l: x, t: free.t, r: x1, b: y1 };
+                let x1 = if k + 1 == end {
+                    free.r
+                } else {
+                    free.l + free.w() * (run / sum)
+                };
+                out[live[k]] = Rect {
+                    l: x,
+                    t: free.t,
+                    r: x1,
+                    b: y1,
+                };
                 x = x1;
             }
             free.t = y1;
@@ -403,7 +481,11 @@ fn level(tree: &Tree, parent: u32, area: Rect, nest: &Nest, depth: u8, out: &mut
     }
     let scale = area.area() / total;
     // Largest first: the first one too small (or past the cap) starts the rest.
-    let keep = kids.iter().take(nest.max_items).take_while(|&&k| tree.node(k).size as f64 * scale >= nest.min_area).count();
+    let keep = kids
+        .iter()
+        .take(nest.max_items)
+        .take_while(|&&k| tree.node(k).size as f64 * scale >= nest.min_area)
+        .count();
     let mut sizes: Vec<u64> = kids[..keep].iter().map(|&k| tree.node(k).size).collect();
     let rest: Vec<u32> = kids[keep..].iter().copied().filter(|&k| tree.node(k).size > 0).collect();
     let rest_bytes: u64 = rest.iter().map(|&k| tree.node(k).size).sum();
@@ -416,12 +498,33 @@ fn level(tree: &Tree, parent: u32, area: Rect, nest: &Nest, depth: u8, out: &mut
             continue;
         }
         let Some(&k) = kids[..keep].get(i) else {
-            out.push(Cell { node: NONE, parent, rect: r, depth, rest: (rest.len() as u32, rest_bytes) });
+            out.push(Cell {
+                node: NONE,
+                parent,
+                rect: r,
+                depth,
+                rest: (rest.len() as u32, rest_bytes),
+            });
             continue;
         };
-        out.push(Cell { node: k, parent, rect: r, depth, rest: (0, 0) });
-        if tree.node(k).dir && depth < nest.depth && r.w() >= nest.min_inside && r.h() >= nest.min_inside {
-            let inner = Rect { l: r.l + nest.pad, t: r.t + nest.header, r: r.r - nest.pad, b: r.b - nest.pad };
+        out.push(Cell {
+            node: k,
+            parent,
+            rect: r,
+            depth,
+            rest: (0, 0),
+        });
+        if tree.node(k).dir
+            && depth < nest.depth
+            && r.w() >= nest.min_inside
+            && r.h() >= nest.min_inside
+        {
+            let inner = Rect {
+                l: r.l + nest.pad,
+                t: r.t + nest.header,
+                r: r.r - nest.pad,
+                b: r.b - nest.pad,
+            };
             if inner.w() > 0.0 && inner.h() > 0.0 {
                 level(tree, k, inner, nest, depth + 1, out);
             }
@@ -452,10 +555,26 @@ pub fn neighbour(rects: &[Rect], from: usize, dir: Dir) -> Option<usize> {
         }
         // Gap along the move, whether it overlaps across it, and how far off the line it is.
         let (gap, overlap, off) = match dir {
-            Dir::Right if r.l >= f.r - eps => (r.l - f.r, r.t < f.b - eps && r.b > f.t + eps, (r.center().1 - fy).abs()),
-            Dir::Left if r.r <= f.l + eps => (f.l - r.r, r.t < f.b - eps && r.b > f.t + eps, (r.center().1 - fy).abs()),
-            Dir::Down if r.t >= f.b - eps => (r.t - f.b, r.l < f.r - eps && r.r > f.l + eps, (r.center().0 - fx).abs()),
-            Dir::Up if r.b <= f.t + eps => (f.t - r.b, r.l < f.r - eps && r.r > f.l + eps, (r.center().0 - fx).abs()),
+            Dir::Right if r.l >= f.r - eps => (
+                r.l - f.r,
+                r.t < f.b - eps && r.b > f.t + eps,
+                (r.center().1 - fy).abs(),
+            ),
+            Dir::Left if r.r <= f.l + eps => (
+                f.l - r.r,
+                r.t < f.b - eps && r.b > f.t + eps,
+                (r.center().1 - fy).abs(),
+            ),
+            Dir::Down if r.t >= f.b - eps => (
+                r.t - f.b,
+                r.l < f.r - eps && r.r > f.l + eps,
+                (r.center().0 - fx).abs(),
+            ),
+            Dir::Up if r.b <= f.t + eps => (
+                f.t - r.b,
+                r.l < f.r - eps && r.r > f.l + eps,
+                (r.center().0 - fx).abs(),
+            ),
             _ => continue,
         };
         let key = (!overlap, gap.max(0.0), off, i);
@@ -471,7 +590,12 @@ mod tests {
     use super::*;
 
     fn area() -> Rect {
-        Rect { l: 0.0, t: 0.0, r: 600.0, b: 400.0 }
+        Rect {
+            l: 0.0,
+            t: 0.0,
+            r: 600.0,
+            b: 400.0,
+        }
     }
 
     fn overlaps(a: &Rect, b: &Rect) -> bool {
@@ -479,7 +603,10 @@ mod tests {
     }
 
     fn inside(r: &Rect, outer: &Rect) -> bool {
-        r.l >= outer.l - 1e-9 && r.t >= outer.t - 1e-9 && r.r <= outer.r + 1e-9 && r.b <= outer.b + 1e-9
+        r.l >= outer.l - 1e-9
+            && r.t >= outer.t - 1e-9
+            && r.r <= outer.r + 1e-9
+            && r.b <= outer.b + 1e-9
     }
 
     fn check(sizes: &[u64], a: Rect) -> Vec<Rect> {
@@ -488,12 +615,24 @@ mod tests {
         let total: u64 = sizes.iter().sum();
         let sum: f64 = rs.iter().map(Rect::area).sum();
         if total > 0 {
-            assert!((sum - a.area()).abs() < 1e-6 * a.area(), "total area kept: {sum} of {}", a.area());
+            assert!(
+                (sum - a.area()).abs() < 1e-6 * a.area(),
+                "total area kept: {sum} of {}",
+                a.area()
+            );
         }
         for (i, r) in rs.iter().enumerate() {
             assert!(inside(r, &a), "{r:?} inside {a:?}");
-            let want = if total == 0 { 0.0 } else { sizes[i] as f64 / total as f64 * a.area() };
-            assert!((r.area() - want).abs() < 1e-6 * a.area(), "item {i}: {} for {want}", r.area());
+            let want = if total == 0 {
+                0.0
+            } else {
+                sizes[i] as f64 / total as f64 * a.area()
+            };
+            assert!(
+                (r.area() - want).abs() < 1e-6 * a.area(),
+                "item {i}: {} for {want}",
+                r.area()
+            );
             for s in &rs[i + 1..] {
                 assert!(!overlaps(r, s), "{r:?} overlaps {s:?}");
             }
@@ -504,7 +643,15 @@ mod tests {
     #[test]
     fn areas_follow_sizes_and_tile_the_area() {
         check(&[6, 6, 4, 3, 2, 2, 1], area());
-        check(&[500, 400, 300, 120, 80, 33, 10, 9, 8, 1], Rect { l: 10.0, t: 20.0, r: 211.0, b: 87.5 });
+        check(
+            &[500, 400, 300, 120, 80, 33, 10, 9, 8, 1],
+            Rect {
+                l: 10.0,
+                t: 20.0,
+                r: 211.0,
+                b: 87.5,
+            },
+        );
         let many: Vec<u64> = (1..=300).rev().map(|i| i * i).collect();
         check(&many, area());
     }
@@ -512,7 +659,15 @@ mod tests {
     #[test]
     fn the_classic_example_is_square_enough() {
         // Bruls et al.'s example: no rectangle worse than 3:1 on a 6x4 area.
-        for r in check(&[6, 6, 4, 3, 2, 2, 1], Rect { l: 0.0, t: 0.0, r: 6.0, b: 4.0 }) {
+        for r in check(
+            &[6, 6, 4, 3, 2, 2, 1],
+            Rect {
+                l: 0.0,
+                t: 0.0,
+                r: 6.0,
+                b: 4.0,
+            },
+        ) {
             assert!(r.w().max(r.h()) / r.w().min(r.h()) <= 3.0 + 1e-9, "{r:?}");
         }
     }
@@ -545,8 +700,19 @@ mod tests {
     #[test]
     fn neighbours_share_edges_exactly() {
         // Rounded at the edges, the rectangles still tile the pixels: the rounded areas add up to the whole.
-        let rs = squarify(&[97, 64, 31, 30, 12, 9, 7, 5, 3, 2, 1], Rect { l: 0.0, t: 0.0, r: 333.0, b: 177.0 });
-        let px: f64 = rs.iter().map(|r| (r.r.round() - r.l.round()) * (r.b.round() - r.t.round())).sum();
+        let rs = squarify(
+            &[97, 64, 31, 30, 12, 9, 7, 5, 3, 2, 1],
+            Rect {
+                l: 0.0,
+                t: 0.0,
+                r: 333.0,
+                b: 177.0,
+            },
+        );
+        let px: f64 = rs
+            .iter()
+            .map(|r| (r.r.round() - r.l.round()) * (r.b.round() - r.t.round()))
+            .sum();
         assert_eq!(px, 333.0 * 177.0);
     }
 
@@ -568,9 +734,15 @@ mod tests {
         assert_eq!(t.node(0).items, 6);
         let a = t.child_named(0, "A").expect("a");
         assert_eq!((t.node(a).size, t.node(a).items), (700, 3));
-        assert_eq!(t.by_size(0).iter().map(|&i| t.name(i)).collect::<Vec<_>>(), ["a", "b.iso", "empty.txt"]);
+        assert_eq!(
+            t.by_size(0).iter().map(|&i| t.name(i)).collect::<Vec<_>>(),
+            ["a", "b.iso", "empty.txt"]
+        );
         let deep = t.child_named(t.child_named(a, "a2").expect("a2"), "deep.txt").expect("deep");
-        assert_eq!(t.path(Path::new(r"C:\x"), deep), PathBuf::from(r"C:\x\a\a2\deep.txt"));
+        assert_eq!(
+            t.path(Path::new(r"C:\x"), deep),
+            PathBuf::from(r"C:\x\a\a2\deep.txt")
+        );
         assert_eq!(t.chain(deep).len(), 4);
     }
 
@@ -599,7 +771,14 @@ mod tests {
         for i in 0..50 {
             t.add(0, &format!("tiny{i}"), 1, false);
         }
-        let nest = Nest { depth: 1, min_inside: 40.0, min_area: 100.0, header: 20.0, pad: 2.0, max_items: 1000 };
+        let nest = Nest {
+            depth: 1,
+            min_inside: 40.0,
+            min_area: 100.0,
+            header: 20.0,
+            pad: 2.0,
+            max_items: 1000,
+        };
         let cells = layout(&t, 0, area(), &nest);
         let top: Vec<&Cell> = cells.iter().filter(|c| c.depth == 0).collect();
         assert_eq!(top.len(), 3, "big, mid and the rest of the tiny files");
@@ -612,7 +791,10 @@ mod tests {
         assert_eq!(inner.len(), 4);
         assert!(inner.iter().all(|c| c.parent == big && inside(&c.rect, &big_cell.rect)));
         let at = |n: u32| cells.iter().position(|c| c.node == n);
-        assert!(at(big) < inner.first().and_then(|c| at(c.node)), "parents come first");
+        assert!(
+            at(big) < inner.first().and_then(|c| at(c.node)),
+            "parents come first"
+        );
     }
 
     fn reach_all(rects: &[Rect], from: usize) -> bool {
@@ -622,7 +804,11 @@ mod tests {
             if std::mem::replace(&mut seen[i], true) {
                 continue;
             }
-            todo.extend([Dir::Left, Dir::Right, Dir::Up, Dir::Down].iter().filter_map(|&d| neighbour(rects, i, d)));
+            todo.extend(
+                [Dir::Left, Dir::Right, Dir::Up, Dir::Down]
+                    .iter()
+                    .filter_map(|&d| neighbour(rects, i, d)),
+            );
         }
         seen.iter().all(|&s| s)
     }
@@ -632,14 +818,24 @@ mod tests {
         // a | b        (b spans to x=120)
         // c | d | e
         let r = |l, t, rr, b| Rect { l, t, r: rr, b };
-        let rects = [r(0.0, 0.0, 50.0, 50.0), r(50.0, 0.0, 120.0, 50.0), r(0.0, 50.0, 50.0, 100.0), r(50.0, 50.0, 100.0, 100.0), r(100.0, 50.0, 120.0, 100.0)];
+        let rects = [
+            r(0.0, 0.0, 50.0, 50.0),
+            r(50.0, 0.0, 120.0, 50.0),
+            r(0.0, 50.0, 50.0, 100.0),
+            r(50.0, 50.0, 100.0, 100.0),
+            r(100.0, 50.0, 120.0, 100.0),
+        ];
         assert_eq!(neighbour(&rects, 0, Dir::Right), Some(1));
         assert_eq!(neighbour(&rects, 0, Dir::Down), Some(2));
         assert_eq!(neighbour(&rects, 0, Dir::Left), None);
         assert_eq!(neighbour(&rects, 0, Dir::Up), None);
         assert_eq!(neighbour(&rects, 3, Dir::Right), Some(4));
         assert_eq!(neighbour(&rects, 4, Dir::Up), Some(1));
-        assert_eq!(neighbour(&rects, 1, Dir::Down), Some(3), "the one more in line");
+        assert_eq!(
+            neighbour(&rects, 1, Dir::Down),
+            Some(3),
+            "the one more in line"
+        );
         assert_eq!(neighbour(&rects, 2, Dir::Right), Some(3));
         assert!((0..rects.len()).all(|i| reach_all(&rects, i)));
     }
@@ -661,7 +857,12 @@ mod tests {
         std::fs::write(dir.join("sub").join("b.bin"), vec![0u8; 500]).expect("b");
         std::fs::write(dir.join("sub").join("deeper").join("c.bin"), vec![0u8; 25]).expect("c");
         // A junction back to the folder itself: followed, it would count everything again, and again.
-        let made = std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(dir.join("loop")).arg(&dir).output().is_ok_and(|o| o.status.success());
+        let made = std::process::Command::new("cmd")
+            .args(["/c", "mklink", "/J"])
+            .arg(dir.join("loop"))
+            .arg(&dir)
+            .output()
+            .is_ok_and(|o| o.status.success());
         let mut tree = Tree::new("root");
         let cancel = AtomicBool::new(false);
         let skipped = scan(&dir, &cancel, &mut |batch, _| {
@@ -674,20 +875,34 @@ mod tests {
         assert_eq!(tree.node(0).size, 3525);
         assert_eq!(tree.node(0).items, 5, "a.bin, sub, b.bin, deeper, c.bin");
         assert!(made, "mklink /J made the junction");
-        assert!(tree.child_named(0, "loop").is_none(), "the junction is not walked");
+        assert!(
+            tree.child_named(0, "loop").is_none(),
+            "the junction is not walked"
+        );
         let sub = tree.child_named(0, "sub").expect("sub");
         assert_eq!(tree.node(sub).size, 525);
-        assert_eq!(tree.node(tree.child_named(sub, "deeper").expect("deeper")).size, 25);
+        assert_eq!(
+            tree.node(tree.child_named(sub, "deeper").expect("deeper")).size,
+            25
+        );
         cancel.store(true, Ordering::Relaxed);
-        assert_eq!(scan(&dir, &cancel, &mut |_, _| true), None, "a cancelled walk stops");
-        let _ = std::process::Command::new("cmd").args(["/c", "rmdir"]).arg(dir.join("loop")).output();
+        assert_eq!(
+            scan(&dir, &cancel, &mut |_, _| true),
+            None,
+            "a cancelled walk stops"
+        );
+        let _ = std::process::Command::new("cmd")
+            .args(["/c", "rmdir"])
+            .arg(dir.join("loop"))
+            .output();
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn an_unreadable_folder_is_counted_as_skipped() {
         let cancel = AtomicBool::new(false);
-        let missing = std::env::temp_dir().join(format!("rexplorer-usage-missing-{}", std::process::id()));
+        let missing =
+            std::env::temp_dir().join(format!("rexplorer-usage-missing-{}", std::process::id()));
         assert_eq!(scan(&missing, &cancel, &mut |_, _| true), Some(1));
     }
 
@@ -699,7 +914,10 @@ mod tests {
     #[test]
     fn long_paths_get_the_long_prefix() {
         assert_eq!(long(Path::new(r"C:\a")), PathBuf::from(r"\\?\C:\a"));
-        assert_eq!(long(Path::new(r"\\srv\share\x")), PathBuf::from(r"\\?\UNC\srv\share\x"));
+        assert_eq!(
+            long(Path::new(r"\\srv\share\x")),
+            PathBuf::from(r"\\?\UNC\srv\share\x")
+        );
         assert_eq!(long(Path::new(r"\\?\C:\a")), PathBuf::from(r"\\?\C:\a"));
     }
 }

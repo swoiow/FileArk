@@ -5,23 +5,53 @@
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
-use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
-use windows::Win32::Foundation::{E_ABORT, ERROR_CANCELLED, ERROR_FILENAME_EXCED_RANGE, ERROR_INVALID_NAME, HANDLE, HWND};
+use windows::Win32::Foundation::{
+    E_ABORT,
+    ERROR_CANCELLED,
+    ERROR_FILENAME_EXCED_RANGE,
+    ERROR_INVALID_NAME,
+    HANDLE,
+    HWND,
+};
 use windows::Win32::Storage::FileSystem::{
-    FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_ID_INFO, FileIdInfo, GetFileInformationByHandleEx, GetVolumeInformationByHandleW,
+    FILE_FLAG_BACKUP_SEMANTICS,
+    FILE_FLAG_OPEN_REPARSE_POINT,
+    FILE_ID_INFO,
+    FileIdInfo,
+    GetFileInformationByHandleEx,
+    GetVolumeInformationByHandleW,
 };
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::UI::Shell::{
-    COPYENGINE_E_USER_CANCELLED, FILEOPERATION_FLAGS, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NO_UI, FOF_RENAMEONCOLLISION, FOF_WANTNUKEWARNING, FOFX_RECYCLEONDELETE, FileOperation, IFileOperation,
-    IFileOperationProgressSink, IFileOperationProgressSink_Impl, IShellFolder, IShellItem, SHCreateItemFromParsingName, SHCreateItemWithParent, SHELLSTATEA, SHGetSetSettings,
-    SIGDN_DESKTOPABSOLUTEPARSING, SSF_NOCONFIRMRECYCLE,
+    COPYENGINE_E_USER_CANCELLED,
+    FILEOPERATION_FLAGS,
+    FOF_ALLOWUNDO,
+    FOF_NO_UI,
+    FOF_NOCONFIRMATION,
+    FOF_RENAMEONCOLLISION,
+    FOF_WANTNUKEWARNING,
+    FOFX_RECYCLEONDELETE,
+    FOFX_SHOWELEVATIONPROMPT,
+    FileOperation,
+    IFileOperation,
+    IFileOperationProgressSink,
+    IFileOperationProgressSink_Impl,
+    IShellFolder,
+    IShellItem,
+    SHCreateItemFromParsingName,
+    SHCreateItemWithParent,
+    SHELLSTATEA,
+    SHGetSetSettings,
+    SIGDN_DESKTOPABSOLUTEPARSING,
+    SSF_NOCONFIRMRECYCLE,
 };
 use windows::core::{Error, HRESULT, HSTRING, PCWSTR, Ref, Result, implement};
 
-use crate::com::{Pidl, take_cotaskmem_string};
+use crate::com::{Pidl, lock, take_cotaskmem_string};
 use crate::folder::ShellFolder;
 use crate::item::ShellItem;
 use crate::menu::ContextMenu;
@@ -72,7 +102,11 @@ enum Was {
     File(u64, SystemTime, Option<Id>),
     /// Its id (a move within the volume keeps it), the lowercase names directly inside it, sorted, and when it was
     /// planned (a copy, or a move to another volume, makes a new folder that holds the same names).
-    Folder { id: Option<Id>, kids: Vec<String>, at: SystemTime },
+    Folder {
+        id: Option<Id>,
+        kids: Vec<String>,
+        at: SystemTime,
+    },
 }
 
 /// FILE_SUPPORTS_OPEN_BY_FILE_ID: the volume's file ids are stable (not FAT's or exFAT's directory slots).
@@ -84,7 +118,11 @@ pub fn id_of(p: &str) -> Option<Id> {
     use std::os::windows::fs::OpenOptionsExt;
     use std::os::windows::io::AsRawHandle;
     // No access right is needed to read the id; backup semantics opens folders too.
-    let f = std::fs::OpenOptions::new().access_mode(0).custom_flags((FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT).0).open(p).ok()?;
+    let f = std::fs::OpenOptions::new()
+        .access_mode(0)
+        .custom_flags((FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT).0)
+        .open(p)
+        .ok()?;
     let h = HANDLE(f.as_raw_handle());
     let mut flags = 0u32;
     unsafe { GetVolumeInformationByHandleW(h, None, None, None, Some(&mut flags), None) }.ok()?;
@@ -93,7 +131,15 @@ pub fn id_of(p: &str) -> Option<Id> {
     }
     // The 128-bit id: ReFS ids need more than the 64-bit file index.
     let mut i = FILE_ID_INFO::default();
-    unsafe { GetFileInformationByHandleEx(h, FileIdInfo, (&mut i as *mut FILE_ID_INFO).cast(), size_of::<FILE_ID_INFO>() as u32) }.ok()?;
+    unsafe {
+        GetFileInformationByHandleEx(
+            h,
+            FileIdInfo,
+            (&mut i as *mut FILE_ID_INFO).cast(),
+            size_of::<FILE_ID_INFO>() as u32,
+        )
+    }
+    .ok()?;
     (i.FileId.Identifier != [0; 16]).then_some((i.VolumeSerialNumber, i.FileId.Identifier))
 }
 
@@ -178,21 +224,35 @@ impl Log {
         if self.busy {
             return None;
         }
-        let e = if redo { self.redo.pop() } else { self.undo.pop() };
+        let e = if redo {
+            self.redo.pop()
+        } else {
+            self.undo.pop()
+        };
         self.busy = e.is_some();
         e
     }
 
     /// What the reversal did goes to the opposite stack; redo is not cleared here.
     pub fn put(&mut self, redo: bool, done: Vec<Op>) {
-        self.finish(redo, Reversed { done, left: Vec::new() });
+        self.finish(
+            redo,
+            Reversed {
+                done,
+                left: Vec::new(),
+            },
+        );
     }
 
     /// `put`, and what the reversal did not reach goes back on top of the stack it came from, so the next Ctrl+Z
     /// (or Ctrl+Y) acts on it.
     pub fn finish(&mut self, redo: bool, r: Reversed) {
         self.busy = false;
-        let (same, other) = if redo { (&mut self.redo, &mut self.undo) } else { (&mut self.undo, &mut self.redo) };
+        let (same, other) = if redo {
+            (&mut self.redo, &mut self.undo)
+        } else {
+            (&mut self.undo, &mut self.redo)
+        };
         if !r.done.is_empty() {
             other.push(r.done);
         }
@@ -203,7 +263,13 @@ impl Log {
 }
 
 fn names_in(dir: &str) -> Option<Vec<String>> {
-    Some(std::fs::read_dir(dir).ok()?.filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().into_owned()).collect())
+    Some(
+        std::fs::read_dir(dir)
+            .ok()?
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect(),
+    )
 }
 
 /// A paste or drop of `sources` into `dest`, read before the shell runs it: each source as it is now, and the names
@@ -212,7 +278,9 @@ pub fn plan_transfer(sources: &[String], dest: &str) -> Vec<Sent> {
     if sources.is_empty() {
         return Vec::new();
     }
-    let Some(names) = names_in(dest) else { return Vec::new() };
+    let Some(names) = names_in(dest) else {
+        return Vec::new();
+    };
     // Lowercase: a Replace may give the existing item the source's case, and it must still count as taken.
     let lower: Vec<String> = names.iter().map(|n| n.to_lowercase()).collect();
     let at = SystemTime::now();
@@ -221,9 +289,22 @@ pub fn plan_transfer(sources: &[String], dest: &str) -> Vec<Sent> {
         .filter_map(|s| {
             let name = file_name(s).to_lowercase();
             let m = std::fs::metadata(s).ok().filter(|_| !name.is_empty())?;
-            let was = if m.is_dir() { Was::Folder { id: id_of(s), kids: kids(s)?, at } } else { Was::File(m.len(), m.modified().ok()?, id_of(s)) };
+            let was = if m.is_dir() {
+                Was::Folder {
+                    id: id_of(s),
+                    kids: kids(s)?,
+                    at,
+                }
+            } else {
+                Was::File(m.len(), m.modified().ok()?, id_of(s))
+            };
             let taken = lower.iter().filter(|l| could_be(l, &name, m.is_dir())).cloned().collect();
-            Some(Sent { from: s.clone(), dest: dest.to_string(), taken, was })
+            Some(Sent {
+                from: s.clone(),
+                dest: dest.to_string(),
+                taken,
+                was,
+            })
         })
         .collect()
 }
@@ -241,7 +322,10 @@ fn kids(p: &str) -> Option<Vec<String>> {
 fn could_be(n: &str, name: &str, folder: bool) -> bool {
     let split = |s: &str| s.rfind('.').filter(|&i| i > 0 && !folder).unwrap_or(s.len());
     let ((ns, ne), (stem, ext)) = (n.split_at(split(n)), name.split_at(split(name)));
-    ne == ext && ns.strip_prefix(stem).is_some_and(|r| r.is_empty() || r.starts_with(" (") || r.starts_with(" - "))
+    ne == ext
+        && ns
+            .strip_prefix(stem)
+            .is_some_and(|r| r.is_empty() || r.starts_with(" (") || r.starts_with(" - "))
 }
 
 /// Whether `p` holds what the source held: for a file the same size and last write (2 s apart at most, FAT's step);
@@ -250,13 +334,22 @@ fn could_be(n: &str, name: &str, folder: bool) -> bool {
 /// (any empty folder made since would pass), so its undo leaves it: the safe side.
 /// shortcut: a folder's names are compared one level deep, upgrade to a deeper compare if a wrong folder is ever claimed.
 fn holds(p: &str, was: &Was) -> bool {
-    let Ok(m) = std::fs::metadata(p) else { return false };
-    let near = |u: SystemTime, t: SystemTime| u.max(t).duration_since(u.min(t)).is_ok_and(|d| d.as_secs() <= 2);
+    let Ok(m) = std::fs::metadata(p) else {
+        return false;
+    };
+    let near = |u: SystemTime, t: SystemTime| {
+        u.max(t).duration_since(u.min(t)).is_ok_and(|d| d.as_secs() <= 2)
+    };
     match was {
-        Was::File(len, t, _) => !m.is_dir() && m.len() == *len && m.modified().is_ok_and(|u| near(u, *t)),
+        Was::File(len, t, _) => {
+            !m.is_dir() && m.len() == *len && m.modified().is_ok_and(|u| near(u, *t))
+        }
         Was::Folder { kids: k, at, .. } => {
             m.is_dir()
-                && (is_source(p, was) || (!k.is_empty() && m.created().is_ok_and(|c| c >= *at || near(c, *at)) && kids(p).as_ref() == Some(k)))
+                && (is_source(p, was)
+                    || (!k.is_empty()
+                        && m.created().is_ok_and(|c| c >= *at || near(c, *at))
+                        && kids(p).as_ref() == Some(k)))
         }
     }
 }
@@ -284,8 +377,15 @@ fn landed(s: &Sent, names: &[(String, String)], claimed: &[String]) -> Option<St
     let name = file_name(&s.from).to_lowercase();
     let fresh: Vec<(String, &str)> = names
         .iter()
-        .filter(|(_, l)| could_be(l, &name, matches!(s.was, Was::Folder { .. })) && !s.taken.contains(l))
-        .map(|(n, l)| (Path::new(&s.dest).join(n).to_string_lossy().into_owned(), l.as_str()))
+        .filter(|(_, l)| {
+            could_be(l, &name, matches!(s.was, Was::Folder { .. })) && !s.taken.contains(l)
+        })
+        .map(|(n, l)| {
+            (
+                Path::new(&s.dest).join(n).to_string_lossy().into_owned(),
+                l.as_str(),
+            )
+        })
         .filter(|(p, _)| !claimed.contains(p) && holds(p, &s.was))
         .collect();
     let own = fresh.iter().find(|(_, l)| *l == name);
@@ -294,15 +394,26 @@ fn landed(s: &Sent, names: &[(String, String)], claimed: &[String]) -> Option<St
 
 /// The names in `dir` now, each with its lowercase form.
 fn names_lower(dir: &str) -> Vec<(String, String)> {
-    names_in(dir).unwrap_or_default().into_iter().map(|n| {
-        let l = n.to_lowercase();
-        (n, l)
-    }).collect()
+    names_in(dir)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|n| {
+            let l = n.to_lowercase();
+            (n, l)
+        })
+        .collect()
+}
+
+/// Flags for an operation the user can see: undoable, and allowed to ask for elevation.
+/// Without FOFX_SHOWELEVATIONPROMPT the shell never shows the UAC prompt for a protected
+/// destination; the operation just fails with access denied where Explorer would ask.
+fn shown_flags() -> FILEOPERATION_FLAGS {
+    FOF_ALLOWUNDO | FOFX_SHOWELEVATIONPROMPT
 }
 
 /// Explorer skips "Move to Recycle Bin?" when the user turned it off; a permanent delete still warns.
 fn recycle_flags(confirm: bool) -> FILEOPERATION_FLAGS {
-    let f = FOF_ALLOWUNDO | FOFX_RECYCLEONDELETE | FOF_WANTNUKEWARNING;
+    let f = shown_flags() | FOFX_RECYCLEONDELETE | FOF_WANTNUKEWARNING;
     if confirm { f } else { f | FOF_NOCONFIRMATION }
 }
 
@@ -328,20 +439,32 @@ pub fn bin_takes(path: &str) -> bool {
     }
     // The files of one folder are on one volume, and a sync's steps come folder by folder: the volume is asked once
     // for a run of them, and again after two seconds (the setting may have changed).
-    let folder = Path::new(path).parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+    let folder = Path::new(path)
+        .parent()
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_default();
     let bin = LAST.with_borrow_mut(|last| {
-        if !last.as_ref().is_some_and(|(f, at, _)| *f == folder && at.elapsed().as_secs() < 2) {
+        if !last
+            .as_ref()
+            .is_some_and(|(f, at, _)| *f == folder && at.elapsed().as_secs() < 2)
+        {
             *last = Some((folder, std::time::Instant::now(), volume_bin(path)));
         }
         last.as_ref().and_then(|l| l.2)
     });
-    bin.is_some_and(|(nuke, max_mb)| bin_holds(nuke, max_mb, std::fs::metadata(path).map_or(0, |m| m.len())))
+    bin.is_some_and(|(nuke, max_mb)| {
+        bin_holds(nuke, max_mb, std::fs::metadata(path).map_or(0, |m| m.len()))
+    })
 }
 
 /// The Recycle Bin's settings (`NukeOnDelete`, `MaxCapacity` in MB) for the volume `path` is really on; None when
 /// that is not a fixed drive, or cannot be found out.
 fn volume_bin(path: &str) -> Option<(Option<u32>, Option<u32>)> {
-    use windows::Win32::Storage::FileSystem::{GetDriveTypeW, GetVolumeNameForVolumeMountPointW, GetVolumePathNameW};
+    use windows::Win32::Storage::FileSystem::{
+        GetDriveTypeW,
+        GetVolumeNameForVolumeMountPointW,
+        GetVolumePathNameW,
+    };
     const DRIVE_FIXED: u32 = 3;
     let (mut root, mut volume) = ([0u16; 261], [0u16; 64]);
     // SAFETY: both calls write a terminated string into the buffer they are given.
@@ -352,9 +475,17 @@ fn volume_bin(path: &str) -> Option<(Option<u32>, Option<u32>)> {
     };
     // `\\?\Volume{guid}\`: the settings are kept under the `{guid}`.
     let volume = String::from_utf16_lossy(&volume);
-    let guid = volume.find('{').and_then(|a| volume.find('}').map(|b| &volume[a..=b])).filter(|_| known)?;
-    let key = format!("Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\BitBucket\\Volume\\{guid}");
-    Some((crate::import_explorer::dword(&key, "NukeOnDelete"), crate::import_explorer::dword(&key, "MaxCapacity")))
+    let guid = volume
+        .find('{')
+        .and_then(|a| volume.find('}').map(|b| &volume[a..=b]))
+        .filter(|_| known)?;
+    let key = format!(
+        "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\BitBucket\\Volume\\{guid}"
+    );
+    Some((
+        crate::import_explorer::dword(&key, "NukeOnDelete"),
+        crate::import_explorer::dword(&key, "MaxCapacity"),
+    ))
 }
 
 /// The bin's own settings for a volume: not turned off ("Don't move files to the Recycle Bin"), and its size (MB)
@@ -383,10 +514,26 @@ pub type Folders = HashMap<String, Option<IShellFolder>>;
 pub fn item_in(folders: &mut Folders, path: &str) -> Option<ShellItem> {
     let p = Path::new(path);
     let (dir, name) = (p.parent()?.to_string_lossy(), p.file_name()?);
-    let folder = folders.entry(dir.to_string()).or_insert_with(|| ShellFolder::parse(&dir).ok().map(|f| f.folder)).clone()?;
+    let folder = folders
+        .entry(dir.to_string())
+        .or_insert_with(|| ShellFolder::parse(&dir).ok().map(|f| f.folder))
+        .clone()?;
     let mut child = std::ptr::null_mut();
-    unsafe { folder.ParseDisplayName(HWND::default(), None, &HSTRING::from(name), None, &mut child, std::ptr::null_mut()) }.ok()?;
-    Some(ShellItem { parent: folder, pidl: unsafe { Pidl::from_raw(child) } })
+    unsafe {
+        folder.ParseDisplayName(
+            HWND::default(),
+            None,
+            &HSTRING::from(name),
+            None,
+            &mut child,
+            std::ptr::null_mut(),
+        )
+    }
+    .ok()?;
+    Some(ShellItem {
+        parent: folder,
+        pidl: unsafe { Pidl::from_raw(child) },
+    })
 }
 
 /// `item`, through `item_in`'s open folders.
@@ -398,21 +545,27 @@ fn shell_item(folders: &mut Folders, path: &str) -> Result<IShellItem> {
 }
 
 fn name_of(i: &IShellItem) -> String {
-    unsafe { i.GetDisplayName(SIGDN_DESKTOPABSOLUTEPARSING) }.map(|p| unsafe { take_cotaskmem_string(p) }).unwrap_or_default()
+    unsafe { i.GetDisplayName(SIGDN_DESKTOPABSOLUTEPARSING) }
+        .map(|p| unsafe { take_cotaskmem_string(p) })
+        .unwrap_or_default()
 }
 
 fn file_name(p: &str) -> String {
-    Path::new(p).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+    Path::new(p)
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default()
 }
 
-type Pairs = Rc<RefCell<Vec<(String, String)>>>;
+// Arc<Mutex<..>>, not Rc<RefCell<..>>: 0.101's #[implement] requires the sink object to be Send + Sync.
+type Pairs = Arc<Mutex<Vec<(String, String)>>>;
 
 /// One item the copy engine reported (`copy_into`): the item as queued, its copy (None for none), the engine's result.
 pub type Copied = (String, Option<String>, HRESULT);
 
 /// Each rename the shell reported, in the order it ran: the item as queued (its shell name), its id read right then
 /// (a later rename of its folder leaves the new path stale), its new file name, and the result.
-type Ran = Rc<RefCell<Vec<(String, Option<Id>, String, HRESULT)>>>;
+type Ran = Arc<Mutex<Vec<(String, Option<Id>, String, HRESULT)>>>;
 
 /// Collects (original, Recycle Bin item) of every successful delete and each rename in `ran`, and refuses to rename,
 /// move or delete an item listed in `expect` (path, id) that is no longer that item: the shell's confirmation leaves
@@ -423,14 +576,14 @@ struct Sink {
     got: Pairs,
     ran: Ran,
     expect: Vec<(String, Id)>,
-    copied: Rc<RefCell<Vec<Copied>>>,
+    copied: Arc<Mutex<Vec<Copied>>>,
     /// A sync's copies and moves as they ran: (source, the item made, true for a move), or the failure.
     made: Made,
     /// Set to cancel a sync: the next item is refused, with every one after it.
     stop: Option<&'static AtomicBool>,
 }
 
-type Made = Rc<RefCell<Vec<(String, std::result::Result<String, HRESULT>, bool)>>>;
+type Made = Arc<Mutex<Vec<(String, std::result::Result<String, HRESULT>, bool)>>>;
 
 impl Sink_Impl {
     fn stopped(&self) -> Result<()> {
@@ -438,26 +591,33 @@ impl Sink_Impl {
         #[cfg(test)]
         if let Some(s) = self.stop
             && tests::trip_after() > 0
-            && self.made.borrow().len() >= tests::trip_after()
+            && lock(&self.made).len() >= tests::trip_after()
         {
             s.store(true, Ordering::Relaxed);
         }
-        if self.stop.is_some_and(|s| s.load(Ordering::Relaxed)) { Err(COPYENGINE_E_USER_CANCELLED.into()) } else { Ok(()) }
+        if self.stop.is_some_and(|s| s.load(Ordering::Relaxed)) {
+            Err(COPYENGINE_E_USER_CANCELLED.into())
+        } else {
+            Ok(())
+        }
     }
 
     fn post(&self, item: Ref<IShellItem>, hr: HRESULT, created: Ref<IShellItem>, moved: bool) {
         let from = item.as_ref().map(name_of).unwrap_or_default();
         // The shell reports a same-volume move as DONT_PROCESS_CHILDREN.
         // A successful Skip or Merge can name an existing target which Undo must never own.
-        let made = crate::verify::made(hr) || moved && hr == windows::Win32::UI::Shell::COPYENGINE_S_DONT_PROCESS_CHILDREN;
+        let made = crate::verify::made(hr)
+            || moved && hr == windows::Win32::UI::Shell::COPYENGINE_S_DONT_PROCESS_CHILDREN;
         let to = created.as_ref().map(name_of).filter(|_| made).ok_or(hr);
-        self.made.borrow_mut().push((from, to, moved));
+        lock(&self.made).push((from, to, moved));
     }
 
     /// The engine's own Cancel code: no error box. The docs say an error from a Pre callback cancels this item and
     /// every one after it in the same operation.
     fn check(&self, item: &Ref<IShellItem>) -> Result<()> {
-        let Some(i) = item.as_ref() else { return Ok(()) };
+        let Some(i) = item.as_ref() else {
+            return Ok(());
+        };
         let p = name_of(i);
         match self.expect.iter().find(|(e, _)| e.eq_ignore_ascii_case(&p)) {
             Some((_, id)) if id_of(&p) != Some(*id) => Err(COPYENGINE_E_USER_CANCELLED.into()),
@@ -469,14 +629,29 @@ impl Sink_Impl {
     /// engine calls this before its Replace or Skip dialog, and a swap made while that dialog waits is never seen.
     fn check_to(&self, item: Ref<IShellItem>, folder: Option<String>, name: &PCWSTR) -> Result<()> {
         self.check(&item)?;
-        let Some(i) = item.as_ref() else { return Ok(()) };
+        let Some(i) = item.as_ref() else {
+            return Ok(());
+        };
         let own = name_of(i);
-        let dir = folder.unwrap_or_else(|| Path::new(&own).parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default());
-        let name = if name.is_null() { file_name(&own) } else { unsafe { name.to_string() }.unwrap_or_default() };
+        let dir = folder.unwrap_or_else(|| {
+            Path::new(&own)
+                .parent()
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or_default()
+        });
+        let name = if name.is_null() {
+            file_name(&own)
+        } else {
+            unsafe { name.to_string() }.unwrap_or_default()
+        };
         let target = Path::new(&dir).join(name);
         // A rename that only changes case targets the item itself.
         let itself = target.to_string_lossy().eq_ignore_ascii_case(&own);
-        if !self.expect.is_empty() && !itself && target.exists() { Err(COPYENGINE_E_USER_CANCELLED.into()) } else { Ok(()) }
+        if !self.expect.is_empty() && !itself && target.exists() {
+            Err(COPYENGINE_E_USER_CANCELLED.into())
+        } else {
+            Ok(())
+        }
     }
 }
 
@@ -490,44 +665,107 @@ impl IFileOperationProgressSink_Impl for Sink_Impl {
     fn PreRenameItem(&self, _: u32, item: Ref<IShellItem>, name: &PCWSTR) -> Result<()> {
         self.check_to(item, None, name)
     }
-    fn PostRenameItem(&self, _: u32, item: Ref<IShellItem>, _: &PCWSTR, hr: HRESULT, created: Ref<IShellItem>) -> Result<()> {
+    fn PostRenameItem(
+        &self,
+        _: u32,
+        item: Ref<IShellItem>,
+        _: &PCWSTR,
+        hr: HRESULT,
+        created: Ref<IShellItem>,
+    ) -> Result<()> {
         // `created` is the renamed item under the name it really got.
         let to = created.as_ref().map(name_of).unwrap_or_default();
-        let id = if hr.is_ok() && !to.is_empty() { id_of(&to) } else { None };
-        self.ran.borrow_mut().push((item.as_ref().map(name_of).unwrap_or_default(), id, file_name(&to), hr));
+        let id = if hr.is_ok() && !to.is_empty() {
+            id_of(&to)
+        } else {
+            None
+        };
+        lock(&self.ran).push((
+            item.as_ref().map(name_of).unwrap_or_default(),
+            id,
+            file_name(&to),
+            hr,
+        ));
         Ok(())
     }
-    fn PreMoveItem(&self, _: u32, item: Ref<IShellItem>, folder: Ref<IShellItem>, name: &PCWSTR) -> Result<()> {
+    fn PreMoveItem(
+        &self,
+        _: u32,
+        item: Ref<IShellItem>,
+        folder: Ref<IShellItem>,
+        name: &PCWSTR,
+    ) -> Result<()> {
         self.stopped()?;
         self.check_to(item, folder.as_ref().map(name_of), name)
     }
-    fn PostMoveItem(&self, _: u32, item: Ref<IShellItem>, _: Ref<IShellItem>, _: &PCWSTR, hr: HRESULT, created: Ref<IShellItem>) -> Result<()> {
+    fn PostMoveItem(
+        &self,
+        _: u32,
+        item: Ref<IShellItem>,
+        _: Ref<IShellItem>,
+        _: &PCWSTR,
+        hr: HRESULT,
+        created: Ref<IShellItem>,
+    ) -> Result<()> {
         self.post(item, hr, created, true);
         Ok(())
     }
-    fn PreCopyItem(&self, _: u32, _: Ref<IShellItem>, _: Ref<IShellItem>, _: &PCWSTR) -> Result<()> {
+    fn PreCopyItem(
+        &self,
+        _: u32,
+        _: Ref<IShellItem>,
+        _: Ref<IShellItem>,
+        _: &PCWSTR,
+    ) -> Result<()> {
         self.stopped()
     }
-    fn PostCopyItem(&self, _: u32, item: Ref<IShellItem>, _: Ref<IShellItem>, _: &PCWSTR, hr: HRESULT, created: Ref<IShellItem>) -> Result<()> {
+    fn PostCopyItem(
+        &self,
+        _: u32,
+        item: Ref<IShellItem>,
+        _: Ref<IShellItem>,
+        _: &PCWSTR,
+        hr: HRESULT,
+        created: Ref<IShellItem>,
+    ) -> Result<()> {
         // `created` is the copy under the name it really got.
-        self.copied.borrow_mut().push((item.as_ref().map(name_of).unwrap_or_default(), created.as_ref().map(name_of), hr));
+        lock(&self.copied).push((
+            item.as_ref().map(name_of).unwrap_or_default(),
+            created.as_ref().map(name_of),
+            hr,
+        ));
         self.post(item, hr, created, false);
         Ok(())
     }
     fn PreDeleteItem(&self, _: u32, item: Ref<IShellItem>) -> Result<()> {
         self.check(&item)
     }
-    fn PostDeleteItem(&self, _: u32, item: Ref<IShellItem>, hr: HRESULT, created: Ref<IShellItem>) -> Result<()> {
+    fn PostDeleteItem(
+        &self,
+        _: u32,
+        item: Ref<IShellItem>,
+        hr: HRESULT,
+        created: Ref<IShellItem>,
+    ) -> Result<()> {
         // `created` is the item now in the Recycle Bin, and null when the delete was permanent.
         if let (true, Some(i), Some(c)) = (hr.is_ok(), item.as_ref(), created.as_ref()) {
-            self.got.borrow_mut().push((name_of(i), name_of(c)));
+            lock(&self.got).push((name_of(i), name_of(c)));
         }
         Ok(())
     }
     fn PreNewItem(&self, _: u32, _: Ref<IShellItem>, _: &PCWSTR) -> Result<()> {
         Ok(())
     }
-    fn PostNewItem(&self, _: u32, _: Ref<IShellItem>, _: &PCWSTR, _: &PCWSTR, _: u32, _: HRESULT, _: Ref<IShellItem>) -> Result<()> {
+    fn PostNewItem(
+        &self,
+        _: u32,
+        _: Ref<IShellItem>,
+        _: &PCWSTR,
+        _: &PCWSTR,
+        _: u32,
+        _: HRESULT,
+        _: Ref<IShellItem>,
+    ) -> Result<()> {
         Ok(())
     }
     fn UpdateProgress(&self, _: u32, _: u32) -> Result<()> {
@@ -551,9 +789,18 @@ impl IFileOperationProgressSink_Impl for Sink_Impl {
 /// and replaces on a conflict (tests).
 pub fn copy_into(hwnd: HWND, sources: &[String], dest: &str, quiet: bool) -> Vec<Copied> {
     // A copy into its own folder gets a new name, as the shell's Paste gives it ("x - Copy.txt"), not a conflict.
-    let own = sources.iter().all(|s| Path::new(s).parent().is_some_and(|p| p.to_string_lossy().eq_ignore_ascii_case(dest.trim_end_matches('\\'))));
-    let flags = if quiet { FOF_NO_UI } else { FOF_ALLOWUNDO } | if own { FOF_RENAMEONCOLLISION } else { FILEOPERATION_FLAGS(0) };
-    let copied: Rc<RefCell<Vec<Copied>>> = Rc::default();
+    let own = sources.iter().all(|s| {
+        Path::new(s)
+            .parent()
+            .is_some_and(|p| p.to_string_lossy().eq_ignore_ascii_case(dest.trim_end_matches('\\')))
+    });
+    let flags = if quiet { FOF_NO_UI } else { shown_flags() }
+        | if own {
+            FOF_RENAMEONCOLLISION
+        } else {
+            FILEOPERATION_FLAGS(0)
+        };
+    let copied: Arc<Mutex<Vec<Copied>>> = Arc::default();
     let go = || -> Result<()> {
         unsafe {
             let op: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_INPROC_SERVER)?;
@@ -561,10 +808,17 @@ pub fn copy_into(hwnd: HWND, sources: &[String], dest: &str, quiet: bool) -> Vec
             if !hwnd.is_invalid() {
                 op.SetOwnerWindow(hwnd)?;
             }
-            let sink: IFileOperationProgressSink = Sink { copied: copied.clone(), ..Default::default() }.into();
+            let sink: IFileOperationProgressSink = Sink {
+                copied: copied.clone(),
+                ..Default::default()
+            }
+            .into();
             let cookie = op.Advise(&sink)?;
             let to = item(dest)?;
-            let queued = sources.iter().filter_map(|p| item(p).ok()).try_for_each(|i| op.CopyItem(&i, &to, None, None::<&IFileOperationProgressSink>));
+            let queued = sources
+                .iter()
+                .filter_map(|p| item(p).ok())
+                .try_for_each(|i| op.CopyItem(&i, &to, None, None::<&IFileOperationProgressSink>));
             let done = queued.and_then(|_| {
                 before_perform();
                 op.PerformOperations()
@@ -574,7 +828,7 @@ pub fn copy_into(hwnd: HWND, sources: &[String], dest: &str, quiet: bool) -> Vec
         }
     };
     let _ = go();
-    copied.take()
+    std::mem::take(&mut *lock(&copied))
 }
 
 /// Sends `paths` to the Recycle Bin through IFileOperation (never a permanent delete without the shell's warning);
@@ -584,25 +838,42 @@ pub fn recycle(hwnd: HWND, paths: &[String], quiet: bool) -> Vec<(String, String
 }
 
 /// `recycle`, refusing (with every item after it) an item of `expect` that is no longer the one recorded.
-fn recycle_expecting(hwnd: HWND, paths: &[String], expect: Vec<(String, Id)>, quiet: bool) -> Vec<(String, String)> {
+fn recycle_expecting(
+    hwnd: HWND,
+    paths: &[String],
+    expect: Vec<(String, Id)>,
+    quiet: bool,
+) -> Vec<(String, String)> {
     if paths.is_empty() {
         return Vec::new();
     }
-    let got: Pairs = Rc::default();
+    let got: Pairs = Arc::default();
     let go = || -> Result<()> {
         unsafe {
             let op: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_INPROC_SERVER)?;
             // The bin takes no path over MAX_PATH: the shell then deletes for good, and with the confirmation off it
             // does so without its nuke warning. Such a delete always asks (#34).
             let ask = confirms_recycle() || paths.iter().any(|p| too_long_to_recycle(p));
-            op.SetOperationFlags(if quiet { FOF_NO_UI | FOF_ALLOWUNDO | FOFX_RECYCLEONDELETE } else { recycle_flags(ask) })?;
+            op.SetOperationFlags(if quiet {
+                FOF_NO_UI | FOF_ALLOWUNDO | FOFX_RECYCLEONDELETE
+            } else {
+                recycle_flags(ask)
+            })?;
             if !hwnd.is_invalid() {
                 op.SetOwnerWindow(hwnd)?;
             }
-            let sink: IFileOperationProgressSink = Sink { got: got.clone(), expect, ..Default::default() }.into();
+            let sink: IFileOperationProgressSink = Sink {
+                got: got.clone(),
+                expect,
+                ..Default::default()
+            }
+            .into();
             let cookie = op.Advise(&sink)?;
             // A path gone meanwhile (a stale search result) is skipped, not a reason to delete none of the rest.
-            let queued = paths.iter().filter_map(|p| item(p).ok()).try_for_each(|i| op.DeleteItem(&i, None::<&IFileOperationProgressSink>));
+            let queued = paths
+                .iter()
+                .filter_map(|p| item(p).ok())
+                .try_for_each(|i| op.DeleteItem(&i, None::<&IFileOperationProgressSink>));
             before_perform();
             // A cancel returns Err; what the sink saw is still recorded.
             let _ = queued.and_then(|_| op.PerformOperations());
@@ -611,17 +882,31 @@ fn recycle_expecting(hwnd: HWND, paths: &[String], expect: Vec<(String, Id)>, qu
         Ok(())
     };
     let _ = go();
-    got.borrow().iter().filter(|(o, _)| paths.iter().any(|p| p.eq_ignore_ascii_case(o))).cloned().collect()
+    lock(&got)
+        .iter()
+        .filter(|(o, _)| paths.iter().any(|p| p.eq_ignore_ascii_case(o)))
+        .cloned()
+        .collect()
 }
 
 /// One item of a sync: `from` goes into the folder `into` under its own name.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Step {
-    Copy { from: String, into: String },
-    Move { from: String, into: String },
+    Copy {
+        from: String,
+        into: String,
+    },
+    Move {
+        from: String,
+        into: String,
+    },
     /// `from` is newer than `old`, the file of the same name in `into`: `old` goes to the Recycle Bin first, so an
     /// undo brings it back, then `from` is copied into `into`.
-    Replace { from: String, old: String, into: String },
+    Replace {
+        from: String,
+        old: String,
+        into: String,
+    },
 }
 
 impl Step {
@@ -658,7 +943,11 @@ pub struct SyncReport {
 /// first (the copies go before the old files come back to their names), so one Ctrl+Z undoes the whole run, and the
 /// report. `stop` cancels before the next item; what ran stays in the entry. A Replace whose old file did not go (a No
 /// in the shell's confirmation, an error) is not copied; one whose copy then did not happen gets its old file back.
-pub fn run_sync(hwnd: HWND, steps: &[Step], stop: Option<&'static AtomicBool>) -> (Vec<Op>, SyncReport) {
+pub fn run_sync(
+    hwnd: HWND,
+    steps: &[Step],
+    stop: Option<&'static AtomicBool>,
+) -> (Vec<Op>, SyncReport) {
     run_sync_with(hwnd, steps, stop, false, &|| {})
 }
 
@@ -670,8 +959,14 @@ fn long_path(path: &str) -> String {
     }
     let mut buf = vec![0u16; 1024];
     // SAFETY: writes no more than the buffer holds, and says how much.
-    let n = unsafe { windows::Win32::Storage::FileSystem::GetLongPathNameW(&HSTRING::from(path), Some(&mut buf)) } as usize;
-    if n == 0 || n > buf.len() { path.to_string() } else { String::from_utf16_lossy(&buf[..n]) }
+    let n = unsafe {
+        windows::Win32::Storage::FileSystem::GetLongPathNameW(&HSTRING::from(path), Some(&mut buf))
+    } as usize;
+    if n == 0 || n > buf.len() {
+        path.to_string()
+    } else {
+        String::from_utf16_lossy(&buf[..n])
+    }
 }
 
 /// What tells a reported item from a requested one: the long spelling, in lowercase ASCII.
@@ -681,15 +976,28 @@ fn long_key(path: &str) -> String {
 
 /// Whether `from` is still newer than `old` (beyond FAT's two seconds), both files: what a Replace was planned on.
 fn still_newer(from: &str, old: &str) -> bool {
-    let at = |p: &str| std::fs::symlink_metadata(p).ok().filter(|m| m.is_file()).and_then(|m| m.modified().ok());
+    let at = |p: &str| {
+        std::fs::symlink_metadata(p)
+            .ok()
+            .filter(|m| m.is_file())
+            .and_then(|m| m.modified().ok())
+    };
     match (at(from), at(old)) {
-        (Some(f), Some(o)) => f.duration_since(o).is_ok_and(|d| d > std::time::Duration::from_secs(2)),
+        (Some(f), Some(o)) => {
+            f.duration_since(o).is_ok_and(|d| d > std::time::Duration::from_secs(2))
+        }
         _ => false,
     }
 }
 
 /// `run_sync`; `quiet` shows no UI (tests), `between` runs after the old files went and before the copies (tests).
-fn run_sync_with(hwnd: HWND, steps: &[Step], stop: Option<&'static AtomicBool>, quiet: bool, between: &dyn Fn()) -> (Vec<Op>, SyncReport) {
+fn run_sync_with(
+    hwnd: HWND,
+    steps: &[Step],
+    stop: Option<&'static AtomicBool>,
+    quiet: bool,
+    between: &dyn Fn(),
+) -> (Vec<Op>, SyncReport) {
     let mut report = SyncReport::default();
     if steps.is_empty() {
         return (Vec::new(), report);
@@ -712,7 +1020,11 @@ fn run_sync_with(hwnd: HWND, steps: &[Step], stop: Option<&'static AtomicBool>, 
             }
         }
     }
-    let recycled = if stopped() { Vec::new() } else { recycle(hwnd, &olds, quiet) };
+    let recycled = if stopped() {
+        Vec::new()
+    } else {
+        recycle(hwnd, &olds, quiet)
+    };
     between();
     // A Replace whose old file went to the bin is copied only once that file is gone from its name; else the copy
     // would meet it in a conflict whose Replace has no undo.
@@ -722,7 +1034,10 @@ fn run_sync_with(hwnd: HWND, steps: &[Step], stop: Option<&'static AtomicBool>, 
             // Checked again: the Recycle Bin's question above may have stayed open while the old file was saved.
             Step::Replace { from, old, into } if in_place.contains(&long_key(from)) => {
                 if still_newer(from, old) {
-                    run.push(Step::Copy { from: from.clone(), into: into.clone() });
+                    run.push(Step::Copy {
+                        from: from.clone(),
+                        into: into.clone(),
+                    });
                 } else {
                     report.failed.push((from.clone(), E_ABORT));
                 }
@@ -731,7 +1046,10 @@ fn run_sync_with(hwnd: HWND, steps: &[Step], stop: Option<&'static AtomicBool>, 
                 if Path::new(old).exists() || stopped() {
                     report.failed.push((from.clone(), E_ABORT));
                 } else {
-                    run.push(Step::Copy { from: from.clone(), into: into.clone() });
+                    run.push(Step::Copy {
+                        from: from.clone(),
+                        into: into.clone(),
+                    });
                 }
             }
             Step::Replace { .. } => {}
@@ -741,12 +1059,21 @@ fn run_sync_with(hwnd: HWND, steps: &[Step], stop: Option<&'static AtomicBool>, 
     // Taken now, while every source is where the step says: a path may spell a folder by its short name, and the
     // engine reports the long one.
     let requested: HashSet<_> = run.iter().map(|s| long_key(s.from())).collect();
-    let replaces: HashSet<_> = steps.iter().filter(|s| matches!(s, Step::Replace { .. })).map(|s| long_key(s.from())).collect();
-    let made: Made = Rc::default();
-    let copied: Rc<RefCell<Vec<Copied>>> = Rc::default();
+    let replaces: HashSet<_> = steps
+        .iter()
+        .filter(|s| matches!(s, Step::Replace { .. }))
+        .map(|s| long_key(s.from()))
+        .collect();
+    let made: Made = Arc::default();
+    let copied: Arc<Mutex<Vec<Copied>>> = Arc::default();
     // A copy into its own folder gets a new name, as in `copy_into`.
     let own = run.iter().any(|s| matches!(s, Step::Copy { from, into } if Path::new(from).parent().is_some_and(|p| p.to_string_lossy().eq_ignore_ascii_case(into.trim_end_matches('\\')))));
-    let flags = if quiet { FOF_NO_UI } else { FOF_ALLOWUNDO } | if own { FOF_RENAMEONCOLLISION } else { FILEOPERATION_FLAGS(0) };
+    let flags = if quiet { FOF_NO_UI } else { shown_flags() }
+        | if own {
+            FOF_RENAMEONCOLLISION
+        } else {
+            FILEOPERATION_FLAGS(0)
+        };
     let mut go = || -> Result<()> {
         if run.is_empty() {
             return Ok(());
@@ -757,14 +1084,22 @@ fn run_sync_with(hwnd: HWND, steps: &[Step], stop: Option<&'static AtomicBool>, 
             if !hwnd.is_invalid() {
                 op.SetOwnerWindow(hwnd)?;
             }
-            let sink: IFileOperationProgressSink = Sink { made: made.clone(), copied: copied.clone(), stop, ..Default::default() }.into();
+            let sink: IFileOperationProgressSink = Sink {
+                made: made.clone(),
+                copied: copied.clone(),
+                stop,
+                ..Default::default()
+            }
+            .into();
             let cookie = op.Advise(&sink)?;
             for st in &run {
                 // A source gone since (a stale row) is reported and skipped, not a reason to run none of the rest.
                 let queued = item(st.from()).and_then(|f| {
                     let to = item(st.into())?;
                     match st {
-                        Step::Move { .. } => op.MoveItem(&f, &to, None, None::<&IFileOperationProgressSink>),
+                        Step::Move { .. } => {
+                            op.MoveItem(&f, &to, None, None::<&IFileOperationProgressSink>)
+                        }
                         _ => op.CopyItem(&f, &to, None, None::<&IFileOperationProgressSink>),
                     }
                 });
@@ -774,7 +1109,8 @@ fn run_sync_with(hwnd: HWND, steps: &[Step], stop: Option<&'static AtomicBool>, 
             }
             before_perform();
             let done = op.PerformOperations();
-            report.cancelled = done.is_err() && (op.GetAnyOperationsAborted().is_ok_and(|b| b.as_bool()) || stopped());
+            report.cancelled = done.is_err()
+                && (op.GetAnyOperationsAborted().is_ok_and(|b| b.as_bool()) || stopped());
             let _ = op.Unadvise(cookie);
         }
         Ok(())
@@ -784,7 +1120,7 @@ fn run_sync_with(hwnd: HWND, steps: &[Step], stop: Option<&'static AtomicBool>, 
     // The engine also reports each item inside a copied folder: only the steps' own sources count.
     let (mut copies, mut moves) = (Vec::new(), Vec::new());
     let mut done_from = HashSet::new();
-    for (from, to, moved) in made.take() {
+    for (from, to, moved) in std::mem::take(&mut *lock(&made)) {
         if !requested.contains(&long_key(&from)) {
             continue;
         }
@@ -808,18 +1144,31 @@ fn run_sync_with(hwnd: HWND, steps: &[Step], stop: Option<&'static AtomicBool>, 
     // name without the file it had.
     let mut kept = Vec::new();
     let mut orphans = Vec::new();
-    let replaced: HashSet<_> = steps.iter().filter_map(|s| match s {
-        Step::Replace { from, old, .. } if done_from.contains(&long_key(from)) => Some(long_key(old)),
-        _ => None,
-    }).collect();
+    let replaced: HashSet<_> = steps
+        .iter()
+        .filter_map(|s| match s {
+            Step::Replace { from, old, .. } if done_from.contains(&long_key(from)) => {
+                Some(long_key(old))
+            }
+            _ => None,
+        })
+        .collect();
     for (orig, bin) in recycled {
-        if replaced.contains(&long_key(&orig)) { kept.push((orig, bin)) } else { orphans.push((orig, bin)) }
+        if replaced.contains(&long_key(&orig)) {
+            kept.push((orig, bin))
+        } else {
+            orphans.push((orig, bin))
+        }
     }
     let back = restore(hwnd, &orphans);
     // One that could not be put back stays in the entry, so Ctrl+Z can still try.
-    kept.extend(orphans.into_iter().filter(|(o, _)| !back.iter().any(|b| b.eq_ignore_ascii_case(o))));
+    kept.extend(
+        orphans
+            .into_iter()
+            .filter(|(o, _)| !back.iter().any(|b| b.eq_ignore_ascii_case(o))),
+    );
     report.moved = moves.len();
-    report.copies = copied.take();
+    report.copies = std::mem::take(&mut *lock(&copied));
     let seen: HashSet<_> = report.copies.iter().map(|c| long_key(&c.0)).collect();
     // A copy the engine never reported (cancelled before it, or gone): not verified, never left out (as a Paste).
     for s in &run {
@@ -829,7 +1178,10 @@ fn run_sync_with(hwnd: HWND, steps: &[Step], stop: Option<&'static AtomicBool>, 
             report.copies.push((from.clone(), None, E_ABORT));
         }
     }
-    let ops = [Op::Recycled(kept), Op::created(copies), Op::moved(moves)].into_iter().filter(Op::recordable).collect();
+    let ops = [Op::Recycled(kept), Op::created(copies), Op::moved(moves)]
+        .into_iter()
+        .filter(Op::recordable)
+        .collect();
     (ops, report)
 }
 
@@ -838,7 +1190,11 @@ fn run_sync_with(hwnd: HWND, steps: &[Step], stop: Option<&'static AtomicBool>, 
 /// the last dot, never a leading one). A number whose name is taken in the item's folder (`taken` lists the
 /// lowercase names there, read once per folder) or already given to another item is skipped; an item's own name is
 /// not taken for itself.
-pub fn rename_names(items: &[(String, bool)], stem: &str, taken: impl Fn(&str) -> HashSet<String>) -> Vec<String> {
+pub fn rename_names(
+    items: &[(String, bool)],
+    stem: &str,
+    taken: impl Fn(&str) -> HashSet<String>,
+) -> Vec<String> {
     let mut folders: std::collections::HashMap<String, HashSet<String>> = Default::default();
     let mut given: HashSet<(String, String)> = Default::default();
     let mut n = 0;
@@ -846,7 +1202,10 @@ pub fn rename_names(items: &[(String, bool)], stem: &str, taken: impl Fn(&str) -
         .iter()
         .map(|(path, folder)| {
             let own = file_name(path);
-            let dir = Path::new(path).parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+            let dir = Path::new(path)
+                .parent()
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or_default();
             let key = dir.to_lowercase();
             let ext = match own.rfind('.') {
                 Some(i) if i > 0 && !folder => &own[i..],
@@ -901,7 +1260,7 @@ pub fn rename_batch(hwnd: HWND, items: &[(String, String)], quiet: bool) -> Rena
     plan.sort_by_key(|(p, _)| std::cmp::Reverse(depth(p)));
     // All in one folder (or one depth): no item is inside another.
     let flat = plan.first().zip(plan.last()).is_none_or(|(a, b)| depth(&a.0) == depth(&b.0));
-    let ran: Ran = Rc::default();
+    let ran: Ran = Arc::default();
     // The shell's name of each queued item (lowercase) to its path as given: it reports long paths in another form.
     let mut queued_as: HashMap<String, &str> = HashMap::new();
     let mut aborted = false;
@@ -909,18 +1268,33 @@ pub fn rename_batch(hwnd: HWND, items: &[(String, String)], quiet: bool) -> Rena
         unsafe {
             let op: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_INPROC_SERVER)?;
             // FOF_RENAMEONCOLLISION is what keeps a name taken since it was planned from being replaced.
-            op.SetOperationFlags(if quiet { FOF_NO_UI | FOF_ALLOWUNDO | FOF_RENAMEONCOLLISION } else { FOF_ALLOWUNDO | FOF_RENAMEONCOLLISION })?;
+            op.SetOperationFlags(if quiet {
+                FOF_NO_UI | FOF_ALLOWUNDO | FOF_RENAMEONCOLLISION
+            } else {
+                shown_flags() | FOF_RENAMEONCOLLISION
+            })?;
             if !hwnd.is_invalid() {
                 op.SetOwnerWindow(hwnd)?;
             }
             // `expect` stays empty: with it set the sink cancels every item after a name that is taken.
-            let sink: IFileOperationProgressSink = Sink { ran: ran.clone(), ..Default::default() }.into();
+            let sink: IFileOperationProgressSink = Sink {
+                ran: ran.clone(),
+                ..Default::default()
+            }
+            .into();
             let cookie = op.Advise(&sink)?;
             let mut folders = Folders::new();
-            let queued = plan.iter().filter_map(|(p, n)| shell_item(&mut folders, p).ok().map(|i| (i, p, n))).try_for_each(|(i, p, n)| {
-                queued_as.insert(name_of(&i).to_lowercase(), p);
-                op.RenameItem(&i, &HSTRING::from(n.as_str()), None::<&IFileOperationProgressSink>)
-            });
+            let queued = plan
+                .iter()
+                .filter_map(|(p, n)| shell_item(&mut folders, p).ok().map(|i| (i, p, n)))
+                .try_for_each(|(i, p, n)| {
+                    queued_as.insert(name_of(&i).to_lowercase(), p);
+                    op.RenameItem(
+                        &i,
+                        &HSTRING::from(n.as_str()),
+                        None::<&IFileOperationProgressSink>,
+                    )
+                });
             before_perform();
             let done = queued.and_then(|_| {
                 let done = op.PerformOperations();
@@ -932,7 +1306,7 @@ pub fn rename_batch(hwnd: HWND, items: &[(String, String)], quiet: bool) -> Rena
         }
     };
     let result = go();
-    let ran = ran.take();
+    let ran = std::mem::take(&mut *lock(&ran));
     r.why = why_not(result, aborted || ran.iter().any(|x| x.3.is_err()));
     // Only the queued items reach the sink, so what it saw is what happened.
     for (shell, id, name, hr) in ran {
@@ -941,7 +1315,11 @@ pub fn rename_batch(hwnd: HWND, items: &[(String, String)], quiet: bool) -> Rena
         }
         let from = queued_as.get(&shell.to_lowercase()).map_or(shell, |p| p.to_string());
         let to = Path::new(&from).with_file_name(&name).to_string_lossy().into_owned();
-        r.ops.extend(id.map(|id| Op::Rename { from: from.clone(), to: to.clone(), id }));
+        r.ops.extend(id.map(|id| Op::Rename {
+            from: from.clone(),
+            to: to.clone(),
+            id,
+        }));
         r.done.push((from, to));
     }
     // shortcut: quadratic over items of mixed depths (search results), upgrade to a sorted pass if that ever gets slow.
@@ -966,8 +1344,15 @@ pub fn rename_steps(hwnd: HWND, items: &[(String, String)], quiet: bool) -> Rena
         return r;
     }
     // From where the first step put each one (the shell may have numbered a name taken meanwhile).
-    let second: Vec<(String, String)> =
-        then.into_iter().filter_map(|(p, n)| r.done.iter().find(|(f, _)| f.eq_ignore_ascii_case(&p)).map(|(_, at)| (at.clone(), n))).collect();
+    let second: Vec<(String, String)> = then
+        .into_iter()
+        .filter_map(|(p, n)| {
+            r.done
+                .iter()
+                .find(|(f, _)| f.eq_ignore_ascii_case(&p))
+                .map(|(_, at)| (at.clone(), n))
+        })
+        .collect();
     let r2 = rename_batch(hwnd, &second, quiet);
     for (_, at) in &mut r.done {
         if let Some((_, to)) = r2.done.iter().find(|(f, _)| f.eq_ignore_ascii_case(at)) {
@@ -988,7 +1373,11 @@ fn rename_all(hwnd: HWND, items: &[(String, String)], quiet: bool) -> Vec<(Strin
 /// Why a rename did nothing or stopped, worth a message: None when it ran, for the user's own cancel, and when the
 /// shell already showed why in its own dialog (`shown`).
 fn why_not(r: Result<()>, shown: bool) -> Option<Error> {
-    r.err().filter(|e| !shown && e.code() != COPYENGINE_E_USER_CANCELLED && e.code() != ERROR_CANCELLED.to_hresult())
+    r.err().filter(|e| {
+        !shown
+            && e.code() != COPYENGINE_E_USER_CANCELLED
+            && e.code() != ERROR_CANCELLED.to_hresult()
+    })
 }
 
 /// `p` with its folder `from` (an ancestor) replaced by `to`; None when `from` is not one of its folders.
@@ -1000,20 +1389,34 @@ fn under(p: &str, from: &str, to: &str) -> Option<String> {
 
 /// Puts Recycle Bin items back with the bin's "undelete" verb; returns the originals invoked. Never onto a name that is taken.
 fn restore(hwnd: HWND, pairs: &[(String, String)]) -> Vec<String> {
-    let want: Vec<&(String, String)> = pairs.iter().filter(|(o, _)| !Path::new(o).exists()).collect();
+    let want: Vec<&(String, String)> =
+        pairs.iter().filter(|(o, _)| !Path::new(o).exists()).collect();
     if want.is_empty() {
         return Vec::new();
     }
-    let Ok(bin) = ShellFolder::parse(RECYCLE_BIN) else { return Vec::new() };
-    let Ok(items) = bin.enumerate() else { return Vec::new() };
-    let picked: Vec<(&ShellItem, &str)> =
-        items.iter().filter_map(|i| want.iter().find(|(_, b)| b.eq_ignore_ascii_case(&i.parsing_name())).map(|(o, _)| (i, o.as_str()))).collect();
+    let Ok(bin) = ShellFolder::parse(RECYCLE_BIN) else {
+        return Vec::new();
+    };
+    let Ok(items) = bin.enumerate() else {
+        return Vec::new();
+    };
+    let picked: Vec<(&ShellItem, &str)> = items
+        .iter()
+        .filter_map(|i| {
+            want.iter()
+                .find(|(_, b)| b.eq_ignore_ascii_case(&i.parsing_name()))
+                .map(|(o, _)| (i, o.as_str()))
+        })
+        .collect();
     if picked.is_empty() {
         return Vec::new();
     }
     let its: Vec<&ShellItem> = picked.iter().map(|p| p.0).collect();
     // invoke_verb runs "undelete" synchronously (CMIC_MASK_NOASYNC): see there.
-    if ContextMenu::for_items(&bin, &its, hwnd).and_then(|m| m.invoke_verb(hwnd, "undelete", false)).is_err() {
+    if ContextMenu::for_items(&bin, &its, hwnd)
+        .and_then(|m| m.invoke_verb(hwnd, "undelete", false))
+        .is_err()
+    {
         return Vec::new();
     }
     // A bin that still restores on a thread of its own gets 2 s, so redo can identify what came back.
@@ -1036,7 +1439,11 @@ fn drop_record(bin_item: &str, original: &str) {
     if Path::new(bin_item).exists() || !Path::new(original).exists() {
         return;
     }
-    if std::fs::read(&i).ok().and_then(|b| record_path(&b)).is_some_and(|p| p.eq_ignore_ascii_case(original)) {
+    if std::fs::read(&i)
+        .ok()
+        .and_then(|b| record_path(&b))
+        .is_some_and(|p| p.eq_ignore_ascii_case(original))
+    {
         let _ = std::fs::remove_file(&i);
     }
 }
@@ -1052,7 +1459,13 @@ fn record_of(bin_item: &str) -> Option<std::path::PathBuf> {
 /// path), version 1 a fixed MAX_PATH field after the same first three.
 fn record_path(b: &[u8]) -> Option<String> {
     let u16s = |s: &[u8]| -> String {
-        let w: Vec<u16> = s.as_chunks::<2>().0.iter().map(|&c| u16::from_le_bytes(c)).take_while(|&c| c != 0).collect();
+        let w: Vec<u16> = s
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|&c| u16::from_le_bytes(c))
+            .take_while(|&c| c != 0)
+            .collect();
         String::from_utf16_lossy(&w)
     };
     match b.get(..8)? {
@@ -1067,14 +1480,24 @@ fn record_path(b: &[u8]) -> Option<String> {
 
 /// One IFileOperation: `add` queues the work on the item at `path`, which must still be item `id` when the shell
 /// acts on it. `quiet` shows no UI (tests).
-fn run(hwnd: HWND, quiet: bool, path: &str, id: Id, add: impl FnOnce(&IFileOperation) -> Result<()>) -> Result<()> {
+fn run(
+    hwnd: HWND,
+    quiet: bool,
+    path: &str,
+    id: Id,
+    add: impl FnOnce(&IFileOperation) -> Result<()>,
+) -> Result<()> {
     unsafe {
         let op: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_INPROC_SERVER)?;
-        op.SetOperationFlags(if quiet { FOF_NO_UI } else { FOF_ALLOWUNDO })?;
+        op.SetOperationFlags(if quiet { FOF_NO_UI } else { shown_flags() })?;
         if !hwnd.is_invalid() {
             op.SetOwnerWindow(hwnd)?;
         }
-        let sink: IFileOperationProgressSink = Sink { expect: vec![(path.to_string(), id)], ..Default::default() }.into();
+        let sink: IFileOperationProgressSink = Sink {
+            expect: vec![(path.to_string(), id)],
+            ..Default::default()
+        }
+        .into();
         let cookie = op.Advise(&sink)?;
         let done = add(&op).and_then(|_| {
             before_perform();
@@ -1129,7 +1552,11 @@ fn reverse_both(hwnd: HWND, entry: Vec<Op>, quiet: bool) -> Reversed {
     while let Some(op) = ops.next() {
         let (done, left) = match op {
             Op::Rename { .. } => {
-                let renames = std::iter::once(op).chain(std::iter::from_fn(|| ops.next_if(|o| matches!(o, Op::Rename { .. })))).collect();
+                let renames = std::iter::once(op)
+                    .chain(std::iter::from_fn(|| {
+                        ops.next_if(|o| matches!(o, Op::Rename { .. }))
+                    }))
+                    .collect();
                 renames_back(hwnd, renames, quiet)
             }
             op => reverse_op(hwnd, op, quiet),
@@ -1163,10 +1590,16 @@ fn renames_back(hwnd: HWND, ops: Vec<Op>, quiet: bool) -> (Vec<Op>, Vec<Op>) {
         }
         let (ran, stopped) = rename_back(hwnd, &batch, quiet);
         // In the order the shell ran them, each with the paths it ran on.
-        done.extend(ran.iter().filter_map(|i| batch.iter().find_map(|o| match o {
-            Op::Rename { from, to, id } if id == i => Some(Op::Rename { from: to.clone(), to: from.clone(), id: *id }),
-            _ => None,
-        })));
+        done.extend(ran.iter().filter_map(|i| {
+            batch.iter().find_map(|o| match o {
+                Op::Rename { from, to, id } if id == i => Some(Op::Rename {
+                    from: to.clone(),
+                    to: from.clone(),
+                    id: *id,
+                }),
+                _ => None,
+            })
+        }));
         // One refused (swapped while the shell ran) or cancelled can still be undone while it is still ours.
         left.extend(batch.into_iter().filter(|o| matches!(o, Op::Rename { from, to, id } if !ran.contains(id) && id_of(to) == Some(*id) && !Path::new(from).exists())));
         if stopped {
@@ -1175,18 +1608,21 @@ fn renames_back(hwnd: HWND, ops: Vec<Op>, quiet: bool) -> (Vec<Op>, Vec<Op>) {
         }
     }
     left.reverse();
-    (done.into_iter().filter(Op::recordable).collect(), left.into_iter().filter(Op::recordable).collect())
+    (
+        done.into_iter().filter(Op::recordable).collect(),
+        left.into_iter().filter(Op::recordable).collect(),
+    )
 }
 
 /// One IFileOperation renaming each of `ops` back, refusing an item that is no longer the one recorded or whose old
 /// name was taken since; the ids the shell renamed, in the order it ran them, and whether it stopped (an error, a
 /// refusal or a cancel). `quiet` shows no UI (tests).
 fn rename_back(hwnd: HWND, ops: &[Op], quiet: bool) -> (Vec<Id>, bool) {
-    let ran: Ran = Rc::default();
+    let ran: Ran = Arc::default();
     let go = || -> Result<()> {
         unsafe {
             let op: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_INPROC_SERVER)?;
-            op.SetOperationFlags(if quiet { FOF_NO_UI } else { FOF_ALLOWUNDO })?;
+            op.SetOperationFlags(if quiet { FOF_NO_UI } else { shown_flags() })?;
             if !hwnd.is_invalid() {
                 op.SetOwnerWindow(hwnd)?;
             }
@@ -1201,18 +1637,36 @@ fn rename_back(hwnd: HWND, ops: &[Op], quiet: bool) -> (Vec<Id>, bool) {
                     queue.push((i, file_name(from)));
                 }
             }
-            let sink: IFileOperationProgressSink = Sink { ran: ran.clone(), expect, ..Default::default() }.into();
+            let sink: IFileOperationProgressSink = Sink {
+                ran: ran.clone(),
+                expect,
+                ..Default::default()
+            }
+            .into();
             let cookie = op.Advise(&sink)?;
-            let done = queue.iter().try_for_each(|(i, n)| op.RenameItem(i, &HSTRING::from(n.as_str()), None::<&IFileOperationProgressSink>)).and_then(|_| {
-                before_perform();
-                op.PerformOperations()
-            });
+            let done = queue
+                .iter()
+                .try_for_each(|(i, n)| {
+                    op.RenameItem(
+                        i,
+                        &HSTRING::from(n.as_str()),
+                        None::<&IFileOperationProgressSink>,
+                    )
+                })
+                .and_then(|_| {
+                    before_perform();
+                    op.PerformOperations()
+                });
             let _ = op.Unadvise(cookie);
             done
         }
     };
     let stopped = go().is_err();
-    let ids = ran.take().into_iter().filter(|x| x.3.is_ok()).filter_map(|x| x.1).collect();
+    let ids = std::mem::take(&mut *lock(&ran))
+        .into_iter()
+        .filter(|x| x.3.is_ok())
+        .filter_map(|x| x.1)
+        .collect();
     (ids, stopped)
 }
 
@@ -1230,19 +1684,39 @@ fn reverse_op(hwnd: HWND, op: Op, quiet: bool) -> (Vec<Op>, Vec<Op>) {
             let paths: Vec<String> = live.iter().map(|(p, _)| p.clone()).collect();
             let gone = recycle_expecting(hwnd, &paths, live.clone(), quiet);
             // The swapped item fails `is` now and stays out; the ones the shell cancelled after it are still ours.
-            let left = live.into_iter().filter(|(p, id)| !gone.iter().any(|(o, _)| o.eq_ignore_ascii_case(p)) && is(p, *id)).collect();
+            let left = live
+                .into_iter()
+                .filter(|(p, id)| {
+                    !gone.iter().any(|(o, _)| o.eq_ignore_ascii_case(p)) && is(p, *id)
+                })
+                .collect();
             (vec![Op::Recycled(gone)], vec![Op::Created(left)])
         }
         Op::Recycled(pairs) => {
             let back = restore(hwnd, &pairs);
-            let left = pairs.into_iter().filter(|(o, b)| !back.iter().any(|x| x.eq_ignore_ascii_case(o)) && !exists(o) && exists(b)).collect();
+            let left = pairs
+                .into_iter()
+                .filter(|(o, b)| {
+                    !back.iter().any(|x| x.eq_ignore_ascii_case(o)) && !exists(o) && exists(b)
+                })
+                .collect();
             (vec![Op::created(back)], vec![Op::Recycled(left)])
         }
         Op::Moved(moves) => {
             let (mut done, mut left) = (Vec::new(), Vec::new());
             for (from, to, id) in moves.into_iter().filter(|(f, t, id)| is(t, *id) && !exists(f)) {
-                let parent = Path::new(&from).parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
-                let _ = run(hwnd, quiet, &to, id, |o| unsafe { o.MoveItem(&item(&to)?, &item(&parent)?, &HSTRING::from(file_name(&from)), None::<&IFileOperationProgressSink>) });
+                let parent = Path::new(&from)
+                    .parent()
+                    .map(|p| p.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                let _ = run(hwnd, quiet, &to, id, |o| unsafe {
+                    o.MoveItem(
+                        &item(&to)?,
+                        &item(&parent)?,
+                        &HSTRING::from(file_name(&from)),
+                        None::<&IFileOperationProgressSink>,
+                    )
+                });
                 // Only a move that ran leaves `to` free: a refused one (the item was swapped) leaves it taken, whatever
                 // appeared at `from` meanwhile. Not by id: a move to another volume gives the item a new one.
                 if exists(&from) && !exists(&to) {
@@ -1258,7 +1732,9 @@ fn reverse_op(hwnd: HWND, op: Op, quiet: bool) -> (Vec<Op>, Vec<Op>) {
             // One plan has one destination: read it once.
             let names = sent.first().map(|s| names_lower(&s.dest)).unwrap_or_default();
             for s in &sent {
-                let Some(d) = landed(s, &names, &claimed) else { continue };
+                let Some(d) = landed(s, &names, &claimed) else {
+                    continue;
+                };
                 claimed.push(d.clone());
                 // The source itself landed: a move, even when something took its old path since (then the move back
                 // is skipped). A copy only when the source is still there as planned; else neither is proven.
@@ -1277,7 +1753,10 @@ fn reverse_op(hwnd: HWND, op: Op, quiet: bool) -> (Vec<Op>, Vec<Op>) {
         Op::Home { keys, hid } => (vec![Op::Home { keys, hid: !hid }], Vec::new()),
     };
     // A reversal that did nothing is no entry.
-    (out.into_iter().filter(Op::recordable).collect(), left.into_iter().filter(Op::recordable).collect())
+    (
+        out.into_iter().filter(Op::recordable).collect(),
+        left.into_iter().filter(Op::recordable).collect(),
+    )
 }
 
 #[cfg(test)]
@@ -1303,7 +1782,17 @@ mod tests {
 
     /// Declare it after the fixture: it runs first, while the folders to restore into still exist.
     fn out_of_bin(ops: &[Op]) -> OutOfBin {
-        OutOfBin(ops.iter().flat_map(|op| if let Op::Recycled(v) = op { v.clone() } else { Vec::new() }).collect())
+        OutOfBin(
+            ops.iter()
+                .flat_map(|op| {
+                    if let Op::Recycled(v) = op {
+                        v.clone()
+                    } else {
+                        Vec::new()
+                    }
+                })
+                .collect(),
+        )
     }
 
     struct Fixture(std::path::PathBuf);
@@ -1364,7 +1853,14 @@ mod tests {
         std::fs::write(p(&fx.0, "dst\\y.txt"), "other").unwrap();
         let got = plan_transfer(&[src.clone(), p(&fx.0, "src\\gone.txt"), s("C:\\")], &dst);
         assert_eq!(got.len(), 1, "a gone source and a drive root give nothing");
-        assert_eq!((got[0].from.as_str(), got[0].dest.as_str(), got[0].taken.clone()), (src.as_str(), dst.as_str(), vec![s("x.txt")]));
+        assert_eq!(
+            (
+                got[0].from.as_str(),
+                got[0].dest.as_str(),
+                got[0].taken.clone()
+            ),
+            (src.as_str(), dst.as_str(), vec![s("x.txt")])
+        );
         assert!(matches!(got[0].was, Was::File(5, _, Some(_))));
         assert!(plan_transfer(&[src], &p(&fx.0, "missing")).is_empty());
     }
@@ -1384,11 +1880,14 @@ mod tests {
         let (fx, src, dst) = transfer_fixture("landed");
         let plan = plan_transfer(std::slice::from_ref(&src), &dst);
         std::fs::copy(&src, p(&fx.0, "dst\\x.txt")).unwrap();
-        assert_eq!(landed_now(&plan[0],&[]), Some(p(&fx.0, "dst\\x.txt")));
+        assert_eq!(landed_now(&plan[0], &[]), Some(p(&fx.0, "dst\\x.txt")));
         // "Keep both" (a Spanish Windows names a copy into its own folder "x - copia.txt"): the shell's name, not the planned one.
         let plan = plan_transfer(std::slice::from_ref(&src), &dst);
         std::fs::copy(&src, p(&fx.0, "dst\\x - copia.txt")).unwrap();
-        assert_eq!(landed_now(&plan[0],&[]), Some(p(&fx.0, "dst\\x - copia.txt")));
+        assert_eq!(
+            landed_now(&plan[0], &[]),
+            Some(p(&fx.0, "dst\\x - copia.txt"))
+        );
     }
 
     #[test]
@@ -1397,22 +1896,25 @@ mod tests {
         std::fs::write(p(&fx.0, "dst\\x.txt"), "theirs").unwrap();
         let plan = plan_transfer(std::slice::from_ref(&src), &dst);
         // Skip at the conflict: nothing new, and the file that was there is not ours.
-        assert_eq!(landed_now(&plan[0],&[]), None);
+        assert_eq!(landed_now(&plan[0], &[]), None);
         // Replace, which may leave the name in another case: still the file that was there.
         std::fs::remove_file(p(&fx.0, "dst\\x.txt")).unwrap();
         std::fs::copy(&src, p(&fx.0, "dst\\X.TXT")).unwrap();
-        assert_eq!(landed_now(&plan[0],&[]), None);
+        assert_eq!(landed_now(&plan[0], &[]), None);
         std::fs::remove_file(p(&fx.0, "dst\\X.TXT")).unwrap();
         std::fs::write(p(&fx.0, "dst\\x.txt"), "theirs").unwrap();
         // A new file of a fitting name with other content is somebody else's.
         std::fs::write(p(&fx.0, "dst\\x (2).txt"), "not hello").unwrap();
-        assert_eq!(landed_now(&plan[0],&[]), None);
+        assert_eq!(landed_now(&plan[0], &[]), None);
         // Two new copies: which one is ours cannot be told.
         std::fs::copy(&src, p(&fx.0, "dst\\x (3).txt")).unwrap();
         std::fs::copy(&src, p(&fx.0, "dst\\x (4).txt")).unwrap();
-        assert_eq!(landed_now(&plan[0],&[]), None);
+        assert_eq!(landed_now(&plan[0], &[]), None);
         // One of them claimed by another source of the same transfer leaves the other.
-        assert_eq!(landed_now(&plan[0],&[p(&fx.0, "dst\\x (3).txt")]), Some(p(&fx.0, "dst\\x (4).txt")));
+        assert_eq!(
+            landed_now(&plan[0], &[p(&fx.0, "dst\\x (3).txt")]),
+            Some(p(&fx.0, "dst\\x (4).txt"))
+        );
     }
 
     #[test]
@@ -1421,12 +1923,12 @@ mod tests {
         std::fs::write(p(&fx.0, "dst\\x.txt"), "theirs").unwrap();
         let plan = plan_transfer(std::slice::from_ref(&src), &dst);
         std::fs::rename(&src, p(&fx.0, "dst\\x (2).txt")).unwrap();
-        assert_eq!(landed_now(&plan[0],&[]), Some(p(&fx.0, "dst\\x (2).txt")));
+        assert_eq!(landed_now(&plan[0], &[]), Some(p(&fx.0, "dst\\x (2).txt")));
         // A folder lands under its own name.
         std::fs::create_dir_all(fx.0.join("src\\sub")).unwrap();
         let plan = plan_transfer(&[p(&fx.0, "src\\sub")], &dst);
         std::fs::rename(fx.0.join("src\\sub"), fx.0.join("dst\\sub")).unwrap();
-        assert_eq!(landed_now(&plan[0],&[]), Some(p(&fx.0, "dst\\sub")));
+        assert_eq!(landed_now(&plan[0], &[]), Some(p(&fx.0, "dst\\sub")));
     }
 
     #[test]
@@ -1464,7 +1966,11 @@ mod tests {
         let id = id_of(&f).unwrap();
         std::fs::write(&f, "edited").unwrap();
         std::fs::rename(&f, p(&fx.0, "b.txt")).unwrap();
-        assert_eq!(id_of(&p(&fx.0, "b.txt")), Some(id), "an edit and a rename keep the item");
+        assert_eq!(
+            id_of(&p(&fx.0, "b.txt")),
+            Some(id),
+            "an edit and a rename keep the item"
+        );
         std::fs::write(&f, "a").unwrap();
         assert_ne!(id_of(&f), Some(id));
         assert_eq!(id_of(&p(&fx.0, "missing.txt")), None);
@@ -1487,7 +1993,11 @@ mod tests {
         std::fs::write(&a, "theirs").unwrap();
         std::fs::write(&b, "theirs").unwrap();
         for op in [made, moved, renamed] {
-            assert_eq!(reverse_both(HWND::default(), vec![op.clone()], true), Reversed::default(), "{op:?}: nothing done, nothing left");
+            assert_eq!(
+                reverse_both(HWND::default(), vec![op.clone()], true),
+                Reversed::default(),
+                "{op:?}: nothing done, nothing left"
+            );
         }
         assert_eq!(std::fs::read_to_string(&a).unwrap(), "theirs");
         assert_eq!(std::fs::read_to_string(&b).unwrap(), "theirs");
@@ -1500,7 +2010,10 @@ mod tests {
         std::fs::write(p(&fx.0, "dst\\x.txt"), "theirs").unwrap();
         let plan = plan_transfer(std::slice::from_ref(&src), &dst);
         assert!(reverse_with(HWND::default(), vec![Op::Transfer(plan)], true).is_empty());
-        assert_eq!(std::fs::read_to_string(p(&fx.0, "dst\\x.txt")).unwrap(), "theirs");
+        assert_eq!(
+            std::fs::read_to_string(p(&fx.0, "dst\\x.txt")).unwrap(),
+            "theirs"
+        );
         assert!(Path::new(&src).exists());
     }
 
@@ -1523,7 +2036,11 @@ mod tests {
     #[test]
     fn log_moves_entries_between_stacks() {
         let mut l = Log::default();
-        let r1 = Op::Rename { from: s("C:\\a\\1"), to: s("C:\\a\\2"), id: (1, [2; 16]) };
+        let r1 = Op::Rename {
+            from: s("C:\\a\\1"),
+            to: s("C:\\a\\2"),
+            id: (1, [2; 16]),
+        };
         let c = made("C:\\a\\n");
         let rec = Op::Recycled(vec![(s("C:\\a\\n"), s("bin"))]);
         l.record(r1);
@@ -1543,12 +2060,27 @@ mod tests {
     #[test]
     fn home_hide_reverses_by_flipping_and_redoes() {
         let mut l = Log::default();
-        l.record(Op::Home { keys: vec![], hid: true });
+        l.record(Op::Home {
+            keys: vec![],
+            hid: true,
+        });
         assert_eq!(l.take(false), None, "nothing hidden is no entry");
-        let hid = Op::Home { keys: vec![s("C7827.mp4")], hid: true };
+        let hid = Op::Home {
+            keys: vec![s("C7827.mp4")],
+            hid: true,
+        };
         l.record(hid.clone());
         let r = reverse_all(HWND::default(), l.take(false).unwrap());
-        assert_eq!(r, Reversed { done: vec![Op::Home { keys: vec![s("C7827.mp4")], hid: false }], left: vec![] });
+        assert_eq!(
+            r,
+            Reversed {
+                done: vec![Op::Home {
+                    keys: vec![s("C7827.mp4")],
+                    hid: false
+                }],
+                left: vec![]
+            }
+        );
         l.finish(false, r);
         let again = reverse_all(HWND::default(), l.take(true).unwrap());
         assert_eq!(again.done, [hid], "redo hides it again");
@@ -1559,8 +2091,16 @@ mod tests {
         let mut l = Log::default();
         l.record(Op::Created(vec![]));
         l.record(Op::Transfer(vec![]));
-        l.record(Op::Rename { from: s("::{x}\\a"), to: s("::{x}\\b"), id: (1, [1; 16]) });
-        l.record(Op::Rename { from: s("C:\\a"), to: s("C:\\a"), id: (1, [1; 16]) });
+        l.record(Op::Rename {
+            from: s("::{x}\\a"),
+            to: s("::{x}\\b"),
+            id: (1, [1; 16]),
+        });
+        l.record(Op::Rename {
+            from: s("C:\\a"),
+            to: s("C:\\a"),
+            id: (1, [1; 16]),
+        });
         assert_eq!(l.take(false), None);
         for i in 0..40 {
             l.record(made(&format!("C:\\a\\{i}")));
@@ -1584,7 +2124,10 @@ mod tests {
     #[test]
     fn long_paths_are_too_long_to_recycle() {
         assert!(!too_long_to_recycle(r"C:\a\b.txt"));
-        assert!(!too_long_to_recycle(&format!(r"C:\{}", "a".repeat(256))), "259 units");
+        assert!(
+            !too_long_to_recycle(&format!(r"C:\{}", "a".repeat(256))),
+            "259 units"
+        );
         assert!(too_long_to_recycle(&format!(r"C:\{}", "a".repeat(257))));
     }
 
@@ -1592,7 +2135,12 @@ mod tests {
     fn recycle_flags_follow_the_confirmation_setting() {
         let has = |f: FILEOPERATION_FLAGS, x: FILEOPERATION_FLAGS| f.0 & x.0 == x.0;
         let (on, off) = (recycle_flags(true), recycle_flags(false));
-        assert!(!has(on, FOF_NOCONFIRMATION) && has(on, FOF_WANTNUKEWARNING) && has(on, FOF_ALLOWUNDO));
+        assert!(
+            !has(on, FOF_NOCONFIRMATION)
+                && has(on, FOF_WANTNUKEWARNING)
+                && has(on, FOF_ALLOWUNDO)
+                && has(on, FOFX_SHOWELEVATIONPROMPT)
+        );
         assert!(has(off, FOF_NOCONFIRMATION) && has(off, FOF_WANTNUKEWARNING));
     }
 
@@ -1607,15 +2155,37 @@ mod tests {
         for (n, t) in [("src\\x.txt", "x"), ("src\\sub\\a.txt", "a")] {
             std::fs::write(fx.0.join(n), t).unwrap();
         }
-        let (x, sub, src, dst) = (p(&fx.0, "src\\x.txt"), p(&fx.0, "src\\sub"), p(&fx.0, "src"), p(&fx.0, "dst"));
+        let (x, sub, src, dst) = (
+            p(&fx.0, "src\\x.txt"),
+            p(&fx.0, "src\\sub"),
+            p(&fx.0, "src"),
+            p(&fx.0, "dst"),
+        );
         // A folder's files are reported one by one, each under its real path.
         let got = copy_into(HWND::default(), &[x.clone(), sub.clone()], &dst, true);
-        let want = [(x.clone(), p(&fx.0, "dst\\x.txt")), (sub.clone(), p(&fx.0, "dst\\sub")), (p(&fx.0, "src\\sub\\a.txt"), p(&fx.0, "dst\\sub\\a.txt"))];
-        assert_eq!(got.iter().map(|(f, t, hr)| (f.clone(), t.clone().unwrap_or_default(), hr.is_ok())).collect::<Vec<_>>(), want.map(|(f, t)| (f, t, true)));
+        let want = [
+            (x.clone(), p(&fx.0, "dst\\x.txt")),
+            (sub.clone(), p(&fx.0, "dst\\sub")),
+            (p(&fx.0, "src\\sub\\a.txt"), p(&fx.0, "dst\\sub\\a.txt")),
+        ];
+        assert_eq!(
+            got.iter()
+                .map(|(f, t, hr)| (f.clone(), t.clone().unwrap_or_default(), hr.is_ok()))
+                .collect::<Vec<_>>(),
+            want.map(|(f, t)| (f, t, true))
+        );
         // Into its own folder: a copy under another name (the shell's localized "x - Copy.txt"), reported as such.
         let same = copy_into(HWND::default(), std::slice::from_ref(&x), &src, true);
-        let [(from, Some(to), hr)] = &same[..] else { panic!("{same:?}") };
-        assert!(from == &x && to != &x && hr.is_ok() && Path::new(to).parent() == Path::new(&x).parent(), "{same:?}");
+        let [(from, Some(to), hr)] = &same[..] else {
+            panic!("{same:?}")
+        };
+        assert!(
+            from == &x
+                && to != &x
+                && hr.is_ok()
+                && Path::new(to).parent() == Path::new(&x).parent(),
+            "{same:?}"
+        );
         assert_eq!(std::fs::read_to_string(to).unwrap(), "x");
         // Nothing to copy: nothing reported.
         assert!(copy_into(HWND::default(), &[p(&fx.0, "gone.txt")], &dst, true).is_empty());
@@ -1628,7 +2198,11 @@ mod tests {
         let fx = fixture("rename");
         std::fs::write(fx.0.join("b.txt"), b"x").unwrap();
         let (a, b) = (p(&fx.0, "a.txt"), p(&fx.0, "b.txt"));
-        let r = reverse_with(HWND::default(), vec![Op::rename(a.clone(), b.clone()).unwrap()], true);
+        let r = reverse_with(
+            HWND::default(),
+            vec![Op::rename(a.clone(), b.clone()).unwrap()],
+            true,
+        );
         assert!(Path::new(&a).exists() && !Path::new(&b).exists());
         assert_eq!(r, vec![Op::rename(b.clone(), a.clone()).unwrap()]);
         reverse_with(HWND::default(), r, true);
@@ -1649,7 +2223,10 @@ mod tests {
             item_at("C:\\d\\folder.v2", true),
         ];
         let names = rename_names(&items, "new", |_| HashSet::new());
-        assert_eq!(names, ["new (1).jpg", "new (2).txt", "new (3).gz", "new (4)", "new (5)"]);
+        assert_eq!(
+            names,
+            ["new (1).jpg", "new (2).txt", "new (3).gz", "new (4)", "new (5)"]
+        );
     }
 
     #[test]
@@ -1657,18 +2234,35 @@ mod tests {
         let a = item_at("C:\\d\\a.txt", false);
         let b = item_at("C:\\d\\b.txt", false);
         // A name taken by a file that is not selected is skipped.
-        assert_eq!(rename_names(&[a.clone(), b.clone()], "new", |_| HashSet::from([s("new (2).txt")])), ["new (1).txt", "new (3).txt"]);
+        assert_eq!(
+            rename_names(&[a.clone(), b.clone()], "new", |_| HashSet::from([s(
+                "new (2).txt"
+            )])),
+            ["new (1).txt", "new (3).txt"]
+        );
         // An item already called that keeps its own name when its number comes up; a different case is no other name.
         let own = item_at("C:\\d\\NEW (1).TXT", false);
-        assert_eq!(rename_names(&[own, b.clone()], "new", |_| HashSet::from([s("new (1).txt")])), ["new (1).TXT", "new (2).txt"]);
+        assert_eq!(
+            rename_names(&[own, b.clone()], "new", |_| HashSet::from([s(
+                "new (1).txt"
+            )])),
+            ["new (1).TXT", "new (2).txt"]
+        );
         // Another item's name is taken for this one.
-        assert_eq!(rename_names(&[a, b], "new", |_| HashSet::from([s("new (1).txt")])), ["new (2).txt", "new (3).txt"]);
+        assert_eq!(
+            rename_names(&[a, b], "new", |_| HashSet::from([s("new (1).txt")])),
+            ["new (2).txt", "new (3).txt"]
+        );
         // Each folder is read once, and its names are its own.
         let items = [item_at("C:\\d\\a.txt", false), item_at("C:\\e\\a.txt", false)];
         let reads = RefCell::new(Vec::new());
         let names = rename_names(&items, "n", |d| {
             reads.borrow_mut().push(s(d));
-            if d == "C:\\d" { HashSet::from([s("n (1).txt")]) } else { HashSet::new() }
+            if d == "C:\\d" {
+                HashSet::from([s("n (1).txt")])
+            } else {
+                HashSet::new()
+            }
         });
         assert_eq!(names, ["n (2).txt", "n (3).txt"]);
         assert_eq!(reads.into_inner(), ["C:\\d", "C:\\e"]);
@@ -1686,21 +2280,34 @@ mod tests {
         let paths: Vec<String> = originals.iter().map(|n| p(&d, n)).collect();
         let dir = d.to_string_lossy().into_owned();
         let items: Vec<(String, bool)> = paths.iter().map(|p| (p.clone(), false)).collect();
-        let names = rename_names(&items, "new", |_| names_lower(&dir).into_iter().map(|(_, l)| l).collect());
-        assert_eq!(names, ["new (1).txt", "new (2).txt", "new (3).txt", "new (4).txt"]);
+        let names = rename_names(&items, "new", |_| {
+            names_lower(&dir).into_iter().map(|(_, l)| l).collect()
+        });
+        assert_eq!(
+            names,
+            ["new (1).txt", "new (2).txt", "new (3).txt", "new (4).txt"]
+        );
         // Something takes the second name after the plan was made.
         let taken = p(&d, "new (2).txt");
         let t = taken.clone();
-        BEFORE_PERFORM.with(|b| *b.borrow_mut() = Some(Box::new(move || std::fs::write(&t, "colliding").unwrap())));
+        BEFORE_PERFORM.with(|b| {
+            *b.borrow_mut() = Some(Box::new(move || std::fs::write(&t, "colliding").unwrap()))
+        });
         let plan: Vec<(String, String)> = paths.iter().cloned().zip(names).collect();
         let done = rename_all(HWND::default(), &plan, true);
         assert_eq!(done.len(), 4, "{done:?}");
         let contents = |dir: &Path| -> Vec<String> {
-            let mut v: Vec<String> = std::fs::read_dir(dir).unwrap().map(|e| std::fs::read_to_string(e.unwrap().path()).unwrap()).collect();
+            let mut v: Vec<String> = std::fs::read_dir(dir)
+                .unwrap()
+                .map(|e| std::fs::read_to_string(e.unwrap().path()).unwrap())
+                .collect();
             v.sort();
             v
         };
-        assert_eq!(contents(&d), ["a.txt", "b.txt", "c.txt", "colliding", "d.txt"]);
+        assert_eq!(
+            contents(&d),
+            ["a.txt", "b.txt", "c.txt", "colliding", "d.txt"]
+        );
         assert_eq!(std::fs::read_to_string(&taken).unwrap(), "colliding");
         // One entry, one undo, one redo.
         let mut log = Log::default();
@@ -1732,19 +2339,38 @@ mod tests {
             std::fs::write(w.join(n), n).unwrap();
         }
         let names = |dir: &Path| -> Vec<String> {
-            let mut v: Vec<String> = std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+            let mut v: Vec<String> = std::fs::read_dir(dir)
+                .unwrap()
+                .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+                .collect();
             v.sort();
             v
         };
         let root_x = Path::new(r"C:\x").exists();
         for bad in [r"..\x (1).txt", r"sub\y (1).txt", "a/b", "a:b", r"C:\x", "", ".", ".."] {
-            let plan: Vec<(String, String)> =
-                originals.iter().enumerate().map(|(i, n)| (p(&w, n), if i == 1 { s(bad) } else { format!("new ({}).txt", i + 1) })).collect();
+            let plan: Vec<(String, String)> = originals
+                .iter()
+                .enumerate()
+                .map(|(i, n)| {
+                    (
+                        p(&w, n),
+                        if i == 1 {
+                            s(bad)
+                        } else {
+                            format!("new ({}).txt", i + 1)
+                        },
+                    )
+                })
+                .collect();
             assert_eq!(rename_all(HWND::default(), &plan, true), [], "{bad:?}");
             for n in originals {
                 assert_eq!(std::fs::read_to_string(w.join(n)).unwrap(), n, "{bad:?}");
             }
-            assert_eq!(names(&w), ["a.txt", "b.txt", "c.txt", "d.txt", "sub"], "{bad:?}");
+            assert_eq!(
+                names(&w),
+                ["a.txt", "b.txt", "c.txt", "d.txt", "sub"],
+                "{bad:?}"
+            );
             assert_eq!(names(&w.join("sub")), Vec::<String>::new(), "{bad:?}");
             assert_eq!(names(&d), ["w"], "{bad:?}");
             assert_eq!(Path::new(r"C:\x").exists(), root_x, "{bad:?}");
@@ -1759,7 +2385,10 @@ mod tests {
         std::fs::write(d.join("NEW (1).TXT"), "x").unwrap();
         let from = p(&d, "NEW (1).TXT");
         let done = rename_all(HWND::default(), &[(from.clone(), s("new (1).TXT"))], true);
-        let names: Vec<String> = std::fs::read_dir(&d).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        let names: Vec<String> = std::fs::read_dir(&d)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
         assert_eq!(names, ["new (1).TXT"], "{done:?}");
     }
 
@@ -1785,7 +2414,10 @@ mod tests {
     /// The newest entry of `log` reversed and finished, as Ctrl+Z (or Ctrl+Y) does.
     fn ctrl_z(log: &mut Log, redo: bool) -> Reversed {
         let r = reverse_both(HWND::default(), log.take(redo).unwrap(), true);
-        let copy = Reversed { done: r.done.clone(), left: r.left.clone() };
+        let copy = Reversed {
+            done: r.done.clone(),
+            left: r.left.clone(),
+        };
         log.finish(redo, r);
         copy
     }
@@ -1800,12 +2432,19 @@ mod tests {
             std::fs::write(d.join("n1\\n1x.txt"), "n1x.txt").unwrap();
             std::fs::write(d.join("n1y.txt"), "n1y.txt").unwrap();
             let base = tree(&d);
-            let mut items = vec![item_at(&p(&d, "n1"), true), item_at(&p(&d, "n1y.txt"), false), item_at(&p(&d, "n1\\n1x.txt"), false)];
+            let mut items = vec![
+                item_at(&p(&d, "n1"), true),
+                item_at(&p(&d, "n1y.txt"), false),
+                item_at(&p(&d, "n1\\n1x.txt"), false),
+            ];
             if !folder_first {
                 items.reverse();
             }
-            let names = rename_names(&items, "p", |dir| names_lower(dir).into_iter().map(|(_, l)| l).collect());
-            let plan: Vec<(String, String)> = items.iter().map(|(p, _)| p.clone()).zip(names).collect();
+            let names = rename_names(&items, "p", |dir| {
+                names_lower(dir).into_iter().map(|(_, l)| l).collect()
+            });
+            let plan: Vec<(String, String)> =
+                items.iter().map(|(p, _)| p.clone()).zip(names).collect();
             let r = rename_batch(HWND::default(), &plan, true);
             let renamed = tree(&d);
             let want = if folder_first {
@@ -1820,7 +2459,11 @@ mod tests {
             let mut log = Log::default();
             log.record_all(r.ops);
             let undo = ctrl_z(&mut log, false);
-            assert_eq!(tree(&d), base, "one undo, folder first: {folder_first}, {undo:?}");
+            assert_eq!(
+                tree(&d),
+                base,
+                "one undo, folder first: {folder_first}, {undo:?}"
+            );
             assert!(undo.left.is_empty() && undo.done.len() == 3, "{undo:?}");
             let redo = ctrl_z(&mut log, true);
             assert_eq!(tree(&d), renamed, "redo: {redo:?}");
@@ -1839,7 +2482,11 @@ mod tests {
             std::fs::write(d.join(n), n).unwrap();
         }
         let items: Vec<(String, bool)> = names.iter().map(|n| item_at(&p(&d, n), false)).collect();
-        let plan: Vec<(String, String)> = items.iter().map(|(p, _)| p.clone()).zip(rename_names(&items, "r", |_| HashSet::new())).collect();
+        let plan: Vec<(String, String)> = items
+            .iter()
+            .map(|(p, _)| p.clone())
+            .zip(rename_names(&items, "r", |_| HashSet::new()))
+            .collect();
         let r = rename_batch(HWND::default(), &plan, true);
         assert_eq!(r.ops.len(), 40, "{:?}", r.why);
         let renamed = tree(&d);
@@ -1852,14 +2499,19 @@ mod tests {
         log.record_all(r.ops);
         let undo = ctrl_z(&mut log, false);
         assert!(undo.done.len() == 38 && undo.left.is_empty(), "{undo:?}");
-        let mut want: Vec<String> = names.iter().filter(|n| !["f05.txt", "f12.txt"].contains(&n.as_str())).map(|n| format!("{n}={n}")).collect();
+        let mut want: Vec<String> = names
+            .iter()
+            .filter(|n| !["f05.txt", "f12.txt"].contains(&n.as_str()))
+            .map(|n| format!("{n}={n}"))
+            .collect();
         want.extend([s("f05.txt=theirs"), s("r (6).txt=f05.txt"), s("r (13).txt=swapped")]);
         want.sort();
         assert_eq!(tree(&d), want);
         // Redo renames the 38 again; the two that stayed are not touched.
         let redo = ctrl_z(&mut log, true);
         assert_eq!(redo.done.len(), 38, "{redo:?}");
-        let mut want: Vec<String> = renamed.iter().filter(|l| !l.starts_with("r (13).txt=")).cloned().collect();
+        let mut want: Vec<String> =
+            renamed.iter().filter(|l| !l.starts_with("r (13).txt=")).cloned().collect();
         want.extend([s("f05.txt=theirs"), s("r (13).txt=swapped")]);
         want.sort();
         assert_eq!(tree(&d), want);
@@ -1874,7 +2526,11 @@ mod tests {
         for n in &names {
             std::fs::write(d.join(n), n).unwrap();
         }
-        let plan: Vec<(String, String)> = names.iter().enumerate().map(|(i, n)| (p(&d, n), format!("r ({}).txt", i + 1))).collect();
+        let plan: Vec<(String, String)> = names
+            .iter()
+            .enumerate()
+            .map(|(i, n)| (p(&d, n), format!("r ({}).txt", i + 1)))
+            .collect();
         let mut log = Log::default();
         log.record_all(rename_batch(HWND::default(), &plan, true).ops);
         swap_before_perform(&p(&d, "r (4).txt"));
@@ -1883,9 +2539,13 @@ mod tests {
         assert_eq!(undo.done.len() + undo.left.len(), 5, "{undo:?}");
         if !undo.left.is_empty() {
             let again = ctrl_z(&mut log, false);
-            assert!(again.done.len() == undo.left.len() && again.left.is_empty(), "{again:?}");
+            assert!(
+                again.done.len() == undo.left.len() && again.left.is_empty(),
+                "{again:?}"
+            );
         }
-        let mut want: Vec<String> = names.iter().filter(|n| *n != "f3.txt").map(|n| format!("{n}={n}")).collect();
+        let mut want: Vec<String> =
+            names.iter().filter(|n| *n != "f3.txt").map(|n| format!("{n}={n}")).collect();
         want.push(s("r (4).txt=theirs"));
         assert_eq!(tree(&d), want);
     }
@@ -1900,17 +2560,40 @@ mod tests {
         }
         let base = tree(&d);
         // A cycle of three, a swap, a chain to a free name, a change of case only.
-        let plan: Vec<(String, String)> = [("a.txt", "b.txt"), ("b.txt", "c.txt"), ("c.txt", "a.txt"), ("x.txt", "y.txt"), ("y.txt", "x.txt"), ("m.txt", "n.txt"), ("n.txt", "Z.txt")]
-            .iter()
-            .map(|(f, t)| (p(&d, f), s(t)))
-            .collect();
+        let plan: Vec<(String, String)> = [
+            ("a.txt", "b.txt"),
+            ("b.txt", "c.txt"),
+            ("c.txt", "a.txt"),
+            ("x.txt", "y.txt"),
+            ("y.txt", "x.txt"),
+            ("m.txt", "n.txt"),
+            ("n.txt", "Z.txt"),
+        ]
+        .iter()
+        .map(|(f, t)| (p(&d, f), s(t)))
+        .collect();
         let r = rename_steps(HWND::default(), &plan, true);
         let renamed = tree(&d);
-        assert_eq!(renamed, ["Z.txt=n.txt", "a.txt=c.txt", "b.txt=a.txt", "c.txt=b.txt", "n.txt=m.txt", "x.txt=y.txt", "y.txt=x.txt"], "{r:?}");
+        assert_eq!(
+            renamed,
+            [
+                "Z.txt=n.txt",
+                "a.txt=c.txt",
+                "b.txt=a.txt",
+                "c.txt=b.txt",
+                "n.txt=m.txt",
+                "x.txt=y.txt",
+                "y.txt=x.txt"
+            ],
+            "{r:?}"
+        );
         assert!(r.why.is_none() && r.done.len() == 7, "{r:?}");
         // Each row names where its item is now, under its own new name.
         for ((from, name), (f, at)) in plan.iter().zip(&r.done) {
-            assert!(from.eq_ignore_ascii_case(f) && at.ends_with(&format!("\\{name}")), "{f} -> {at}");
+            assert!(
+                from.eq_ignore_ascii_case(f) && at.ends_with(&format!("\\{name}")),
+                "{f} -> {at}"
+            );
         }
         let mut log = Log::default();
         log.record_all(r.ops);
@@ -1922,7 +2605,13 @@ mod tests {
         let again = ctrl_z(&mut log, false);
         assert_eq!(tree(&d), base, "undo again: {again:?}");
         // No temporary name is left behind.
-        assert!(std::fs::read_dir(&d).unwrap().all(|e| !e.unwrap().file_name().to_string_lossy().starts_with("~rexplorer")));
+        assert!(
+            std::fs::read_dir(&d).unwrap().all(|e| !e
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .starts_with("~rexplorer"))
+        );
     }
 
     #[test]
@@ -1936,12 +2625,23 @@ mod tests {
         }
         let base = tree(&d);
         // A cycle whose last file is held open without sharing: the shell cannot rename it.
-        let held = std::fs::OpenOptions::new().read(true).share_mode(0).open(d.join("c.txt")).unwrap();
-        let plan: Vec<(String, String)> = [("a.txt", "b.txt"), ("b.txt", "c.txt"), ("c.txt", "a.txt")].iter().map(|(f, t)| (p(&d, f), s(t))).collect();
+        let held = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(d.join("c.txt"))
+            .unwrap();
+        let plan: Vec<(String, String)> =
+            [("a.txt", "b.txt"), ("b.txt", "c.txt"), ("c.txt", "a.txt")]
+                .iter()
+                .map(|(f, t)| (p(&d, f), s(t)))
+                .collect();
         let r = rename_steps(HWND::default(), &plan, true);
         drop(held);
         assert!(r.done.len() < 3, "{r:?}");
-        assert!(r.done.iter().all(|(_, at)| at.contains(crate::rename::TEMP_PREFIX)), "the second step did not run: {r:?}");
+        assert!(
+            r.done.iter().all(|(_, at)| at.contains(crate::rename::TEMP_PREFIX)),
+            "the second step did not run: {r:?}"
+        );
         let mut log = Log::default();
         log.record_all(r.ops);
         let undo = ctrl_z(&mut log, false);
@@ -1958,22 +2658,44 @@ mod tests {
             std::fs::write(d.join(n), n).unwrap();
         }
         let long = "n".repeat(250);
-        let plan = [(p(&d, "a.txt"), format!("{long} (1).txt")), (p(&d, "b.txt"), format!("{long} (2).txt"))];
+        let plan = [
+            (p(&d, "a.txt"), format!("{long} (1).txt")),
+            (p(&d, "b.txt"), format!("{long} (2).txt")),
+        ];
         let r = rename_batch(HWND::default(), &plan, true);
-        assert_eq!(r.why.as_ref().map(|e| e.code()), Some(ERROR_FILENAME_EXCED_RANGE.to_hresult()), "{r:?}");
+        assert_eq!(
+            r.why.as_ref().map(|e| e.code()),
+            Some(ERROR_FILENAME_EXCED_RANGE.to_hresult()),
+            "{r:?}"
+        );
         assert!(r.done.is_empty() && r.ops.is_empty(), "{r:?}");
-        let r = rename_batch(HWND::default(), &[(p(&d, "a.txt"), s("con.x (1).txt")), (p(&d, "b.txt"), s("con.x (2).txt"))], true);
-        assert_eq!(r.why.as_ref().map(|e| e.code()), Some(ERROR_INVALID_NAME.to_hresult()), "a device name: {r:?}");
+        let r = rename_batch(
+            HWND::default(),
+            &[(p(&d, "a.txt"), s("con.x (1).txt")), (p(&d, "b.txt"), s("con.x (2).txt"))],
+            true,
+        );
+        assert_eq!(
+            r.why.as_ref().map(|e| e.code()),
+            Some(ERROR_INVALID_NAME.to_hresult()),
+            "a device name: {r:?}"
+        );
         assert_eq!(tree(&d), ["a.txt=a.txt", "b.txt=b.txt"]);
         // A path over MAX_PATH: the shell renames it (reporting short and \\?\ forms), and undo puts back its real
         // name.
         let deep = d.join("x".repeat(100)).join("y".repeat(100));
         std::fs::create_dir_all(&deep).unwrap();
-        let (old, new) = (deep.join("a long file name.txt"), deep.join("renamed (1).txt"));
+        let (old, new) = (
+            deep.join("a long file name.txt"),
+            deep.join("renamed (1).txt"),
+        );
         std::fs::write(&old, "deep").unwrap();
         let old_s = old.to_string_lossy().into_owned();
         assert!(old_s.len() > 260);
-        let r = rename_batch(HWND::default(), &[(old_s.clone(), s("renamed (1).txt"))], true);
+        let r = rename_batch(
+            HWND::default(),
+            &[(old_s.clone(), s("renamed (1).txt"))],
+            true,
+        );
         assert!(r.why.is_none(), "{r:?}");
         assert_eq!(r.done, [(old_s, new.to_string_lossy().into_owned())]);
         assert_eq!(std::fs::read_to_string(&new).unwrap(), "deep");
@@ -1991,7 +2713,10 @@ mod tests {
         assert!(why_not(Err(COPYENGINE_E_USER_CANCELLED.into()), false).is_none());
         assert!(why_not(Err(ERROR_CANCELLED.to_hresult().into()), false).is_none());
         assert!(why_not(Err(E_FAIL.into()), true).is_none());
-        assert_eq!(why_not(Err(E_FAIL.into()), false).map(|e| e.code()), Some(E_FAIL));
+        assert_eq!(
+            why_not(Err(E_FAIL.into()), false).map(|e| e.code()),
+            Some(E_FAIL)
+        );
     }
 
     #[test]
@@ -2003,7 +2728,11 @@ mod tests {
         std::fs::create_dir_all(fx.0.join("dst")).unwrap();
         let (sx, dx) = (p(&fx.0, "src\\x.txt"), p(&fx.0, "dst\\x.txt"));
         std::fs::write(&dx, "new").unwrap();
-        let r = reverse_with(HWND::default(), vec![Op::moved(vec![(sx.clone(), dx.clone())])], true);
+        let r = reverse_with(
+            HWND::default(),
+            vec![Op::moved(vec![(sx.clone(), dx.clone())])],
+            true,
+        );
         assert_eq!(std::fs::read_to_string(&sx).unwrap(), "new");
         assert_eq!(r, vec![Op::moved(vec![(dx.clone(), sx.clone())])]);
         std::fs::write(&dx, "other").unwrap();
@@ -2027,7 +2756,10 @@ mod tests {
         assert_eq!(r, vec![Op::moved(vec![(dx.clone(), sx.clone())])]);
         assert_eq!(std::fs::read_to_string(&sx).unwrap(), "hello");
         assert!(!Path::new(&dx).exists());
-        assert_eq!(std::fs::read_to_string(p(&fx.0, "dst\\x.txt")).unwrap(), "theirs");
+        assert_eq!(
+            std::fs::read_to_string(p(&fx.0, "dst\\x.txt")).unwrap(),
+            "theirs"
+        );
     }
 
     #[test]
@@ -2044,14 +2776,20 @@ mod tests {
         std::fs::rename(&logs, fx.0.join("dst\\logs")).unwrap();
         std::fs::create_dir_all(&logs).unwrap();
         assert!(reverse_with(HWND::default(), vec![Op::Transfer(plan)], true).is_empty());
-        assert_eq!(std::fs::read_to_string(fx.0.join("dst\\logs\\a.log")).unwrap(), "a");
+        assert_eq!(
+            std::fs::read_to_string(fx.0.join("dst\\logs\\a.log")).unwrap(),
+            "a"
+        );
         // A moved file, its old name taken again by a look-alike.
         let x = p(&fx.0, "src\\x.txt");
         let plan = plan_transfer(std::slice::from_ref(&x), &dst);
         std::fs::rename(&x, fx.0.join("dst\\x.txt")).unwrap();
         std::fs::copy(fx.0.join("dst\\x.txt"), &x).unwrap();
         assert!(reverse_with(HWND::default(), vec![Op::Transfer(plan)], true).is_empty());
-        assert_eq!(std::fs::read_to_string(fx.0.join("dst\\x.txt")).unwrap(), "hello");
+        assert_eq!(
+            std::fs::read_to_string(fx.0.join("dst\\x.txt")).unwrap(),
+            "hello"
+        );
     }
 
     #[test]
@@ -2071,7 +2809,9 @@ mod tests {
         std::fs::write(fx.0.join("dst\\proj\\locked.db"), "l").unwrap();
         std::fs::remove_file(fx.0.join("src\\proj\\a.txt")).unwrap();
         assert!(reverse_with(HWND::default(), vec![Op::Transfer(plan)], true).is_empty());
-        assert!(fx.0.join("dst\\proj\\a.txt").exists() && fx.0.join("dst\\proj\\locked.db").exists());
+        assert!(
+            fx.0.join("dst\\proj\\a.txt").exists() && fx.0.join("dst\\proj\\locked.db").exists()
+        );
     }
 
     #[test]
@@ -2095,17 +2835,38 @@ mod tests {
             std::fs::write(fx.0.join(n), n).unwrap();
         }
         let dst = p(&fx.0, "dst");
-        let steps: Vec<Step> = ["a.txt", "b.txt", "sub"].iter().map(|n| Step::Copy { from: p(&fx.0, &format!("src\\{n}")), into: dst.clone() }).collect();
+        let steps: Vec<Step> = ["a.txt", "b.txt", "sub"]
+            .iter()
+            .map(|n| Step::Copy {
+                from: p(&fx.0, &format!("src\\{n}")),
+                into: dst.clone(),
+            })
+            .collect();
         let (ops, mut report) = run_sync_with(HWND::default(), &steps, None, true, &|| {});
         // Verify copies gets each step's copy as `copy_into` reports it (and the folder's files, which it reads too).
         let copies = std::mem::take(&mut report.copies);
         for n in ["a.txt", "b.txt", "sub"] {
-            let (from, to) = (p(&fx.0, &format!("src\\{n}")), p(&fx.0, &format!("dst\\{n}")));
-            assert!(copies.iter().any(|c| c.0.eq_ignore_ascii_case(&from) && c.1.as_deref().is_some_and(|t| t.eq_ignore_ascii_case(&to))), "{n}: {copies:?}");
+            let (from, to) = (
+                p(&fx.0, &format!("src\\{n}")),
+                p(&fx.0, &format!("dst\\{n}")),
+            );
+            assert!(
+                copies.iter().any(|c| c.0.eq_ignore_ascii_case(&from)
+                    && c.1.as_deref().is_some_and(|t| t.eq_ignore_ascii_case(&to))),
+                "{n}: {copies:?}"
+            );
         }
-        assert_eq!(report, SyncReport { copied: 3, ..Default::default() });
+        assert_eq!(
+            report,
+            SyncReport {
+                copied: 3,
+                ..Default::default()
+            }
+        );
         // One Created holding every copy, and only the steps' own items (not the file inside the copied folder).
-        let [Op::Created(v)] = &ops[..] else { panic!("{ops:?}") };
+        let [Op::Created(v)] = &ops[..] else {
+            panic!("{ops:?}")
+        };
         let mut made: Vec<&str> = v.iter().map(|(p, _)| p.as_str()).collect();
         made.sort();
         let want = [p(&fx.0, "dst\\a.txt"), p(&fx.0, "dst\\b.txt"), p(&fx.0, "dst\\sub")];
@@ -2145,16 +2906,29 @@ mod tests {
         let fx = fixture("syncinplace");
         let (src, dst) = replace_fixture(&fx);
         let steps = [
-            Step::Replace { from: format!("{src}\\new.txt"), old: format!("{dst}\\new.txt"), into: dst.clone() },
-            Step::Copy { from: format!("{src}\\plain.txt"), into: dst.clone() },
+            Step::Replace {
+                from: format!("{src}\\new.txt"),
+                old: format!("{dst}\\new.txt"),
+                into: dst.clone(),
+            },
+            Step::Copy {
+                from: format!("{src}\\plain.txt"),
+                into: dst.clone(),
+            },
         ];
         NO_BIN.set(true);
         let (ops, report) = run_sync_with(HWND::default(), &steps, None, true, &|| {});
         NO_BIN.set(false);
         let _bin = out_of_bin(&ops);
-        assert_eq!((report.copied, report.replaced, report.failed.len()), (1, 1, 0), "{report:?}");
+        assert_eq!(
+            (report.copied, report.replaced, report.failed.len()),
+            (1, 1, 0),
+            "{report:?}"
+        );
         assert_eq!(read(&fx, "dst\\new.txt").as_deref(), Some("new"));
-        let [Op::Created(c)] = &ops[..] else { panic!("{ops:?}") };
+        let [Op::Created(c)] = &ops[..] else {
+            panic!("{ops:?}")
+        };
         assert_eq!(c.len(), 1, "only the plain copy is Undo's: {c:?}");
     }
 
@@ -2163,11 +2937,17 @@ mod tests {
     fn replace_fixture(fx: &Fixture) -> (String, String) {
         std::fs::create_dir_all(fx.0.join("src")).unwrap();
         std::fs::create_dir_all(fx.0.join("dst")).unwrap();
-        for (n, t) in [("src\\new.txt", "new"), ("src\\plain.txt", "plain"), ("dst\\new.txt", "old"), ("dst\\keep.txt", "keep")] {
+        for (n, t) in [
+            ("src\\new.txt", "new"),
+            ("src\\plain.txt", "plain"),
+            ("dst\\new.txt", "old"),
+            ("dst\\keep.txt", "keep"),
+        ] {
             std::fs::write(fx.0.join(n), t).unwrap();
         }
         let f = std::fs::File::options().write(true).open(fx.0.join("dst\\new.txt")).unwrap();
-        f.set_modified(SystemTime::now() - std::time::Duration::from_secs(3600)).unwrap();
+        f.set_modified(SystemTime::now() - std::time::Duration::from_secs(3600))
+            .unwrap();
         (p(&fx.0, "src"), p(&fx.0, "dst"))
     }
 
@@ -2196,15 +2976,38 @@ mod tests {
         // A copy over a file the bin could not take is not Undo's.
         let undoable = 1 + usize::from(bin_takes(&old));
         let steps = [
-            Step::Replace { from: format!("{short}\\new.txt"), old, into: dst.clone() },
-            Step::Copy { from: format!("{short}\\plain.txt"), into: dst.clone() },
-            Step::Move { from: format!("{short}\\gone.txt"), into: dst.clone() },
+            Step::Replace {
+                from: format!("{short}\\new.txt"),
+                old,
+                into: dst.clone(),
+            },
+            Step::Copy {
+                from: format!("{short}\\plain.txt"),
+                into: dst.clone(),
+            },
+            Step::Move {
+                from: format!("{short}\\gone.txt"),
+                into: dst.clone(),
+            },
         ];
         let (ops, report) = run_sync_with(HWND::default(), &steps, None, true, &|| {});
         let _old = out_of_bin(&ops);
-        assert_eq!((report.copied, report.replaced, report.moved, report.failed.len()), (1, 1, 1, 0), "{report:?}");
-        assert!(report.copies.iter().all(|c| c.1.is_some()), "every copy is known as made: {report:?}");
-        let created: usize = ops.iter().map(|o| if let Op::Created(c) = o { c.len() } else { 0 }).sum();
+        assert_eq!(
+            (
+                report.copied,
+                report.replaced,
+                report.moved,
+                report.failed.len()
+            ),
+            (1, 1, 1, 0),
+            "{report:?}"
+        );
+        assert!(
+            report.copies.iter().all(|c| c.1.is_some()),
+            "every copy is known as made: {report:?}"
+        );
+        let created: usize =
+            ops.iter().map(|o| if let Op::Created(c) = o { c.len() } else { 0 }).sum();
         assert_eq!(created, undoable, "the copies are Undo's: {ops:?}");
     }
 
@@ -2215,8 +3018,15 @@ mod tests {
         let fx = fixture("syncreplace");
         let (src, dst) = replace_fixture(&fx);
         let steps = [
-            Step::Replace { from: format!("{src}\\new.txt"), old: format!("{dst}\\new.txt"), into: dst.clone() },
-            Step::Copy { from: format!("{src}\\plain.txt"), into: dst.clone() },
+            Step::Replace {
+                from: format!("{src}\\new.txt"),
+                old: format!("{dst}\\new.txt"),
+                into: dst.clone(),
+            },
+            Step::Copy {
+                from: format!("{src}\\plain.txt"),
+                into: dst.clone(),
+            },
         ];
         let (ops, report) = run_sync_with(HWND::default(), &steps, None, true, &|| {});
         let _old = out_of_bin(&ops);
@@ -2224,16 +3034,47 @@ mod tests {
             println!("skipped: no Recycle Bin ({report:?})");
             return;
         }
-        assert_eq!((report.copied, report.replaced, report.failed.len(), report.cancelled), (1, 1, 0, false), "{report:?}");
-        assert_eq!((read(&fx, "dst\\new.txt").as_deref(), read(&fx, "dst\\plain.txt").as_deref()), (Some("new"), Some("plain")));
+        assert_eq!(
+            (
+                report.copied,
+                report.replaced,
+                report.failed.len(),
+                report.cancelled
+            ),
+            (1, 1, 0, false),
+            "{report:?}"
+        );
+        assert_eq!(
+            (
+                read(&fx, "dst\\new.txt").as_deref(),
+                read(&fx, "dst\\plain.txt").as_deref()
+            ),
+            (Some("new"), Some("plain"))
+        );
         // Recorded in the order it ran: the old file to the bin, then the copies; an undo walks it newest first.
-        let [Op::Recycled(r), Op::Created(c)] = &ops[..] else { panic!("{ops:?}") };
+        let [Op::Recycled(r), Op::Created(c)] = &ops[..] else {
+            panic!("{ops:?}")
+        };
         assert_eq!((r.len(), c.len()), (1, 2));
         let undone = reverse_with(HWND::default(), ops, true);
         let _copies = out_of_bin(&undone);
-        assert_eq!(read(&fx, "dst\\new.txt").as_deref(), Some("old"), "the replaced file's own bytes are back: {undone:?}");
-        assert!(read(&fx, "dst\\plain.txt").is_none(), "the copy went: {undone:?}");
-        assert_eq!((read(&fx, "dst\\keep.txt").as_deref(), read(&fx, "src\\new.txt").as_deref(), read(&fx, "src\\plain.txt").as_deref()), (Some("keep"), Some("new"), Some("plain")));
+        assert_eq!(
+            read(&fx, "dst\\new.txt").as_deref(),
+            Some("old"),
+            "the replaced file's own bytes are back: {undone:?}"
+        );
+        assert!(
+            read(&fx, "dst\\plain.txt").is_none(),
+            "the copy went: {undone:?}"
+        );
+        assert_eq!(
+            (
+                read(&fx, "dst\\keep.txt").as_deref(),
+                read(&fx, "src\\new.txt").as_deref(),
+                read(&fx, "src\\plain.txt").as_deref()
+            ),
+            (Some("keep"), Some("new"), Some("plain"))
+        );
     }
 
     #[test]
@@ -2246,9 +3087,19 @@ mod tests {
         std::fs::write(fx.0.join("src\\first.txt"), "first").unwrap();
         // Copies run in the order queued: first.txt, then plain.txt and the replacement, which the stop refuses.
         let steps = [
-            Step::Copy { from: format!("{src}\\first.txt"), into: dst.clone() },
-            Step::Copy { from: format!("{src}\\plain.txt"), into: dst.clone() },
-            Step::Replace { from: format!("{src}\\new.txt"), old: format!("{dst}\\new.txt"), into: dst.clone() },
+            Step::Copy {
+                from: format!("{src}\\first.txt"),
+                into: dst.clone(),
+            },
+            Step::Copy {
+                from: format!("{src}\\plain.txt"),
+                into: dst.clone(),
+            },
+            Step::Replace {
+                from: format!("{src}\\new.txt"),
+                old: format!("{dst}\\new.txt"),
+                into: dst.clone(),
+            },
         ];
         STOP.store(false, Ordering::Relaxed);
         TRIP.store(1, Ordering::Relaxed);
@@ -2256,11 +3107,24 @@ mod tests {
         TRIP.store(0, Ordering::Relaxed);
         let _old = out_of_bin(&ops);
         assert!(report.cancelled, "{report:?}");
-        assert_eq!((read(&fx, "dst\\first.txt").as_deref(), read(&fx, "dst\\plain.txt")), (Some("first"), None), "{report:?}");
+        assert_eq!(
+            (
+                read(&fx, "dst\\first.txt").as_deref(),
+                read(&fx, "dst\\plain.txt")
+            ),
+            (Some("first"), None),
+            "{report:?}"
+        );
         // The old file whose replacement never came is back under its name, so nothing of dst is missing.
-        assert_eq!(read(&fx, "dst\\new.txt").as_deref(), Some("old"), "{ops:?} {report:?}");
+        assert_eq!(
+            read(&fx, "dst\\new.txt").as_deref(),
+            Some("old"),
+            "{ops:?} {report:?}"
+        );
         // What ran is the entry: the one copy.
-        let [Op::Created(c)] = &ops[..] else { panic!("{ops:?}") };
+        let [Op::Created(c)] = &ops[..] else {
+            panic!("{ops:?}")
+        };
         assert_eq!(c.len(), 1);
         let undone = reverse_with(HWND::default(), ops, true);
         let _copies = out_of_bin(&undone);
@@ -2268,7 +3132,10 @@ mod tests {
             println!("skipped: no Recycle Bin");
             return;
         }
-        let mut left: Vec<String> = std::fs::read_dir(fx.0.join("dst")).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        let mut left: Vec<String> = std::fs::read_dir(fx.0.join("dst"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
         left.sort();
         assert_eq!(left, ["keep.txt", "new.txt"], "back to before");
         assert_eq!(read(&fx, "dst\\new.txt").as_deref(), Some("old"));
@@ -2282,9 +3149,16 @@ mod tests {
         let _c = ComInit::sta();
         let fx = fixture("syncstopfirst");
         let (src, dst) = replace_fixture(&fx);
-        let steps = [Step::Replace { from: format!("{src}\\new.txt"), old: format!("{dst}\\new.txt"), into: dst.clone() }];
+        let steps = [Step::Replace {
+            from: format!("{src}\\new.txt"),
+            old: format!("{dst}\\new.txt"),
+            into: dst.clone(),
+        }];
         let (ops, report) = run_sync_with(HWND::default(), &steps, Some(&STOP), true, &|| {});
-        assert!(ops.is_empty() && report.cancelled && report.replaced == 0, "{ops:?} {report:?}");
+        assert!(
+            ops.is_empty() && report.cancelled && report.replaced == 0,
+            "{ops:?} {report:?}"
+        );
         assert_eq!(read(&fx, "dst\\new.txt").as_deref(), Some("old"));
     }
 
@@ -2295,7 +3169,16 @@ mod tests {
         let fx = fixture("syncgone");
         std::fs::create_dir_all(fx.0.join("dst")).unwrap();
         let gone = p(&fx.0, "gone.txt");
-        let (_, report) = run_sync_with(HWND::default(), &[Step::Copy { from: gone.clone(), into: p(&fx.0, "dst") }], None, true, &|| {});
+        let (_, report) = run_sync_with(
+            HWND::default(),
+            &[Step::Copy {
+                from: gone.clone(),
+                into: p(&fx.0, "dst"),
+            }],
+            None,
+            true,
+            &|| {},
+        );
         assert_eq!(report.copies, [(gone, None, E_ABORT)], "{report:?}");
     }
 
@@ -2309,17 +3192,34 @@ mod tests {
         std::fs::write(fx.0.join("src\\a.txt"), "a").unwrap();
         std::fs::write(fx.0.join("src\\sub\\inner.txt"), "i").unwrap();
         let dst = p(&fx.0, "dst");
-        let steps: Vec<Step> = ["a.txt", "sub"].iter().map(|n| Step::Move { from: p(&fx.0, &format!("src\\{n}")), into: dst.clone() }).collect();
+        let steps: Vec<Step> = ["a.txt", "sub"]
+            .iter()
+            .map(|n| Step::Move {
+                from: p(&fx.0, &format!("src\\{n}")),
+                into: dst.clone(),
+            })
+            .collect();
         let (ops, report) = run_sync_with(HWND::default(), &steps, None, true, &|| {});
-        assert_eq!(report, SyncReport { moved: 2, ..Default::default() });
+        assert_eq!(
+            report,
+            SyncReport {
+                moved: 2,
+                ..Default::default()
+            }
+        );
         // One Moved holding both, and nothing for the file inside the moved folder.
-        let [Op::Moved(v)] = &ops[..] else { panic!("{ops:?}") };
+        let [Op::Moved(v)] = &ops[..] else {
+            panic!("{ops:?}")
+        };
         let mut to: Vec<&str> = v.iter().map(|(_, t, _)| t.as_str()).collect();
         to.sort();
         assert_eq!(to, [p(&fx.0, "dst\\a.txt"), p(&fx.0, "dst\\sub")]);
         assert!(!fx.0.join("src\\a.txt").exists() && fx.0.join("dst\\sub\\inner.txt").exists());
         let r = reverse_with(HWND::default(), ops, true);
-        assert!(fx.0.join("src\\a.txt").exists() && fx.0.join("src\\sub\\inner.txt").exists(), "{r:?}");
+        assert!(
+            fx.0.join("src\\a.txt").exists() && fx.0.join("src\\sub\\inner.txt").exists(),
+            "{r:?}"
+        );
         assert!(!fx.0.join("dst\\a.txt").exists() && !fx.0.join("dst\\sub").exists());
     }
 
@@ -2331,7 +3231,10 @@ mod tests {
         std::fs::create_dir_all(fx.0.join("src")).unwrap();
         std::fs::create_dir_all(fx.0.join("dst")).unwrap();
         let n = format!("rexplorer-undo-test-{}.txt", std::process::id());
-        let (sx, dx) = (p(&fx.0, &format!("src\\{n}")), p(&fx.0, &format!("dst\\{n}")));
+        let (sx, dx) = (
+            p(&fx.0, &format!("src\\{n}")),
+            p(&fx.0, &format!("dst\\{n}")),
+        );
         std::fs::write(&sx, "x").unwrap();
         let plan = plan_transfer(std::slice::from_ref(&sx), &p(&fx.0, "dst"));
         std::fs::copy(&sx, &dx).unwrap();
@@ -2342,7 +3245,9 @@ mod tests {
             return;
         }
         assert!(Path::new(&sx).exists() && !Path::new(&dx).exists());
-        let Some(Op::Recycled(v)) = r.first() else { panic!("{r:?}") };
+        let Some(Op::Recycled(v)) = r.first() else {
+            panic!("{r:?}")
+        };
         assert_eq!(v[0].0, dx);
         // Back with the bin's verb, synchronously: the entry for redo names it at once.
         let record = record_of(&v[0].1).unwrap();
@@ -2369,14 +3274,23 @@ mod tests {
         v1.resize(544, 0);
         assert_eq!(record_path(&v1).as_deref(), Some("C:\\a\\b.txt"));
         assert_eq!(record_path(&[3, 0, 0, 0, 0, 0, 0, 0]), None);
-        assert_eq!(record_of("C:\\$RECYCLE.BIN\\S-1\\$RAB12.txt"), Some(std::path::PathBuf::from("C:\\$RECYCLE.BIN\\S-1\\$IAB12.txt")));
+        assert_eq!(
+            record_of("C:\\$RECYCLE.BIN\\S-1\\$RAB12.txt"),
+            Some(std::path::PathBuf::from(
+                "C:\\$RECYCLE.BIN\\S-1\\$IAB12.txt"
+            ))
+        );
         assert_eq!(record_of("C:\\x\\a.txt"), None);
     }
 
     /// A fixture whose path is the long form (CI's %TEMP% is a short name; the shell reports long ones).
     fn long_fixture(tag: &str) -> (Fixture, std::path::PathBuf) {
         let fx = fixture(tag);
-        let long = std::fs::canonicalize(&fx.0).unwrap().to_string_lossy().trim_start_matches(r"\\?\").into();
+        let long = std::fs::canonicalize(&fx.0)
+            .unwrap()
+            .to_string_lossy()
+            .trim_start_matches(r"\\?\")
+            .into();
         (fx, long)
     }
 
@@ -2446,7 +3360,11 @@ mod tests {
         let op = Op::created(vec![made.clone(), later.clone()]);
         swap_before_perform(&made);
         let r = reverse_with(HWND::default(), vec![op], true);
-        assert_eq!(std::fs::read_to_string(&made).unwrap(), "theirs", "the swapped-in file stays");
+        assert_eq!(
+            std::fs::read_to_string(&made).unwrap(),
+            "theirs",
+            "the swapped-in file stays"
+        );
         // The refusal cancels the items after it in the same operation (the documented behaviour): `later` stays too,
         // and nothing that did not go to the bin is recorded.
         assert!(Path::new(&later).exists());
@@ -2471,7 +3389,11 @@ mod tests {
         std::fs::write(&dx, "mine").unwrap();
         let op = Op::moved(vec![(sx.clone(), dx.clone())]);
         let s2 = sx.clone();
-        BEFORE_PERFORM.with(|b| *b.borrow_mut() = Some(Box::new(move || std::fs::write(&s2, "placeholder").unwrap())));
+        BEFORE_PERFORM.with(|b| {
+            *b.borrow_mut() = Some(Box::new(move || {
+                std::fs::write(&s2, "placeholder").unwrap()
+            }))
+        });
         let d2 = dx.clone();
         let answer = dialogs::answer_conflict_within(40, dialogs::REPLACE, move || {
             std::fs::remove_file(&d2).unwrap();
@@ -2479,8 +3401,15 @@ mod tests {
         });
         let r = reverse_both(HWND::default(), vec![op], false);
         let answered = answer.join().unwrap();
-        assert!(answered.as_ref().is_err_and(|e| e.starts_with("no conflict panel")), "{answered:?}");
-        assert_eq!(std::fs::read_to_string(&dx).ok().as_deref(), Some("mine"), "not moved: {r:?}");
+        assert!(
+            answered.as_ref().is_err_and(|e| e.starts_with("no conflict panel")),
+            "{answered:?}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&dx).ok().as_deref(),
+            Some("mine"),
+            "not moved: {r:?}"
+        );
         assert_eq!(std::fs::read_to_string(&sx).unwrap(), "placeholder");
         assert_eq!(r, Reversed::default());
     }
@@ -2500,14 +3429,28 @@ mod tests {
         swap_before_perform(&files[0]);
         let entry = log.take(false).unwrap();
         let r = reverse_both(HWND::default(), entry, true);
-        assert_eq!(std::fs::read_to_string(&files[0]).unwrap(), "theirs", "the swapped-in file stays");
-        assert!(Path::new(&files[1]).exists() && Path::new(&files[2]).exists(), "the shell cancelled the rest");
+        assert_eq!(
+            std::fs::read_to_string(&files[0]).unwrap(),
+            "theirs",
+            "the swapped-in file stays"
+        );
+        assert!(
+            Path::new(&files[1]).exists() && Path::new(&files[2]).exists(),
+            "the shell cancelled the rest"
+        );
         assert!(r.done.is_empty(), "{r:?}");
-        assert!(matches!(&r.left[..], [Op::Created(v)] if v.iter().map(|(p, _)| p).eq(&files[1..])), "{r:?}");
+        assert!(
+            matches!(&r.left[..], [Op::Created(v)] if v.iter().map(|(p, _)| p).eq(&files[1..])),
+            "{r:?}"
+        );
         log.finish(false, r);
         assert!(log.take(true).is_none(), "nothing to redo");
         // The second Ctrl+Z recycles the two that are still ours.
-        let again = reverse_both(HWND::default(), log.take(false).expect("still undoable"), true);
+        let again = reverse_both(
+            HWND::default(),
+            log.take(false).expect("still undoable"),
+            true,
+        );
         let _bin = out_of_bin(&again.done);
         if again.done.is_empty() && Path::new(&files[1]).exists() {
             println!("skipped: no Recycle Bin");
@@ -2515,10 +3458,16 @@ mod tests {
         }
         assert!(!Path::new(&files[1]).exists() && !Path::new(&files[2]).exists());
         assert!(again.left.is_empty(), "{again:?}");
-        assert!(matches!(&again.done[..], [Op::Recycled(v)] if v.len() == 2), "{again:?}");
+        assert!(
+            matches!(&again.done[..], [Op::Recycled(v)] if v.len() == 2),
+            "{again:?}"
+        );
         // Out of the bin again, so the test leaves no bin items behind.
         let back = reverse_with(HWND::default(), again.done, true);
-        assert!(Path::new(&files[1]).exists() && Path::new(&files[2]).exists(), "{back:?}");
+        assert!(
+            Path::new(&files[1]).exists() && Path::new(&files[2]).exists(),
+            "{back:?}"
+        );
     }
 
     #[test]
@@ -2535,8 +3484,14 @@ mod tests {
             println!("skipped: no Recycle Bin");
             return;
         }
-        assert!(!Path::new(&here).exists(), "the file that exists still goes");
-        assert_eq!(done.iter().map(|d| d.0.clone()).collect::<Vec<_>>(), vec![here.clone()]);
+        assert!(
+            !Path::new(&here).exists(),
+            "the file that exists still goes"
+        );
+        assert_eq!(
+            done.iter().map(|d| d.0.clone()).collect::<Vec<_>>(),
+            vec![here.clone()]
+        );
         // Out of the user's bin again.
         restore(HWND::default(), &done);
         for _ in 0..50 {
@@ -2564,34 +3519,63 @@ mod tests {
         let (from, old) = (p(&d, "src\\new.txt"), p(&dst, "new.txt"));
         std::fs::write(&from, "new").unwrap();
         std::fs::write(&old, "old").unwrap();
-        std::fs::File::options().write(true).open(&old).unwrap().set_modified(SystemTime::now() - std::time::Duration::from_secs(3600)).unwrap();
-        let steps = [Step::Replace { from: from.clone(), old: old.clone(), into: dst.to_string_lossy().into_owned() }];
+        std::fs::File::options()
+            .write(true)
+            .open(&old)
+            .unwrap()
+            .set_modified(SystemTime::now() - std::time::Duration::from_secs(3600))
+            .unwrap();
+        let steps = [Step::Replace {
+            from: from.clone(),
+            old: old.clone(),
+            into: dst.to_string_lossy().into_owned(),
+        }];
         // The source goes away after the old file went and before the copy (a share gone, a stick pulled).
-        let (ops, report) = run_sync_with(HWND::default(), &steps, None, true, &|| std::fs::remove_file(&from).unwrap());
+        let (ops, report) = run_sync_with(HWND::default(), &steps, None, true, &|| {
+            std::fs::remove_file(&from).unwrap()
+        });
         let _bin = out_of_bin(&ops);
         println!("{ops:?} {report:?}");
-        assert!(Path::new(&old).exists(), "the destination lost its file and got none: {ops:?} {report:?}");
+        assert!(
+            Path::new(&old).exists(),
+            "the destination lost its file and got none: {ops:?} {report:?}"
+        );
     }
 
     /// The bin's settings decide with the drive: turned off, or smaller than the file, it takes nothing.
     #[test]
     fn the_bin_takes_a_file_only_where_it_is_on_and_large_enough() {
-        assert!(bin_holds(None, None, u64::MAX), "no settings yet: the defaults");
+        assert!(
+            bin_holds(None, None, u64::MAX),
+            "no settings yet: the defaults"
+        );
         assert!(bin_holds(Some(0), Some(100), 100 << 20));
-        assert!(!bin_holds(Some(0), Some(100), (100 << 20) + 1), "larger than the bin");
-        assert!(!bin_holds(Some(1), Some(100), 1), "turned off for the drive");
+        assert!(
+            !bin_holds(Some(0), Some(100), (100 << 20) + 1),
+            "larger than the bin"
+        );
+        assert!(
+            !bin_holds(Some(1), Some(100), 1),
+            "turned off for the drive"
+        );
         // This machine's own temp folder: a fixed drive whose bin is on (the sync tests rely on it).
         let fx = fixture("bintakes");
         let (_, dst) = replace_fixture(&fx);
         assert!(bin_takes(&format!("{dst}\\new.txt")));
         assert!(!bin_takes(r"\\server\share\a.txt") && !bin_takes(r"\\?\C:\a.txt"));
-        assert!(!bin_takes("Q:\\nowhere\\a.txt") || std::path::Path::new("Q:\\").exists(), "a drive that is not there");
+        assert!(
+            !bin_takes("Q:\\nowhere\\a.txt") || std::path::Path::new("Q:\\").exists(),
+            "a drive that is not there"
+        );
         // The sync dialog asks for every file to replace, on the window's thread.
         let at = std::time::Instant::now();
         for _ in 0..10_000 {
             assert!(bin_takes(&format!("{dst}\\new.txt")));
         }
-        println!("bin_takes: {:?} for 10,000 files of one folder", at.elapsed());
+        println!(
+            "bin_takes: {:?} for 10,000 files of one folder",
+            at.elapsed()
+        );
         assert!(at.elapsed().as_secs() < 5, "{:?}", at.elapsed());
     }
 
@@ -2606,19 +3590,42 @@ mod tests {
         std::fs::create_dir_all(fx.0.join("src")).unwrap();
         std::fs::create_dir_all(fx.0.join("dst")).unwrap();
         let (src, dst) = (p(&fx.0, "src"), p(&fx.0, "dst"));
-        let (from, old) = (format!("{src}\\\u{c9}t\u{e9}.txt"), format!("{dst}\\\u{e9}t\u{e9}.txt"));
+        let (from, old) = (
+            format!("{src}\\\u{c9}t\u{e9}.txt"),
+            format!("{dst}\\\u{e9}t\u{e9}.txt"),
+        );
         std::fs::write(&from, "new").unwrap();
         std::fs::write(&old, "old").unwrap();
-        std::fs::File::options().write(true).open(&old).unwrap().set_modified(SystemTime::now() - std::time::Duration::from_secs(3600)).unwrap();
-        let steps = [Step::Replace { from: from.clone(), old: old.clone(), into: dst.clone() }];
+        std::fs::File::options()
+            .write(true)
+            .open(&old)
+            .unwrap()
+            .set_modified(SystemTime::now() - std::time::Duration::from_secs(3600))
+            .unwrap();
+        let steps = [Step::Replace {
+            from: from.clone(),
+            old: old.clone(),
+            into: dst.clone(),
+        }];
         NO_BIN.set(true);
         let (ops, report) = run_sync_with(HWND::default(), &steps, None, true, &|| {});
         NO_BIN.set(false);
         let _bin = out_of_bin(&ops);
         println!("{ops:?} {report:?}");
-        assert_eq!(std::fs::read_to_string(&old).ok().as_deref(), Some("new"), "replaced in place: {report:?}");
-        assert_eq!(std::fs::read_dir(&dst).unwrap().count(), 1, "one file under one name");
-        assert!(ops.is_empty(), "Undo owns the newer file, which it could only delete: {ops:?}");
+        assert_eq!(
+            std::fs::read_to_string(&old).ok().as_deref(),
+            Some("new"),
+            "replaced in place: {report:?}"
+        );
+        assert_eq!(
+            std::fs::read_dir(&dst).unwrap().count(),
+            1,
+            "one file under one name"
+        );
+        assert!(
+            ops.is_empty(),
+            "Undo owns the newer file, which it could only delete: {ops:?}"
+        );
         assert_eq!((report.copied, report.replaced), (0, 1), "{report:?}");
     }
 
@@ -2638,13 +3645,29 @@ mod tests {
         let (from, old) = (p(&d, "src\\new.txt"), p(&dst, "new.txt"));
         std::fs::write(&from, "new").unwrap();
         std::fs::write(&old, "old").unwrap();
-        std::fs::File::options().write(true).open(&old).unwrap().set_modified(SystemTime::now() - std::time::Duration::from_secs(3600)).unwrap();
-        let steps = [Step::Replace { from: from.clone(), old: old.clone(), into: dst.to_string_lossy().into_owned() }];
+        std::fs::File::options()
+            .write(true)
+            .open(&old)
+            .unwrap()
+            .set_modified(SystemTime::now() - std::time::Duration::from_secs(3600))
+            .unwrap();
+        let steps = [Step::Replace {
+            from: from.clone(),
+            old: old.clone(),
+            into: dst.to_string_lossy().into_owned(),
+        }];
         let (ops, report) = run_sync_with(HWND::default(), &steps, None, true, &|| {});
         let _bin = out_of_bin(&ops);
         println!("{ops:?} {report:?}");
-        assert_eq!(std::fs::read_to_string(&old).ok().as_deref(), Some("new"), "replaced in place: {report:?}");
-        assert!(ops.is_empty(), "Undo owns the newer file, which it could only delete: {ops:?}");
+        assert_eq!(
+            std::fs::read_to_string(&old).ok().as_deref(),
+            Some("new"),
+            "replaced in place: {report:?}"
+        );
+        assert!(
+            ops.is_empty(),
+            "Undo owns the newer file, which it could only delete: {ops:?}"
+        );
         assert_eq!((report.copied, report.replaced), (0, 1), "{report:?}");
     }
 }

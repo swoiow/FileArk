@@ -20,10 +20,25 @@ use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use windows::Win32::Security::Cryptography::{BCRYPT_HASH_HANDLE, BCRYPT_SHA256_ALG_HANDLE, BCryptCreateHash, BCryptDestroyHash, BCryptFinishHash, BCryptHashData};
+use windows::Win32::Security::Cryptography::{
+    BCRYPT_HASH_HANDLE,
+    BCRYPT_SHA256_ALG_HANDLE,
+    BCryptCreateHash,
+    BCryptDestroyHash,
+    BCryptFinishHash,
+    BCryptHashData,
+};
 use windows::Win32::Storage::FileSystem::{
-    FILE_ATTRIBUTE_OFFLINE, FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS, FILE_ATTRIBUTE_RECALL_ON_OPEN, FILE_FLAG_OPEN_NO_RECALL, FILE_FLAG_OPEN_REPARSE_POINT, FILE_FLAG_SEQUENTIAL_SCAN,
-    FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    FILE_ATTRIBUTE_OFFLINE,
+    FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS,
+    FILE_ATTRIBUTE_RECALL_ON_OPEN,
+    FILE_FLAG_OPEN_NO_RECALL,
+    FILE_FLAG_OPEN_REPARSE_POINT,
+    FILE_FLAG_SEQUENTIAL_SCAN,
+    FILE_READ_ATTRIBUTES,
+    FILE_SHARE_DELETE,
+    FILE_SHARE_READ,
+    FILE_SHARE_WRITE,
 };
 
 pub type Digest = [u8; 32];
@@ -32,7 +47,9 @@ pub type Digest = [u8; 32];
 const BLOCK: usize = 1 << 20;
 
 /// File attributes of a cloud file whose data is not on this device: reading it would download it.
-pub const NOT_ON_DEVICE: u32 = FILE_ATTRIBUTE_OFFLINE.0 | FILE_ATTRIBUTE_RECALL_ON_OPEN.0 | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS.0;
+pub const NOT_ON_DEVICE: u32 = FILE_ATTRIBUTE_OFFLINE.0
+    | FILE_ATTRIBUTE_RECALL_ON_OPEN.0
+    | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS.0;
 
 /// One running hash, destroyed with it.
 struct Hash(BCRYPT_HASH_HANDLE);
@@ -41,7 +58,9 @@ impl Hash {
     fn new() -> io::Result<Hash> {
         let mut h = BCRYPT_HASH_HANDLE::default();
         // The algorithm's pseudo-handle (Windows 10): no provider to open; BCrypt allocates the hash object itself.
-        unsafe { BCryptCreateHash(BCRYPT_SHA256_ALG_HANDLE, &mut h, None, None, 0) }.ok().map_err(io::Error::other)?;
+        unsafe { BCryptCreateHash(BCRYPT_SHA256_ALG_HANDLE, &mut h, None, None, 0) }
+            .ok()
+            .map_err(io::Error::other)?;
         Ok(Hash(h))
     }
 }
@@ -66,7 +85,11 @@ pub fn file(path: &Path, limit: u64, cancel: &AtomicBool) -> io::Result<Digest> 
     let share = FILE_SHARE_READ.0 | FILE_SHARE_WRITE.0 | FILE_SHARE_DELETE.0;
     // The name itself first, for its attributes only: opening a cloud file for its data can already fetch it. A
     // link (`is_file` is false for one) is not followed.
-    let named = std::fs::OpenOptions::new().access_mode(FILE_READ_ATTRIBUTES.0).share_mode(share).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0 | FILE_FLAG_OPEN_NO_RECALL.0).open(path)?;
+    let named = std::fs::OpenOptions::new()
+        .access_mode(FILE_READ_ATTRIBUTES.0)
+        .share_mode(share)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0 | FILE_FLAG_OPEN_NO_RECALL.0)
+        .open(path)?;
     check(&named.metadata()?)?;
     read(&open(path)?, limit, cancel)
 }
@@ -74,7 +97,11 @@ pub fn file(path: &Path, limit: u64, cancel: &AtomicBool) -> io::Result<Digest> 
 /// `path` opened for shared reading, never recalled from the cloud (`read`'s callers open it so).
 pub fn open(path: &Path) -> io::Result<File> {
     let share = FILE_SHARE_READ.0 | FILE_SHARE_WRITE.0 | FILE_SHARE_DELETE.0;
-    std::fs::OpenOptions::new().read(true).share_mode(share).custom_flags(FILE_FLAG_OPEN_NO_RECALL.0 | FILE_FLAG_SEQUENTIAL_SCAN.0).open(path)
+    std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(share)
+        .custom_flags(FILE_FLAG_OPEN_NO_RECALL.0 | FILE_FLAG_SEQUENTIAL_SCAN.0)
+        .open(path)
 }
 
 /// The digest of the first `limit` bytes of `f`, an open file; see the module's comment.
@@ -137,16 +164,34 @@ mod tests {
         data.extend(vec![b'b'; 2 * BLOCK]);
         std::fs::write(&big, &data).unwrap();
         let go = AtomicBool::new(false);
-        let got = [file(&empty, u64::MAX, &go), file(&abc, 3, &go), file(&big, 1_000_000, &go), file(&big, u64::MAX, &go)];
+        let got = [
+            file(&empty, u64::MAX, &go),
+            file(&abc, 3, &go),
+            file(&big, 1_000_000, &go),
+            file(&big, u64::MAX, &go),
+        ];
         let stopped = file(&big, u64::MAX, &AtomicBool::new(true));
         let gone = file(&dir.join("missing"), u64::MAX, &go);
         let folder = file(&dir, u64::MAX, &go);
         std::fs::remove_dir_all(&dir).unwrap();
         let [empty, abc, prefix, whole] = got.map(|r| hex(&r.unwrap()));
-        assert_eq!(empty, "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
-        assert_eq!(abc, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", "the first 3 bytes");
-        assert_eq!(prefix, "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0", "a prefix that ends inside a block");
-        assert_eq!(whole, hex(&sha256(&data).unwrap()), "the whole file, block by block");
+        assert_eq!(
+            empty,
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+        assert_eq!(
+            abc, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+            "the first 3 bytes"
+        );
+        assert_eq!(
+            prefix, "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0",
+            "a prefix that ends inside a block"
+        );
+        assert_eq!(
+            whole,
+            hex(&sha256(&data).unwrap()),
+            "the whole file, block by block"
+        );
         assert_eq!(stopped.unwrap_err().kind(), io::ErrorKind::Interrupted);
         assert_eq!(gone.unwrap_err().kind(), io::ErrorKind::NotFound);
         assert!(folder.is_err(), "a folder is no file");
@@ -159,11 +204,20 @@ mod tests {
         let p = dir.join("locked.txt");
         std::fs::write(&p, b"x").unwrap();
         // Opened with no sharing at all: our shared read is refused.
-        let held = std::fs::OpenOptions::new().read(true).write(true).share_mode(0).open(&p).unwrap();
+        let held = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .share_mode(0)
+            .open(&p)
+            .unwrap();
         let locked = file(&p, u64::MAX, &AtomicBool::new(false));
         drop(held);
         // Our own sharing: the file renames while it is open.
-        let f = std::fs::OpenOptions::new().read(true).share_mode(FILE_SHARE_READ.0 | FILE_SHARE_WRITE.0 | FILE_SHARE_DELETE.0).open(&p).unwrap();
+        let f = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ.0 | FILE_SHARE_WRITE.0 | FILE_SHARE_DELETE.0)
+            .open(&p)
+            .unwrap();
         let renamed = std::fs::rename(&p, dir.join("b.txt")).is_ok();
         drop(f);
         std::fs::remove_dir_all(&dir).unwrap();

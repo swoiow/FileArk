@@ -17,30 +17,88 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
 use windows::Win32::Foundation::{
-    E_FAIL, E_INVALIDARG, E_NOINTERFACE, E_NOTIMPL, HWND, LPARAM, LRESULT, RECT, S_FALSE, SHANDLE_PTR, VARIANT_BOOL,
-    VARIANT_FALSE, VARIANT_TRUE, WPARAM,
+    E_FAIL,
+    E_INVALIDARG,
+    E_NOINTERFACE,
+    E_NOTIMPL,
+    HWND,
+    LPARAM,
+    LRESULT,
+    RECT,
+    S_FALSE,
+    SHANDLE_PTR,
+    VARIANT_BOOL,
+    VARIANT_FALSE,
+    VARIANT_TRUE,
+    WPARAM,
 };
 use windows::Win32::System::Com::{
-    CLSCTX_LOCAL_SERVER, CoCreateInstance, CoDisconnectObject, DISPATCH_FLAGS, DISPPARAMS, EXCEPINFO, IDispatch,
-    IDispatch_Impl, IServiceProvider, IServiceProvider_Impl, ITypeInfo,
+    CLSCTX_LOCAL_SERVER,
+    CoCreateInstance,
+    CoDisconnectObject,
+    DISPATCH_FLAGS,
+    DISPPARAMS,
+    EXCEPINFO,
+    IDispatch,
+    IDispatch_Impl,
+    IServiceProvider,
+    IServiceProvider_Impl,
+    ITypeInfo,
 };
 use windows::Win32::System::Ole::{IOleWindow, IOleWindow_Impl};
 use windows::Win32::System::Variant::{InitVariantFromBuffer, VARIANT};
 use windows::Win32::UI::Controls::LPFNSVADDPROPSHEETPAGE;
 use windows::Win32::UI::Shell::Common::ITEMIDLIST;
 use windows::Win32::UI::Shell::{
-    FOLDERSETTINGS, ILClone, ILFindLastID, ILGetSize, IShellBrowser, IShellView, IShellView_Impl, IShellWindows,
-    IWebBrowserApp, IWebBrowserApp_Impl, SHGetNameFromIDList, SIGDN_URL, SWC_BROWSER, ShellWindows,
     _SVGIO,
+    FOLDERSETTINGS,
+    ILClone,
+    ILFindLastID,
+    ILGetSize,
+    IShellBrowser,
+    IShellView,
+    IShellView_Impl,
+    IShellWindows,
+    IWebBrowserApp,
+    IWebBrowserApp_Impl,
+    SHGetNameFromIDList,
+    SIGDN_URL,
+    SWC_BROWSER,
+    ShellWindows,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW, GetWindowRect,
-    GetWindowThreadProcessId, HWND_MESSAGE, IsWindowVisible, MSG, PostMessageW, RegisterClassW, WINDOW_EX_STYLE,
-    WINDOW_STYLE, WM_APP, WNDCLASSW,
+    CreateWindowExW,
+    DefWindowProcW,
+    DestroyWindow,
+    DispatchMessageW,
+    GetMessageW,
+    GetWindowRect,
+    GetWindowThreadProcessId,
+    HWND_MESSAGE,
+    IsWindowVisible,
+    MSG,
+    PostMessageW,
+    RegisterClassW,
+    WINDOW_EX_STYLE,
+    WINDOW_STYLE,
+    WM_APP,
+    WNDCLASSW,
 };
-use windows::core::{BOOL, BSTR, GUID, HRESULT, IUnknownImpl, Interface, PCWSTR, Ref, Result, implement, w};
+use windows::core::{
+    BOOL,
+    BSTR,
+    GUID,
+    HRESULT,
+    IUnknownImpl,
+    Interface,
+    PCWSTR,
+    Ref,
+    Result,
+    implement,
+    w,
+};
 
-use crate::com::{ComInit, Pidl, take_cotaskmem_string};
+use crate::com::{ComInit, Hwnd, Pidl, take_cotaskmem_string};
 
 /// The folder a window shows, and its name (`LocationName`).
 #[derive(Clone)]
@@ -62,7 +120,9 @@ pub fn answers_for_folders() -> bool {
     if std::env::var(FORCE_VAR).is_ok_and(|v| v == "1") {
         return true;
     }
-    let Ok(exe) = std::env::current_exe() else { return false };
+    let Ok(exe) = std::env::current_exe() else {
+        return false;
+    };
     crate::register::is_registered(&crate::install::classes(&crate::install::reg_base()), &exe)
 }
 
@@ -86,7 +146,9 @@ impl Shared {
         let h = self.wake.load(Ordering::SeqCst);
         // A post, never a send: the entry thread may be inside a call to explorer.exe.
         if h != 0 {
-            let _ = unsafe { PostMessageW(Some(HWND(h as *mut c_void)), WM_WAKE, WPARAM(0), LPARAM(0)) };
+            let _ = unsafe {
+                PostMessageW(Some(HWND(h as *mut c_void)), WM_WAKE, WPARAM(0), LPARAM(0))
+            };
         }
     }
 }
@@ -100,7 +162,10 @@ pub struct Registrar {
 impl Registrar {
     /// Starts the entry thread for main window `owner`; it has no entry until `show` names a place.
     pub fn start(owner: HWND, on_select: OnSelect) -> Registrar {
-        let shared = Arc::new(Shared { wanted: Mutex::default(), wake: AtomicIsize::new(0) });
+        let shared = Arc::new(Shared {
+            wanted: Mutex::default(),
+            wake: AtomicIsize::new(0),
+        });
         let (tx, done) = mpsc::channel();
         let (s, owner) = (shared.clone(), owner.0 as isize);
         std::thread::spawn(move || {
@@ -128,7 +193,12 @@ thread_local! {
     static PENDING: Cell<bool> = const { Cell::new(false) };
 }
 
-unsafe extern "system" fn wake_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+unsafe extern "system" fn wake_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
     if msg == WM_WAKE {
         PENDING.set(true);
         return LRESULT(0);
@@ -139,11 +209,28 @@ unsafe extern "system" fn wake_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam
 fn run(owner: HWND, shared: &Shared, on_select: OnSelect) {
     let _com = ComInit::sta();
     let class = w!("RexplorerShellWindows");
-    let wc = WNDCLASSW { lpfnWndProc: Some(wake_proc), lpszClassName: class, ..Default::default() };
+    let wc = WNDCLASSW {
+        lpfnWndProc: Some(wake_proc),
+        lpszClassName: class,
+        ..Default::default()
+    };
     // Fails harmlessly when a previous entry thread of this process registered it.
     unsafe { RegisterClassW(&wc) };
     let Ok(wake) = (unsafe {
-        CreateWindowExW(WINDOW_EX_STYLE(0), class, PCWSTR::null(), WINDOW_STYLE(0), 0, 0, 0, 0, Some(HWND_MESSAGE), None, None, None)
+        CreateWindowExW(
+            WINDOW_EX_STYLE(0),
+            class,
+            PCWSTR::null(),
+            WINDOW_STYLE(0),
+            0,
+            0,
+            0,
+            0,
+            Some(HWND_MESSAGE),
+            None,
+            None,
+            None,
+        )
     }) else {
         return;
     };
@@ -158,7 +245,11 @@ fn run(owner: HWND, shared: &Shared, on_select: OnSelect) {
                 let w = shared.wanted.lock().unwrap_or_else(|e| e.into_inner());
                 (w.place.clone(), w.quit)
             };
-            entry.update(owner, place.filter(|_| !quit && answers_for_folders()), &on_select);
+            entry.update(
+                owner,
+                place.filter(|_| !quit && answers_for_folders()),
+                &on_select,
+            );
             if quit {
                 break 'messages;
             }
@@ -194,7 +285,13 @@ fn step(at: Option<&[u8]>, want: Option<&[u8]>) -> Step {
 }
 
 fn bytes(p: &Pidl) -> Vec<u8> {
-    unsafe { std::slice::from_raw_parts(p.as_ptr() as *const u8, ILGetSize(Some(p.as_ptr())) as usize) }.to_vec()
+    unsafe {
+        std::slice::from_raw_parts(
+            p.as_ptr() as *const u8,
+            ILGetSize(Some(p.as_ptr())) as usize,
+        )
+    }
+    .to_vec()
 }
 
 /// Whether two PIDLs are the same ID list (the entry's folder is a copy of the tab's own).
@@ -231,7 +328,10 @@ impl Entry {
         match step {
             Step::Keep | Step::Revoke => {}
             Step::Navigate => {
-                let moved = self.windows.as_ref().map(|w| location(&place.folder).and_then(|loc| unsafe { w.OnNavigate(self.cookie, &loc) }));
+                let moved = self.windows.as_ref().map(|w| {
+                    location(&place.folder)
+                        .and_then(|loc| unsafe { w.OnNavigate(self.cookie, &loc) })
+                });
                 // explorer.exe restarted (its list is gone with it): a new entry in the new one.
                 if !matches!(moved, Some(Ok(()))) {
                     self.revoke();
@@ -248,11 +348,18 @@ impl Entry {
 
     fn register(&mut self, owner: HWND, place: &Place, on_select: &OnSelect) -> Result<()> {
         unsafe {
-            let windows: IShellWindows = CoCreateInstance(&ShellWindows, None, CLSCTX_LOCAL_SERVER)?;
+            let windows: IShellWindows =
+                CoCreateInstance(&ShellWindows, None, CLSCTX_LOCAL_SERVER)?;
             let loc = location(&place.folder)?;
             let thread = GetWindowThreadProcessId(owner, None);
-            let pending = windows.RegisterPending(thread as i32, &loc, &VARIANT::default(), SWC_BROWSER)?;
-            let view: IWebBrowserApp = Browser { owner, shown: self.shown.clone(), on_select: on_select.clone() }.into();
+            let pending =
+                windows.RegisterPending(thread as i32, &loc, &VARIANT::default(), SWC_BROWSER)?;
+            let view: IWebBrowserApp = Browser {
+                owner: owner.into(),
+                shown: self.shown.clone(),
+                on_select: on_select.clone(),
+            }
+            .into();
             let cookie = match windows.Register(&view, owner.0 as isize as i32, SWC_BROWSER) {
                 Ok(c) => c,
                 Err(e) => {
@@ -293,7 +400,8 @@ impl Entry {
 // Not agile: every call comes through a proxy onto the entry thread, which owns it.
 #[implement(IWebBrowserApp, IServiceProvider, Agile = false)]
 struct Browser {
-    owner: HWND,
+    // As an integer (`Hwnd`): 0.101's #[implement] requires Send + Sync, which HWND is not.
+    owner: Hwnd,
     shown: Arc<Mutex<Option<Place>>>,
     on_select: OnSelect,
 }
@@ -302,19 +410,23 @@ struct Browser {
 /// item to another folder. Only `SelectItem` does anything.
 #[implement(IShellView, IOleWindow, Agile = false)]
 struct FolderView {
-    owner: HWND,
+    owner: Hwnd,
     folder: Pidl,
     on_select: OnSelect,
 }
 
 impl Browser {
     fn place(&self) -> Result<Place> {
-        self.shown.lock().unwrap_or_else(|e| e.into_inner()).clone().ok_or_else(|| E_FAIL.into())
+        self.shown
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+            .ok_or_else(|| E_FAIL.into())
     }
 
     fn rect(&self) -> Result<RECT> {
         let mut r = RECT::default();
-        unsafe { GetWindowRect(self.owner, &mut r)? };
+        unsafe { GetWindowRect(self.owner.get(), &mut r)? };
         Ok(r)
     }
 }
@@ -334,10 +446,27 @@ impl IDispatch_Impl for Browser_Impl {
     fn GetTypeInfo(&self, _: u32, _: u32) -> Result<ITypeInfo> {
         Err(E_NOTIMPL.into())
     }
-    fn GetIDsOfNames(&self, _: *const GUID, _: *const PCWSTR, _: u32, _: u32, _: *mut i32) -> Result<()> {
+    fn GetIDsOfNames(
+        &self,
+        _: *const GUID,
+        _: *const PCWSTR,
+        _: u32,
+        _: u32,
+        _: *mut i32,
+    ) -> Result<()> {
         Err(E_NOTIMPL.into())
     }
-    fn Invoke(&self, _: i32, _: *const GUID, _: u32, _: DISPATCH_FLAGS, _: *const DISPPARAMS, _: *mut VARIANT, _: *mut EXCEPINFO, _: *mut u32) -> Result<()> {
+    fn Invoke(
+        &self,
+        _: i32,
+        _: *const GUID,
+        _: u32,
+        _: DISPATCH_FLAGS,
+        _: *const DISPPARAMS,
+        _: *mut VARIANT,
+        _: *mut EXCEPINFO,
+        _: *mut u32,
+    ) -> Result<()> {
         Err(E_NOTIMPL.into())
     }
 }
@@ -356,7 +485,14 @@ impl windows::Win32::UI::Shell::IWebBrowser_Impl for Browser_Impl {
     fn GoSearch(&self) -> Result<()> {
         Err(E_NOTIMPL.into())
     }
-    fn Navigate(&self, _: &BSTR, _: *const VARIANT, _: *const VARIANT, _: *const VARIANT, _: *const VARIANT) -> Result<()> {
+    fn Navigate(
+        &self,
+        _: &BSTR,
+        _: *const VARIANT,
+        _: *const VARIANT,
+        _: *const VARIANT,
+        _: *const VARIANT,
+    ) -> Result<()> {
         Err(E_NOTIMPL.into())
     }
     fn Refresh(&self) -> Result<()> {
@@ -440,7 +576,7 @@ impl IWebBrowserApp_Impl for Browser_Impl {
         Ok(BSTR::from("rexplorer"))
     }
     fn HWND(&self) -> Result<SHANDLE_PTR> {
-        Ok(SHANDLE_PTR(self.owner.0 as isize))
+        Ok(SHANDLE_PTR(self.owner.0))
     }
     fn FullName(&self) -> Result<BSTR> {
         Err(E_NOTIMPL.into())
@@ -449,7 +585,11 @@ impl IWebBrowserApp_Impl for Browser_Impl {
         Err(E_NOTIMPL.into())
     }
     fn Visible(&self) -> Result<VARIANT_BOOL> {
-        Ok(if unsafe { IsWindowVisible(self.owner) }.as_bool() { VARIANT_TRUE } else { VARIANT_FALSE })
+        Ok(if unsafe { IsWindowVisible(self.owner.get()) }.as_bool() {
+            VARIANT_TRUE
+        } else {
+            VARIANT_FALSE
+        })
     }
     fn SetVisible(&self, _: VARIANT_BOOL) -> Result<()> {
         Err(E_NOTIMPL.into())
@@ -490,7 +630,12 @@ impl IWebBrowserApp_Impl for Browser_Impl {
 impl IServiceProvider_Impl for Browser_Impl {
     /// Every service is the folder view or this object: the API asks for the view (SID_SFolderView) as an IShellView.
     fn QueryService(&self, _: *const GUID, riid: *const GUID, out: *mut *mut c_void) -> Result<()> {
-        let view: IShellView = FolderView { owner: self.owner, folder: self.place()?.folder, on_select: self.on_select.clone() }.into();
+        let view: IShellView = FolderView {
+            owner: self.owner,
+            folder: self.place()?.folder,
+            on_select: self.on_select.clone(),
+        }
+        .into();
         if unsafe { view.query(riid, out) }.is_ok() {
             return Ok(());
         }
@@ -502,7 +647,7 @@ impl IServiceProvider_Impl for Browser_Impl {
 #[allow(non_snake_case)]
 impl IOleWindow_Impl for FolderView_Impl {
     fn GetWindow(&self) -> Result<HWND> {
-        Ok(self.owner)
+        Ok(self.owner.get())
     }
     fn ContextSensitiveHelp(&self, _: BOOL) -> Result<()> {
         Ok(())
@@ -511,7 +656,10 @@ impl IOleWindow_Impl for FolderView_Impl {
 
 #[allow(non_snake_case)]
 impl IShellView_Impl for FolderView_Impl {
-    fn TranslateAccelerator(&self, _: *const windows::Win32::UI::WindowsAndMessaging::MSG) -> HRESULT {
+    fn TranslateAccelerator(
+        &self,
+        _: *const windows::Win32::UI::WindowsAndMessaging::MSG,
+    ) -> HRESULT {
         S_FALSE
     }
     fn EnableModeless(&self, _: BOOL) -> Result<()> {
@@ -523,7 +671,13 @@ impl IShellView_Impl for FolderView_Impl {
     fn Refresh(&self) -> Result<()> {
         Ok(())
     }
-    fn CreateViewWindow(&self, _: Ref<IShellView>, _: *const FOLDERSETTINGS, _: Ref<IShellBrowser>, _: *const RECT) -> Result<HWND> {
+    fn CreateViewWindow(
+        &self,
+        _: Ref<IShellView>,
+        _: *const FOLDERSETTINGS,
+        _: Ref<IShellBrowser>,
+        _: *const RECT,
+    ) -> Result<HWND> {
         Err(E_NOTIMPL.into())
     }
     fn DestroyViewWindow(&self) -> Result<()> {
@@ -576,9 +730,17 @@ mod tests {
         let (a, b) = ([1u8, 2, 0, 0].as_slice(), [3u8, 4, 0, 0].as_slice());
         assert_eq!(step(None, None), Step::Keep);
         assert_eq!(step(None, Some(a)), Step::Register);
-        assert_eq!(step(Some(a), Some(a)), Step::Keep, "a reload or a tab at the same folder");
+        assert_eq!(
+            step(Some(a), Some(a)),
+            Step::Keep,
+            "a reload or a tab at the same folder"
+        );
         assert_eq!(step(Some(a), Some(b)), Step::Navigate);
-        assert_eq!(step(Some(a), None), Step::Revoke, "Home, results, an archive, or no longer the folder handler");
+        assert_eq!(
+            step(Some(a), None),
+            Step::Revoke,
+            "Home, results, an archive, or no longer the folder handler"
+        );
     }
 
     #[test]
@@ -587,7 +749,16 @@ mod tests {
         let parse = |s: &str| {
             let w = windows::core::HSTRING::from(s);
             let mut p = std::ptr::null_mut();
-            unsafe { windows::Win32::UI::Shell::SHParseDisplayName(PCWSTR(w.as_ptr()), None, &mut p, 0, None) }.unwrap();
+            unsafe {
+                windows::Win32::UI::Shell::SHParseDisplayName(
+                    PCWSTR(w.as_ptr()),
+                    None,
+                    &mut p,
+                    0,
+                    None,
+                )
+            }
+            .unwrap();
             unsafe { Pidl::from_raw(p) }
         };
         let windir = std::env::var("WINDIR").unwrap();

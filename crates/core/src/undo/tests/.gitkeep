@@ -1,0 +1,3 @@
+Keeps src/undo/tests/ present so the #[path = "../../../tests/common/dialogs.rs"]
+in undo.rs can traverse it on filesystems/toolchains that do not resolve
+through a missing directory (Rust 1.100.1 on Linux).

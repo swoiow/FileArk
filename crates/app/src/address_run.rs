@@ -12,7 +12,6 @@ use std::path::{Path, PathBuf};
 
 use super::*;
 
-
 /// What a name without an extension of its own may mean, in the order Windows tries them.
 const PROGRAM_EXTS: [&str; 4] = ["exe", "com", "bat", "cmd"];
 
@@ -20,12 +19,117 @@ const PROGRAM_EXTS: [&str; 4] = ["exe", "com", "bat", "cmd"];
 /// the disk images that mount and autorun): opening one of these starts code, so a relative path to one is never opened
 /// from here. Windows' own `AssocIsDangerous` is asked too (`World::dangerous`); either one refuses.
 const RUNS_CODE: &[&str] = &[
-    "ade", "adp", "app", "appinstaller", "application", "appref-ms", "appx", "appxbundle", "asp", "bas", "bat", "cer", "chm", "cmd", "cnt", "com", "cpl", "crt", "csh", "der",
-    "diagcab", "exe", "fxp", "gadget", "grp", "hlp", "hpj", "hta", "img", "inf", "ins", "iso", "isp", "its", "jar", "jnlp", "js", "jse", "ksh", "library-ms", "lnk", "mad",
-    "maf", "mag", "mam", "maq", "mar", "mas", "mat", "mau", "mav", "maw", "mcf", "mda", "mdb", "mde", "mdt", "mdw", "mdz", "msc", "msh", "msh1", "msh1xml", "msh2", "msh2xml",
-    "mshxml", "msi", "msix", "msixbundle", "msp", "mst", "ops", "osd", "pcd", "pif", "plg", "prf", "prg", "ps1", "ps1xml", "ps2", "ps2xml", "psc1", "psc2", "psm1", "pst", "py",
-    "pyw", "reg", "scf", "scr", "sct", "searchconnector-ms", "settingcontent-ms", "shs", "url", "vb", "vbe", "vbp", "vbs", "vhd", "vhdx", "vsmacros", "vsw", "website", "ws",
-    "wsc", "wsf", "wsh", "xll", "xnk",
+    "ade",
+    "adp",
+    "app",
+    "appinstaller",
+    "application",
+    "appref-ms",
+    "appx",
+    "appxbundle",
+    "asp",
+    "bas",
+    "bat",
+    "cer",
+    "chm",
+    "cmd",
+    "cnt",
+    "com",
+    "cpl",
+    "crt",
+    "csh",
+    "der",
+    "diagcab",
+    "exe",
+    "fxp",
+    "gadget",
+    "grp",
+    "hlp",
+    "hpj",
+    "hta",
+    "img",
+    "inf",
+    "ins",
+    "iso",
+    "isp",
+    "its",
+    "jar",
+    "jnlp",
+    "js",
+    "jse",
+    "ksh",
+    "library-ms",
+    "lnk",
+    "mad",
+    "maf",
+    "mag",
+    "mam",
+    "maq",
+    "mar",
+    "mas",
+    "mat",
+    "mau",
+    "mav",
+    "maw",
+    "mcf",
+    "mda",
+    "mdb",
+    "mde",
+    "mdt",
+    "mdw",
+    "mdz",
+    "msc",
+    "msh",
+    "msh1",
+    "msh1xml",
+    "msh2",
+    "msh2xml",
+    "mshxml",
+    "msi",
+    "msix",
+    "msixbundle",
+    "msp",
+    "mst",
+    "ops",
+    "osd",
+    "pcd",
+    "pif",
+    "plg",
+    "prf",
+    "prg",
+    "ps1",
+    "ps1xml",
+    "ps2",
+    "ps2xml",
+    "psc1",
+    "psc2",
+    "psm1",
+    "pst",
+    "py",
+    "pyw",
+    "reg",
+    "scf",
+    "scr",
+    "sct",
+    "searchconnector-ms",
+    "settingcontent-ms",
+    "shs",
+    "url",
+    "vb",
+    "vbe",
+    "vbp",
+    "vbs",
+    "vhd",
+    "vhdx",
+    "vsmacros",
+    "vsw",
+    "website",
+    "ws",
+    "wsc",
+    "wsf",
+    "wsh",
+    "xll",
+    "xnk",
 ];
 
 /// The desktop's own places and the known folders, by their English names and their `shell:` names: typing one of
@@ -52,7 +156,10 @@ enum Typed {
     Go,
     Link(String),
     File(PathBuf),
-    Program { exe: PathBuf, args: String },
+    Program {
+        exe: PathBuf,
+        args: String,
+    },
     /// A place for the navigation: a folder by its path, or one typed by its shown name as its `shell:` name.
     Place(String),
 }
@@ -93,21 +200,32 @@ fn is_drive_path(s: &str) -> bool {
 /// `http:`... links: one of the schemes of `cli::LINKS`, something after it, and no space or control character.
 fn link(text: &str) -> Option<String> {
     let lower = text.to_ascii_lowercase();
-    let ok = rexplorer_core::cli::LINKS.iter().any(|s| lower.strip_prefix(s).and_then(|r| r.strip_prefix(':')).is_some_and(|rest| !rest.is_empty()));
+    let ok = rexplorer_core::cli::LINKS.iter().any(|s| {
+        lower
+            .strip_prefix(s)
+            .and_then(|r| r.strip_prefix(':'))
+            .is_some_and(|rest| !rest.is_empty())
+    });
     (ok && !text.chars().any(|c| c.is_whitespace() || c.is_control())).then(|| text.to_string())
 }
 
 /// `scheme:...` (two letters or more before the colon, so not a drive), a UNC or rooted path, a `shell:` or `::{}` name:
 /// places for the navigation, which never come here.
 fn elsewhere(text: &str) -> bool {
-    let scheme = text.split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '+' | '.' | '-'))).next().unwrap_or("");
-    text.starts_with(['\\', '/']) || text.starts_with("::") || (scheme.len() >= 2 && text[scheme.len()..].starts_with(':'))
+    let scheme = text
+        .split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '+' | '.' | '-')))
+        .next()
+        .unwrap_or("");
+    text.starts_with(['\\', '/'])
+        || text.starts_with("::")
+        || (scheme.len() >= 2 && text[scheme.len()..].starts_with(':'))
 }
 
 /// A name Windows would open under another name: a part ending in a dot or a space (`x.cmd.`, `"x.cmd "`), which
 /// Windows drops, so the extension judged would not be the one opened.
 fn renamed_by_windows(p: &str) -> bool {
-    p.split(['\\', '/']).any(|part| !matches!(part, "" | "." | "..") && part.ends_with(['.', ' ']))
+    p.split(['\\', '/'])
+        .any(|part| !matches!(part, "" | "." | "..") && part.ends_with(['.', ' ']))
 }
 
 /// The first word of `text` (a quoted one runs to its closing quote) and what follows it, trimmed.
@@ -131,20 +249,36 @@ fn is_bare(name: &str) -> bool {
 
 /// The file names to try for program `name`: itself when it has a program extension, else with each added.
 fn candidates(name: &str) -> Vec<String> {
-    let has = Path::new(name).extension().is_some_and(|e| PROGRAM_EXTS.contains(&e.to_string_lossy().to_lowercase().as_str()));
-    if has { vec![name.to_string()] } else { PROGRAM_EXTS.iter().map(|e| format!("{name}.{e}")).collect() }
+    let has = Path::new(name)
+        .extension()
+        .is_some_and(|e| PROGRAM_EXTS.contains(&e.to_string_lossy().to_lowercase().as_str()));
+    if has {
+        vec![name.to_string()]
+    } else {
+        PROGRAM_EXTS.iter().map(|e| format!("{name}.{e}")).collect()
+    }
 }
 
 /// The program Windows finds for `name`: its App Paths entry, then the folders of PATH, which are trusted as Windows
 /// trusts them (the folder shown is searched only when PATH names it). Never a folder that is not an absolute drive
 /// path (`.`, relative entries), never a network one.
 fn find_program(name: &str, w: &dyn World) -> Option<PathBuf> {
-    let exe = if Path::new(name).extension().is_some_and(|e| e.eq_ignore_ascii_case("exe")) { name.to_string() } else { format!("{name}.exe") };
-    if let Some(p) = w.app_path(&exe).filter(|p| is_drive_path(&p.to_string_lossy()) && !w.is_remote(p) && w.is_file(p)) {
+    let exe = if Path::new(name).extension().is_some_and(|e| e.eq_ignore_ascii_case("exe")) {
+        name.to_string()
+    } else {
+        format!("{name}.exe")
+    };
+    if let Some(p) = w
+        .app_path(&exe)
+        .filter(|p| is_drive_path(&p.to_string_lossy()) && !w.is_remote(p) && w.is_file(p))
+    {
         return Some(p);
     }
     let names = candidates(name);
-    w.path_dirs().into_iter().filter(|d| is_drive_path(&d.to_string_lossy()) && !w.is_remote(d)).find_map(|d| names.iter().map(|n| d.join(n)).find(|p| w.is_file(p)))
+    w.path_dirs()
+        .into_iter()
+        .filter(|d| is_drive_path(&d.to_string_lossy()) && !w.is_remote(d))
+        .find_map(|d| names.iter().map(|n| d.join(n)).find(|p| w.is_file(p)))
 }
 
 /// What Enter on `text` (trimmed, `%VARS%` expanded) means, `cwd` being the file system folder shown, if any.
@@ -160,18 +294,26 @@ fn classify(text: &str, cwd: Option<&Path>, w: &dyn World) -> Typed {
         return Typed::Go;
     }
     let cwd = cwd.filter(|c| is_drive_path(&c.to_string_lossy()) && !w.is_remote(c));
-    let Some((first, args)) = split_first(text) else { return Typed::Go };
+    let Some((first, args)) = split_first(text) else {
+        return Typed::Go;
+    };
     // The whole text as a path: a drive path, or a name below the folder shown (nothing with a `:` or a wildcard).
     let whole = text.strip_prefix('"').and_then(|t| t.strip_suffix('"')).unwrap_or(text);
     // Not a name Windows reads otherwise: no stream (`x.txt:y.cmd`, `x.cmd::$DATA`), no trailing dot or space.
     let target = match whole {
-        s if s.chars().any(|c| matches!(c, '<' | '>' | '|' | '?' | '*' | '"')) || renamed_by_windows(s) => None,
+        s if s.chars().any(|c| matches!(c, '<' | '>' | '|' | '?' | '*' | '"'))
+            || renamed_by_windows(s) =>
+        {
+            None
+        }
         s if is_drive_path(s) && !s[2..].contains(':') => Some((PathBuf::from(s), true)),
         s if s.contains(':') => None,
         s => cwd.map(|c| (c.join(s), false)),
     };
     // An 8.3 name keeps only three letters of the extension: the long name is the one judged.
-    let target = target.filter(|(p, _)| !w.is_remote(p)).map(|(p, abs)| (w.long_path(&p).unwrap_or(p), abs));
+    let target = target
+        .filter(|(p, _)| !w.is_remote(p))
+        .map(|(p, abs)| (w.long_path(&p).unwrap_or(p), abs));
     // A folder wins over a program or a file of the same name: the navigation gets its path, not the text.
     if let Some((p, _)) = target.as_ref().filter(|(p, _)| w.is_dir(p)) {
         return Typed::Place(p.to_string_lossy().into_owned());
@@ -183,7 +325,10 @@ fn classify(text: &str, cwd: Option<&Path>, w: &dyn World) -> Typed {
     if is_bare(&first)
         && let Some(exe) = find_program(&first, w)
     {
-        return Typed::Program { exe, args: args.to_string() };
+        return Typed::Program {
+            exe,
+            args: args.to_string(),
+        };
     }
     if let Some((p, absolute)) = target
         && w.is_file(&p)
@@ -194,8 +339,16 @@ fn classify(text: &str, cwd: Option<&Path>, w: &dyn World) -> Typed {
     }
     // A program by its full path, with arguments (without them the whole text above is the file).
     let exe = PathBuf::from(&first);
-    if is_drive_path(&first) && !args.is_empty() && !w.is_remote(&exe) && w.is_file(&exe) && runs_code(&exe, w) {
-        return Typed::Program { exe, args: args.to_string() };
+    if is_drive_path(&first)
+        && !args.is_empty()
+        && !w.is_remote(&exe)
+        && w.is_file(&exe)
+        && runs_code(&exe, w)
+    {
+        return Typed::Program {
+            exe,
+            args: args.to_string(),
+        };
     }
     Typed::Go
 }
@@ -205,7 +358,10 @@ struct Real;
 impl World for Real {
     // A local path only (the caller leaves network ones out): the shell is asked about a file on this thread.
     fn is_dir(&self, p: &Path) -> bool {
-        std::fs::metadata(p).is_ok_and(|m| m.is_dir()) || (self.is_file(p) && (rexplorer_core::archive::is_rar(p) || ShellFolder::parse(&p.to_string_lossy()).is_ok()))
+        std::fs::metadata(p).is_ok_and(|m| m.is_dir())
+            || (self.is_file(p)
+                && (rexplorer_core::archive::is_rar(p)
+                    || ShellFolder::parse(&p.to_string_lossy()).is_ok()))
     }
 
     // A Store alias (wt.exe) is a reparse point `metadata` cannot follow: it exists for `symlink_metadata`.
@@ -219,29 +375,55 @@ impl World for Real {
 
     fn app_path(&self, name: &str) -> Option<PathBuf> {
         use windows::Win32::System::Registry::{RRF_RT_REG_EXPAND_SZ, RRF_RT_REG_SZ, RegGetValueW};
-        let key = HSTRING::from(format!(r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\{name}"));
-        app_path_roots(rexplorer_core::elevation::is_elevated()).iter().find_map(|&root| {
-            let mut buf = vec![0u16; 1024];
-            let mut cb = (buf.len() * 2) as u32;
-            let flags = RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ;
-            unsafe { RegGetValueW(root, &key, PCWSTR::null(), flags, None, Some(buf.as_mut_ptr().cast()), Some(&mut cb)) }.ok().ok()?;
-            let s = String::from_utf16_lossy(&buf[..buf.iter().position(|&c| c == 0).unwrap_or(buf.len())]);
-            Some(PathBuf::from(s.trim().trim_matches('"')))
-        })
+        let key = HSTRING::from(format!(
+            r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\{name}"
+        ));
+        app_path_roots(rexplorer_core::elevation::is_elevated())
+            .iter()
+            .find_map(|&root| {
+                let mut buf = vec![0u16; 1024];
+                let mut cb = (buf.len() * 2) as u32;
+                let flags = RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ;
+                unsafe {
+                    RegGetValueW(
+                        root,
+                        &key,
+                        PCWSTR::null(),
+                        flags,
+                        None,
+                        Some(buf.as_mut_ptr().cast()),
+                        Some(&mut cb),
+                    )
+                }
+                .ok()
+                .ok()?;
+                let s = String::from_utf16_lossy(
+                    &buf[..buf.iter().position(|&c| c == 0).unwrap_or(buf.len())],
+                );
+                Some(PathBuf::from(s.trim().trim_matches('"')))
+            })
     }
 
     fn path_dirs(&self) -> Vec<PathBuf> {
-        std::env::var_os("PATH").map(|p| std::env::split_paths(&p).collect()).unwrap_or_default()
+        std::env::var_os("PATH")
+            .map(|p| std::env::split_paths(&p).collect())
+            .unwrap_or_default()
     }
 
     fn dangerous(&self, ext: &str) -> bool {
-        unsafe { windows::Win32::UI::Shell::AssocIsDangerous(&HSTRING::from(format!(".{ext}"))) }.as_bool()
+        unsafe { windows::Win32::UI::Shell::AssocIsDangerous(&HSTRING::from(format!(".{ext}"))) }
+            .as_bool()
     }
 
     // Names only: the places are resolved in the namespace (nav::shown_name), nothing is listed or reached on a network.
     fn place(&self, text: &str) -> Option<String> {
         let text = text.to_lowercase();
-        PLACES.iter().find(|(english, shell)| english.to_lowercase() == text || nav::shown_name(shell).to_lowercase() == text).map(|(_, shell)| shell.to_string())
+        PLACES
+            .iter()
+            .find(|(english, shell)| {
+                english.to_lowercase() == text || nav::shown_name(shell).to_lowercase() == text
+            })
+            .map(|(_, shell)| shell.to_string())
     }
 
     fn long_path(&self, p: &Path) -> Option<PathBuf> {
@@ -257,7 +439,11 @@ impl World for Real {
 /// the user can write.
 fn app_path_roots(elevated: bool) -> &'static [windows::Win32::System::Registry::HKEY] {
     use windows::Win32::System::Registry::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
-    if elevated { &[HKEY_LOCAL_MACHINE] } else { &[HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE] }
+    if elevated {
+        &[HKEY_LOCAL_MACHINE]
+    } else {
+        &[HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE]
+    }
 }
 
 /// `fallback::shell_open` on a worker (a Store alias can take a while).
@@ -265,7 +451,8 @@ fn start(hwnd: HWND, file: String, params: String, dir: String) {
     let owner = hwnd.0 as isize;
     std::thread::spawn(move || {
         let _com = ComInit::sta();
-        let _ = rexplorer_core::fallback::shell_open(HWND(owner as *mut c_void), &file, &params, &dir);
+        let _ =
+            rexplorer_core::fallback::shell_open(HWND(owner as *mut c_void), &file, &params, &dir);
     });
 }
 
@@ -284,13 +471,25 @@ unsafe fn folder_shown(app: *mut App) -> Option<PathBuf> {
 /// name) and returns true, or false when it is for the navigation. THE ONLY CALLER IS `CMD_ENTER` in main.rs.
 pub(crate) unsafe fn run_typed(app: *mut App, text: &str) -> bool {
     let cwd = folder_shown(app);
-    let start_dir = || cwd.clone().map(|c| c.to_string_lossy().into_owned()).or_else(|| panes::known_folder(&windows::Win32::UI::Shell::FOLDERID_Profile)).unwrap_or_default();
+    let start_dir = || {
+        cwd.clone()
+            .map(|c| c.to_string_lossy().into_owned())
+            .or_else(|| panes::known_folder(&windows::Win32::UI::Shell::FOLDERID_Profile))
+            .unwrap_or_default()
+    };
     let hwnd = (*app).hwnd;
     match classify(text, cwd.as_deref(), &Real) {
         Typed::Go => return false,
         Typed::Link(url) => start(hwnd, url, String::new(), String::new()),
-        Typed::File(p) => start(hwnd, p.to_string_lossy().into_owned(), String::new(), start_dir()),
-        Typed::Program { exe, args } => start(hwnd, exe.to_string_lossy().into_owned(), args, start_dir()),
+        Typed::File(p) => start(
+            hwnd,
+            p.to_string_lossy().into_owned(),
+            String::new(),
+            start_dir(),
+        ),
+        Typed::Program { exe, args } => {
+            start(hwnd, exe.to_string_lossy().into_owned(), args, start_dir())
+        }
         Typed::Place(name) => go(app, nav::Target::Name(name), nav::History::Push),
     }
     true
@@ -298,8 +497,9 @@ pub(crate) unsafe fn run_typed(app: *mut App, text: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use std::collections::HashSet;
+
+    use super::*;
 
     /// A path as one comparable text: lowercase, `\`, `.` and `..` folded away, no trailing `\`.
     fn clean(p: &Path) -> String {
@@ -359,7 +559,10 @@ mod tests {
             self.places.iter().find(|p| p.0 == text.to_lowercase()).map(|p| p.1.to_string())
         }
         fn long_path(&self, p: &Path) -> Option<PathBuf> {
-            self.longs.iter().find(|l| clean(Path::new(l.0)) == clean(p)).map(|l| PathBuf::from(l.1))
+            self.longs
+                .iter()
+                .find(|l| clean(Path::new(l.0)) == clean(p))
+                .map(|l| PathBuf::from(l.1))
         }
     }
 
@@ -383,7 +586,12 @@ mod tests {
             apps: vec![("app.exe", r"C:\Tools\app.exe")],
             // The folder shown is not on PATH.
             path: vec![r"C:\Windows\System32"],
-            places: vec![("this pc", "shell:MyComputerFolder"), ("control panel", "shell:ControlPanelFolder"), ("documents", "shell:Personal"), ("este equipo", "shell:MyComputerFolder")],
+            places: vec![
+                ("this pc", "shell:MyComputerFolder"),
+                ("control panel", "shell:ControlPanelFolder"),
+                ("documents", "shell:Personal"),
+                ("este equipo", "shell:MyComputerFolder"),
+            ],
             ..Default::default()
         }
     }
@@ -400,23 +608,64 @@ mod tests {
 
     #[test]
     fn a_program_name_resolves_through_app_paths_then_path_with_its_arguments() {
-        assert_eq!(run("notepad"), Typed::Program { exe: exe(r"C:\Windows\System32\notepad.exe"), args: String::new() });
-        assert_eq!(run("cmd /k dir"), Typed::Program { exe: exe(r"C:\Windows\System32\cmd.exe"), args: "/k dir".into() });
-        assert_eq!(run("app"), Typed::Program { exe: exe(r"C:\Tools\app.exe"), args: String::new() }, "App Paths: a program that is not on PATH");
-        assert_eq!(run(r#""notepad" "a b.txt""#), Typed::Program { exe: exe(r"C:\Windows\System32\notepad.exe"), args: r#""a b.txt""#.into() });
+        assert_eq!(
+            run("notepad"),
+            Typed::Program {
+                exe: exe(r"C:\Windows\System32\notepad.exe"),
+                args: String::new()
+            }
+        );
+        assert_eq!(
+            run("cmd /k dir"),
+            Typed::Program {
+                exe: exe(r"C:\Windows\System32\cmd.exe"),
+                args: "/k dir".into()
+            }
+        );
+        assert_eq!(
+            run("app"),
+            Typed::Program {
+                exe: exe(r"C:\Tools\app.exe"),
+                args: String::new()
+            },
+            "App Paths: a program that is not on PATH"
+        );
+        assert_eq!(
+            run(r#""notepad" "a b.txt""#),
+            Typed::Program {
+                exe: exe(r"C:\Windows\System32\notepad.exe"),
+                args: r#""a b.txt""#.into()
+            }
+        );
     }
 
     #[test]
     fn the_folder_shown_is_never_searched_for_being_shown() {
         // cmd.exe is planted in the folder shown, which is not on PATH: `cmd` is System32's, `evil` is nothing.
-        assert_eq!(run("cmd"), Typed::Program { exe: exe(r"C:\Windows\System32\cmd.exe"), args: String::new() });
-        assert_eq!(run("cmd.exe"), Typed::Program { exe: exe(r"C:\Windows\System32\cmd.exe"), args: String::new() });
+        assert_eq!(
+            run("cmd"),
+            Typed::Program {
+                exe: exe(r"C:\Windows\System32\cmd.exe"),
+                args: String::new()
+            }
+        );
+        assert_eq!(
+            run("cmd.exe"),
+            Typed::Program {
+                exe: exe(r"C:\Windows\System32\cmd.exe"),
+                args: String::new()
+            }
+        );
         assert_eq!(run("evil"), Typed::Go);
         // A relative PATH entry or "." is not the folder shown either.
         for dir in ["", ".", "work", r".\"] {
             let mut w = world();
             w.path = vec![dir];
-            assert_eq!(classify("evil", Some(Path::new(CWD)), &w), Typed::Go, "{dir:?}");
+            assert_eq!(
+                classify("evil", Some(Path::new(CWD)), &w),
+                Typed::Go,
+                "{dir:?}"
+            );
         }
     }
 
@@ -424,57 +673,139 @@ mod tests {
     fn a_folder_on_path_is_searched_also_while_it_is_shown() {
         // Windows trusts PATH: looking at System32 does not hide System32's programs.
         let sys = Path::new(r"C:\Windows\System32");
-        assert_eq!(classify("cmd", Some(sys), &world()), Typed::Program { exe: exe(r"C:\Windows\System32\cmd.exe"), args: String::new() });
+        assert_eq!(
+            classify("cmd", Some(sys), &world()),
+            Typed::Program {
+                exe: exe(r"C:\Windows\System32\cmd.exe"),
+                args: String::new()
+            }
+        );
         let mut w = world();
         w.apps = vec![("notepad.exe", r"C:\Windows\System32\notepad.exe")];
-        assert_eq!(classify("notepad", Some(sys), &w), Typed::Program { exe: exe(r"C:\Windows\System32\notepad.exe"), args: String::new() }, "App Paths too");
+        assert_eq!(
+            classify("notepad", Some(sys), &w),
+            Typed::Program {
+                exe: exe(r"C:\Windows\System32\notepad.exe"),
+                args: String::new()
+            },
+            "App Paths too"
+        );
     }
 
     #[test]
     fn an_elevated_window_reads_app_paths_of_the_machine_only() {
         use windows::Win32::System::Registry::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
         assert_eq!(app_path_roots(true), &[HKEY_LOCAL_MACHINE]);
-        assert_eq!(app_path_roots(false), &[HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE]);
+        assert_eq!(
+            app_path_roots(false),
+            &[HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE]
+        );
     }
 
     #[test]
     fn a_place_typed_by_its_shown_name_opens_the_place() {
-        assert_eq!(run("Control Panel"), Typed::Place("shell:ControlPanelFolder".into()), "not control.exe with the argument Panel");
-        assert_eq!(run("this pc"), Typed::Place("shell:MyComputerFolder".into()));
-        assert_eq!(run("Este equipo"), Typed::Place("shell:MyComputerFolder".into()), "in Windows' language");
+        assert_eq!(
+            run("Control Panel"),
+            Typed::Place("shell:ControlPanelFolder".into()),
+            "not control.exe with the argument Panel"
+        );
+        assert_eq!(
+            run("this pc"),
+            Typed::Place("shell:MyComputerFolder".into())
+        );
+        assert_eq!(
+            run("Este equipo"),
+            Typed::Place("shell:MyComputerFolder".into()),
+            "in Windows' language"
+        );
         let mut w = world();
         w.dirs.insert(r"c:\work\documents".into());
-        assert_eq!(classify("Documents", Some(Path::new(CWD)), &w), Typed::Place(r"C:\Work\Documents".into()), "a folder of that name in the folder shown wins");
+        assert_eq!(
+            classify("Documents", Some(Path::new(CWD)), &w),
+            Typed::Place(r"C:\Work\Documents".into()),
+            "a folder of that name in the folder shown wins"
+        );
         // The real names: English, and the one Windows shows.
-        assert_eq!(Real.place("RECYCLE BIN"), Some("shell:RecycleBinFolder".into()));
-        assert_eq!(Real.place(&nav::shown_name("shell:MyComputerFolder")), Some("shell:MyComputerFolder".into()));
+        assert_eq!(
+            Real.place("RECYCLE BIN"),
+            Some("shell:RecycleBinFolder".into())
+        );
+        assert_eq!(
+            Real.place(&nav::shown_name("shell:MyComputerFolder")),
+            Some("shell:MyComputerFolder".into())
+        );
         assert_eq!(Real.place("Control"), None);
     }
 
     #[test]
     fn a_relative_path_to_a_script_package_or_disk_image_is_refused() {
         let mut w = world();
-        for f in ["a.vbs", "a.wsf", "a.psm1", "a.msix", "a.appinstaller", "a.settingcontent-ms", "a.library-ms", "a.iso", "a.vhdx", "a.xll", "a.odd"] {
+        for f in [
+            "a.vbs",
+            "a.wsf",
+            "a.psm1",
+            "a.msix",
+            "a.appinstaller",
+            "a.settingcontent-ms",
+            "a.library-ms",
+            "a.iso",
+            "a.vhdx",
+            "a.xll",
+            "a.odd",
+        ] {
             w.files.insert(format!(r"c:\work\{f}"));
         }
-        for t in ["a.vbs", "a.wsf", "a.psm1", "a.msix", "a.appinstaller", "a.settingcontent-ms", "a.library-ms", "a.iso", "a.vhdx", "a.xll"] {
+        for t in [
+            "a.vbs",
+            "a.wsf",
+            "a.psm1",
+            "a.msix",
+            "a.appinstaller",
+            "a.settingcontent-ms",
+            "a.library-ms",
+            "a.iso",
+            "a.vhdx",
+            "a.xll",
+        ] {
             assert_eq!(classify(t, Some(Path::new(CWD)), &w), Typed::Go, "{t}");
         }
-        assert_eq!(classify("a.odd", Some(Path::new(CWD)), &w), Typed::File(exe(r"C:\Work\a.odd")));
+        assert_eq!(
+            classify("a.odd", Some(Path::new(CWD)), &w),
+            Typed::File(exe(r"C:\Work\a.odd"))
+        );
         // An extension Windows itself calls dangerous is refused as well.
         w.risky = vec!["odd"];
         assert_eq!(classify("a.odd", Some(Path::new(CWD)), &w), Typed::Go);
-        assert!(Real.dangerous("exe") && !Real.dangerous("txt"), "AssocIsDangerous answers");
+        assert!(
+            Real.dangerous("exe") && !Real.dangerous("txt"),
+            "AssocIsDangerous answers"
+        );
     }
 
     #[test]
     fn a_relative_path_to_something_that_runs_is_refused() {
-        for t in [r".\evil.exe", "evil.exe", r"sub\evil.bat", r"..\work\evil.exe", "setup.msi", "evil.exe /s"] {
+        for t in [
+            r".\evil.exe",
+            "evil.exe",
+            r"sub\evil.bat",
+            r"..\work\evil.exe",
+            "setup.msi",
+            "evil.exe /s",
+        ] {
             assert_eq!(run(t), Typed::Go, "{t}");
         }
         // The same file by its full path is what the user asked for, as in Explorer.
-        assert_eq!(run(r"C:\Work\evil.exe"), Typed::File(exe(r"C:\Work\evil.exe")));
-        assert_eq!(run(r#""C:\Work\evil.exe" /s"#), Typed::Program { exe: exe(r"C:\Work\evil.exe"), args: "/s".into() });
+        assert_eq!(
+            run(r"C:\Work\evil.exe"),
+            Typed::File(exe(r"C:\Work\evil.exe"))
+        );
+        assert_eq!(
+            run(r#""C:\Work\evil.exe" /s"#),
+            Typed::Program {
+                exe: exe(r"C:\Work\evil.exe"),
+                args: "/s".into()
+            }
+        );
     }
 
     #[test]
@@ -482,9 +813,17 @@ mod tests {
         let mut w = world();
         w.files.extend([r"c:\work\tool".to_string(), r"c:\work\tool.exe".to_string()]);
         for text in ["tool", "\"tool\"", r".\tool"] {
-            assert_eq!(classify(text, Some(Path::new(CWD)), &w), Typed::Go, "{text}: Windows may start the tool.exe beside it");
+            assert_eq!(
+                classify(text, Some(Path::new(CWD)), &w),
+                Typed::Go,
+                "{text}: Windows may start the tool.exe beside it"
+            );
         }
-        assert_eq!(classify(r"C:\Work\tool", Some(Path::new(CWD)), &w), Typed::File(exe(r"C:\Work\tool")), "named in full");
+        assert_eq!(
+            classify(r"C:\Work\tool", Some(Path::new(CWD)), &w),
+            Typed::File(exe(r"C:\Work\tool")),
+            "named in full"
+        );
     }
 
     #[test]
@@ -493,40 +832,96 @@ mod tests {
         w.files.insert(r"c:\work\x.cmd".into());
         w.files.insert(r"c:\work\x.txt".into());
         w.files.insert(r"c:\work\evil.settingcontent-ms".into());
-        w.longs = vec![(r"C:\Work\EVIL~1.SET", r"C:\Work\evil.settingcontent-ms"), (r"C:\Work\NOTES~1.TXT", r"C:\Work\notes.txt")];
+        w.longs = vec![
+            (r"C:\Work\EVIL~1.SET", r"C:\Work\evil.settingcontent-ms"),
+            (r"C:\Work\NOTES~1.TXT", r"C:\Work\notes.txt"),
+        ];
         // Windows drops a trailing dot or space, reads a stream of the file, and keeps three letters of an 8.3 name.
-        for t in ["x.cmd.", "x.cmd..", r#""x.cmd ""#, r#""x.cmd .""#, r"sub\..\x.cmd.", "x.txt:y.cmd", "x.cmd::$DATA", "EVIL~1.CMD", "EVIL~1.SET", r"C:\Work\x.cmd::$DATA", r"C:\Work\x.txt:y.cmd"] {
+        for t in [
+            "x.cmd.",
+            "x.cmd..",
+            r#""x.cmd ""#,
+            r#""x.cmd .""#,
+            r"sub\..\x.cmd.",
+            "x.txt:y.cmd",
+            "x.cmd::$DATA",
+            "EVIL~1.CMD",
+            "EVIL~1.SET",
+            r"C:\Work\x.cmd::$DATA",
+            r"C:\Work\x.txt:y.cmd",
+        ] {
             assert_eq!(classify(t, Some(Path::new(CWD)), &w), Typed::Go, "{t}");
         }
-        assert_eq!(classify("NOTES~1.TXT", Some(Path::new(CWD)), &w), Typed::File(exe(r"C:\Work\notes.txt")), "a data file by its short name");
-        assert_eq!(Real.long_path(Path::new(r"C:\PROGRA~1")), Some(PathBuf::from(r"C:\Program Files")));
+        assert_eq!(
+            classify("NOTES~1.TXT", Some(Path::new(CWD)), &w),
+            Typed::File(exe(r"C:\Work\notes.txt")),
+            "a data file by its short name"
+        );
+        assert_eq!(
+            Real.long_path(Path::new(r"C:\PROGRA~1")),
+            Some(PathBuf::from(r"C:\Program Files"))
+        );
     }
 
     #[test]
     fn a_data_file_opens_by_a_full_or_relative_path() {
         assert_eq!(run("notes.txt"), Typed::File(exe(r"C:\Work\notes.txt")));
-        assert_eq!(run("a b.txt"), Typed::File(exe(r"C:\Work\a b.txt")), "spaces stay in the name");
+        assert_eq!(
+            run("a b.txt"),
+            Typed::File(exe(r"C:\Work\a b.txt")),
+            "spaces stay in the name"
+        );
         assert_eq!(run(r#""a b.txt""#), Typed::File(exe(r"C:\Work\a b.txt")));
-        assert_eq!(run(r"C:\Work\a b.txt"), Typed::File(exe(r"C:\Work\a b.txt")));
+        assert_eq!(
+            run(r"C:\Work\a b.txt"),
+            Typed::File(exe(r"C:\Work\a b.txt"))
+        );
         assert_eq!(run("missing.txt"), Typed::Go);
-        assert_eq!(classify("notes.txt", None, &world()), Typed::Go, "no file system folder to look in");
+        assert_eq!(
+            classify("notes.txt", None, &world()),
+            Typed::Go,
+            "no file system folder to look in"
+        );
     }
 
     #[test]
     fn a_folder_wins_over_a_program_or_a_file_of_the_same_name() {
-        assert_eq!(run("cmd"), Typed::Program { exe: exe(r"C:\Windows\System32\cmd.exe"), args: String::new() }, "no folder named so: the program");
+        assert_eq!(
+            run("cmd"),
+            Typed::Program {
+                exe: exe(r"C:\Windows\System32\cmd.exe"),
+                args: String::new()
+            },
+            "no folder named so: the program"
+        );
         let mut w = world();
         w.dirs.insert(r"c:\work\notepad".into());
-        assert_eq!(classify("notepad", Some(Path::new(CWD)), &w), Typed::Place(r"C:\Work\notepad".into()), "a folder `notepad` in the folder shown");
+        assert_eq!(
+            classify("notepad", Some(Path::new(CWD)), &w),
+            Typed::Place(r"C:\Work\notepad".into()),
+            "a folder `notepad` in the folder shown"
+        );
         // `cmd` is a folder in C:\Work: it wins over System32's cmd.exe, and the navigation gets its path.
         let mut w = world();
         w.dirs.insert(r"c:\work\cmd".into());
-        assert_eq!(classify("cmd", Some(Path::new(CWD)), &w), Typed::Place(r"C:\Work\cmd".into()));
-        assert_eq!(classify(r"C:\Windows\System32", Some(Path::new(CWD)), &w), Typed::Place(r"C:\Windows\System32".into()));
+        assert_eq!(
+            classify("cmd", Some(Path::new(CWD)), &w),
+            Typed::Place(r"C:\Work\cmd".into())
+        );
+        assert_eq!(
+            classify(r"C:\Windows\System32", Some(Path::new(CWD)), &w),
+            Typed::Place(r"C:\Windows\System32".into())
+        );
         // A file the app browses as a folder (a .zip, a .rar) is browsed, not opened in another program.
         w.dirs.insert(r"c:\work\a.zip".into());
-        assert_eq!(classify("a.zip", Some(Path::new(CWD)), &w), Typed::Place(r"C:\Work\a.zip".into()));
-        assert_eq!(classify(r"C:\Work\a.zip", Some(Path::new(CWD)), &w), Typed::Place(r"C:\Work\a.zip".into()));
+        assert_eq!(
+            classify("a.zip", Some(Path::new(CWD)), &w),
+            Typed::Place(r"C:\Work\a.zip".into())
+        );
+        assert_eq!(
+            classify(r"C:\Work\a.zip", Some(Path::new(CWD)), &w),
+            Typed::Place(r"C:\Work\a.zip".into())
+        );
     }
 
     #[test]
@@ -540,14 +935,21 @@ mod tests {
         std::fs::write(dir.join("a.zip"), &eocd).unwrap();
         std::fs::write(dir.join("b.rar"), b"Rar!\x1a\x07\x01\x00").unwrap();
         std::fs::write(dir.join("c.txt"), b"x").unwrap();
-        assert!(Real.is_dir(&dir.join("a.zip")) && Real.is_dir(&dir.join("b.rar")) && Real.is_dir(&dir));
+        assert!(
+            Real.is_dir(&dir.join("a.zip")) && Real.is_dir(&dir.join("b.rar")) && Real.is_dir(&dir)
+        );
         assert!(!Real.is_dir(&dir.join("c.txt")));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn only_four_link_schemes_open() {
-        for t in ["http://example.com/a?b=1", "HTTPS://example.com", "mailto:me@example.com", "ms-settings:network"] {
+        for t in [
+            "http://example.com/a?b=1",
+            "HTTPS://example.com",
+            "mailto:me@example.com",
+            "ms-settings:network",
+        ] {
             assert_eq!(run(t), Typed::Link(t.to_string()), "{t}");
         }
         for t in [
@@ -570,15 +972,32 @@ mod tests {
 
     #[test]
     fn network_shell_and_rooted_names_stay_with_the_navigation() {
-        for t in [r"\\server\share\a.txt", r"\\?\C:\Work\notes.txt", r"\Work\notes.txt", "/work", "shell:Downloads", "::{20D04FE0-3AEA-1069-A2D8-08002B30309D}", "ftp://u:p@h/", "C:notes.txt"] {
+        for t in [
+            r"\\server\share\a.txt",
+            r"\\?\C:\Work\notes.txt",
+            r"\Work\notes.txt",
+            "/work",
+            "shell:Downloads",
+            "::{20D04FE0-3AEA-1069-A2D8-08002B30309D}",
+            "ftp://u:p@h/",
+            "C:notes.txt",
+        ] {
             assert_eq!(run(t), Typed::Go, "{t}");
         }
         let mut w = world();
         w.remote = r"z:\";
         w.files.insert(r"z:\a.txt".into());
-        assert_eq!(classify(r"Z:\a.txt", Some(Path::new(CWD)), &w), Typed::Go, "a mapped network drive is not touched");
+        assert_eq!(
+            classify(r"Z:\a.txt", Some(Path::new(CWD)), &w),
+            Typed::Go,
+            "a mapped network drive is not touched"
+        );
         w.files.insert(r"z:\work\notes.txt".into());
-        assert_eq!(classify("notes.txt", Some(Path::new(r"Z:\Work")), &w), Typed::Go, "nor is a relative name below one");
+        assert_eq!(
+            classify("notes.txt", Some(Path::new(r"Z:\Work")), &w),
+            Typed::Go,
+            "nor is a relative name below one"
+        );
     }
 
     #[test]
@@ -586,14 +1005,36 @@ mod tests {
         let mut w = world();
         w.files.insert(r"c:\program files\x.exe".into());
         w.files.insert(r"c:\program.exe".into());
-        assert_eq!(classify(r"C:\Program Files\x.exe -a", Some(Path::new(CWD)), &w), Typed::Go);
-        assert_eq!(classify(r"C:\Program Files\x.exe", Some(Path::new(CWD)), &w), Typed::File(exe(r"C:\Program Files\x.exe")), "whole, it is the file");
-        assert_eq!(classify(r"C:\Program", Some(Path::new(CWD)), &w), Typed::Go, "no extension is added to a path");
+        assert_eq!(
+            classify(r"C:\Program Files\x.exe -a", Some(Path::new(CWD)), &w),
+            Typed::Go
+        );
+        assert_eq!(
+            classify(r"C:\Program Files\x.exe", Some(Path::new(CWD)), &w),
+            Typed::File(exe(r"C:\Program Files\x.exe")),
+            "whole, it is the file"
+        );
+        assert_eq!(
+            classify(r"C:\Program", Some(Path::new(CWD)), &w),
+            Typed::Go,
+            "no extension is added to a path"
+        );
     }
 
     #[test]
     fn names_with_shell_characters_or_controls_start_nothing() {
-        for t in ["notepad&calc", "no|tepad", "notepad;x", "note^pad", "%x%pad", "no\ntepad", "notepad\r\ncalc", "", "   ", "cmd\u{0}"] {
+        for t in [
+            "notepad&calc",
+            "no|tepad",
+            "notepad;x",
+            "note^pad",
+            "%x%pad",
+            "no\ntepad",
+            "notepad\r\ncalc",
+            "",
+            "   ",
+            "cmd\u{0}",
+        ] {
             assert_eq!(run(t), Typed::Go, "{t:?}");
         }
         // `.` and `..` are folders: the navigation gets them by path.
@@ -601,8 +1042,18 @@ mod tests {
         assert!(matches!(run(".."), Typed::Go | Typed::Place(_)));
         // Metacharacters after the name are its arguments, passed as one string. Not by a shell for a program, but cmd.exe
         // does read those of a .bat or .cmd it runs: `tool a&calc` with a tool.cmd on PATH starts calc too, as typed.
-        assert_eq!(run("notepad a&calc"), Typed::Program { exe: exe(r"C:\Windows\System32\notepad.exe"), args: "a&calc".into() });
-        assert_eq!(run(&format!("notepad {}", "a".repeat(3000))), Typed::Go, "an over-long text");
+        assert_eq!(
+            run("notepad a&calc"),
+            Typed::Program {
+                exe: exe(r"C:\Windows\System32\notepad.exe"),
+                args: "a&calc".into()
+            }
+        );
+        assert_eq!(
+            run(&format!("notepad {}", "a".repeat(3000))),
+            Typed::Go,
+            "an over-long text"
+        );
     }
 
     #[test]
@@ -611,7 +1062,13 @@ mod tests {
         w.files.insert(r"c:\work\sub\tool.exe".into());
         w.files.insert(r"\\srv\share\tool.exe".into());
         w.path = vec!["", ".", "sub", r"\\srv\share", r"C:\Work\sub"];
-        assert_eq!(classify("tool", Some(Path::new(CWD)), &w), Typed::Program { exe: exe(r"C:\Work\sub\tool.exe"), args: String::new() });
+        assert_eq!(
+            classify("tool", Some(Path::new(CWD)), &w),
+            Typed::Program {
+                exe: exe(r"C:\Work\sub\tool.exe"),
+                args: String::new()
+            }
+        );
         w.path = vec!["", ".", "sub", r"\\srv\share"];
         assert_eq!(classify("tool", Some(Path::new(CWD)), &w), Typed::Go);
         // An App Paths value that is relative is not used.
@@ -627,15 +1084,37 @@ mod tests {
         let mut callers = Vec::new();
         for entry in std::fs::read_dir(src).unwrap().flatten() {
             let path = entry.path();
-            if path.extension().is_some_and(|e| e == "rs") && path.file_name().is_some_and(|n| n != "address_run.rs") {
+            if path.extension().is_some_and(|e| e == "rs")
+                && path.file_name().is_some_and(|n| n != "address_run.rs")
+            {
                 let text = std::fs::read_to_string(&path).unwrap();
-                callers.extend(text.lines().filter(|l| l.contains("address_run::") && !l.trim_start().starts_with("//")).map(|l| format!("{}: {}", path.file_name().unwrap().to_string_lossy(), l.trim())));
+                callers.extend(
+                    text.lines()
+                        .filter(|l| {
+                            l.contains("address_run::") && !l.trim_start().starts_with("//")
+                        })
+                        .map(|l| {
+                            format!(
+                                "{}: {}",
+                                path.file_name().unwrap().to_string_lossy(),
+                                l.trim()
+                            )
+                        }),
+                );
             }
         }
         assert_eq!(callers.len(), 1, "{callers:?}");
-        assert!(callers[0].starts_with("main.rs:") && callers[0].contains("address_run::run_typed("), "{callers:?}");
+        assert!(
+            callers[0].starts_with("main.rs:") && callers[0].contains("address_run::run_typed("),
+            "{callers:?}"
+        );
         // And nothing in the module but `run_typed` is visible outside it.
-        let own = std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src").join("address_run.rs")).unwrap();
+        let own = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("src")
+                .join("address_run.rs"),
+        )
+        .unwrap();
         let public: Vec<&str> = own.lines().filter(|l| l.starts_with("pub")).collect();
         assert_eq!(public.len(), 1, "{public:?}");
     }
