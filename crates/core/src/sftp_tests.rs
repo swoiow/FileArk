@@ -345,7 +345,7 @@ fn reader(data: Vec<u8>, lie: Option<usize>) -> Handler {
     })
 }
 
-fn get(h: Handler, max: u64) -> io::Result<Vec<u8>> {
+fn get(h: Handler, max: u64) -> Result<Vec<u8>, SessionError> {
     let s = Mutex::new(fake(h));
     let mut out = Vec::new();
     let cancel = AtomicBool::new(false);
@@ -1124,10 +1124,15 @@ fn mem(
 }
 
 /// Pastes "new" over `/d/report.txt` ("old") on a `mem` server; the files after it, and what it said.
+#[allow(clippy::type_complexity)] // a test helper's one-off tuple: files, log, result
 fn replace_on(
     posix: bool,
     refuse: impl Fn(&str, &str, &str) -> bool + Send + 'static,
-) -> (Vec<(String, String)>, Vec<String>, io::Result<u64>) {
+) -> (
+    Vec<(String, String)>,
+    Vec<String>,
+    Result<u64, SessionError>,
+) {
     let files: Files = Arc::new(Mutex::new(
         [("/d/report.txt".to_string(), b"old".to_vec())].into(),
     ));
@@ -1601,7 +1606,7 @@ fn old_report() -> Files {
     ))
 }
 
-fn replace_in(s: &Mutex<Session>) -> io::Result<u64> {
+fn replace_in(s: &Mutex<Session>) -> Result<u64, SessionError> {
     let cancel = AtomicBool::new(false);
     put_file(
         s,
@@ -1785,4 +1790,11 @@ fn accept_updated_host_keys_is_a_yes_no_question() {
         classify("Accept updated hostkeys? (yes/no): "),
         Prompt::Question(_)
     ));
+}
+
+#[test]
+fn session_error_keeps_the_kind_and_text() {
+    let e = SessionError::from(io::Error::new(io::ErrorKind::NotFound, "gone"));
+    assert_eq!(e.kind(), io::ErrorKind::NotFound);
+    assert_eq!(e.to_string(), "gone");
 }

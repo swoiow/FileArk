@@ -77,3 +77,10 @@ fn hash_of_a_locked_file_is_an_error_and_others_keep_the_file() {
     assert!(locked.is_err());
     assert!(renamed);
 }
+
+#[test]
+fn hash_error_keeps_the_kind_and_text() {
+    let e = HashError::from(io::Error::new(io::ErrorKind::Interrupted, "stopped"));
+    assert_eq!(e.kind(), io::ErrorKind::Interrupted);
+    assert_eq!(e.to_string(), "stopped");
+}

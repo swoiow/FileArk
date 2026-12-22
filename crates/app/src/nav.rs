@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
 use rexplorer_core::i18n::{tr, trf};
-use windows::Win32::Foundation::{E_ABORT, FILETIME, SYSTEMTIME};
+use windows::Win32::Foundation::{E_ABORT, E_FAIL, FILETIME, SYSTEMTIME};
 use windows::Win32::Globalization::{
     GetLocaleInfoEx,
     LOCALE_IFIRSTDAYOFWEEK,
@@ -101,11 +101,141 @@ pub(crate) struct EnumDone {
 struct LoadError {
     name: String,
     err: Error,
+    /// An archive load that needs its password: Some(wrong) when the password known was refused. Kept apart from
+    /// `err` (which carries only the text to show), so asking never reads it back out of an HRESULT.
+    password: Option<bool>,
+}
+
+impl LoadError {
+    fn new(name: String, err: Error) -> LoadError {
+        LoadError {
+            name,
+            err,
+            password: None,
+        }
+    }
+}
+
+/// An enumeration-time fact, not a live Shell query. PIDLs keep their
+/// allocation when rows are sorted, filtered, parked or rebound; the
+/// cache is owned by this Listing generation and never reused across loads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ItemKind {
+    Folder,
+    File(crate::auto_view::FileFamily),
+    Unknown,
+}
+
+impl ItemKind {
+    fn read(item: &ShellItem) -> Self {
+        use windows::Win32::System::SystemServices::{SFGAO_FILESYSTEM, SFGAO_FOLDER};
+        let flags = item.attributes(SFGAO_FILESYSTEM.0 | SFGAO_FOLDER.0);
+        if flags & SFGAO_FILESYSTEM.0 == 0 {
+            // A virtual item or a failed attributes query cannot safely be
+            // described as a file; suppress the split rather than guess.
+            Self::Unknown
+        } else if flags & SFGAO_FOLDER.0 != 0 {
+            Self::Folder
+        } else {
+            Self::File(crate::auto_view::FileFamily::of_name(&item.file_name()))
+        }
+    }
+
+    fn renamed(self, name: &str) -> Self {
+        match self {
+            Self::File(_) => Self::File(crate::auto_view::FileFamily::of_name(name)),
+            other => other, // rename changes the name, not the item's kind
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Measured {
+    folders: usize,
+    unknown: usize,
+    composition: crate::auto_view::Composition,
+}
+
+impl Measured {
+    fn add(&mut self, kind: ItemKind) {
+        match kind {
+            ItemKind::Folder => self.folders += 1,
+            ItemKind::File(family) => self.composition.add_family(family),
+            ItemKind::Unknown => self.unknown += 1,
+        }
+    }
+
+    fn remove(&mut self, kind: ItemKind) {
+        match kind {
+            ItemKind::Folder => self.folders -= 1,
+            ItemKind::File(family) => self.composition.remove_family(family),
+            ItemKind::Unknown => self.unknown -= 1,
+        }
+    }
+
+    fn counts(self) -> Option<(u64, u64)> {
+        (self.unknown == 0).then_some((self.folders as u64, self.composition.files as u64))
+    }
+
+    fn composition(self) -> Option<crate::auto_view::Composition> {
+        (self.unknown == 0).then_some(self.composition)
+    }
+}
+
+struct ListingStats {
+    /// One small class per enumerated item, including filter-held items.
+    /// No retained names, no repeated Shell calls when filtering.
+    kinds: std::collections::HashMap<usize, ItemKind>,
+    shown: Measured,
+}
+
+impl ListingStats {
+    fn measure(items: &[ShellItem], superseded: &dyn Fn() -> bool) -> Option<Self> {
+        let mut stats = Self {
+            kinds: std::collections::HashMap::with_capacity(items.len()),
+            shown: Measured::default(),
+        };
+        for (i, item) in items.iter().enumerate() {
+            if i % 128 == 0 && superseded() {
+                return None;
+            }
+            let kind = ItemKind::read(item);
+            stats.kinds.insert(item.pidl.as_ptr() as usize, kind);
+            stats.shown.add(kind);
+        }
+        Some(stats)
+    }
+
+    fn kind(&self, item: &ShellItem) -> ItemKind {
+        self.kinds
+            .get(&(item.pidl.as_ptr() as usize))
+            .copied()
+            .unwrap_or(ItemKind::Unknown)
+    }
+
+    fn set_shown(&mut self, items: &[ShellItem]) {
+        let mut shown = Measured::default();
+        for item in items {
+            shown.add(self.kind(item));
+        }
+        self.shown = shown;
+    }
+
+    fn replace_shown(&mut self, before: &ShellItem, after: &ShellItem, name: &str) {
+        let old = self.kinds.remove(&(before.pidl.as_ptr() as usize)).unwrap_or(ItemKind::Unknown);
+        let new = old.renamed(name);
+        self.kinds.insert(after.pidl.as_ptr() as usize, new);
+        self.shown.remove(old);
+        self.shown.add(new);
+    }
 }
 
 pub(crate) struct Listing {
     pub folder: ShellFolder,
     pub items: Vec<ShellItem>,
+    /// Counts and file-family composition for this displayed filesystem listing.
+    /// None for namespaces, archive-like Shell folders or denied listings.
+    stats: Option<ListingStats>,
     pub columns: Vec<Column>,
     pub icons: Vec<i32>,
     /// Text per row and header position, filled when first asked for (the shell calls behind it are not cheap); a
@@ -495,12 +625,7 @@ pub(crate) unsafe fn navigate(
         {
             match l.folder.park(&mut l.items) {
                 Ok(()) => *parked = true,
-                Err(err) => {
-                    result = Err(LoadError {
-                        name: l.folder.parsing_name.clone(),
-                        err,
-                    })
-                }
+                Err(err) => result = Err(LoadError::new(l.folder.parsing_name.clone(), err)),
             }
         }
         // An error made in that apartment can hold an error object of it (IErrorInfo): only its code travels.
@@ -535,7 +660,9 @@ fn may_ask(result: &std::result::Result<Loaded, LoadError>) -> bool {
             source: Source::Shell(l),
             ..
         }) => l.denied.is_some(),
-        Err(e) => rexplorer_core::folder::windows_may_ask(e.err.code()),
+        // Archive passwords are handled by the app after this worker returns;
+        // never ask Windows to open an encrypted archive as a Shell folder.
+        Err(e) => e.password.is_none() && rexplorer_core::folder::windows_may_ask(e.err.code()),
         Ok(_) => false,
     }
 }
@@ -668,29 +795,32 @@ fn load(
     if let Target::Name(n) = &target
         && rexplorer_core::sftp::is_sftp(n)
     {
-        return crate::sftp_view::load(n, superseded).map_err(|err| LoadError {
-            name: crate::connect::redact(n),
-            err,
-        });
+        return crate::sftp_view::load(n, superseded)
+            .map_err(|err| LoadError::new(crate::connect::redact(n), err));
     }
     if let Target::Name(n) = &target
         && let Some((archive, dir)) =
             archive_view::split_archive_path(n).filter(|(a, _)| a.is_file())
     {
-        return source::load_archive(&archive, &dir).map_err(|err| LoadError {
-            name: n.clone(),
-            err,
+        return source::load_archive(&archive, &dir).map_err(|err| {
+            use rexplorer_core::archive::ArchiveError;
+            LoadError {
+                name: n.clone(),
+                password: match err {
+                    ArchiveError::PasswordMissing => Some(false),
+                    ArchiveError::PasswordWrong => Some(true),
+                    ArchiveError::Failed(_) => None,
+                },
+                err: Error::new(E_FAIL, err.to_string()),
+            }
         });
     }
     let folder = match target {
         Target::Name(n) => ShellFolder::parse(&n)
             .or_else(|e| fallback_of(&n).map_or(Err(e), ShellFolder::parse))
-            .map_err(|err| LoadError { name: n, err })?,
+            .map_err(|err| LoadError::new(n, err))?,
         Target::Pidl(p) | Target::Search(_, p) => {
-            ShellFolder::from_pidl(&p).map_err(|err| LoadError {
-                name: String::new(),
-                err,
-            })?
+            ShellFolder::from_pidl(&p).map_err(|err| LoadError::new(String::new(), err))?
         }
     };
     let crumbs = crumbs_of(&folder);
@@ -716,10 +846,7 @@ fn load(
             Some(e) => (Vec::new(), Some(e)),
             // An FTP server that refused the login or did not answer: say so (the embedded view would show a blank page).
             None if crate::connect::is_ftp(&folder.parsing_name) => {
-                return Err(LoadError {
-                    name: folder.parsing_name.clone(),
-                    err: e,
-                });
+                return Err(LoadError::new(folder.parsing_name.clone(), e));
             }
             // The folder exists but we cannot list it (a phone, an odd namespace extension): the embedded Explorer view.
             None => {
@@ -734,10 +861,7 @@ fn load(
         },
     };
     if superseded() {
-        return Err(LoadError {
-            name: String::new(),
-            err: E_ABORT.into(),
-        });
+        return Err(LoadError::new(String::new(), E_ABORT.into()));
     }
     items.retain(|i| i.is_shown(show_hidden, show_protected));
     if items.is_empty() && denied.is_none() {
@@ -776,10 +900,21 @@ fn load(
             group.or_else(|| places::default_group(&folder, &columns)),
         )
     });
-    // No remembered view and no place/pictures default: the folder's composition may
-    // suggest one (image-heavy toward large icons, long document/code lists toward
-    // details). Only the view is wired; density waits for a per-folder mechanism
-    // (`auto_view::classify`).
+    // The title and Auto consume the same snapshot. Restrict it to actual
+    // filesystem folders: virtual Shell namespaces have no file/folder
+    // split, and libraries/ZIP folders' properties are apartment-bound.
+    let apartment_bound = sorts_on_ui_thread(&folder.parsing_name);
+    let stats = if ui::is_fs_path(&folder.parsing_name) && !apartment_bound && denied.is_none() {
+        ListingStats::measure(&items, superseded)
+    } else {
+        None
+    };
+    if superseded() {
+        return Err(LoadError::new(String::new(), E_ABORT.into()));
+    }
+    // No remembered view and no place/pictures default: the folder's cached
+    // composition may suggest a view and density. A manual choice uses the
+    // same measurement later, without another pass over Shell items.
     let mut view_auto = false;
     let mut density = fv
         .filter(|f| !f.density.is_empty())
@@ -790,26 +925,21 @@ fn load(
         .or_else(|| places::default_view(&folder.parsing_name))
         .or_else(|| pictures.as_deref().and_then(|roots| default_view(&folder.parsing_name, roots)))
         .or_else(|| {
-            ui::is_fs_path(&folder.parsing_name).then(|| {
-                let names: Vec<String> =
-                    items.iter().filter(|i| !i.is_folder()).map(|i| i.parsing_name()).collect();
-                crate::auto_view::classify(crate::auto_view::Composition::of(
-                    names.iter().map(|n| n.as_str()),
-                ))
-                .map(|s| {
-                    view_auto = true;
-                    if density.is_none() {
-                        density = Some(s.density);
-                    }
-                    s.view
-                })
-            })?
+            let comp = stats.as_ref()?.shown.composition()?;
+            crate::auto_view::classify(comp).map(|s| {
+                view_auto = true;
+                if density.is_none() {
+                    density = Some(s.density);
+                }
+                s.view
+            })
         });
     let icons = vec![ICON_UNKNOWN; items.len()];
     let cells = vec![std::cell::OnceCell::new(); items.len()];
     let mut l = Listing {
         folder,
         items,
+        stats,
         columns,
         icons,
         cells,
@@ -836,7 +966,7 @@ fn load(
     // violation, not an error), and sorting, grouping and icons read properties: libraries and archive folders get
     // them on the UI thread instead.
     // shortcut: a big library sorts on the UI thread; give those an STA worker of their own if one stalls.
-    let unsorted = l.home.is_none() && sorts_on_ui_thread(&l.folder.parsing_name);
+    let unsorted = l.home.is_none() && apartment_bound;
     if unsorted {
         return Ok(Loaded {
             source: Source::Shell(l),
@@ -1039,25 +1169,31 @@ pub(crate) unsafe fn on_enum_done(app: *mut App, done: Box<EnumDone>) {
             source: Source::Shell(l),
             unsorted: true,
             ..
-        }) => l.folder.adopt(&mut l.items).err().map(|err| LoadError {
-            name: l.folder.parsing_name.clone(),
-            err,
-        }),
+        }) => l
+            .folder
+            .adopt(&mut l.items)
+            .err()
+            .map(|err| LoadError::new(l.folder.parsing_name.clone(), err)),
         Ok(Loaded {
             source: Source::Shell(l),
             parked: true,
             ..
-        }) => l.folder.rebind(&mut l.items).err().map(|err| LoadError {
-            name: l.folder.parsing_name.clone(),
-            err,
-        }),
+        }) => l
+            .folder
+            .rebind(&mut l.items)
+            .err()
+            .map(|err| LoadError::new(l.folder.parsing_name.clone(), err)),
         _ => None,
     };
     if let Some(e) = unbound {
         result = Err(e);
     }
     let loaded = match result {
-        Err(LoadError { name, err }) => {
+        Err(LoadError {
+            name,
+            err,
+            password,
+        }) => {
             rexplorer_core::diag::event(
                 "nav-load-failed",
                 format!(
@@ -1070,11 +1206,14 @@ pub(crate) unsafe fn on_enum_done(app: *mut App, done: Box<EnumDone>) {
             // window; the tab is looked at again after it.
             let archive = archive_view::split_archive_path(&name).map(|(a, _)| a);
             let mut cancelled = false;
-            if let (Some(wrong), Some(archive)) =
-                (rexplorer_core::archive::password_needed(&err), archive)
-            {
+            if let (Some(wrong), Some(archive)) = (password, archive) {
                 let id = (&(*app).tabs)[t].latest.clone();
                 let asked = source::ask_password(app, &archive, wrong);
+                // A modal prompt can pump a navigation of this tab. An answered
+                // result for the old generation must never retarget the new one.
+                if id.load(Ordering::Relaxed) != done.generation {
+                    return;
+                }
                 // The prompt pumps messages: a tab may have closed meanwhile and moved this one, or closed it.
                 let Some(now) = find_tab((*app).tabs.iter().map(|x| &x.latest), &id) else {
                     return;
@@ -1375,6 +1514,7 @@ unsafe fn show_source(app: *mut App, mode: Show) {
         if !lent {
             source::leave_browser(app);
         }
+        views::reconcile_images(app);
         views::reset(app, 0);
         SendMessageW(list, LVM_SETITEMCOUNT, Some(WPARAM(0)), Some(LPARAM(0)));
         set_columns(app, &[]);
@@ -1415,6 +1555,8 @@ unsafe fn show_source(app: *mut App, mode: Show) {
         apply_layout(app);
     }
 
+    views::reconcile_images(app);
+    views::refresh_row_density(app);
     let count = src.len();
     views::reset(app, count);
     // The list asks for item text synchronously from here on, so the source must be in place first.
@@ -1517,10 +1659,11 @@ pub(crate) unsafe fn show_chrome(app: *mut App) {
     let Some(src) = &tab.source else {
         panes::schedule_preview(app);
         set_address(app, &crate::connect::redact(&tab.name));
-        set_text(hwnd, "rexplorer");
+        set_text(hwnd, "FileArk");
         ui::set_crumbs(app);
         sync_home(app);
         crate::usage::sync(app);
+        views::reconcile_images(app);
         update_chrome(app);
         return;
     };
@@ -1553,6 +1696,7 @@ pub(crate) unsafe fn show_chrome(app: *mut App) {
     panes::schedule_preview(app);
     sync_home(app);
     crate::usage::sync(app);
+    views::reconcile_images(app);
     update_chrome(app);
 }
 
@@ -1969,6 +2113,34 @@ pub(crate) fn group_header(label: &str, first: usize, next: usize) -> String {
 }
 
 impl Listing {
+    /// The header's visible counts, O(1), with no calls into the Shell.
+    pub(crate) fn title_counts(&self) -> Option<(u64, u64)> {
+        self.stats.as_ref()?.shown.counts()
+    }
+
+    /// Row kind for presentation decisions such as context menus: no live Shell provider call.
+    pub(crate) fn cached_folder(&self, row: usize) -> Option<bool> {
+        match self.stats.as_ref()?.kind(self.items.get(row)?) {
+            ItemKind::Folder => Some(true),
+            ItemKind::File(_) => Some(false),
+            ItemKind::Unknown => None,
+        }
+    }
+
+    /// Manual Auto uses exactly the same cached, displayed composition.
+    pub(crate) fn composition(&self) -> Option<crate::auto_view::Composition> {
+        self.stats.as_ref()?.shown.composition()
+    }
+
+    /// A label edit changes the current row immediately; its new name was
+    /// already measured by the caller, before borrowing the listing.
+    pub(crate) fn replace_item(&mut self, i: usize, target: ShellItem, renamed_name: &str) {
+        if let Some(stats) = &mut self.stats {
+            stats.replace_shown(&self.items[i], &target, renamed_name);
+        }
+        self.items[i] = target;
+    }
+
     /// The header text of group `id`.
     #[cfg(test)]
     pub(crate) fn header(&self, id: usize) -> Option<String> {
@@ -2064,6 +2236,9 @@ pub(crate) unsafe fn apply_filters(l: &mut Listing) {
             && (hide.is_empty() || !hide.contains(&it.file_name().to_lowercase()))
     });
     (l.items, l.held) = (shown, held);
+    if let Some(stats) = &mut l.stats {
+        stats.set_shown(&l.items);
+    }
     l.icons = icons_of(&l.items, &known);
     l.cells = vec![std::cell::OnceCell::new(); l.items.len()];
     sort_listing(l);
@@ -3360,7 +3535,7 @@ pub(crate) unsafe fn close_tab(app: *mut App, t: usize) {
     // Members extracted to show them; another tab on the same archive extracts again as it needs. Its password
     // goes too, once no other tab shows the archive.
     if let Some(Source::Archive(a)) = &removed.source {
-        let _ = std::fs::remove_dir_all(archive_view::show_dir(&a.listing.archive));
+        archive_view::cleanup_dir(&archive_view::show_dir(&a.listing.archive));
         forget_unshown(app, &a.listing.archive);
     }
     drop(removed);

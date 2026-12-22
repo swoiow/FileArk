@@ -36,7 +36,7 @@ fn the_two_defaults_round_trip_through_folders_txt() {
     s.remember(DEFAULT_GENERAL, default_fv("tiles", 3));
     s.remember(DEFAULT_PICTURES, default_fv("icons", 0));
     let (back, extra) = parse_folders(&format_folders(&s.folders, &[]));
-    assert_eq!(back, s.folders);
+    assert_eq!(back, *s.folders);
     assert!(extra.is_empty());
     assert_eq!(
         stored(&s, DEFAULT_PICTURES).map(|f| f.view.as_str()),
@@ -73,7 +73,7 @@ fn a_window_writes_only_what_it_changed_over_what_the_others_wrote() {
     };
     // This window read A and B at start; another window since wrote B as list and C.
     let mut s = Session {
-        folders: f(&[("C:\\a", "icons"), ("C:\\b", "icons")]),
+        folders: std::sync::Arc::new(f(&[("C:\\a", "icons"), ("C:\\b", "icons")])),
         ..Session::default()
     };
     let disk = f(&[("C:\\c", "tiles"), ("C:\\b", "list"), ("C:\\a", "icons")]);
@@ -143,7 +143,7 @@ fn save_folders_rereads_the_file_and_skips_when_nothing_changed() {
         ["C:\\mine", "C:\\other"]
     );
     assert_eq!(
-        (s.folders, s.touched.len()),
+        ((*s.folders).clone(), s.touched.len()),
         (back, 0),
         "the window takes the merged list"
     );
@@ -345,7 +345,7 @@ fn newer_folders_lines_are_kept() {
     let f = vec![("C:\\a".to_string(), fv("icons", (0, false), None, &[]))];
     let text = format!(
         "format=3\n{}new-record\n",
-        format_folders(&f, &[]).trim_start_matches("format=1\n")
+        format_folders(&f, &[]).trim_start_matches("format=2\n")
     );
     let (back, extra) = parse_folders(&text);
     assert_eq!(back, f);
@@ -355,7 +355,7 @@ fn newer_folders_lines_are_kept() {
     );
     let again = format_folders(&back, &extra);
     assert!(
-        !again.contains("format=1") && again.ends_with("format=3\nnew-record\n"),
+        !again.contains("format=2") && again.ends_with("format=3\nnew-record\n"),
         "{again}"
     );
     assert_eq!(parse_folders(&again), (back, extra));
@@ -406,7 +406,7 @@ fn folders_round_trip() {
             fv("details", (0, false), None, &[]),
         ),
     ];
-    assert!(format_folders(&f, &[]).starts_with("format=1\n"));
+    assert!(format_folders(&f, &[]).starts_with("format=2\n"));
     assert_eq!(parse_folders(&format_folders(&f, &[])), (f, Vec::new()));
 }
 
@@ -645,7 +645,7 @@ fn an_own_column_in_folders_txt_reads_both_ways() {
     let text = format_folders(&mine, &[]);
     assert_eq!(
         text,
-        format!("format={FORMAT}\ndetails\t0\t0\t-\t0:300,{own}:480,3:0\t\tC:\\x\n")
+        format!("format={FOLDERS_FORMAT}\ndetails\t0\t0\t-\t0:300,{own}:480,3:0\t\tC:\\x\n")
     );
     // An older build reads it with this same parser: the line and the column's key stay, and it writes them back.
     let (read, extra) = parse_folders(&text);
@@ -752,4 +752,37 @@ fn older_build_keeps_split_as_extra() {
         (back.split, back.split_focus_second, back.split_ratio),
         (Some(0), true, 300)
     );
+}
+
+#[test]
+fn density_schema_migrations_keep_v1_and_refuse_future_writes() {
+    let dir = std::env::temp_dir().join(format!("fileark-folder-format-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("folders.txt");
+    let original = "format=1\ndetails\t0\t0\t-\t0:300\tC:\\old\n";
+    std::fs::write(&path, original).unwrap();
+    let mut session = Session::default();
+    session.remember(
+        "C:\\new",
+        FolderView {
+            density: "gallery".into(),
+            ..fv("icons", (0, false), None, &[])
+        },
+    );
+    save_folders_to(&path, &mut session);
+    let v2 = std::fs::read_to_string(&path).unwrap();
+    assert!(v2.starts_with("format=2\n"));
+    assert_eq!(
+        std::fs::read_to_string(path.with_extension("txt.v1.bak")).unwrap(),
+        original
+    );
+    let (back, _) = parse_folders(&v2);
+    assert!(back.iter().any(|(p, v)| p == "C:\\new" && v.density == "gallery"));
+    assert!(back.iter().any(|(p, v)| p == "C:\\old" && v.density.is_empty()));
+    let future = v2.replace("format=2", "format=9");
+    std::fs::write(&path, &future).unwrap();
+    session.remember("C:\\third", fv("list", (0, false), None, &[]));
+    save_folders_to(&path, &mut session);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), future);
+    let _ = std::fs::remove_dir_all(dir);
 }

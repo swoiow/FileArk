@@ -5,12 +5,13 @@
 //! (or Home page) and preview cards; the status bar. The frame, header, sidebar and status bar share `theme.background`; cards and fields are
 //! `theme.surface`.
 
-use rexplorer_core::i18n::{tr, trf};
+use rexplorer_core::i18n::{tr, trf, trn};
 use windows::Win32::Foundation::COLORREF;
 use windows::Win32::Graphics::Gdi::{
     BeginPaint,
     COLOR_MENUTEXT,
     CreateCompatibleDC,
+    DEFAULT_GUI_FONT,
     DT_CENTER,
     DT_NOCLIP,
     DT_NOPREFIX,
@@ -22,6 +23,7 @@ use windows::Win32::Graphics::Gdi::{
     FillRect,
     GdiFlush,
     GetMonitorInfoW,
+    GetStockObject,
     GetSysColor,
     HBITMAP,
     MONITOR_DEFAULTTONEAREST,
@@ -1560,7 +1562,7 @@ pub(crate) unsafe fn register_flow(
                 MessageBoxW(
                     owner,
                     PCWSTR(t.as_ptr()),
-                    w!("rexplorer"),
+                    w!("FileArk"),
                     crate::rtl::message_box() | MB_OK | MB_ICONERROR,
                 );
             }
@@ -1580,7 +1582,7 @@ pub(crate) unsafe fn register_flow(
         if MessageBoxW(
             owner,
             PCWSTR(q.as_ptr()),
-            w!("rexplorer"),
+            w!("FileArk"),
             crate::rtl::message_box() | MB_YESNO | MB_ICONQUESTION,
         ) != IDYES
         {
@@ -1645,7 +1647,7 @@ pub(crate) unsafe fn register_flow(
         MessageBoxW(
             owner,
             PCWSTR(t.as_ptr()),
-            w!("rexplorer"),
+            w!("FileArk"),
             crate::rtl::message_box() | MB_OK | icon,
         );
     }
@@ -1702,7 +1704,7 @@ pub(crate) unsafe fn install_flow(
             MessageBoxW(
                 owner,
                 PCWSTR(q.as_ptr()),
-                w!("rexplorer"),
+                w!("FileArk"),
                 crate::rtl::message_box() | MB_YESNO | MB_ICONQUESTION,
             ) == IDYES
         } else {
@@ -1769,7 +1771,7 @@ pub(crate) unsafe fn install_flow(
         MessageBoxW(
             owner,
             PCWSTR(t.as_ptr()),
-            w!("rexplorer"),
+            w!("FileArk"),
             crate::rtl::message_box() | MB_OK | icon,
         );
     }
@@ -1788,7 +1790,7 @@ unsafe fn install_question(owner: Option<HWND>, text: &str, check_box: bool) -> 
         hwndParent: owner.unwrap_or_default(),
         dwFlags: TDF_ALLOW_DIALOG_CANCELLATION | crate::rtl::task_dialog(),
         dwCommonButtons: TDCBF_YES_BUTTON | TDCBF_NO_BUTTON,
-        pszWindowTitle: w!("rexplorer"),
+        pszWindowTitle: w!("FileArk"),
         pszContent: PCWSTR(content.as_ptr()),
         nDefaultButton: IDYES.0,
         pszVerificationText: if check_box {
@@ -1806,7 +1808,7 @@ unsafe fn install_question(owner: Option<HWND>, text: &str, check_box: bool) -> 
     (MessageBoxW(
         owner,
         PCWSTR(content.as_ptr()),
-        w!("rexplorer"),
+        w!("FileArk"),
         crate::rtl::message_box() | MB_YESNO | MB_ICONQUESTION,
     ) == IDYES)
         .then_some(false)
@@ -1852,7 +1854,7 @@ unsafe fn offer_rollback(
         cbSize: size_of::<TASKDIALOGCONFIG>() as u32,
         hwndParent: owner.unwrap_or_default(),
         dwFlags: TDF_USE_COMMAND_LINKS | crate::rtl::task_dialog(),
-        pszWindowTitle: w!("rexplorer"),
+        pszWindowTitle: w!("FileArk"),
         Anonymous1: TASKDIALOGCONFIG_0 {
             pszMainIcon: TD_WARNING_ICON,
         },
@@ -1871,7 +1873,7 @@ unsafe fn offer_rollback(
         MessageBoxW(
             owner,
             PCWSTR(q.as_ptr()),
-            w!("rexplorer"),
+            w!("FileArk"),
             crate::rtl::message_box() | MB_YESNO | MB_ICONWARNING,
         ) == IDYES
     };
@@ -1884,7 +1886,7 @@ unsafe fn offer_rollback(
         MessageBoxW(
             owner,
             PCWSTR(t.as_ptr()),
-            w!("rexplorer"),
+            w!("FileArk"),
             crate::rtl::message_box() | MB_OK | icon,
         );
     } else {
@@ -1966,7 +1968,7 @@ pub(crate) unsafe fn import_explorer_flow(
         MessageBoxW(
             None,
             PCWSTR(h.as_ptr()),
-            w!("rexplorer"),
+            w!("FileArk"),
             crate::rtl::message_box() | MB_OK | if ok { MB_ICONINFORMATION } else { MB_ICONERROR },
         );
     }
@@ -1993,7 +1995,7 @@ pub(crate) unsafe fn about(app: *mut App) {
     MessageBoxW(
         Some((*app).hwnd),
         PCWSTR(h.as_ptr()),
-        w!("rexplorer"),
+        w!("FileArk"),
         crate::rtl::message_box() | MB_OK | MB_ICONINFORMATION,
     );
 }
@@ -2235,6 +2237,9 @@ pub(crate) unsafe fn sync_view_buttons(app: *mut App) {
 /// The status bar and the command bar's enabled states.
 pub(crate) unsafe fn update_status(app: *mut App) {
     commands::update(app);
+    // The title row's name and subtitle follow the same listing the status
+    // bar counts; without this they lag a navigation behind it.
+    invalidate_title(app);
     sync_view_buttons(app);
     let right = match UPDATE.get() {
         Some(v) => {
@@ -2320,49 +2325,165 @@ pub(crate) unsafe fn update_status(app: *mut App) {
 #[path = "ui_tests.rs"]
 mod tests;
 
-/// Folder title row: name + counts left, Auto badge right (design v0.4).
+/// The title row repaints: its name, count and Auto badge follow the
+/// active tab and view state, which change without a resize.
+pub(crate) unsafe fn invalidate_title(app: *mut App) {
+    let a = &*app;
+    if a.title_rect.right > a.title_rect.left {
+        let _ = InvalidateRect(Some(a.hwnd), Some(&a.title_rect as *const RECT), true);
+    }
+}
+
+/// The title row's subtitle: "3 folders \u{b7} 12 files" (design v0.4
+/// content head). Pure apart from the language table.
+pub(crate) fn title_stats(folders: u64, files: u64) -> String {
+    format!(
+        "{} \u{b7} {}",
+        trn("title.folders", folders),
+        trn("title.files", files)
+    )
+}
+
+/// Folder title row: name + folder/file subtitle left, Auto badge right (design v0.4
+/// content head). The badge shows only while the view is an auto proposal
+/// (`view_auto`), naming the effective density; a manual view choice
+/// clears it and the badge goes with it.
 unsafe fn paint_title(app: *mut App, dc: windows::Win32::Graphics::Gdi::HDC) {
-    use windows::Win32::Graphics::Gdi::{DT_LEFT, DT_RIGHT, DT_SINGLELINE, DT_VCENTER, DrawTextW};
-    let r = (*app).title_rect;
+    use windows::Win32::Graphics::Gdi::{
+        DT_CENTER,
+        DT_END_ELLIPSIS,
+        DT_LEFT,
+        DT_NOPREFIX,
+        DT_SINGLELINE,
+        DT_VCENTER,
+        DrawTextW,
+        GetTextExtentPoint32W,
+    };
+    // Copy everything the paint needs out first, then draw from owned
+    // values: no reference into `app` is held while drawing (POLICY,
+    // pointer convention).
+    let (r, hwnd, font, text_color, muted, accent, selection, name, stats, badge) = {
+        let a = &*app;
+        let tab = a.tabs.get(a.active);
+        let loading = tab.and_then(|t| t.loading.as_ref());
+        // While navigating, the previous listing may still be retained
+        // but its counts and badge must not describe the destination.
+        let listing = if loading.is_none() {
+            listing(app)
+        } else {
+            None
+        };
+        let density = listing.and_then(|l| l.density).unwrap_or_else(|| {
+            crate::layout::Density::resolve(&a.profile.density, a.profile.compact_view)
+        });
+        let badge = crate::presentation::viewbar::badge(
+            listing.is_some_and(|l| l.view_auto),
+            tr("tb.auto_view_label"),
+            tr(crate::presentation::viewbar::density_label_key(density)),
+        );
+        // Snapshot of the displayed filesystem rows (after filters). No
+        // Shell/COM calls or per-item iteration in WM_PAINT.
+        let stats = listing
+            .and_then(|l| l.title_counts())
+            .map(|(folders, files)| title_stats(folders, files));
+        let name = loading
+            .map(|l| l.name.clone())
+            .or_else(|| tab.and_then(|t| t.crumbs.last()).map(|c| c.name.clone()))
+            .unwrap_or_default();
+        (
+            a.title_rect,
+            a.hwnd,
+            a.font,
+            a.theme.text,
+            a.theme.secondary_text,
+            a.theme.accent,
+            a.theme.selection,
+            name,
+            stats,
+            badge,
+        )
+    };
     if r.right <= r.left {
         return;
     }
-    let dpi = GetDpiForWindow((*app).hwnd);
-    let tab = &(&(*app).tabs)[(*app).active];
-    let name = tab.crumbs.last().map(|c| c.name.clone()).unwrap_or_default();
-    let count = SendMessageW(
-        (*app).list,
-        windows::Win32::UI::Controls::LVM_GETITEMCOUNT,
-        None,
-        None,
-    )
-    .0;
-    let text = format!("{name}   {count} items");
-    let mut wide: Vec<u16> = text.encode_utf16().collect();
-    let font = theme::ui_font(&(*app).theme, dpi);
+    let dpi = GetDpiForWindow(hwnd);
+    let font = if font.is_invalid() {
+        HFONT(GetStockObject(DEFAULT_GUI_FONT).0)
+    } else {
+        font
+    };
     let old = SelectObject(dc, font.into());
     SetBkMode(dc, TRANSPARENT);
-    SetTextColor(dc, COLORREF((*app).theme.text));
-    let mut rect = r;
-    DrawTextW(
-        dc,
-        &mut wide,
-        &mut rect,
-        DT_LEFT | DT_VCENTER | DT_SINGLELINE,
-    );
-    if let Some(badge) = crate::presentation::viewbar::badge(
-        false,
-        crate::layout::Density::resolve(&(*app).profile.density, (*app).profile.compact_view)
-            .name(),
-    ) {
-        let mut wide: Vec<u16> = badge.encode_utf16().collect();
-        SetTextColor(dc, COLORREF((*app).theme.secondary_text));
-        let mut rect = r;
+    // The badge pill first, measured with the real font: the name yields
+    // to it (ellipsis), never the other way round.
+    let mut name_right = r.right;
+    if let Some(badge) = &badge {
+        let wide: Vec<u16> = badge.encode_utf16().collect();
+        let mut size = windows::Win32::Foundation::SIZE::default();
+        let _ = GetTextExtentPoint32W(dc, &wide, &mut size);
+        // Design badge padding 6x4 DIP, single micro radius, selection
+        // fill with accent text: it reads as state, not as a button.
+        let (pad_x, pad_y) = (scale(6, dpi), scale(4, dpi));
+        let h = size.cy + 2 * pad_y;
+        let pill = RECT {
+            left: (r.right - size.cx - 2 * pad_x).max(r.left),
+            top: r.top + ((r.bottom - r.top - h) / 2).max(0),
+            right: r.right,
+            bottom: r.top + ((r.bottom - r.top - h) / 2).max(0) + h,
+        };
+        theme::fill_round(dc, &pill, selection, theme::pill_radius(dpi));
+        SetTextColor(dc, COLORREF(accent));
+        let mut rect = pill;
+        let mut wide = wide;
         DrawTextW(
             dc,
             &mut wide,
             &mut rect,
-            DT_RIGHT | DT_VCENTER | DT_SINGLELINE,
+            DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+        );
+        name_right = (pill.left - scale(8, dpi)).max(r.left);
+    }
+    SetTextColor(dc, COLORREF(text_color));
+    let mut wide: Vec<u16> = name.encode_utf16().collect();
+    let mut size = windows::Win32::Foundation::SIZE::default();
+    let _ = GetTextExtentPoint32W(dc, &wide, &mut size);
+    // The name yields to the badge first, then the subtitle yields to the
+    // name: the subtitle is drawn only in the room the name leaves.
+    let gap = scale(8, dpi);
+    let stats_w = stats.as_ref().map_or(0, |st| {
+        let w: Vec<u16> = st.encode_utf16().collect();
+        let mut sz = windows::Win32::Foundation::SIZE::default();
+        let _ = GetTextExtentPoint32W(dc, &w, &mut sz);
+        sz.cx
+    });
+    let show_stats = stats.is_some() && size.cx + gap + stats_w <= name_right - r.left;
+    let mut rect = RECT {
+        right: if show_stats {
+            r.left + size.cx
+        } else {
+            name_right
+        },
+        ..r
+    };
+    DrawTextW(
+        dc,
+        &mut wide,
+        &mut rect,
+        DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
+    );
+    if show_stats && let Some(st) = &stats {
+        SetTextColor(dc, COLORREF(muted));
+        let mut wide: Vec<u16> = st.encode_utf16().collect();
+        let mut rect = RECT {
+            left: r.left + size.cx + gap,
+            right: name_right,
+            ..r
+        };
+        DrawTextW(
+            dc,
+            &mut wide,
+            &mut rect,
+            DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
         );
     }
     SelectObject(dc, old);

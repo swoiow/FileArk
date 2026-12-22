@@ -502,6 +502,7 @@ unsafe fn turn_on_with(app: *mut App, other: Option<usize>) -> bool {
     let _ = ShowWindow(list, SW_SHOW);
     ui::layout(app);
     show_other(app);
+    views::reconcile_images(app);
     mark_partner(app);
     nav::session_changed(app);
     true
@@ -528,6 +529,8 @@ unsafe fn turn_off(app: *mut App) -> bool {
         d.focused = Side::First;
         d.on = false;
         let _ = ShowWindow(d.list, SW_HIDE);
+        // The hidden pane's icon images do not stay resident (views.rs).
+        crate::views::release_images(&mut d.views, d.list);
         let _ = ShowWindow((*app).list, SW_SHOW);
         ui::layout(app);
         let tab = nav::cur(app);
@@ -544,8 +547,11 @@ unsafe fn turn_off(app: *mut App) -> bool {
     } else {
         d.on = false;
         let _ = ShowWindow(d.list, SW_HIDE);
+        // The hidden pane's icon images do not stay resident (views.rs).
+        crate::views::release_images(&mut d.views, d.list);
         ui::layout(app);
     }
+    views::reconcile_images(app);
     let _ = rexplorer_core::access::set_name((*app).list, tr("tb.items_name"));
     mark_partner(app);
     let _ = InvalidateRect(Some((*app).hwnd), None, true);
@@ -588,7 +594,10 @@ pub(crate) unsafe fn name_lists(app: *mut App) {
         } else {
             "dual.second_pane"
         });
-        let folder = (&(*app).tabs)
+        // Explicit autoref: `(*app).tabs.get(t)` would create the same
+        // reference implicitly, which dangerous_implicit_autorefs denies.
+        let tabs = &(*app).tabs;
+        let folder = tabs
             .get(t)
             .and_then(|t| t.source.as_ref())
             .map_or_else(String::new, |s| crate::connect::redact(&s.title()));
@@ -938,10 +947,39 @@ pub(crate) unsafe fn paint(app: *mut App, dc: windows::Win32::Graphics::Gdi::HDC
     };
     let Some(d) = on(app) else { return };
     let (focused, rects, other) = (d.focused, d.rects, d.other);
-    let t = &(*app).theme;
-    let dpi = GetDpiForWindow((*app).hwnd) as i32;
+    // Copy everything the paint needs out first, then draw from owned
+    // values. `shown_name` resolves through the shell namespace and a
+    // shell call may pump messages and re-enter, so no reference into
+    // `app` (theme, tabs) is held across it or across the GDI calls:
+    // `(*app).field` per access is the standard raw-pointer deref, but a
+    // held `&App`/`&mut App` across re-entry is the aliasing hazard
+    // (POLICY, pointer convention).
+    let (hwnd, font, accent, secondary_text, raw) = {
+        let a = &*app;
+        let t = &a.theme;
+        // Contrast themes: the highlight colour, as their other focus marks.
+        let accent = if t.contrast.is_some() {
+            t.selection
+        } else {
+            theme::focus_color(t, t.background)
+        };
+        let raw: [(String, Option<String>); 2] = [Side::First, Side::Second].map(|side| {
+            let tab = if side == focused { a.active } else { other };
+            a.tabs.get(tab).map_or_else(
+                || (String::new(), None),
+                |t| (t.name.clone(), t.source.as_ref().map(|s| s.title())),
+            )
+        });
+        (a.hwnd, a.font, accent, t.secondary_text, raw)
+    };
+    // Outside the borrow: shown_name goes through the shell namespace.
+    let names = raw.map(|(name, title)| match title {
+        Some(title) => crate::connect::redact(&title),
+        None if name.is_empty() => String::new(),
+        None => nav::shown_name(&name),
+    });
+    let dpi = GetDpiForWindow(hwnd) as i32;
     let cap = caption_height(theme::text_dpi(dpi as u32));
-    let font = (*app).font;
     let mut lf = LOGFONTW::default();
     GetObjectW(
         font.into(),
@@ -950,31 +988,15 @@ pub(crate) unsafe fn paint(app: *mut App, dc: windows::Win32::Graphics::Gdi::HDC
     );
     lf.lfWeight = 600;
     let bold = CreateFontIndirectW(&lf);
-    // Contrast themes: the highlight colour, as their other focus marks.
-    let accent = if t.contrast.is_some() {
-        t.selection
-    } else {
-        theme::focus_color(t, t.background)
-    };
     SetBkMode(dc, TRANSPARENT);
     for (i, side) in [Side::First, Side::Second].into_iter().enumerate() {
         let r = rects[i];
-        let tab = if side == focused {
-            (*app).active
-        } else {
-            other
-        };
-        let name = (&(*app).tabs).get(tab).map_or_else(String::new, |t| {
-            t.source.as_ref().map_or_else(
-                || nav::shown_name(&t.name),
-                |s| crate::connect::redact(&s.title()),
-            )
-        });
+        let name = &names[i];
         let on = side == focused;
         let old = SelectObject(dc, if on { bold.into() } else { font.into() });
         SetTextColor(
             dc,
-            windows::Win32::Foundation::COLORREF(if on { accent } else { t.secondary_text }),
+            windows::Win32::Foundation::COLORREF(if on { accent } else { secondary_text }),
         );
         let pad = 8 * dpi / 96;
         let mut text = RECT {
@@ -985,7 +1007,7 @@ pub(crate) unsafe fn paint(app: *mut App, dc: windows::Win32::Graphics::Gdi::HDC
         };
         theme::draw_text(
             dc,
-            &name,
+            name,
             &mut text,
             DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX,
         );

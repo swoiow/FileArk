@@ -597,7 +597,17 @@ fn a_profile_write_replaces_the_file_and_leaves_no_temp_file() {
     assert_eq!(std::fs::read_dir(&d).unwrap().count(), 1);
     // A write that cannot land (the target is a folder) keeps what was there and removes its temp file.
     std::fs::create_dir(d.join("dir")).unwrap();
-    assert!(write_atomic(&d.join("dir"), "x").is_err());
+    let failed = write_atomic(&d.join("dir"), "x").unwrap_err();
+    assert!(
+        failed.to_string().contains("dir"),
+        "the error names the file: {failed}"
+    );
+    let missing = read_settings(&d.join("settings.ini")).unwrap_err();
+    assert_eq!(missing.kind(), std::io::ErrorKind::NotFound);
+    assert!(
+        missing.to_string().contains("settings.ini"),
+        "the error names the file: {missing}"
+    );
     assert_eq!(std::fs::read_dir(&d).unwrap().count(), 2);
     cleanup("atomic");
 }
@@ -744,4 +754,22 @@ fn fuzz_colors() {
         assert_eq!(parse_color(&format_color(c)), Some(c));
         fuzz_check(&r.text(crate::fuzz::TOKENS, 4));
     }
+}
+
+#[test]
+fn folder_options_persists_all_serialized_changes_once() {
+    let mut old = Profile::default_profile();
+    old.expand_to_folder = Some(true);
+    let mut new = old.clone();
+    new.density = "gallery".into();
+    new.tab_reuse = "focus".into();
+    new.diag_log = true;
+    new.expand_to_folder = None;
+    let changes: std::collections::BTreeMap<_, _> = new.changed_keys(&old).into_iter().collect();
+    assert_eq!(changes.len(), 4);
+    assert_eq!(changes["density"], "gallery");
+    assert_eq!(changes["tab_reuse"], "focus");
+    assert_eq!(changes["diag_log"], "true");
+    assert_eq!(changes["expand_to_folder"], "");
+    assert!(new.changed_keys(&new).is_empty());
 }

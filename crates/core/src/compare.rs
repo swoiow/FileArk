@@ -210,7 +210,7 @@ fn compare_with(
     rules: &Rules,
     stop: &dyn Fn() -> bool,
     read: &dyn Fn(&Path) -> io::Result<Vec<Entry>>,
-    hash: &dyn Fn(&Path) -> io::Result<crate::hash::Digest>,
+    hash: &dyn Fn(&Path) -> Result<crate::hash::Digest, crate::hash::HashError>,
 ) -> Option<Outcome> {
     let mut out = Outcome::default();
     let io = Io {
@@ -231,7 +231,7 @@ struct Io<'a> {
     rules: &'a Rules,
     stop: &'a dyn Fn() -> bool,
     read: &'a dyn Fn(&Path) -> io::Result<Vec<Entry>>,
-    hash: &'a dyn Fn(&Path) -> io::Result<crate::hash::Digest>,
+    hash: &'a dyn Fn(&Path) -> Result<crate::hash::Digest, crate::hash::HashError>,
 }
 
 impl Io<'_> {

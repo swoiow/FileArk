@@ -259,9 +259,12 @@ fn view_commands_round_trip() {
 
 #[test]
 fn image_budget() {
-    assert_eq!(max_images(96), 1500);
-    assert_eq!(max_images(256), 384);
-    assert_eq!(max_images(4096), 64);
+    // Byte and count guardrails; transient renders have a separate share.
+    let q = rexplorer_core::images::IMAGE_RETENTION_BYTES;
+    assert_eq!(rexplorer_core::images::slot_cap(q, 96), 1500);
+    assert_eq!(rexplorer_core::images::slot_cap(q, 256), 336);
+    assert_eq!(rexplorer_core::images::slot_cap(q, 4096), 1);
+    assert_eq!(rexplorer_core::images::slot_cap(q, 16384), 0);
     assert_eq!(
         (View::Small.px(), View::Medium.px(), View::ExtraLarge.px()),
         (0, 48, 256)
@@ -365,4 +368,46 @@ fn starter_icons_have_shape() {
         &px[(20 * 32 + 16) * 4..][..3],
         &[(t.accent >> 16) as u8, (t.accent >> 8) as u8, t.accent as u8]
     );
+}
+
+#[test]
+fn failed_thumbnail_slot_waits_for_window_exit_to_retry() {
+    // The worker's Failed outcome ends REQUESTED without re-asking at once
+    // (that would spin on an unrenderable file); leaving the window is the
+    // retry, and a landed image index never moves.
+    assert_eq!(slot_after_failure(REQUESTED), FAILED);
+    assert_eq!(slot_after_failure(UNKNOWN), UNKNOWN);
+    assert_eq!(slot_after_failure(7), 7);
+    assert_eq!(slot_after_leaving_window(FAILED), UNKNOWN);
+    assert_eq!(slot_after_leaving_window(REQUESTED), REQUESTED);
+    assert_eq!(slot_after_leaving_window(UNKNOWN), UNKNOWN);
+    assert_eq!(slot_after_leaving_window(7), 7);
+}
+
+#[test]
+fn icon_slot_placement_preserves_visible_rows() {
+    use ImagePlacement::{Append, Reuse};
+    let owners = [0, 1, 2];
+    assert_eq!(placement_for(4, &owners, &(0..3), 3), Some(Append));
+    assert_eq!(
+        placement_for(3, &owners, &(0..3), 3),
+        None,
+        "lookahead cannot evict"
+    );
+    assert_eq!(placement_for(3, &owners, &(3..5), 3), Some(Reuse(0)));
+    assert_eq!(placement_for(3, &owners, &(1..4), 3), Some(Reuse(0)));
+    assert_eq!(
+        placement_for(3, &owners, &(0..4), 3),
+        None,
+        "visible floor is protected"
+    );
+    assert_eq!(placement_for(0, &[], &(0..4), 0), None);
+}
+
+#[test]
+fn row_density_is_not_a_binary_flag() {
+    use crate::layout::Density;
+    let heights = [Density::Compact, Density::Balanced, Density::Gallery, Density::Roomy]
+        .map(|d| row_px_for(96, 13., 16, d));
+    assert!(heights[0] < heights[1] && heights[1] < heights[2] && heights[1] < heights[3]);
 }

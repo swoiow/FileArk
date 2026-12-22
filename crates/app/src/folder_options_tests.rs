@@ -1,9 +1,9 @@
-use rexplorer_core::i18n::{AR, ES, Table};
+use rexplorer_core::i18n::{AR, ES, Table, ZH};
 use rexplorer_core::settings::Theme;
 
 use super::*;
 
-/// Every text of the dialog shows whole at 100 % and 225 % text size, in English, Spanish and Arabic: each control inside the
+/// Every text of the dialog shows whole at 100 % and 225 % text size, in English, Spanish, Arabic and Chinese: each control inside the
 /// page, each label, option, button and hint in its box, and each row of the advanced list in the list's width.
 #[test]
 fn every_text_of_the_dialog_fits_its_place_at_both_text_sizes_in_every_language() {
@@ -15,7 +15,8 @@ fn every_text_of_the_dialog_fits_its_place_at_both_text_sizes_in_every_language(
         for raw in [96, 120, 144, 168, 216] {
             let font = theme::ui_font(&Theme::light(), raw);
             let dpi = theme::text_dpi(raw) as i32;
-            for (name, lang) in [("en", None), ("es", Some(ES)), ("ar", Some(AR))] {
+            for (name, lang) in [("en", None), ("es", Some(ES)), ("ar", Some(AR)), ("zh", Some(ZH))]
+            {
                 let table = Table::new(lang);
                 let mut check = |what: &str, need: i32, have: i32| {
                     if need > have {

@@ -5,14 +5,54 @@
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::OnceLock;
+use std::time::{SystemTime, UNIX_EPOCH};
 
-use rexplorer_core::archive::{self, Entry};
+use rexplorer_core::archive::{self, ArchiveError, Entry};
 use rexplorer_core::com::Pidl;
 use rexplorer_core::i18n::{tr, trf};
 use rexplorer_core::preview;
 use windows::Win32::UI::Shell::{SHParseDisplayName, SHSimpleIDListFromPath};
-use windows::core::{HSTRING, Result};
+use windows::core::HSTRING;
+
+/// Why an archive operation failed: the archive itself (core's `ArchiveError`, its password cases apart, so the
+/// caller can ask instead of showing the text) or the file/shell step around it. Never flattened to an HRESULT:
+/// the password variants stay visible until the caller that asks for the password.
+#[derive(Debug)]
+pub enum Error {
+    Archive(ArchiveError),
+    Shell(windows::core::Error),
+}
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Error::Archive(e) => e.fmt(f),
+            Error::Shell(e) => e.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for Error {}
+
+impl From<ArchiveError> for Error {
+    fn from(e: ArchiveError) -> Error {
+        Error::Archive(e)
+    }
+}
+
+impl From<windows::core::Error> for Error {
+    fn from(e: windows::core::Error) -> Error {
+        Error::Shell(e)
+    }
+}
+
+impl From<std::io::Error> for Error {
+    fn from(e: std::io::Error) -> Error {
+        // As before this type existed: the shell error of the io failure, text and all.
+        Error::Shell(windows::core::Error::from(e))
+    }
+}
 
 pub struct ArchiveListing {
     pub archive: PathBuf,
@@ -40,7 +80,7 @@ pub fn split_archive_path(text: &str) -> Option<(PathBuf, String)> {
     None
 }
 
-pub fn open(archive: &Path, dir: &str) -> Result<ArchiveListing> {
+pub fn open(archive: &Path, dir: &str) -> Result<ArchiveListing, ArchiveError> {
     Ok(ArchiveListing {
         archive: archive.to_path_buf(),
         dir: norm_dir(dir),
@@ -152,7 +192,7 @@ impl ArchiveListing {
     }
 
     /// Extracts one file under extract_dir() (cached by archive path + mtime) and returns its path.
-    pub fn extract_for_open(&self, e: &Entry) -> Result<PathBuf> {
+    pub fn extract_for_open(&self, e: &Entry) -> Result<PathBuf, Error> {
         let mtime = std::fs::metadata(&self.archive).and_then(|m| m.modified()).ok();
         let mut h = DefaultHasher::new();
         self.archive.hash(&mut h);
@@ -164,7 +204,7 @@ impl ArchiveListing {
         )
     }
 
-    pub fn extract_all_to(&self, dest: &Path) -> Result<()> {
+    pub fn extract_all_to(&self, dest: &Path) -> Result<(), ArchiveError> {
         archive::extract_all(&self.archive, dest)
     }
 
@@ -172,7 +212,7 @@ impl ArchiveListing {
     /// it. Returns the paths to offer, in `picked` order.
     /// shortcut: extracts before the drag starts, on the calling thread; a delayed-render data object (as Explorer's
     /// zip folder) if large members stall the window.
-    pub fn extract_for_drag(&self, picked: &[Entry]) -> Result<Vec<PathBuf>> {
+    pub fn extract_for_drag(&self, picked: &[Entry]) -> Result<Vec<PathBuf>, Error> {
         let root = show_dir(&self.archive);
         let mut out = Vec::new();
         for e in picked {
@@ -185,8 +225,10 @@ impl ArchiveListing {
                 {
                     extract_into(&self.archive, f, &root)?;
                 }
-                let dir = root.join(&e.path);
-                std::fs::create_dir_all(&dir)?;
+                let dir = archive::cache_target(&root, &e.path).ok_or_else(|| {
+                    Error::Archive(ArchiveError::Failed(tr("err.archive_destination").into()))
+                })?;
+                archive::ensure_directory(&dir)?;
                 out.push(dir);
             } else {
                 out.push(extract_into(&self.archive, e, &root)?);
@@ -196,35 +238,40 @@ impl ArchiveListing {
     }
 }
 
-pub fn extract_dir() -> PathBuf {
-    std::env::temp_dir().join("rexplorer-archive")
+/// A per-process cache root: never trust a predictable path left by a previous process with a reused PID.
+fn process_cache(prefix: &str) -> PathBuf {
+    let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
+    std::env::temp_dir().join(format!("{prefix}-{}-{nonce:x}", std::process::id()))
 }
 
-/// Extracts member `e` under `root` at its own directory and returns its path; a file already there with the
-/// member's size is reused. `e.parent` comes from `archive::list`, which drops entries that climb out.
-pub fn extract_into(archive: &Path, e: &Entry, root: &Path) -> Result<PathBuf> {
-    let dest = root.join(&e.parent);
-    let target = dest.join(&e.name);
-    let whole = || std::fs::metadata(&target).is_ok_and(|m| m.len() == e.size);
-    if whole() {
-        return Ok(target);
+pub fn extract_dir() -> PathBuf {
+    static DIR: OnceLock<PathBuf> = OnceLock::new();
+    DIR.get_or_init(|| process_cache("rexplorer-archive")).clone()
+}
+
+/// A cache hit requires a plain file with exactly one hard link, expected size, and a reparse-free parent chain.
+pub fn cached_member(root: &Path, e: &Entry) -> Option<PathBuf> {
+    let path = archive::cache_target(root, &e.path)?;
+    (!e.is_dir && archive::cached_file(&path, e.size)).then_some(path)
+}
+
+pub fn cleanup_dir(path: &Path) {
+    archive::cleanup_directory(path);
+}
+
+/// Extracts member `e` under `root`, reusing a validated cache hit. The core stages the extraction and publishes
+/// atomically without replacing any existing object. A competing extraction in this process can win the rename,
+/// but a link, wrong-size file or inaccessible object is never accepted as its result.
+pub fn extract_into(archive: &Path, e: &Entry, root: &Path) -> Result<PathBuf, Error> {
+    if let Some(path) = cached_member(root, e) {
+        return Ok(path);
     }
-    // unrar sizes a large file in full before writing it, so a file only gets `target`'s name once whole: the size
-    // check above, and other threads extracting the same member (thumbnail, preview), never see a partial one.
-    static PART: AtomicU64 = AtomicU64::new(0);
-    let part = dest.join(format!(
-        ".part-{}-{}",
-        std::process::id(),
-        PART.fetch_add(1, Ordering::Relaxed)
-    ));
-    let _ = std::fs::remove_dir_all(&part); // left by an earlier process with the same id: extract needs it empty
-    let done =
-        archive::extract(archive, &e.path, &part).and_then(|p| Ok(std::fs::rename(p, &target)?));
-    let _ = std::fs::remove_dir_all(&part);
-    match done {
-        // Another thread put the same member there first and the file is in use.
-        Err(_) if whole() => Ok(target),
-        r => r.map(|_| target),
+    match archive::extract_to_cache(archive, &e.path, root) {
+        Ok(p) if archive::cached_file(&p, e.size) => Ok(p),
+        Ok(_) => Err(Error::Archive(ArchiveError::Failed(
+            tr("err.archive_destination").into(),
+        ))),
+        Err(e2) => cached_member(root, e).ok_or(Error::Archive(e2)),
     }
 }
 
@@ -251,13 +298,13 @@ pub fn thumbnail_fits(solid: bool, spent: u64, size: u64) -> bool {
 
 /// Whether member `e` is under `show_dir` already, whole: showing it again extracts nothing.
 pub fn shown(archive: &Path, e: &Entry) -> bool {
-    std::fs::metadata(show_dir(archive).join(&e.parent).join(&e.name))
-        .is_ok_and(|m| m.len() == e.size)
+    cached_member(&show_dir(archive), e).is_some()
 }
 
 /// This process's folder for members extracted to show them; removed on exit.
 pub fn session_dir() -> PathBuf {
-    std::env::temp_dir().join(format!("rexplorer-show-{}", std::process::id()))
+    static DIR: OnceLock<PathBuf> = OnceLock::new();
+    DIR.get_or_init(|| process_cache("rexplorer-show")).clone()
 }
 
 /// `archive`'s own folder under `session_dir`; removed when a tab showing it closes.

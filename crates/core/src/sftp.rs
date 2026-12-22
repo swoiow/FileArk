@@ -430,6 +430,35 @@ fn string(b: &[u8]) -> Vec<u8> {
 
 // ---- errors -------------------------------------------------------------------------------------------------------
 
+/// Why a session, a transfer or ssh itself failed. The text is the message shown, already in the user's language;
+/// `kind` keeps the caller's distinctions (cancel is `Interrupted`, a missing file `NotFound`, and so on).
+#[derive(Debug)]
+pub struct SessionError(io::Error);
+
+impl SessionError {
+    pub fn kind(&self) -> io::ErrorKind {
+        self.0.kind()
+    }
+}
+
+impl std::fmt::Display for SessionError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl std::error::Error for SessionError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.0)
+    }
+}
+
+impl From<io::Error> for SessionError {
+    fn from(e: io::Error) -> SessionError {
+        SessionError(e)
+    }
+}
+
 fn fail(text: impl Into<String>) -> io::Error {
     io::Error::other(text.into())
 }
@@ -469,7 +498,11 @@ fn status_error(code: u32, msg: &str) -> io::Error {
 }
 
 /// Why ssh ended before or during the session, from what it wrote to stderr (the local ssh.exe's own English text).
-pub fn ssh_failure(stderr: &str) -> io::Error {
+pub fn ssh_failure(stderr: &str) -> SessionError {
+    ssh_failure_io(stderr).into()
+}
+
+fn ssh_failure_io(stderr: &str) -> io::Error {
     use crate::i18n::{tr, trf};
     if stderr.contains("REMOTE HOST IDENTIFICATION HAS CHANGED")
         || stderr.contains("Host key for") && stderr.contains("has changed")
@@ -547,10 +580,10 @@ impl Spawned {
 pub struct Job(isize);
 
 impl Job {
-    pub fn new() -> io::Result<Job> {
+    pub fn new() -> Result<Job, SessionError> {
         use windows::Win32::System::JobObjects::*;
         unsafe {
-            let job = Job(CreateJobObjectW(None, None)?.0 as isize);
+            let job = Job(CreateJobObjectW(None, None).map_err(io::Error::from)?.0 as isize);
             let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
             info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
             let size = std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32;
@@ -559,7 +592,8 @@ impl Job {
                 JobObjectExtendedLimitInformation,
                 &info as *const _ as *const _,
                 size,
-            )?;
+            )
+            .map_err(io::Error::from)?;
             Ok(job)
         }
     }
@@ -583,7 +617,7 @@ impl Drop for Job {
 
 /// Starts `cmd` suspended, puts it in `job`, then lets it run: it is in the job before its first instruction, so
 /// nothing it starts can escape. A failed step ends the child and is the error: no process runs outside the job.
-pub fn start_in_job(cmd: &mut Command, job: &Job) -> io::Result<Child> {
+pub fn start_in_job(cmd: &mut Command, job: &Job) -> Result<Child, SessionError> {
     use std::os::windows::io::AsRawHandle;
     use std::os::windows::process::CommandExt;
 
@@ -592,7 +626,7 @@ pub fn start_in_job(cmd: &mut Command, job: &Job) -> io::Result<Child> {
     let mut child = cmd.creation_flags(0x0800_0000 | 0x0000_0004).spawn()?;
     let handle = windows::Win32::Foundation::HANDLE(child.as_raw_handle());
     let started = unsafe { AssignProcessToJobObject(job.handle(), handle) }
-        .map_err(io::Error::from)
+        .map_err(|e| SessionError::from(io::Error::from(e)))
         .and_then(|_| resume(child.id()));
     if let Err(e) = started {
         let _ = child.kill();
@@ -601,18 +635,18 @@ pub fn start_in_job(cmd: &mut Command, job: &Job) -> io::Result<Child> {
             "sftp: {} not started in its job ({e})",
             cmd.get_program().to_string_lossy()
         ));
-        return Err(fail(crate::i18n::trf("err.sftp_job", &[("error", &e)])));
+        return Err(fail(crate::i18n::trf("err.sftp_job", &[("error", &e)])).into());
     }
     Ok(child)
 }
 
 /// Lets the threads of suspended process `pid` run (a process created suspended has its one thread).
-fn resume(pid: u32) -> io::Result<()> {
+fn resume(pid: u32) -> Result<(), SessionError> {
     use windows::Win32::Foundation::CloseHandle;
     use windows::Win32::System::Diagnostics::ToolHelp::*;
     use windows::Win32::System::Threading::{OpenThread, ResumeThread, THREAD_SUSPEND_RESUME};
     unsafe {
-        let snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0)?;
+        let snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0).map_err(io::Error::from)?;
         let mut t = THREADENTRY32 {
             dwSize: std::mem::size_of::<THREADENTRY32>() as u32,
             ..Default::default()
@@ -630,7 +664,7 @@ fn resume(pid: u32) -> io::Result<()> {
         }
         let _ = CloseHandle(snap);
         if resumed == 0 {
-            Err(fail("its thread was not resumed"))
+            Err(fail("its thread was not resumed").into())
         } else {
             Ok(())
         }
@@ -640,7 +674,7 @@ fn resume(pid: u32) -> io::Result<()> {
 impl Transport {
     /// The pipes of `cmd`, started in a job of its own (`start_in_job`) with its stderr read on a thread of its own
     /// (so ssh never blocks on a full pipe).
-    pub fn spawn(cmd: &mut Command) -> io::Result<Transport> {
+    pub fn spawn(cmd: &mut Command) -> Result<Transport, SessionError> {
         let job = Job::new()?;
         let child = start_in_job(
             cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()),
@@ -653,7 +687,7 @@ impl Transport {
             child.child.stderr.take(),
         ) else {
             child.kill();
-            return Err(fail("no pipes"));
+            return Err(fail("no pipes").into());
         };
         let stderr = Arc::new(Mutex::new(Vec::new()));
         let keep = stderr.clone();
@@ -743,7 +777,11 @@ fn write_packets(
 impl Session {
     /// Starts SFTP on `t`: INIT, then the server's VERSION, which must be 3. Waits up to `login` (a person may be
     /// answering ssh's questions meanwhile); `stop` gives up early (the tab went elsewhere), ending the process.
-    pub fn start(t: Transport, login: Duration, stop: &dyn Fn() -> bool) -> io::Result<Session> {
+    pub fn start(
+        t: Transport,
+        login: Duration,
+        stop: &dyn Fn() -> bool,
+    ) -> Result<Session, SessionError> {
         let (tx, replies) = mpsc::sync_channel(1);
         let (packets, rx) = mpsc::sync_channel(1);
         let (done, written) = mpsc::sync_channel(1);
@@ -768,7 +806,7 @@ impl Session {
         let pkt = s.wait(login, stop)?;
         match version_extensions(&pkt) {
             Some(posix) => s.posix_rename = posix,
-            None => return Err(s.broken("not SFTP version 3")),
+            None => return Err(s.broken("not SFTP version 3").into()),
         }
         Ok(s)
     }
@@ -794,24 +832,31 @@ impl Session {
     }
 
     /// Hands `pkt` to the writer thread and waits until it is written, at most `limit`.
-    fn send(&mut self, pkt: &[u8], limit: Duration, stop: &dyn Fn() -> bool) -> io::Result<()> {
+    fn send(
+        &mut self,
+        pkt: &[u8],
+        limit: Duration,
+        stop: &dyn Fn() -> bool,
+    ) -> Result<(), SessionError> {
         if self.dead {
-            return Err(fail(crate::i18n::tr("err.sftp_closed")));
+            return Err(fail(crate::i18n::tr("err.sftp_closed")).into());
         }
         let mut out = (pkt.len() as u32).to_be_bytes().to_vec();
         out.extend_from_slice(pkt);
         if self.packets.as_ref().is_none_or(|tx| tx.send(out).is_err()) {
-            return Err(self.ended());
+            return Err(self.ended().into());
         }
         let until = Instant::now() + limit;
         loop {
             let left = until.saturating_duration_since(Instant::now());
             match self.written.recv_timeout(left.min(Duration::from_millis(200))) {
                 Ok(Ok(())) => return Ok(()),
-                Ok(Err(_)) | Err(RecvTimeoutError::Disconnected) => return Err(self.ended()),
+                Ok(Err(_)) | Err(RecvTimeoutError::Disconnected) => {
+                    return Err(self.ended().into());
+                }
                 Err(RecvTimeoutError::Timeout) => {
                     if let Some(e) = self.gave_up(left, stop) {
-                        return Err(e);
+                        return Err(e.into());
                     }
                 }
             }
@@ -865,12 +910,12 @@ impl Session {
         std::thread::sleep(Duration::from_millis(50)); // the stderr thread reads what is left
         let text = String::from_utf8_lossy(&self.stderr.lock().unwrap_or_else(|e| e.into_inner()))
             .into_owned();
-        ssh_failure(&text)
+        ssh_failure_io(&text)
     }
 
-    fn wait(&mut self, limit: Duration, stop: &dyn Fn() -> bool) -> io::Result<Vec<u8>> {
+    fn wait(&mut self, limit: Duration, stop: &dyn Fn() -> bool) -> Result<Vec<u8>, SessionError> {
         if self.dead {
-            return Err(fail(crate::i18n::tr("err.sftp_closed")));
+            return Err(fail(crate::i18n::tr("err.sftp_closed")).into());
         }
         let until = Instant::now() + limit;
         loop {
@@ -881,16 +926,16 @@ impl Session {
                     if e.kind() == io::ErrorKind::UnexpectedEof
                         || e.kind() == io::ErrorKind::BrokenPipe =>
                 {
-                    return Err(self.ended());
+                    return Err(self.ended().into());
                 }
                 Ok(Err(e)) => {
                     self.kill();
-                    return Err(e);
+                    return Err(e.into());
                 }
-                Err(RecvTimeoutError::Disconnected) => return Err(self.ended()),
+                Err(RecvTimeoutError::Disconnected) => return Err(self.ended().into()),
                 Err(RecvTimeoutError::Timeout) => {
                     if let Some(e) = self.gave_up(left, stop) {
-                        return Err(e);
+                        return Err(e.into());
                     }
                 }
             }
@@ -898,7 +943,7 @@ impl Session {
     }
 
     /// Sends request `t` with a fresh id and returns its reply. A reply for any other id ends the session.
-    pub fn call(&mut self, t: u8, body: &[u8]) -> io::Result<Reply> {
+    pub fn call(&mut self, t: u8, body: &[u8]) -> Result<Reply, SessionError> {
         self.id = self.id.wrapping_add(1);
         let mut pkt = vec![t];
         pkt.extend_from_slice(&self.id.to_be_bytes());
@@ -907,78 +952,78 @@ impl Session {
         let reply = self.wait(self.timeout, &|| false)?;
         match parse_reply(&reply) {
             Some((id, r)) if id == self.id => Ok(r),
-            Some(_) => Err(self.broken("a reply to no request")),
-            None => Err(self.broken("a malformed reply")),
+            Some(_) => Err(self.broken("a reply to no request").into()),
+            None => Err(self.broken("a malformed reply").into()),
         }
     }
 
     /// A request answered by a status: Ok for FX_OK.
-    fn ok(&mut self, t: u8, body: &[u8]) -> io::Result<()> {
+    fn ok(&mut self, t: u8, body: &[u8]) -> Result<(), SessionError> {
         match self.call(t, body)? {
             Reply::Status(FX_OK, _) => Ok(()),
-            Reply::Status(c, m) => Err(status_error(c, &m)),
-            _ => Err(self.broken("an unexpected reply")),
+            Reply::Status(c, m) => Err(status_error(c, &m).into()),
+            _ => Err(self.broken("an unexpected reply").into()),
         }
     }
 
-    fn handle(&mut self, t: u8, body: &[u8]) -> io::Result<Vec<u8>> {
+    fn handle(&mut self, t: u8, body: &[u8]) -> Result<Vec<u8>, SessionError> {
         match self.call(t, body)? {
             Reply::Handle(h) => Ok(h),
-            Reply::Status(c, m) => Err(status_error(c, &m)),
-            _ => Err(self.broken("an unexpected reply")),
+            Reply::Status(c, m) => Err(status_error(c, &m).into()),
+            _ => Err(self.broken("an unexpected reply").into()),
         }
     }
 
     /// The absolute form of `path` (`.` is the home folder).
-    pub fn realpath(&mut self, path: &str) -> io::Result<String> {
+    pub fn realpath(&mut self, path: &str) -> Result<String, SessionError> {
         match self.call(16, &string(path.as_bytes()))? {
             Reply::Name(v) => {
                 match v.first().and_then(|(n, _)| std::str::from_utf8(n).ok()).and_then(clean_path)
                 {
                     Some(p) if v.first().is_some_and(|(n, _)| n.starts_with(b"/")) => Ok(p),
-                    _ => Err(self.broken("a path that is not absolute")),
+                    _ => Err(self.broken("a path that is not absolute").into()),
                 }
             }
-            Reply::Status(c, m) => Err(status_error(c, &m)),
-            _ => Err(self.broken("an unexpected reply")),
+            Reply::Status(c, m) => Err(status_error(c, &m).into()),
+            _ => Err(self.broken("an unexpected reply").into()),
         }
     }
 
     /// What `path` is, following a link.
-    pub fn stat(&mut self, path: &str) -> io::Result<Attrs> {
+    pub fn stat(&mut self, path: &str) -> Result<Attrs, SessionError> {
         match self.call(17, &string(path.as_bytes()))? {
             Reply::Attrs(a) => Ok(a),
-            Reply::Status(c, m) => Err(status_error(c, &m)),
-            _ => Err(self.broken("an unexpected reply")),
+            Reply::Status(c, m) => Err(status_error(c, &m).into()),
+            _ => Err(self.broken("an unexpected reply").into()),
         }
     }
 
     /// Opens folder `dir`; read it with `read_dir` until it returns None, then `close`.
-    pub fn open_dir(&mut self, dir: &str) -> io::Result<Vec<u8>> {
+    pub fn open_dir(&mut self, dir: &str) -> Result<Vec<u8>, SessionError> {
         self.handle(11, &string(dir.as_bytes()))
     }
 
     /// The next batch of a folder's entries, None at its end.
-    pub fn read_dir(&mut self, h: &[u8]) -> io::Result<Option<Names>> {
+    pub fn read_dir(&mut self, h: &[u8]) -> Result<Option<Names>, SessionError> {
         match self.call(12, &string(h))? {
             Reply::Name(v) => Ok(Some(v)),
             Reply::Status(FX_EOF, _) => Ok(None),
-            Reply::Status(c, m) => Err(status_error(c, &m)),
-            _ => Err(self.broken("an unexpected reply")),
+            Reply::Status(c, m) => Err(status_error(c, &m).into()),
+            _ => Err(self.broken("an unexpected reply").into()),
         }
     }
 
-    pub fn close(&mut self, h: &[u8]) -> io::Result<()> {
+    pub fn close(&mut self, h: &[u8]) -> Result<(), SessionError> {
         self.ok(4, &string(h))
     }
 
     /// Opens `path` to read (`write` false) or to create or truncate and write.
-    pub fn open(&mut self, path: &str, write: bool) -> io::Result<Vec<u8>> {
+    pub fn open(&mut self, path: &str, write: bool) -> Result<Vec<u8>, SessionError> {
         // READ, else WRITE | CREAT | TRUNC.
         self.open_flags(path, if write { 0x1A } else { 1 })
     }
 
-    fn open_flags(&mut self, path: &str, flags: u32) -> io::Result<Vec<u8>> {
+    fn open_flags(&mut self, path: &str, flags: u32) -> Result<Vec<u8>, SessionError> {
         let mut body = string(path.as_bytes());
         body.extend_from_slice(&flags.to_be_bytes());
         body.extend_from_slice(&0u32.to_be_bytes());
@@ -986,50 +1031,50 @@ impl Session {
     }
 
     /// Up to `CHUNK` bytes at `offset`; None at the end. More than asked, or nothing, ends the session.
-    pub fn read(&mut self, h: &[u8], offset: u64) -> io::Result<Option<Vec<u8>>> {
+    pub fn read(&mut self, h: &[u8], offset: u64) -> Result<Option<Vec<u8>>, SessionError> {
         let mut body = string(h);
         body.extend_from_slice(&offset.to_be_bytes());
         body.extend_from_slice(&CHUNK.to_be_bytes());
         match self.call(5, &body)? {
             Reply::Data(d) if d.is_empty() || d.len() > CHUNK as usize => {
-                Err(self.broken("a read of the wrong size"))
+                Err(self.broken("a read of the wrong size").into())
             }
             Reply::Data(d) => Ok(Some(d)),
             Reply::Status(FX_EOF, _) => Ok(None),
-            Reply::Status(c, m) => Err(status_error(c, &m)),
-            _ => Err(self.broken("an unexpected reply")),
+            Reply::Status(c, m) => Err(status_error(c, &m).into()),
+            _ => Err(self.broken("an unexpected reply").into()),
         }
     }
 
-    pub fn write(&mut self, h: &[u8], offset: u64, data: &[u8]) -> io::Result<()> {
+    pub fn write(&mut self, h: &[u8], offset: u64, data: &[u8]) -> Result<(), SessionError> {
         let mut body = string(h);
         body.extend_from_slice(&offset.to_be_bytes());
         body.extend_from_slice(&string(data));
         self.ok(6, &body)
     }
 
-    pub fn remove(&mut self, path: &str) -> io::Result<()> {
+    pub fn remove(&mut self, path: &str) -> Result<(), SessionError> {
         self.ok(13, &string(path.as_bytes()))
     }
 
-    pub fn mkdir(&mut self, path: &str) -> io::Result<()> {
+    pub fn mkdir(&mut self, path: &str) -> Result<(), SessionError> {
         let mut body = string(path.as_bytes());
         body.extend_from_slice(&0u32.to_be_bytes());
         self.ok(14, &body)
     }
 
-    pub fn rmdir(&mut self, path: &str) -> io::Result<()> {
+    pub fn rmdir(&mut self, path: &str) -> Result<(), SessionError> {
         self.ok(15, &string(path.as_bytes()))
     }
 
-    pub fn rename(&mut self, from: &str, to: &str) -> io::Result<()> {
+    pub fn rename(&mut self, from: &str, to: &str) -> Result<(), SessionError> {
         let mut body = string(from.as_bytes());
         body.extend_from_slice(&string(to.as_bytes()));
         self.ok(18, &body)
     }
 
     /// Renames `from` to `to`, replacing `to` in one step; None when the server does not offer that.
-    fn rename_over(&mut self, from: &str, to: &str) -> Option<io::Result<()>> {
+    fn rename_over(&mut self, from: &str, to: &str) -> Option<Result<(), SessionError>> {
         if !self.posix_rename {
             return None;
         }
@@ -1040,11 +1085,11 @@ impl Session {
     }
 
     /// What `path` itself is: a link is not followed.
-    pub fn lstat(&mut self, path: &str) -> io::Result<Attrs> {
+    pub fn lstat(&mut self, path: &str) -> Result<Attrs, SessionError> {
         match self.call(7, &string(path.as_bytes()))? {
             Reply::Attrs(a) => Ok(a),
-            Reply::Status(c, m) => Err(status_error(c, &m)),
-            _ => Err(self.broken("an unexpected reply")),
+            Reply::Status(c, m) => Err(status_error(c, &m).into()),
+            _ => Err(self.broken("an unexpected reply").into()),
         }
     }
 }
@@ -1085,7 +1130,11 @@ fn locked(s: &Mutex<Session>) -> std::sync::MutexGuard<'_, Session> {
 
 /// The rows of folder `dir`. Every READDIR reply counts at least one toward `MAX_ENTRIES`, so a server that answers
 /// with empty batches forever is cut off too; `stop` ends it between batches.
-pub fn list(s: &Mutex<Session>, dir: &str, stop: &dyn Fn() -> bool) -> io::Result<Listing> {
+pub fn list(
+    s: &Mutex<Session>,
+    dir: &str,
+    stop: &dyn Fn() -> bool,
+) -> Result<Listing, SessionError> {
     let mut g = locked(s);
     let h = g.open_dir(dir)?;
     let mut out = Listing::default();
@@ -1093,7 +1142,7 @@ pub fn list(s: &Mutex<Session>, dir: &str, stop: &dyn Fn() -> bool) -> io::Resul
     let read = (|| {
         while let Some(batch) = g.read_dir(&h)? {
             if stop() {
-                return Err(cancelled());
+                return Err(cancelled().into());
             }
             budget = budget.saturating_sub(batch.len().max(1));
             for (raw, a) in batch {
@@ -1117,7 +1166,7 @@ pub fn list(s: &Mutex<Session>, dir: &str, stop: &dyn Fn() -> bool) -> io::Resul
                 break;
             }
         }
-        Ok::<(), io::Error>(())
+        Ok::<(), SessionError>(())
     })();
     if !g.is_dead() {
         let _ = g.close(&h);
@@ -1148,18 +1197,18 @@ pub fn download(
     out: &mut dyn Write,
     max: u64,
     p: &Progress,
-) -> io::Result<u64> {
+) -> Result<u64, SessionError> {
     let h = locked(s).open(path, false)?;
     let mut done = 0u64;
     let r = (|| loop {
         if p.cancel.load(Ordering::Relaxed) {
-            return Err(cancelled());
+            return Err(cancelled().into());
         }
         let Some(d) = locked(s).read(&h, done)? else {
             return Ok(done);
         };
         if done + d.len() as u64 > max {
-            return Err(fail(crate::i18n::tr("err.sftp_too_big")));
+            return Err(fail(crate::i18n::tr("err.sftp_too_big")).into());
         }
         out.write_all(&d)?;
         done += d.len() as u64;
@@ -1178,7 +1227,7 @@ pub fn upload(
     input: &mut dyn Read,
     path: &str,
     p: &Progress,
-) -> io::Result<u64> {
+) -> Result<u64, SessionError> {
     let h = locked(s).open(path, true)?;
     write_handle(s, input, &h, p)
 }
@@ -1188,12 +1237,12 @@ fn write_handle(
     input: &mut dyn Read,
     h: &[u8],
     p: &Progress,
-) -> io::Result<u64> {
+) -> Result<u64, SessionError> {
     let mut done = 0u64;
     let mut buf = vec![0u8; CHUNK as usize];
     let r = (|| loop {
         if p.cancel.load(Ordering::Relaxed) {
-            return Err(cancelled());
+            return Err(cancelled().into());
         }
         let n = input.read(&mut buf)?;
         if n == 0 {
@@ -1229,7 +1278,7 @@ pub fn put_file(
     name: &str,
     replace: bool,
     p: &Progress,
-) -> io::Result<u64> {
+) -> Result<u64, SessionError> {
     let tag = std::process::id();
     let (part_name, old_name) = (format!(".{name}.part-{tag}"), format!(".{name}.old-{tag}"));
     let (remote, part, aside) = (join(dir, name), join(dir, &part_name), join(dir, &old_name));
@@ -1271,14 +1320,14 @@ pub fn put_file(
             // The session ended with the rename sent: the server may have carried it out.
             Err(_) if g.is_dead() => {
                 keep_part = true;
-                return Err(kept(false));
+                return Err(kept(false).into());
             }
             Err(e) => return Err(e),
         }
         if let Err(e) = g.rename(&part, &remote) {
             if g.rename(&aside, &remote).is_err() {
                 keep_part = true;
-                return Err(kept(!g.is_dead()));
+                return Err(kept(!g.is_dead()).into());
             }
             return Err(e);
         }
@@ -1303,14 +1352,14 @@ pub fn download_tree(
     p: &Progress,
     depth: usize,
     left_out: &mut usize,
-) -> io::Result<u64> {
+) -> Result<u64, SessionError> {
     if depth > MAX_DEPTH {
-        return Err(fail(crate::i18n::tr("err.sftp_too_deep")));
+        return Err(fail(crate::i18n::tr("err.sftp_too_deep")).into());
     }
     std::fs::create_dir_all(dest)?;
     let l = list(s, dir, &|| p.cancel.load(Ordering::Relaxed))?;
     if l.truncated {
-        return Err(fail(crate::i18n::tr("err.sftp_truncated")));
+        return Err(fail(crate::i18n::tr("err.sftp_truncated")).into());
     }
     *left_out += l.hidden;
     let mut total = 0;
@@ -1337,7 +1386,7 @@ pub fn download_tree(
                     *left_out += 1;
                     continue;
                 }
-                Err(e) => return Err(e),
+                Err(e) => return Err(e.into()),
             };
             let n = download(
                 s,
@@ -1365,20 +1414,20 @@ pub fn remove_tree(
     dir: bool,
     cancel: &AtomicBool,
     depth: usize,
-) -> io::Result<()> {
+) -> Result<(), SessionError> {
     if cancel.load(Ordering::Relaxed) {
-        return Err(cancelled());
+        return Err(cancelled().into());
     }
     if !dir || !locked(s).lstat(path)?.is_dir() {
         return locked(s).remove(path);
     }
     if depth > MAX_DEPTH {
-        return Err(fail(crate::i18n::tr("err.sftp_too_deep")));
+        return Err(fail(crate::i18n::tr("err.sftp_too_deep")).into());
     }
     let l = list(s, path, &|| cancel.load(Ordering::Relaxed))?;
     if l.hidden > 0 || l.truncated {
         // Names rexplorer does not show would be left behind, and the folder could not be removed.
-        return Err(fail(crate::i18n::tr("err.sftp_delete_hidden")));
+        return Err(fail(crate::i18n::tr("err.sftp_delete_hidden")).into());
     }
     for e in l.entries {
         remove_tree(s, &join(path, &e.name), e.dir && !e.link, cancel, depth + 1)?;
@@ -1477,12 +1526,11 @@ pub fn connect(
     askpass: &Path,
     owner: isize,
     stop: &dyn Fn() -> bool,
-) -> io::Result<Session> {
+) -> Result<Session, SessionError> {
     if !available() {
-        return Err(io::Error::new(
-            io::ErrorKind::NotFound,
-            crate::i18n::tr("err.sftp_no_ssh"),
-        ));
+        return Err(
+            io::Error::new(io::ErrorKind::NotFound, crate::i18n::tr("err.sftp_no_ssh")).into(),
+        );
     }
     if let Some(dir) = own_hosts.parent() {
         let _ = std::fs::create_dir_all(dir);

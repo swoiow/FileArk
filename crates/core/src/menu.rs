@@ -236,8 +236,29 @@ impl ContextMenu {
         y: i32,
         extended: bool,
     ) -> Result<Picked> {
+        self.show_in_checked(hwnd, menu, at, x, y, extended, || true)
+    }
+
+    /// Explicit provider with a caller-owned snapshot: reject stale context after any modal loop.
+    #[allow(clippy::too_many_arguments)]
+    pub fn show_in_checked(
+        &self,
+        hwnd: HWND,
+        menu: HMENU,
+        at: u32,
+        x: i32,
+        y: i32,
+        extended: bool,
+        valid: impl Fn() -> bool,
+    ) -> Result<Picked> {
+        if !valid() {
+            return Ok(Picked::Cancelled);
+        }
         let prepared = self.prepare(menu, at, extended)?;
-        self.track(hwnd, menu, &prepared, x, y)
+        if !valid() {
+            return Ok(Picked::Cancelled);
+        }
+        self.track_checked(hwnd, menu, &prepared, x, y, valid)
     }
 
     /// The slow half of `show_in`: asks the shell's handlers and the packaged commands, and inserts their entries.
@@ -269,6 +290,18 @@ impl ContextMenu {
         x: i32,
         y: i32,
     ) -> Result<Picked> {
+        self.track_checked(hwnd, menu, prepared, x, y, || true)
+    }
+
+    fn track_checked(
+        &self,
+        hwnd: HWND,
+        menu: HMENU,
+        prepared: &Prepared,
+        x: i32,
+        y: i32,
+        valid: impl Fn() -> bool,
+    ) -> Result<Picked> {
         let Prepared {
             selection,
             cmds,
@@ -291,6 +324,9 @@ impl ContextMenu {
                 None,
             )
             .0 as u32;
+            if picked == 0 || !valid() {
+                return Ok(Picked::Cancelled);
+            }
             if picked >= OWN_FIRST {
                 return Ok(Picked::Own((picked - OWN_FIRST) as usize));
             }
@@ -314,6 +350,9 @@ impl ContextMenu {
             }
             let id = picked - ID_FIRST;
             let verb = self.verb_of(id);
+            if !valid() {
+                return Ok(Picked::Cancelled);
+            }
             if verb.eq_ignore_ascii_case("rename") {
                 return Ok(Picked::Rename);
             }
@@ -323,8 +362,14 @@ impl ContextMenu {
             let new = self.in_new_menu(menu, picked);
             // Send to's entries have no verb: only then is the Send to folder read.
             let zip = !new && verb.is_empty() && is_send_to_zip(menu, picked);
+            if !valid() {
+                return Ok(Picked::Cancelled);
+            }
             if verb.eq_ignore_ascii_case("properties") && self.scattered_properties()? {
                 return Ok(Picked::Invoked(verb));
+            }
+            if !valid() {
+                return Ok(Picked::Cancelled);
             }
             self.invoke_id(hwnd, id, Some(POINT { x, y }), false)?;
             Ok(if new {

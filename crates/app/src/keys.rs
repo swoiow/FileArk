@@ -13,7 +13,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use crate::*;
 
 /// The commands a `[keys]` line can name.
-const NAMES: [(&str, u16); 57] = [
+const NAMES: [(&str, u16); 59] = [
     ("cmd.back", CMD_BACK),
     ("cmd.forward", CMD_FORWARD),
     ("cmd.up", CMD_UP),
@@ -44,6 +44,8 @@ const NAMES: [(&str, u16); 57] = [
     ("cmd.view_list", CMD_VIEW_LIST),
     ("cmd.view_tiles", CMD_VIEW_TILES),
     ("cmd.view_content", CMD_VIEW_CONTENT),
+    ("cmd.auto_view", CMD_AUTO_VIEW),
+    ("cmd.view_settings", CMD_VIEW_SETTINGS),
     ("cmd.new_folder", CMD_NEW_FOLDER),
     ("cmd.open_tab", CMD_OPEN_TAB),
     ("cmd.fullscreen", CMD_FULLSCREEN),

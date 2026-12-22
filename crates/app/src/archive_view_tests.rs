@@ -223,3 +223,28 @@ fn browse_and_extract() {
     assert_eq!(p1, p2);
     assert!(all_ok);
 }
+
+#[test]
+fn extract_into_refuses_existing_unsafe_cache_leaf() {
+    let dir = std::env::temp_dir().join(format!(
+        "rexplorer-archive_view-cache-link-{}",
+        std::process::id()
+    ));
+    let rar = fixture(&dir);
+    let e = open(&rar, "").unwrap().entries.into_iter().find(|e| !e.is_dir).unwrap();
+    let root = dir.join("show");
+    let target = root.join(&e.path);
+    std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+    let outside = dir.join("outside.txt");
+    std::fs::write(&outside, b"hello").unwrap();
+    std::fs::hard_link(&outside, &target).unwrap();
+    assert!(cached_member(&root, &e).is_none());
+    assert!(extract_into(&rar, &e, &root).is_err());
+    assert_eq!(std::fs::read(&outside).unwrap(), b"hello");
+    std::fs::remove_file(&target).unwrap();
+    std::fs::write(&target, b"bad").unwrap();
+    assert!(cached_member(&root, &e).is_none());
+    assert!(extract_into(&rar, &e, &root).is_err());
+    assert_eq!(std::fs::read(&target).unwrap(), b"bad");
+    let _ = std::fs::remove_dir_all(&dir);
+}

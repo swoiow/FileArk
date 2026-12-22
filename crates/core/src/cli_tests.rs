@@ -1,6 +1,6 @@
 use super::*;
 
-fn p(a: &[&str]) -> std::result::Result<Args, String> {
+fn p(a: &[&str]) -> std::result::Result<Args, CliError> {
     parse(a.iter().map(|s| s.to_string()))
 }
 
@@ -315,7 +315,10 @@ fn options_after_a_path_are_paths() {
 
 #[test]
 fn errors() {
-    assert_eq!(p(&["--bogus"]).unwrap_err(), "unknown option: --bogus");
+    assert_eq!(
+        p(&["--bogus"]).unwrap_err().to_string(),
+        "unknown option: --bogus"
+    );
     assert!(p(&["--select"]).is_err());
     assert!(p(&["--profile"]).is_err());
     let a = p(&["--install", "--uninstall"]).unwrap();
@@ -740,7 +743,8 @@ fn every_opt_key_has_a_usage_line_and_back() {
 
 #[test]
 fn usage_columns_align_in_every_language() {
-    for table in [None, Some(crate::i18n::ES), Some(crate::i18n::AR)].map(crate::i18n::Table::new) {
+    for (code, text) in crate::i18n::BUILTIN {
+        let table = crate::i18n::Table::new((code != "en").then_some(text));
         for l in usage_in(&table).lines().skip(1) {
             let l = &l.replacen('\u{200E}', "", 2);
             assert!(l.starts_with("  -"), "{l}");
@@ -784,8 +788,14 @@ fn help_separates_install_from_taking_over() {
 
 #[test]
 fn argument_errors_carry_the_option() {
-    assert_eq!(p(&["--select"]).unwrap_err(), "--select needs a value");
-    assert_eq!(p(&["--nope=1"]).unwrap_err(), "unknown option: --nope=1");
+    assert_eq!(
+        p(&["--select"]).unwrap_err().to_string(),
+        "--select needs a value"
+    );
+    assert_eq!(
+        p(&["--nope=1"]).unwrap_err().to_string(),
+        "unknown option: --nope=1"
+    );
 }
 
 #[test]

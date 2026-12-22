@@ -550,7 +550,10 @@ fn archive_parent(archive: &Path, dir: &str) -> Option<String> {
 }
 
 /// Worker side: lists the archive and builds the crumbs (the archive's folder, the archive, its directories).
-pub(crate) fn load_archive(archive: &Path, dir: &str) -> Result<Loaded> {
+pub(crate) fn load_archive(
+    archive: &Path,
+    dir: &str,
+) -> std::result::Result<Loaded, archive::ArchiveError> {
     let listing = archive_view::open(archive, dir)?;
     let rows: Vec<Entry> = listing.rows().into_iter().cloned().collect();
     let mut crumbs = archive
@@ -746,17 +749,33 @@ pub(crate) unsafe fn on_row_icon(app: *mut App) {
 
 /// The archive popup: extract everything into a picked folder, or next to the archive.
 pub(crate) unsafe fn archive_menu(app: *mut App, pt: POINT) {
+    let Some(snapshot) = crate::context_menu::Snapshot::capture(app, false) else {
+        return;
+    };
     let Some(Source::Archive(a)) = source(app) else {
         return;
     };
     let archive = a.listing.archive.clone();
-    let entries = [
-        (1, tr("menu.source.extract_all_to").to_string()),
-        (2, tr("menu.source.extract_here").to_string()),
-    ];
-    let dest = match ui::popup(app, &entries, &[], pt.x, pt.y) {
-        1 => pick_folder((*app).hwnd, archive.parent().unwrap_or(&archive)),
-        2 => archive.parent().map(|p| p.to_path_buf()),
+    let entries = crate::context_menu::arrange(
+        "context.archive",
+        vec![
+            (
+                "cmd.extract_all",
+                crate::ui::Entry::new(1, tr("menu.source.extract_all_to"), 0),
+            ),
+            (
+                "cmd.extract_here",
+                crate::ui::Entry::new(2, tr("menu.source.extract_here"), 0),
+            ),
+        ],
+    );
+    let picked = ui::pick_entries(app, &entries, pt.x, pt.y);
+    if !snapshot.current(app) {
+        return;
+    }
+    let dest = match picked {
+        Some(1) => pick_folder((*app).hwnd, archive.parent().unwrap_or(&archive)),
+        Some(2) => archive.parent().map(|p| p.to_path_buf()),
         _ => None,
     };
     let Some(dest) = dest else { return };
@@ -781,14 +800,22 @@ pub(crate) fn run_job(hwnd: isize, archive: PathBuf, job: ArchiveJob) {
     std::thread::spawn(move || {
         let _running = running;
         let _com = ComInit::sta();
-        let r = match &job {
+        let r: std::result::Result<(), archive_view::Error> = match &job {
             ArchiveJob::Open(e) => archive_view::open(&archive, "")
+                .map_err(archive_view::Error::from)
                 .and_then(|l| l.extract_for_open(e))
-                .and_then(|p| instance::open_default_app(&p)),
-            ArchiveJob::Extract(dest) => archive::extract_all(&archive, dest),
+                .and_then(|p| instance::open_default_app(&p).map_err(archive_view::Error::from)),
+            ArchiveJob::Extract(dest) => {
+                archive::extract_all(&archive, dest).map_err(archive_view::Error::from)
+            }
         };
         let Err(err) = r else { return };
-        if let Some(wrong) = archive::password_needed(&err) {
+        let wrong = match &err {
+            archive_view::Error::Archive(archive::ArchiveError::PasswordMissing) => Some(false),
+            archive_view::Error::Archive(archive::ArchiveError::PasswordWrong) => Some(true),
+            _ => None,
+        };
+        if let Some(wrong) = wrong {
             let _ =
                 ARCHIVE_PASSWORD.post(hwnd, WM_ARCHIVE_PASSWORD, Box::new((archive, wrong, job)));
             return;
@@ -876,12 +903,24 @@ pub(crate) unsafe fn ask_password(
 pub(crate) unsafe fn with_password<T>(
     app: *mut App,
     archive: &Path,
-    op: impl Fn() -> Result<T>,
-) -> Option<Result<T>> {
+    op: impl Fn() -> std::result::Result<T, archive_view::Error>,
+) -> Option<std::result::Result<T, archive_view::Error>> {
     loop {
         match op() {
-            Err(e) if archive::password_needed(&e).is_some() => {
-                let pw = ask_password(app, archive, archive::password_needed(&e) == Some(true))?;
+            Err(e)
+                if matches!(
+                    e,
+                    archive_view::Error::Archive(
+                        archive::ArchiveError::PasswordMissing
+                            | archive::ArchiveError::PasswordWrong
+                    )
+                ) =>
+            {
+                let wrong = matches!(
+                    e,
+                    archive_view::Error::Archive(archive::ArchiveError::PasswordWrong)
+                );
+                let pw = ask_password(app, archive, wrong)?;
                 archive::set_password(archive, pw);
             }
             r => return Some(r),

@@ -184,6 +184,44 @@ fn err(e: impl std::fmt::Display) -> Error {
     Error::new(E_FAIL, e.to_string())
 }
 
+/// Why an SFTP job failed: the session (core's domain error) or a local file step around it. Shown as its text;
+/// a cancel (`Interrupted`, from either) is not shown.
+#[derive(Debug)]
+enum JobError {
+    Session(sftp::SessionError),
+    Io(std::io::Error),
+}
+
+impl JobError {
+    fn kind(&self) -> std::io::ErrorKind {
+        match self {
+            JobError::Session(e) => e.kind(),
+            JobError::Io(e) => e.kind(),
+        }
+    }
+}
+
+impl std::fmt::Display for JobError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            JobError::Session(e) => e.fmt(f),
+            JobError::Io(e) => e.fmt(f),
+        }
+    }
+}
+
+impl From<sftp::SessionError> for JobError {
+    fn from(e: sftp::SessionError) -> JobError {
+        JobError::Session(e)
+    }
+}
+
+impl From<std::io::Error> for JobError {
+    fn from(e: std::io::Error) -> JobError {
+        JobError::Io(e)
+    }
+}
+
 impl SftpView {
     pub fn dir(&self) -> &str {
         self.addr.path.as_deref().unwrap_or("/")
@@ -274,7 +312,7 @@ fn format_time(secs: u32) -> String {
 // ---- the session and the listing (worker side) --------------------------------------------------------------------
 
 /// The live session for `addr`'s server, else a new one (ssh asks for what it needs meanwhile).
-fn conn(addr: &Address, stop: &dyn Fn() -> bool) -> std::io::Result<Conn> {
+fn conn(addr: &Address, stop: &dyn Fn() -> bool) -> std::result::Result<Conn, JobError> {
     let key = addr.server();
     let stop = || stop() || CLOSING.load(Ordering::SeqCst);
     let cancelled =
@@ -285,7 +323,7 @@ fn conn(addr: &Address, stop: &dyn Fn() -> bool) -> std::io::Result<Conn> {
         return Ok(c);
     }
     if stop() {
-        return Err(cancelled());
+        return Err(cancelled().into());
     }
     // The address names no password, ever: this line is safe in the log.
     crash::log(&format!("sftp: connect {key}"));
@@ -391,7 +429,7 @@ pub(crate) fn load(name: &str, stop: &dyn Fn() -> bool) -> Result<Loaded> {
 fn job(
     hwnd: HWND,
     changed: Option<String>,
-    f: impl FnOnce() -> std::io::Result<()> + Send + 'static,
+    f: impl FnOnce() -> std::result::Result<(), JobError> + Send + 'static,
 ) {
     struct Running;
     impl Drop for Running {
@@ -424,11 +462,11 @@ fn job(
 
 trait Quiet {
     /// The error, unless it is the user's own Cancel.
-    fn filter_err(self) -> std::result::Result<(), std::io::Error>;
+    fn filter_err(self) -> std::result::Result<(), JobError>;
 }
 
-impl Quiet for std::io::Result<()> {
-    fn filter_err(self) -> std::result::Result<(), std::io::Error> {
+impl Quiet for std::result::Result<(), JobError> {
+    fn filter_err(self) -> std::result::Result<(), JobError> {
         match self {
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => Ok(()),
             r => r,
@@ -514,7 +552,7 @@ fn fetch(
     dest_dir: &Path,
     max: u64,
     bar: Option<&Bar>,
-) -> std::io::Result<PathBuf> {
+) -> std::result::Result<PathBuf, JobError> {
     static PART: AtomicU64 = AtomicU64::new(0);
     std::fs::create_dir_all(dest_dir)?;
     let target = dest_dir.join(&e.name);
@@ -594,7 +632,7 @@ pub(crate) unsafe fn open(app: *mut App, i: usize) {
         let bar = Bar::new(owner, &title);
         let path = fetch(&c, &remote, &e, &dir?, u64::MAX, bar.as_ref())?;
         drop(bar);
-        instance::open_default_app(&path).map_err(std::io::Error::other)
+        instance::open_default_app(&path).map_err(|e| std::io::Error::other(e).into())
     });
 }
 
@@ -664,68 +702,84 @@ fn first_fetch(dir: &Path) -> bool {
 /// address and Refresh. Each entry runs the command its key runs.
 pub(crate) unsafe fn menu(app: *mut App, on_item: bool, pt: POINT) {
     use crate::ui::{Entry as Item, hinted};
-    let rows = if on_item {
-        list::selected_indices((*app).list)
-    } else {
-        Vec::new()
+    let Some(snapshot) = crate::context_menu::Snapshot::capture(app, on_item) else {
+        return;
     };
+    let rows = snapshot.indices();
     let mut items = Vec::new();
-    if let [_] = rows[..] {
-        items.push(Item::new(CMD_ENTER as usize, tr("tb.action_open"), 0xE8E5));
-        items.push(Item::new(
-            CMD_COPY as usize,
-            &hinted("tb.copy", "Ctrl+C"),
-            0xE8C8,
-        ));
-        items.push(Item::new(
-            CMD_RENAME as usize,
-            &hinted("tb.rename", "F2"),
-            0xE8AC,
-        ));
-    } else if !rows.is_empty() {
-        items.push(Item::new(
-            CMD_COPY as usize,
-            &hinted("tb.copy", "Ctrl+C"),
-            0xE8C8,
+    if rows.len() == 1 {
+        items.push((
+            "cmd.enter",
+            Item::new(CMD_ENTER as usize, tr("tb.action_open"), 0xE8E5),
         ));
     }
     if !rows.is_empty() {
-        items.push(Item::new(
-            CMD_DELETE as usize,
-            &hinted("tb.delete", "Del"),
-            0xE74D,
+        items.push((
+            "cmd.copy",
+            Item::new(CMD_COPY as usize, &hinted("tb.copy", "Ctrl+C"), 0xE8C8),
+        ));
+        if rows.len() == 1 && snapshot.focused_selected() {
+            items.push((
+                "cmd.rename",
+                Item::new(CMD_RENAME as usize, &hinted("tb.rename", "F2"), 0xE8AC),
+            ));
+        }
+        items.push((
+            "cmd.delete",
+            Item::new(CMD_DELETE as usize, &hinted("tb.delete", "Del"), 0xE74D),
         ));
     } else {
-        if crate::commands::clipboard_has_files() {
-            items.push(Item::new(
+        items.push((
+            "cmd.paste",
+            Item::new(
                 CMD_PASTE as usize,
                 &hinted("menu.list.paste", "Ctrl+V"),
                 0xE77F,
-            ));
-        }
-        items.push(Item::new(
-            CMD_NEW_FOLDER as usize,
-            &hinted("dlg.sftp_new_folder", "Ctrl+Shift+N"),
-            0xE8F4,
+            )
+            .enabled(crate::commands::clipboard_has_files()),
+        ));
+        items.push((
+            "cmd.new_folder",
+            Item::new(
+                CMD_NEW_FOLDER as usize,
+                &hinted("dlg.sftp_new_folder", "Ctrl+Shift+N"),
+                0xE8F4,
+            ),
         ));
     }
-    items.push(Item::sep());
-    items.push(Item::new(
-        CMD_COPY_ADDRESS as usize,
-        tr("menu.crumb.copy"),
-        0xE8C8,
+    items.push(("-", Item::sep()));
+    items.push((
+        "cmd.copy_address",
+        Item::new(CMD_COPY_ADDRESS as usize, tr("menu.crumb.copy"), 0xE8C8),
     ));
-    items.push(Item::new(
-        CMD_REFRESH as usize,
-        &hinted("menu.list.refresh", "F5"),
-        0xE72C,
+    items.push((
+        "cmd.refresh",
+        Item::new(
+            CMD_REFRESH as usize,
+            &hinted("menu.list.refresh", "F5"),
+            0xE72C,
+        ),
     ));
-    match crate::ui::pick_entries(app, &items, pt.x, pt.y) {
-        // The row the menu was for, not whichever has the focus.
+    let items = crate::context_menu::arrange(
+        if on_item {
+            "context.sftp"
+        } else {
+            "context.sftp.background"
+        },
+        items,
+    );
+    let picked = crate::ui::pick_entries(app, &items, pt.x, pt.y);
+    if !crate::dual::command_gate(app, false) || !snapshot.current(app) {
+        return;
+    }
+    match picked {
         Some(id) if id == CMD_ENTER as usize => {
-            if let [i] = rows[..] {
+            if let Some(i) = snapshot.one() {
                 open(app, i);
             }
+        }
+        Some(id) if id == CMD_PASTE as usize && !snapshot.clipboard_current() => {
+            let _ = MessageBeep(MB_OK);
         }
         Some(id) => on_command(app, id as u16),
         None => {}
@@ -802,10 +856,9 @@ unsafe fn copy_out(app: *mut App) {
         drop(bar);
         let _ = COPIED.post(owner, WM_SFTP_COPIED, paths);
         if left_out > 0 {
-            return Err(std::io::Error::other(trf(
-                "err.sftp_left_out",
-                &[("count", &left_out)],
-            )));
+            return Err(
+                std::io::Error::other(trf("err.sftp_left_out", &[("count", &left_out)])).into(),
+            );
         }
         Ok(())
     });
@@ -891,7 +944,7 @@ unsafe fn paste(app: *mut App) {
             match MessageBoxW(
                 Some((*app).hwnd),
                 PCWSTR(t.as_ptr()),
-                w!("rexplorer"),
+                w!("FileArk"),
                 MB_YESNOCANCEL | MB_ICONQUESTION | rtl::message_box(),
             ) {
                 IDYES => {}
@@ -923,10 +976,9 @@ unsafe fn paste(app: *mut App) {
             )?;
         }
         if left_out > 0 {
-            return Err(std::io::Error::other(trf(
-                "err.sftp_left_out",
-                &[("count", &left_out)],
-            )));
+            return Err(
+                std::io::Error::other(trf("err.sftp_left_out", &[("count", &left_out)])).into(),
+            );
         }
         Ok(())
     });
@@ -944,11 +996,11 @@ fn put(
     bar: Option<&Bar>,
     depth: usize,
     left_out: &mut usize,
-) -> std::io::Result<()> {
+) -> std::result::Result<(), JobError> {
     let remote = sftp::join(dir, name);
     let meta = std::fs::symlink_metadata(local)?;
     if depth > sftp::MAX_DEPTH {
-        return Err(std::io::Error::other(tr("err.sftp_too_deep")));
+        return Err(std::io::Error::other(tr("err.sftp_too_deep")).into());
     }
     if meta.file_type().is_symlink() {
         *left_out += 1;
@@ -992,6 +1044,7 @@ fn put(
         },
     )
     .map(|_| ())
+    .map_err(JobError::from)
 }
 
 /// Delete: asked every time (a server has no Recycle Bin), then removed for good on the server.
@@ -1011,7 +1064,7 @@ unsafe fn delete(app: *mut App) {
     if MessageBoxW(
         Some((*app).hwnd),
         PCWSTR(t.as_ptr()),
-        w!("rexplorer"),
+        w!("FileArk"),
         MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2 | rtl::message_box(),
     ) != IDYES
     {
@@ -1055,7 +1108,7 @@ pub(crate) unsafe fn rename(app: *mut App, i: usize, text: &str) {
     }
     let (c, from, to) = (v.conn.clone(), v.remote(e), sftp::join(v.dir(), text));
     job((*app).hwnd, Some(v.url()), move || {
-        lock(&c).rename(&from, &to)
+        lock(&c).rename(&from, &to).map_err(JobError::from)
     });
 }
 
@@ -1068,7 +1121,9 @@ pub(crate) unsafe fn new_folder(app: *mut App) {
         v.conn.clone(),
         sftp::join(v.dir(), &free_name(tr("dlg.sftp_new_folder"), &v.rows)),
     );
-    job((*app).hwnd, Some(v.url()), move || lock(&c).mkdir(&path));
+    job((*app).hwnd, Some(v.url()), move || {
+        lock(&c).mkdir(&path).map_err(JobError::from)
+    });
 }
 
 /// Whether a row other than `i` already has `name`, in any case (as Windows, which shows the folder, tells names apart).
@@ -1120,7 +1175,7 @@ pub(crate) fn askpass() -> i32 {
             | MB_TOPMOST
             | MB_SETFOREGROUND
             | rtl::message_box();
-        let yes = unsafe { MessageBoxW(None, PCWSTR(t.as_ptr()), w!("rexplorer"), flags) } == IDYES;
+        let yes = unsafe { MessageBoxW(None, PCWSTR(t.as_ptr()), w!("FileArk"), flags) } == IDYES;
         sftp::answer(if yes { b"yes".to_vec() } else { b"no".to_vec() });
         0
     };

@@ -1,5 +1,8 @@
 //! The command bar under the header, as Explorer has it: New v | Cut, Copy, Paste, Rename, Share, Delete | Sort v, View v |
-//! More, and Preview at the right edge. Each command is a shell verb on the selection or the folder background, or
+//! the view toolbar (Auto view, the Details/Grid segment, View settings) | More, and Preview at the right edge. The
+//! view toolbar is the design's command bar folded into this one bar, not a second band: its entries reuse the
+//! existing commands (Details/Grid/Preview) and state (`view_auto`, the view in force, `show_preview`), so there is
+//! one source of truth per action. Each command is a shell verb on the selection or the folder background, or
 //! a menu of them; the buttons are enabled for what the active tab can do right now.
 
 use std::collections::HashSet;
@@ -14,13 +17,15 @@ use crate::nav::{cur, listing, source};
 use crate::ui::{Entry, tip};
 
 pub(crate) unsafe fn create(hwnd: HWND) -> Result<HWND> {
-    let (cut, copy, paste, rename, delete, preview) = (
+    let (cut, copy, paste, rename, delete, preview, details, grid) = (
         tip("tb.cut", "Ctrl+X"),
         tip("tb.copy", "Ctrl+C"),
         tip("tb.paste", "Ctrl+V"),
         tip("tb.rename", "F2"),
         tip("tb.delete", "Del"),
         tip("tb.preview", "Alt+P"),
+        tip("menu.view.details", "Ctrl+Shift+6"),
+        tip("tb.grid", "Ctrl+Shift+2"),
     );
     let bar = toolbar::create(
         hwnd,
@@ -37,6 +42,15 @@ pub(crate) unsafe fn create(hwnd: HWND) -> Result<HWND> {
             toolbar::SEPARATOR,
             (0xE8CB, CMD_SORT, tr("tb.sort")),
             (0xE8A9, CMD_VIEW_MENU, tr("tb.view")),
+            toolbar::SEPARATOR,
+            // The view toolbar: Auto, the Details/Grid segment, View settings.
+            // Glyphs match the status bar's view buttons (Details/Grid) and
+            // Folder options (settings gear), so one action reads the same
+            // wherever it appears.
+            (0xE945, CMD_AUTO_VIEW, tr("tb.auto_view")),
+            (0xE8FD, CMD_VIEW1, &details),
+            (0xF0E2, CMD_VIEW1 + 1, &grid),
+            (0xE713, CMD_VIEW_SETTINGS, tr("tb.view_settings")),
             (0xE71C, CMD_SEARCH_OPTIONS, tr("tb.search_options")),
             toolbar::SEPARATOR,
             (0xE712, CMD_MORE, tr("tb.more")),
@@ -50,6 +64,11 @@ pub(crate) unsafe fn create(hwnd: HWND) -> Result<HWND> {
     toolbar::set_label(bar, CMD_VIEW_MENU, tr("tb.view_label"), true);
     toolbar::set_label(bar, CMD_SEARCH_OPTIONS, tr("tb.search_options"), true);
     toolbar::set_visible(bar, CMD_SEARCH_OPTIONS, false);
+    toolbar::set_label(bar, CMD_AUTO_VIEW, tr("tb.auto_view_label"), false);
+    toolbar::set_label(bar, CMD_VIEW1, tr("menu.view.details"), false);
+    toolbar::set_label(bar, CMD_VIEW1 + 1, tr("tb.grid_label"), false);
+    toolbar::set_label(bar, CMD_VIEW_SETTINGS, tr("tb.view_settings"), false);
+    toolbar::set_group(bar, &[CMD_VIEW1, CMD_VIEW1 + 1]);
     toolbar::set_label(bar, CMD_TOGGLE_PREVIEW, tr("tb.preview_label"), false);
     toolbar::set_menu(bar, CMD_MORE);
     Ok(bar)
@@ -128,6 +147,34 @@ pub(crate) unsafe fn update(app: *mut App) {
         search && source::is_search(&tab.source),
     );
     toolbar::set_checked(bar, CMD_TOGGLE_PREVIEW, a.session.show_preview);
+    // The view toolbar's checked state, from the one state source each
+    // entry reports: view_auto, the view in force (Disk usage's list/map
+    // while it shows, as the status bar's buttons read it), show_preview.
+    let l = listing(app);
+    let seg = match crate::usage::view_button(app) {
+        Some(Some(0)) => (true, false),
+        Some(Some(_)) => (false, true),
+        Some(None) => (false, false),
+        None => (
+            a.views.view == crate::views::View::Details,
+            a.views.view.is_grid(),
+        ),
+    };
+    let state = crate::presentation::viewbar::state(l.is_some_and(|l| l.view_auto), seg);
+    toolbar::set_checked(bar, CMD_AUTO_VIEW, state.auto);
+    toolbar::set_checked(bar, CMD_VIEW1, state.details);
+    toolbar::set_checked(bar, CMD_VIEW1 + 1, state.grid);
+    // Auto classifies a file-system folder's composition; elsewhere there
+    // is nothing to propose. Whether this folder's composition suggests a
+    // view is known only by classifying (a shell read per item), so a
+    // mixed folder's click beeps instead of the button pre-computing it.
+    toolbar::set_enabled(
+        bar,
+        CMD_AUTO_VIEW,
+        shell && !home && l.is_some_and(|l| ui::is_fs_path(&l.folder.parsing_name)),
+    );
+    // The title row's name, count and Auto badge follow the same state.
+    ui::invalidate_title(app);
 }
 
 /// Share: the Windows share sheet for the selected files. Folders cannot be shared (as in Explorer): beeps.
@@ -1019,7 +1066,11 @@ pub(crate) unsafe fn view_entries(app: *mut App) -> (Vec<(usize, String)>, Vec<u
     }
     let p = &(*app).profile;
     for (on, cmd) in [
-        (p.compact_view, CMD_COMPACT),
+        (
+            crate::layout::Density::resolve(&p.density, p.compact_view)
+                == crate::layout::Density::Compact,
+            CMD_COMPACT,
+        ),
         (p.item_checkboxes, CMD_ITEM_CHECKS),
         (p.show_extensions, CMD_FILE_EXTS),
         (p.show_hidden, CMD_HIDDEN),

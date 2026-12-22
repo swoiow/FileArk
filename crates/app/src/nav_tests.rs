@@ -511,6 +511,8 @@ fn this_pc_with_no_memory_opens_in_tiles_grouped_with_counts() {
         panic!("This PC lists")
     };
     assert!(matches!(l.view, Some(views::View::Tiles)));
+    assert_eq!(l.title_counts(), None, "devices are not a filesystem split");
+    assert_eq!(l.composition(), None);
     assert!(l.group.is_some(), "grouped by item type");
     // The count is added once, in the header, by the code every grouping shares.
     let header = l.header(0).unwrap_or_default();
@@ -970,6 +972,8 @@ fn the_filters_of_a_listing_hold_items_back_and_bring_them_back() {
         std::fs::write(dir.join(n), b"x").unwrap();
     }
     let mut l = shell_listing(&dir, (0, false));
+    assert_eq!(l.title_counts(), Some((1, 3)));
+    assert_eq!(l.composition().unwrap().doc_code, 3);
     let type_col = panes::size_and_type_columns(&l.folder.folder).1.expect("a type column");
     let txt = l
         .items
@@ -984,6 +988,8 @@ fn the_filters_of_a_listing_hold_items_back_and_bring_them_back() {
     );
     l.filters = vec![(type_col, vec![txt.clone()])];
     unsafe { apply_filters(&mut l) };
+    assert_eq!(l.title_counts(), Some((0, 2)));
+    assert_eq!(l.composition().unwrap().doc_code, 2);
     let names = |l: &Listing| l.items.iter().map(|i| i.file_name()).collect::<Vec<_>>();
     assert_eq!(
         (names(&l), l.held.len(), l.icons.len(), l.cells.len()),
@@ -997,6 +1003,7 @@ fn the_filters_of_a_listing_hold_items_back_and_bring_them_back() {
     // The same filters again change nothing; another label brings the Markdown file in.
     unsafe { apply_filters(&mut l) };
     assert_eq!((l.items.len(), l.held.len()), (2, 2));
+    assert_eq!(l.title_counts(), Some((0, 2)));
     let md = l
         .held
         .iter()
@@ -1013,13 +1020,19 @@ fn the_filters_of_a_listing_hold_items_back_and_bring_them_back() {
         ),
         "sorted again, the folder held back"
     );
+    assert_eq!(l.title_counts(), Some((0, 3)));
+    assert_eq!(l.composition().unwrap().doc_code, 3);
     // A label no item has stays a filter and holds every item back ("0 of 4 items"); clearing brings everything back.
     l.filters = vec![(type_col, vec!["No such type".to_string()])];
     unsafe { apply_filters(&mut l) };
     assert_eq!((l.items.len(), l.held.len(), l.filters.len()), (0, 4, 1));
+    assert_eq!(l.title_counts(), Some((0, 0)));
+    assert_eq!(l.composition().unwrap().files, 0);
     l.filters.clear();
     unsafe { apply_filters(&mut l) };
     assert_eq!((l.items.len(), l.held.len(), l.filters.len()), (4, 0, 0));
+    assert_eq!(l.title_counts(), Some((1, 3)));
+    assert_eq!(l.composition().unwrap().doc_code, 3);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -1253,4 +1266,67 @@ fn selection_matches_exact_first_then_ascii_case_insensitively() {
         )
         .is_empty()
     );
+}
+
+#[test]
+fn renamed_row_updates_the_cached_type_without_waiting_for_reload() {
+    let _com = ComInit::mta();
+    let dir = std::env::temp_dir().join(format!("rexplorer-nav-stats-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("sub")).unwrap();
+    std::fs::write(dir.join("a.txt"), b"x").unwrap();
+    let mut l = shell_listing(&dir, (0, false));
+    assert_eq!(l.title_counts(), Some((1, 1)));
+    assert_eq!(l.composition().unwrap().doc_code, 1);
+    let i = l.items.iter().position(|i| i.file_name() == "a.txt").unwrap();
+
+    std::fs::rename(dir.join("a.txt"), dir.join("a.JPG")).unwrap();
+    let target = l
+        .folder
+        .enumerate()
+        .unwrap()
+        .into_iter()
+        .find(|i| i.file_name() == "a.JPG")
+        .unwrap();
+    l.replace_item(i, target, "a.JPG");
+    let c = l.composition().unwrap();
+    assert_eq!((c.files, c.media, c.doc_code), (1, 1, 0));
+    assert_eq!(l.title_counts(), Some((1, 1)));
+
+    unsafe { sort_listing(&mut l) };
+    unsafe { apply_filters(&mut l) };
+    assert_eq!(l.composition(), Some(c));
+    assert_eq!(l.title_counts(), Some((1, 1)));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn unknown_namespace_items_are_not_labeled_files() {
+    use crate::auto_view::FileFamily;
+    let mut shown = Measured::default();
+    shown.add(ItemKind::Folder);
+    shown.add(ItemKind::File(FileFamily::DocCode));
+    shown.add(ItemKind::Unknown);
+    assert_eq!(shown.counts(), None);
+    assert_eq!(shown.composition(), None);
+    shown.remove(ItemKind::Unknown);
+    assert_eq!(shown.counts(), Some((1, 1)));
+    assert_eq!(shown.composition().unwrap().doc_code, 1);
+}
+
+#[test]
+fn encrypted_archive_is_never_retried_through_windows_shell() {
+    use windows::Win32::Foundation::ERROR_INVALID_PASSWORD;
+    for wrong in [false, true] {
+        let result = Err(LoadError {
+            name: "encrypted.zip".into(),
+            err: Error::from_hresult(ERROR_INVALID_PASSWORD.to_hresult()),
+            password: Some(wrong),
+        });
+        assert!(!may_ask(&result));
+    }
+    let shell = Err(LoadError::new(
+        "network share".into(),
+        Error::from_hresult(ERROR_INVALID_PASSWORD.to_hresult()),
+    ));
+    assert!(may_ask(&shell));
 }

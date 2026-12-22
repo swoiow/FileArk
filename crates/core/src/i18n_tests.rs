@@ -159,7 +159,7 @@ fn plurals() {
 fn translations_are_complete() {
     let en = Table::parse(EN);
     let ek: BTreeSet<_> = en.keys().collect();
-    for (lang, text) in [("es", ES), ("ar", AR)] {
+    for (lang, text) in BUILTIN.into_iter().filter(|(code, _)| *code != "en") {
         let tr = Table::parse(text);
         // `[meta]` keys (`name`, `direction`) have no dot and are not text.
         let sk: BTreeSet<_> = tr.keys().filter(|k| k.contains('.')).collect();
@@ -205,6 +205,11 @@ fn resolve_language() {
     assert_eq!(resolve("ES", "en-US", &a(&["en", "es"])), "es");
     assert_eq!(resolve("de", "es-ES", &a(&["en", "es"])), "en");
     assert_eq!(resolve("", "es-ES", &a(&["en", "es"])), "es");
+    // Chinese locales take the shipped (Simplified) zh table by primary subtag.
+    for sys in ["zh-CN", "zh-Hans", "zh-TW", "zh-HK"] {
+        assert_eq!(resolve("system", sys, &a(&["en", "zh"])), "zh", "{sys}");
+    }
+    assert_eq!(resolve("zh", "en-US", &a(&["en", "zh"])), "zh");
 }
 
 #[test]
@@ -309,10 +314,25 @@ fn key_literals() -> Vec<(String, String)> {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let mut out = Vec::new();
     for dir in [root.join("src"), root.join("../app/src")] {
-        let mut files: Vec<_> =
-            std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.path()).collect();
+        let mut pending = vec![dir];
+        let mut files = Vec::new();
+        while let Some(dir) = pending.pop() {
+            for e in std::fs::read_dir(dir).unwrap().flatten() {
+                let path = e.path();
+                if e.file_type().is_ok_and(|t| t.is_dir()) {
+                    pending.push(path);
+                } else if path.extension().is_some_and(|x| x == "rs")
+                    && path
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .is_some_and(|n| n != "tests.rs" && !n.ends_with("_tests.rs"))
+                {
+                    files.push(path);
+                }
+            }
+        }
         files.sort();
-        for p in files.into_iter().filter(|p| p.extension().is_some_and(|x| x == "rs")) {
+        for p in files {
             let text = std::fs::read_to_string(&p).unwrap();
             let name = p.file_name().unwrap().to_string_lossy().to_string();
             let all: Vec<&str> = text.lines().collect();

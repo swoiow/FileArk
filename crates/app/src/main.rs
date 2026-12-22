@@ -17,6 +17,7 @@ mod choose_details;
 mod commands;
 mod compare_view;
 mod connect;
+mod context_menu;
 mod desktop;
 mod desktop_icons;
 mod dual;
@@ -286,6 +287,11 @@ const CMD_FIND_DUPS: u16 = 87;
 const CMD_KEEP_ONE: u16 = 88;
 /// More > Disk usage: the treemap of what takes the space below the folder.
 const CMD_DISK_USAGE: u16 = 89;
+/// The view toolbar (command bar): Auto view, and View settings (Folder
+/// options on its View page). Details/Grid and Preview reuse CMD_VIEW1,
+/// CMD_VIEW1 + 1 and CMD_TOGGLE_PREVIEW: one command path per action.
+const CMD_AUTO_VIEW: u16 = 90;
+const CMD_VIEW_SETTINGS: u16 = 91;
 /// The selection's "Copy SHA-256" (its context menu, More, the palette).
 const CMD_COPY_SHA256: u16 = 93;
 /// Dual pane (`dual.rs`): on and off (F9), the panes trading places, the selection copied or moved into the other
@@ -753,7 +759,7 @@ fn main() -> Result<()> {
         let hwnd = CreateWindowExW(
             rtl::layout(),
             class,
-            w!("rexplorer"),
+            w!("FileArk"),
             WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
             CW_USEDEFAULT,
             CW_USEDEFAULT,
@@ -785,7 +791,7 @@ fn main() -> Result<()> {
             if MessageBoxW(
                 Some(hwnd),
                 PCWSTR(q.as_ptr()),
-                w!("rexplorer"),
+                w!("FileArk"),
                 MB_YESNO | MB_ICONINFORMATION | rtl::message_box(),
             ) == IDYES
             {
@@ -882,6 +888,9 @@ fn main() -> Result<()> {
 
 /// The opt-in update check, on a worker: it posts WM_UPDATE_FOUND only when a newer release is out.
 fn check_updates(hwnd: HWND) {
+    if !rexplorer_core::update::FILEARK_UPDATES_ENABLED {
+        return;
+    }
     let hwnd = hwnd.0 as isize;
     std::thread::spawn(move || {
         ui::background_priority();
@@ -896,6 +905,9 @@ fn check_updates(hwnd: HWND) {
 
 /// "Update now", on a worker: downloads, checks and installs the release found; WM_UPDATE_DONE brings the result.
 unsafe fn update_now(app: *mut App) {
+    if !rexplorer_core::update::FILEARK_UPDATES_ENABLED {
+        return;
+    }
     use rexplorer_core::{install, update};
     let Some(v) = UPDATE.get().cloned() else {
         return;
@@ -913,13 +925,7 @@ unsafe fn update_now(app: *mut App) {
         &[("version", &v)],
     ));
     let style = MB_YESNO | MB_DEFBUTTON2 | MB_ICONQUESTION | rtl::message_box();
-    if MessageBoxW(
-        Some((*app).hwnd),
-        PCWSTR(q.as_ptr()),
-        w!("rexplorer"),
-        style,
-    ) != IDYES
-    {
+    if MessageBoxW(Some((*app).hwnd), PCWSTR(q.as_ptr()), w!("FileArk"), style) != IDYES {
         return;
     }
     set_notice(Notice::Installing);
@@ -1182,6 +1188,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             if (wparam.0 & 0xFFFF) as u32 == WA_INACTIVE {
                 suggest_list::close(app);
             } else {
+                // Reactivation repaints the sidebar: an erase that landed
+                // while the window was in the background must not leave
+                // the band blank until the next hover or refresh.
+                let _ = InvalidateRect(Some((*app).sidebar), None, false);
                 SetTimer(
                     Some(hwnd),
                     TIMER_SIDEBAR,
@@ -1594,10 +1604,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             }
             views::destroy(app);
             panes::end_remote(app);
-            if let Some(d) = (*app).dual.as_deref_mut() {
-                views::destroy_views(&mut d.views);
-            }
-            let _ = std::fs::remove_dir_all(archive_view::session_dir());
+            archive_view::cleanup_dir(&archive_view::session_dir());
             rexplorer_core::archive::forget_passwords();
             (*app).panes.tree = None;
             // Workers that finish later fail to post and queue nothing.
@@ -1613,6 +1620,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             source::ARCHIVE_PASSWORD.forget(hwnd);
             panes::SIDEBAR_ROWS.forget(hwnd);
             panes::TREE_SELECT.forget(hwnd);
+            own_cols::cancel_copy(hwnd);
             own_cols::DONE.forget(hwnd);
             verify::VERIFY.forget(hwnd);
             dual::SYNC_DONE.forget(hwnd);
@@ -1824,6 +1832,7 @@ unsafe fn on_command(app: *mut App, cmd: u16) {
                 && !source::cancel_search(app)
                 && !verify::stop()
                 && !compare_view::escape(app)
+                && !own_cols::cancel_copy((*app).hwnd)
             {
                 list::cancel_cut(app);
             } else {
@@ -1865,7 +1874,12 @@ unsafe fn on_command(app: *mut App, cmd: u16) {
         CMD_FULLSCREEN => ui::toggle_fullscreen(app),
         CMD_INVERT => list::invert_selection(app),
         CMD_SELECT_ALL | CMD_SELECT_NONE => list::select_all(app, cmd == CMD_SELECT_ALL),
-        CMD_COMPACT => folder_options::flip(app, |p| p.compact_view = !p.compact_view),
+        CMD_COMPACT => folder_options::flip(app, |p| {
+            let compact = crate::layout::Density::resolve(&p.density, p.compact_view)
+                == crate::layout::Density::Compact;
+            p.compact_view = !compact;
+            p.density = if compact { "balanced" } else { "compact" }.into();
+        }),
         CMD_ITEM_CHECKS => folder_options::flip(app, |p| p.item_checkboxes = !p.item_checkboxes),
         CMD_FILE_EXTS => folder_options::flip(app, |p| p.show_extensions = !p.show_extensions),
         CMD_HIDDEN => folder_options::flip(app, |p| p.show_hidden = !p.show_hidden),
@@ -1917,6 +1931,12 @@ unsafe fn on_command(app: *mut App, cmd: u16) {
         CMD_DELETE => list::verb_on_selection(app, "delete", GetKeyState(VK_SHIFT.0 as i32) < 0),
         CMD_SORT => commands::sort_menu(app),
         CMD_VIEW_MENU => commands::view_menu(app),
+        CMD_AUTO_VIEW => {
+            if !views::apply_auto(app) {
+                let _ = MessageBeep(MB_OK);
+            }
+        }
+        CMD_VIEW_SETTINGS => folder_options::run_view(app),
         CMD_SEARCH_OPTIONS => commands::search_options_menu(app),
         CMD_RESTORE_ALL => list::restore_all(app),
         CMD_COPY_ADDRESS => ui::copy_address(app),
@@ -1996,7 +2016,7 @@ unsafe fn message(hwnd: HWND, text: &str) {
     MessageBoxW(
         Some(hwnd),
         PCWSTR(h.as_ptr()),
-        w!("rexplorer"),
+        w!("FileArk"),
         MB_OK | MB_ICONERROR | rtl::message_box(),
     );
 }
@@ -2060,7 +2080,7 @@ fn info_box(text: &str, icon: MESSAGEBOX_STYLE) {
         MessageBoxW(
             None,
             PCWSTR(h.as_ptr()),
-            w!("rexplorer"),
+            w!("FileArk"),
             MB_OK | icon | rtl::message_box(),
         )
     };

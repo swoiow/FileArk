@@ -95,3 +95,18 @@ fn a_payload_no_longer_wanted_is_not_left_queued() {
         let _ = DestroyWindow(h);
     }
 }
+
+#[test]
+fn retiring_one_generation_keeps_the_others_waiting() {
+    static Q: Mailbox<(u32, &'static str)> = Mailbox::new();
+    unsafe {
+        let h = window();
+        assert!(Q.post(h.0 as isize, WM_APP + 4, (1, "old")).is_ok());
+        assert!(Q.post(h.0 as isize, WM_APP + 4, (2, "current")).is_ok());
+        assert!(Q.post(h.0 as isize, WM_APP + 4, (1, "older")).is_ok());
+        Q.forget_where(|(generation, _)| *generation == 1);
+        assert_eq!(Q.take(h), Some((2, "current")));
+        assert_eq!(Q.take(h), None);
+        let _ = DestroyWindow(h);
+    }
+}
