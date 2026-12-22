@@ -1,0 +1,747 @@
+use super::*;
+
+fn tmp(tag: &str) -> PathBuf {
+    let d = std::env::temp_dir()
+        .join(format!("rexplorer-settings-{}", std::process::id()))
+        .join(tag);
+    let _ = std::fs::remove_dir_all(&d);
+    // Another test's cleanup can remove the shared parent between the two steps of create_dir_all: try again.
+    assert!(
+        (0..5).any(|_| std::fs::create_dir_all(&d).is_ok()),
+        "{}",
+        d.display()
+    );
+    d
+}
+
+fn cleanup(tag: &str) {
+    let base = std::env::temp_dir().join(format!("rexplorer-settings-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(base.join(tag));
+    // Only succeeds once the last test's folder is gone, so the per-process folder does not pile up in %TEMP%.
+    let _ = std::fs::remove_dir(base);
+}
+
+#[test]
+fn a_damaged_settings_file_is_kept_and_copied_once() {
+    assert!(is_damaged(&[0xff, 0xfe, 0x00, 0x41, 0x80]), "no UTF-8 text");
+    assert!(
+        is_damaged(b"hello world\nfoo=bar\n[other]\nx=1\n"),
+        "no known section"
+    );
+    assert!(
+        !is_damaged(b"") && !is_damaged(b"  \r\n") && !is_damaged("\u{feff}".as_bytes()),
+        "empty"
+    );
+    assert!(
+        !is_damaged(b"[general]\nlanguage=en\n")
+            && !is_damaged(b"[profile x]\nshow_hidden=true\n")
+            && !is_damaged(b"; c\n[keys]\ncmd.x=Ctrl+T\n")
+    );
+    assert!(
+        !is_damaged(b"; only comments\r\n# here\r\n\r\n"),
+        "comments only"
+    );
+    let d = tmp("damaged");
+    let bytes = [0xffu8, 0x00, 0x13, 0x37];
+    std::fs::write(d.join("settings.ini"), bytes).unwrap();
+    assert!(Settings::keep_damaged(&d), "copied and told");
+    assert!(!Settings::keep_damaged(&d), "told once");
+    assert_eq!(
+        std::fs::read(d.join("settings.ini")).unwrap(),
+        bytes,
+        "left as it is"
+    );
+    assert_eq!(std::fs::read(d.join("settings.ini.bad")).unwrap(), bytes);
+    assert_eq!(
+        Settings::load_from(&d).profiles,
+        Settings::default().profiles,
+        "the defaults"
+    );
+    Settings::ensure_files(&d);
+    assert_eq!(
+        std::fs::read(d.join("settings.ini")).unwrap(),
+        bytes,
+        "not stamped over"
+    );
+    // Text with no known section: left byte for byte by the start; the user's own change is saved, the copy kept.
+    let text = b"hello world\nfoo=bar\n";
+    std::fs::write(d.join("settings.ini"), text).unwrap();
+    Settings::ensure_files(&d);
+    assert_eq!(
+        std::fs::read(d.join("settings.ini")).unwrap(),
+        text,
+        "not stamped over"
+    );
+    assert!(read_settings(&d.join("settings.ini")).is_err());
+    Settings {
+        language: "es".into(),
+        ..Settings::default()
+    }
+    .save_to(&d)
+    .unwrap();
+    assert_eq!(
+        Settings::load_from(&d).language,
+        "es",
+        "a change is not lost"
+    );
+    assert_eq!(
+        std::fs::read(d.join("settings.ini.bad")).unwrap(),
+        text,
+        "the damaged file's copy"
+    );
+    std::fs::write(d.join("settings.ini"), "[general]\nlanguage=es\n").unwrap();
+    assert!(!Settings::keep_damaged(&d), "a good file");
+    cleanup("damaged");
+}
+
+#[test]
+fn utf16_and_ansi_settings_files_are_read() {
+    let d = tmp("encodings");
+    let utf16: Vec<u8> = [0xff, 0xfe]
+        .into_iter()
+        .chain("[general]\r\nlanguage=es\r\n".encode_utf16().flat_map(u16::to_le_bytes))
+        .collect();
+    std::fs::write(d.join("settings.ini"), &utf16).unwrap();
+    assert!(!is_damaged(&utf16));
+    assert_eq!(Settings::load_from(&d).language, "es");
+    // One byte above 0x7f in a value: no UTF-8, read in the ANSI code page; the other settings stay.
+    let ansi = b"[general]\r\nlanguage=es\r\n[profile default]\r\nbookmark.Caf\xe9=C:\\x\r\n";
+    std::fs::write(d.join("settings.ini"), ansi).unwrap();
+    assert!(!is_damaged(ansi) && !Settings::keep_damaged(&d));
+    assert_eq!(Settings::load_from(&d).language, "es");
+    Settings::ensure_files(&d);
+    assert!(
+        std::str::from_utf8(&std::fs::read(d.join("settings.ini")).unwrap())
+            .is_ok_and(|t| t.contains("language=es")),
+        "saved as UTF-8"
+    );
+    cleanup("encodings");
+}
+
+#[test]
+fn contrast_never_read_or_written() {
+    assert_eq!(Theme::light().contrast, None);
+    assert_eq!(
+        Theme::from_ini(
+            "x",
+            "[theme]
+dark=false"
+        )
+        .contrast,
+        None
+    );
+    let c = Contrast {
+        highlight_text: 1,
+        hot: 2,
+        gray: 3,
+        button_face: 4,
+        button_text: 5,
+    };
+    let ini = Theme {
+        contrast: Some(c),
+        ..Theme::light()
+    }
+    .to_ini();
+    assert!(!ini.contains("hot") && !ini.contains("contrast"), "{ini}");
+    assert_eq!(Theme::from_ini("x", &ini).contrast, None);
+}
+
+#[test]
+fn system_theme_follows_the_app_mode() {
+    assert_eq!(resolve_theme_name("system", true), "dark");
+    assert_eq!(resolve_theme_name("System", false), "light");
+    assert_eq!(resolve_theme_name("sepia", true), "sepia");
+    assert_eq!(
+        Settings::default().theme(resolve_theme_name("system", false)).name,
+        "light"
+    );
+}
+
+#[test]
+fn ini_round_trip() {
+    let text =
+        "top = 1\n; comment\n# other\n[a b]\n  k =  v with  spaces \n\nx=y\n[empty]\n[a b]\nz=\n";
+    let p = parse_ini(text);
+    assert_eq!(
+        p[0],
+        ("".to_string(), vec![("top".to_string(), "1".to_string())])
+    );
+    assert_eq!(p[1].1[0], ("k".to_string(), "v with  spaces".to_string()));
+    assert_eq!(p.len(), 4);
+    assert_eq!(parse_ini(&write_ini(&p)), p);
+}
+
+#[test]
+fn colors() {
+    assert_eq!(parse_color("#FF8000"), Some(0x0000_80FF));
+    assert_eq!(parse_color("#102030"), Some(0x0030_2010));
+    assert_eq!(format_color(0x0030_2010), "#102030");
+    assert_eq!(parse_color("102030"), None);
+    assert_eq!(parse_color("#12345"), None);
+    assert_eq!(parse_color("#GG0000"), None);
+}
+
+#[test]
+fn empty_dir_is_defaults() {
+    let d = tmp("empty");
+    assert_eq!(Settings::load_from(&d), Settings::default());
+    assert_eq!(Settings::load_from(&d.join("missing")), Settings::default());
+    cleanup("empty");
+}
+
+#[test]
+fn save_then_load() {
+    let d = tmp("save");
+    let mut s = Settings::default();
+    let mut custom = Theme::light();
+    custom.name = "sepia".into();
+    custom.accent = 0x0012_3456;
+    custom.icon_theme = Some("fluent".into());
+    custom.font_size = 11;
+    s.themes.push(custom);
+    s.profiles.push(Profile {
+        name: "work".into(),
+        theme: "sepia".into(),
+        show_preview: true,
+        show_hidden: true,
+        show_extensions: false,
+        single_click: true,
+        restore_tabs: true,
+        win_e_window: true,
+        tab_reuse: "focus".into(),
+        diag_log: true,
+        search_delay_ms: 400,
+        hover_preview_ms: 1500,
+        underline_titles: "always".into(),
+        show_recent: false,
+        show_frequent: false,
+        show_cloud_files: false,
+        show_status: false,
+        preview_handlers: false,
+        item_checkboxes: true,
+        show_protected: true,
+        compact_view: true,
+        density: "gallery".to_string(),
+        never_thumbnails: true,
+        full_path_title: true,
+        item_tips: false,
+        search_system: false,
+        search_archives: true,
+        search_contents: true,
+        check_updates: true,
+        verify_copies: true,
+        expand_to_folder: Some(true),
+        bookmarks: vec![("Repos".into(), r"C:\Users\x\My Repos".into())],
+        ..Profile::default_profile()
+    });
+    s.active = "work".into();
+    s.keys = vec![("cmd.new_tab".into(), "Ctrl+Y".into())];
+    s.language = "es".into();
+    s.save_to(&d).unwrap();
+    let back = Settings::load_from(&d);
+    assert_eq!(back, s);
+    assert_eq!(back.active_profile().name, "work");
+    assert_eq!(back.theme("nope").name, "dark");
+    cleanup("save");
+}
+
+#[test]
+fn missing_new_keys_take_defaults() {
+    let p = Profile::from_section(
+        "x",
+        &[("show_hidden".into(), "true".into()), ("search_delay_ms".into(), "junk".into())],
+    );
+    assert!(p.show_hidden && p.show_extensions && !p.single_click);
+    assert_eq!((p.search_delay_ms, p.hover_preview_ms), (250, 2000));
+    assert_eq!(p.underline_titles, "hover");
+    assert!(
+        p.show_recent
+            && p.show_frequent
+            && p.show_cloud_files
+            && p.show_status
+            && p.preview_handlers
+            && p.search_system
+    );
+    assert!(
+        !p.item_checkboxes
+            && !p.search_archives
+            && !p.search_contents
+            && !p.restore_tabs
+            && !p.win_e_window
+    );
+    assert!(
+        !p.show_protected
+            && !p.compact_view
+            && !p.never_thumbnails
+            && !p.full_path_title
+            && p.item_tips
+    );
+    assert!(!p.check_updates, "the update check is opt-in");
+    assert!(!Profile::from_section("x", &[("check_updates".into(), "junk".into())]).check_updates);
+    // Absent (or unreadable): the tree follows Explorer's "Expand to open folder"; set: the profile decides.
+    assert_eq!(p.expand_to_folder, None);
+    assert_eq!(
+        Profile::from_section("x", &[("expand_to_folder".into(), "false".into())]).expand_to_folder,
+        Some(false)
+    );
+    assert!(
+        !Profile::default_profile()
+            .to_section()
+            .1
+            .iter()
+            .any(|(k, _)| k == "expand_to_folder"),
+        "not written unless set"
+    );
+    assert_eq!(
+        Profile::from_section("x", &[("underline_titles".into(), "junk".into())]).underline_titles,
+        "hover"
+    );
+    assert_eq!(p.tab_reuse, "off");
+    assert_eq!(
+        Profile::from_section("x", &[("tab_reuse".into(), "FOCUS".into())]).tab_reuse,
+        "focus"
+    );
+    assert_eq!(
+        Profile::from_section("x", &[("tab_reuse".into(), "junk".into())]).tab_reuse,
+        "off"
+    );
+    assert!(!p.diag_log, "diagnostic streaming is opt-in");
+    assert!(Profile::from_section("x", &[("diag_log".into(), "true".into())]).diag_log);
+    assert!(!Profile::from_section("x", &[("diag_log".into(), "junk".into())]).diag_log);
+    let hover = |v: &str| {
+        Profile::from_section("x", &[("hover_preview_ms".into(), v.into())]).hover_preview_ms
+    };
+    assert_eq!(
+        (hover("5"), hover("1500"), hover("999999"), hover("junk")),
+        (200, 1500, 10000, 2000)
+    );
+}
+
+#[test]
+fn palettes() {
+    let (l, d) = (Theme::light(), Theme::dark());
+    let all = |t: &Theme| {
+        [
+            t.background,
+            t.surface,
+            t.text,
+            t.secondary_text,
+            t.accent,
+            t.selection,
+            t.border,
+        ]
+        .map(format_color)
+    };
+    assert_eq!(
+        all(&l),
+        ["#F5F6F8", "#FFFFFF", "#202A39", "#526075", "#245B9C", "#E8EFF8", "#DFE4EB"]
+    );
+    assert_eq!(
+        all(&d),
+        ["#1B212B", "#232B36", "#E8EDF4", "#A2B2C4", "#8AB8E8", "#2A3D55", "#333E4D"]
+    );
+    assert_eq!(l.font_size, 10);
+    // A partial file keeps the built-in surface; one that sets only a background uses it for the surface.
+    assert_eq!(
+        Theme::from_ini("x", "[theme]\ndark=false\naccent=#010203\n").surface,
+        l.surface
+    );
+    assert_eq!(
+        Theme::from_ini("x", "[theme]\nbackground=#101010\n").surface,
+        0x101010
+    );
+    assert_eq!(
+        Theme::from_ini("x", "[theme]\nsurface=#123456\n").surface,
+        0x563412
+    );
+    assert_eq!(Theme::from_ini("dark", &d.to_ini()), d);
+}
+
+#[test]
+fn legacy_default_themes_are_replaced() {
+    let d = tmp("legacy");
+    std::fs::create_dir_all(d.join("themes")).unwrap();
+    let old = "[theme]\ndark=true\nmica=true\nbackground=#202020\ntext=#FFFFFF\nsecondary_text=#A0A0A0\naccent=#4CC2FF\n\
+               selection=#3A3A3A\nborder=#333333\nfont=Segoe UI Variable Text\nfont_size=9\n";
+    let edited = old.replace("#4CC2FF", "#FF0000");
+    std::fs::write(d.join("themes/dark.ini"), old).unwrap();
+    std::fs::write(d.join("themes/light.ini"), &edited).unwrap();
+    Settings::ensure_files(&d);
+    assert_eq!(Settings::load_from(&d).theme("dark"), &Theme::dark());
+    // The edited one is only stamped with the format.
+    assert_eq!(
+        std::fs::read_to_string(d.join("themes/light.ini")).unwrap(),
+        edited.replace("[theme]\n", "[theme]\nformat=1\n")
+    );
+    cleanup("legacy");
+}
+
+#[test]
+fn stock_1_2_1_files_get_the_new_palette_and_edited_ones_stay() {
+    let d = tmp("stock121");
+    std::fs::create_dir_all(d.join("themes")).unwrap();
+    let [light, dark] = Theme::stock_1_2_1();
+    assert!(
+        light.contains("background=#F5F5F7\n")
+            && light.contains("selection=#D3E9FF\n")
+            && light.contains("border=#E4E4E6\n"),
+        "{light}"
+    );
+    assert!(dark.contains("selection=#21374D\n"), "{dark}");
+    // Unedited (CRLF too) is migrated; a changed value, a comment, an extra key or a missing key is not.
+    std::fs::write(d.join("themes/light.ini"), light.replace('\n', "\r\n")).unwrap();
+    std::fs::write(d.join("themes/dark.ini"), &dark).unwrap();
+    let kept = [
+        ("edited", light.replace("#0A84FF", "#FF0000")),
+        ("comment", light.replace("[theme]\n", "[theme]\n; mine\n")),
+        (
+            "extra",
+            light.replace("font_size=10\n", "font_size=10\nwallpaper=x\n"),
+        ),
+        ("partial", light.replace("border=#E4E4E6\n", "")),
+        ("bigger", light.replace("font_size=10", "font_size=12")),
+    ];
+    for (n, text) in &kept {
+        std::fs::write(d.join(format!("themes/{n}.ini")), text).unwrap();
+    }
+    Settings::ensure_files(&d);
+    let s = Settings::load_from(&d);
+    assert_eq!(
+        (s.theme("light"), s.theme("dark")),
+        (&Theme::light(), &Theme::dark())
+    );
+    for (n, text) in &kept {
+        assert_eq!(
+            &std::fs::read_to_string(d.join(format!("themes/{n}.ini"))).unwrap(),
+            text,
+            "{n} untouched"
+        );
+    }
+    cleanup("stock121");
+}
+
+#[test]
+fn stock_1_4_files_get_the_new_palette_and_edited_ones_stay() {
+    let d = tmp("stock14");
+    std::fs::create_dir_all(d.join("themes")).unwrap();
+    let [light, dark] = Theme::stock_1_4();
+    std::fs::write(d.join("themes/light.ini"), light.replace('\n', "\r\n")).unwrap();
+    std::fs::write(d.join("themes/dark.ini"), &dark).unwrap();
+    let edited = light.replace("#005FB8", "#FF0000");
+    std::fs::write(d.join("themes/mine.ini"), &edited).unwrap();
+    Settings::ensure_files(&d);
+    let s = Settings::load_from(&d);
+    assert_eq!(
+        (s.theme("light"), s.theme("dark")),
+        (&Theme::light(), &Theme::dark())
+    );
+    assert_eq!(
+        std::fs::read_to_string(d.join("themes/mine.ini")).unwrap(),
+        edited,
+        "edited untouched"
+    );
+    cleanup("stock14");
+}
+
+#[test]
+fn a_persons_theme_keys_always_win() {
+    let mine = "[theme]\ndark=false\nmica=false\nbackground=#010101\nsurface=#020202\ntext=#030303\nsecondary_text=#040404\n\
+                accent=#050505\nselection=#060606\nborder=#070707\nfont=Comic Sans MS\nfont_size=14\n";
+    let t = Theme::from_ini("mine", mine);
+    assert_eq!(
+        [
+            t.background,
+            t.surface,
+            t.text,
+            t.secondary_text,
+            t.accent,
+            t.selection,
+            t.border
+        ],
+        [0x010101, 0x020202, 0x030303, 0x040404, 0x050505, 0x060606, 0x070707]
+    );
+    assert_eq!(
+        (t.mica, t.font.as_str(), t.font_size),
+        (false, "Comic Sans MS", 14)
+    );
+    // One key set: that key wins, the rest come from the built-in it names.
+    let one = Theme::from_ini("one", "[theme]\ndark=true\naccent=#ABCDEF\n");
+    assert_eq!(one.accent, parse_color("#ABCDEF").unwrap());
+    assert_eq!(
+        (one.background, one.selection, one.border),
+        (
+            Theme::dark().background,
+            Theme::dark().selection,
+            Theme::dark().border
+        )
+    );
+}
+
+/// settings.ini as 0.1.0 through 0.1.4 wrote it on a first run (their writers are identical).
+const SETTINGS_0_1: &str = "[general]\nprofile=default\n\n[profile default]\nstart=shell:::{F874310E-B6B7-47DC-BC84-B9E6B38F5903}\n\
+    theme=dark\nview=details\nshow_tree=false\nshow_preview=false\ntree_width=220\npreview_width=360\nshow_hidden=false\n\
+    show_extensions=true\nsingle_click=false\nsearch_delay_ms=250\nhover_preview_ms=2000\nunderline_titles=hover\nshow_recent=true\n\
+    show_frequent=true\nshow_status=true\npreview_handlers=true\nitem_checkboxes=false\nsearch_system=true\nsearch_archives=false\n\n";
+/// A 0.1.x settings.ini after the user's own edits: a profile, a bookmark, a shortcut and a comment.
+const SETTINGS_0_1_EDITED: &str = "[profile work]\n; mine\ntheme=sepia\nview=icons\nshow_hidden=true\nbookmark.Repos=C:\\Users\\x\\My Repos\n\n\
+    [keys]\ncmd.new_tab=Ctrl+Y\n";
+const DARK_0_1: &str = "[theme]\ndark=true\nmica=true\nbackground=#1E1E1E\nsurface=#262626\ntext=#F2F2F7\nsecondary_text=#98989D\n\
+    accent=#0A84FF\nselection=#21374D\nborder=#2F2F2F\nfont=Segoe UI Variable Text\nfont_size=10\n\n";
+const LIGHT_0_1: &str = "[theme]\ndark=false\nmica=true\nbackground=#F5F5F7\nsurface=#FFFFFF\ntext=#1D1D1F\nsecondary_text=#6E6E73\n\
+    accent=#0A84FF\nselection=#D3E9FF\nborder=#E4E4E6\nicon_theme=fluent\nfont=Segoe UI Variable Text\nfont_size=10\n\n";
+
+#[test]
+fn v0_1_files_migrate_and_round_trip() {
+    // The 0.1 file spells tree/preview widths out; explicit values survive
+    // migration (0 = Auto is only the new default).
+    let mut expected = Settings::default();
+    expected.profiles[0].tree_width = 220;
+    expected.profiles[0].preview_width = 360;
+    assert_eq!(Settings::from_ini(SETTINGS_0_1), expected);
+    let s = Settings::from_ini(
+        &format!("{SETTINGS_0_1}{SETTINGS_0_1_EDITED}").replace("profile=default", "profile=work"),
+    );
+    let work = s.active_profile();
+    assert_eq!(
+        (
+            work.name.as_str(),
+            work.theme.as_str(),
+            work.view.as_str(),
+            work.show_hidden
+        ),
+        ("work", "sepia", "icons", true)
+    );
+    assert_eq!(
+        work.bookmarks,
+        vec![("Repos".to_string(), r"C:\Users\x\My Repos".to_string())]
+    );
+    assert!(
+        !work.restore_tabs && !work.win_e_window && work.extra.is_empty(),
+        "keys added after 0.1.x take their defaults"
+    );
+    assert_eq!(
+        (s.format, s.language.as_str(), s.keys.len(), s.extra.len()),
+        (FORMAT, "system", 1, 0)
+    );
+    let text = s.settings_text();
+    assert!(text.starts_with("[general]\nformat=1\n"), "{text}");
+    assert_eq!(Settings::from_ini(&text), s);
+
+    // Their colors are 1.2.1's built-ins, kept as written (ensure_files replaces an unedited one).
+    let [stock_light, stock_dark] = Theme::stock_1_2_1();
+    assert_eq!(Theme::from_ini("dark", DARK_0_1).to_ini(), stock_dark);
+    let light = Theme::from_ini("light", LIGHT_0_1);
+    assert_eq!(
+        light,
+        Theme {
+            icon_theme: Some("fluent".into()),
+            ..Theme::from_ini("light", &stock_light)
+        }
+    );
+    assert!(light.to_ini().starts_with("[theme]\nformat=1\n"));
+    assert_eq!(Theme::from_ini("light", &light.to_ini()), light);
+}
+
+#[test]
+fn unknown_keys_and_sections_survive() {
+    let text = "[general]\nformat=1\nprofile=default\nlanguage=es\nwindow=max\n\n[profile default]\nview=list\nzoom=3\n\n\
+        [keys]\ncmd.future=Ctrl+J\n\n[plugins]\nx=1\n";
+    let s = Settings::from_ini(text);
+    assert_eq!(
+        s.active_profile().extra,
+        vec![("zoom".to_string(), "3".to_string())]
+    );
+    assert_eq!(
+        s.keys,
+        vec![("cmd.future".to_string(), "Ctrl+J".to_string())]
+    );
+    let out = s.settings_text();
+    for line in ["window=max", "zoom=3", "cmd.future=Ctrl+J", "[plugins]\nx=1"] {
+        assert!(out.contains(line), "{line} in {out}");
+    }
+    assert_eq!(Settings::from_ini(&out), s);
+
+    let t = Theme::from_ini(
+        "x",
+        "top=1\n[theme]\naccent=#010203\nglass=0.5\n[extra]\nk=v\n",
+    );
+    let ini = t.to_ini();
+    assert!(
+        ini.starts_with("top=1\n") && ini.contains("glass=0.5") && ini.contains("[extra]\nk=v"),
+        "{ini}"
+    );
+    assert_eq!(Theme::from_ini("x", &ini), t);
+}
+
+#[test]
+fn a_theme_names_an_icon_folder_never_a_path_and_keeps_a_sane_font_size() {
+    let icon = |v: &str| Theme::from_ini("x", &format!("[theme]\nicon_theme={v}\n")).icon_theme;
+    assert_eq!(icon("fluent").as_deref(), Some("fluent"));
+    for bad in ["", r"\\host\share", r"..\..\x", "..", r"C:\icons", "a/b", "C:x"] {
+        assert_eq!(icon(bad), None, "{bad}");
+    }
+    let size = |v: &str| Theme::from_ini("x", &format!("[theme]\nfont_size={v}\n")).font_size;
+    assert_eq!(
+        (size("2000000000"), size("-4"), size("12"), size("junk")),
+        (72, 6, 12, Theme::from_ini("x", "").font_size)
+    );
+}
+
+#[test]
+fn a_profile_write_replaces_the_file_and_leaves_no_temp_file() {
+    let d = tmp("atomic");
+    let f = d.join("a.txt");
+    write_atomic(&f, "one").unwrap();
+    write_atomic(&f, "two").unwrap();
+    assert_eq!(std::fs::read_to_string(&f).unwrap(), "two");
+    assert_eq!(std::fs::read_dir(&d).unwrap().count(), 1);
+    // A write that cannot land (the target is a folder) keeps what was there and removes its temp file.
+    std::fs::create_dir(d.join("dir")).unwrap();
+    assert!(write_atomic(&d.join("dir"), "x").is_err());
+    assert_eq!(std::fs::read_dir(&d).unwrap().count(), 2);
+    cleanup("atomic");
+}
+
+#[test]
+fn newer_formats_are_read_and_not_overwritten() {
+    assert_eq!(
+        (
+            loaded_format(None),
+            loaded_format(Some("junk")),
+            loaded_format(Some("0")),
+            loaded_format(Some(" 7 "))
+        ),
+        (1, 1, 1, 7)
+    );
+    let d = tmp("newer");
+    std::fs::create_dir_all(d.join("themes")).unwrap();
+    let ini =
+        "[general]\nformat=7\nprofile=default\n[profile default]\nview=list\nfont_size=10.5\n";
+    let theme = "[theme]\nformat=7\naccent=#010203\nfont_size=10.5\n";
+    std::fs::write(d.join("settings.ini"), ini).unwrap();
+    std::fs::write(d.join("themes/sepia.ini"), theme).unwrap();
+    let s = Settings::load_from(&d);
+    assert_eq!(
+        (
+            s.format,
+            s.active_profile().view.as_str(),
+            s.theme("sepia").format
+        ),
+        (7, "list", 7)
+    );
+    assert_eq!(s.theme("sepia").accent, 0x0003_0201);
+    s.save_to(&d).unwrap();
+    Settings::ensure_files(&d);
+    assert_eq!(
+        std::fs::read_to_string(d.join("settings.ini")).unwrap(),
+        ini
+    );
+    assert_eq!(
+        std::fs::read_to_string(d.join("themes/sepia.ini")).unwrap(),
+        theme
+    );
+    cleanup("newer");
+}
+
+#[test]
+fn stamping_keeps_the_rest_of_the_file() {
+    assert_eq!(
+        stamp_format("\u{feff}[general]\r\n; note\r\nprofile=a\r\n", "general").unwrap(),
+        "\u{feff}[general]\r\nformat=1\r\n; note\r\nprofile=a\r\n"
+    );
+    assert_eq!(
+        stamp_format("[profile a]\nview=list\n", "general").unwrap(),
+        "[profile a]\nview=list\n[general]\nformat=1\n"
+    );
+    assert_eq!(stamp_format("", "theme").unwrap(), "[theme]\nformat=1\n");
+    assert_eq!(stamp_format("[theme]\nformat=2\n", "theme"), None);
+}
+
+#[test]
+fn ensure_files_stamps_old_files_once() {
+    let d = tmp("stamp");
+    std::fs::create_dir_all(d.join("themes")).unwrap();
+    std::fs::write(d.join("settings.ini"), SETTINGS_0_1).unwrap();
+    std::fs::write(d.join("themes/sepia.ini"), LIGHT_0_1).unwrap();
+    Settings::ensure_files(&d);
+    let once = std::fs::read_to_string(d.join("settings.ini")).unwrap();
+    assert!(
+        once.starts_with("[general]\nformat=1\nprofile=default\n"),
+        "{once}"
+    );
+    assert!(
+        std::fs::read_to_string(d.join("themes/sepia.ini"))
+            .unwrap()
+            .starts_with("[theme]\nformat=1\n")
+    );
+    Settings::ensure_files(&d);
+    assert_eq!(
+        std::fs::read_to_string(d.join("settings.ini")).unwrap(),
+        once
+    );
+    assert_eq!(
+        Settings::load_from(&d).profiles,
+        Settings::from_ini(SETTINGS_0_1).profiles
+    );
+    cleanup("stamp");
+}
+
+#[test]
+fn language_defaults_to_system() {
+    let d = tmp("lang");
+    assert_eq!(Settings::default().language, "system");
+    assert_eq!(Settings::load_from(&d).language, "system");
+    std::fs::write(
+        d.join("settings.ini"),
+        "[general]
+language=es
+",
+    )
+    .unwrap();
+    assert_eq!(Settings::load_from(&d).language, "es");
+    cleanup("lang");
+}
+
+#[test]
+fn ensure_files_leaves_languages_to_the_user() {
+    let d = tmp("langfiles");
+    Settings::ensure_files(&d);
+    // A copy written here would shadow the built-in text of every later version.
+    assert!(d.join("lang").is_dir());
+    assert!(!d.join("lang/en.ini").exists() && !d.join("lang/es.ini").exists());
+    std::fs::write(d.join("lang/es.ini"), "x").unwrap();
+    Settings::ensure_files(&d);
+    assert_eq!(std::fs::read_to_string(d.join("lang/es.ini")).unwrap(), "x");
+    cleanup("langfiles");
+}
+
+#[test]
+fn ensure_files_keeps_edits() {
+    let d = tmp("ensure");
+    Settings::ensure_files(&d);
+    for f in ["settings.ini", "themes/light.ini", "themes/dark.ini"] {
+        assert!(d.join(f).exists(), "{f}");
+    }
+    std::fs::write(d.join("themes/dark.ini"), "[theme]\naccent=#010203\n").unwrap();
+    Settings::ensure_files(&d);
+    assert_eq!(Settings::load_from(&d).theme("dark").accent, 0x0003_0201);
+    cleanup("ensure");
+}
+
+// Fuzz-style: seeded junk through the pure parsers. No panic, and the documented invariants hold.
+#[test]
+fn fuzz_parse_ini_trims_and_splits_on_the_first_equals() {
+    for seed in 0..400 {
+        fuzz_check(&crate::fuzz::Rng::new(seed).text(crate::fuzz::TOKENS, 80));
+    }
+}
+
+#[test]
+fn fuzz_colors() {
+    let mut r = crate::fuzz::Rng::new(7);
+    for _ in 0..500 {
+        let c = (r.step() & 0xFF_FFFF) as u32;
+        assert_eq!(parse_color(&format_color(c)), Some(c));
+        fuzz_check(&r.text(crate::fuzz::TOKENS, 4));
+    }
+}

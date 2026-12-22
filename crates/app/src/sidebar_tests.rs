@@ -1,0 +1,528 @@
+use windows::Win32::UI::Input::KeyboardAndMouse::VK_A;
+
+use super::*;
+
+#[test]
+fn row_at_screen_maps_screen_points() {
+    use windows::Win32::Graphics::Gdi::ClientToScreen;
+    unsafe {
+        let parent = CreateWindowExW(
+            WINDOW_EX_STYLE(0),
+            w!("STATIC"),
+            PCWSTR::null(),
+            WS_OVERLAPPEDWINDOW,
+            0,
+            0,
+            800,
+            600,
+            None,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        let sb = create(parent, 7).unwrap();
+        let _ = MoveWindow(sb, 0, 0, 220, 400, false);
+        set_rows(
+            sb,
+            vec![row("Favorites", "C:/Users"), row("This PC", "C:\\")],
+        );
+        let r = layout(&state(sb).unwrap().rows, row_dpi(sb));
+        let screen = |x: i32, y: i32| {
+            let mut p = windows::Win32::Foundation::POINT { x, y };
+            let _ = ClientToScreen(sb, &mut p);
+            (p.x, p.y)
+        };
+        let (x, y) = screen(10, r[1].top + 2);
+        assert_eq!(row_at_screen(sb, x, y), Some(1));
+        let (x, y) = screen(10, 2);
+        assert_eq!(row_at_screen(sb, x, y), None, "the first header");
+        let _ = DestroyWindow(parent);
+    }
+}
+
+fn row(section: &'static str, target: &str) -> Row {
+    Row {
+        section,
+        label: target.to_string(),
+        target: target.to_string(),
+        icon: None,
+        pinned: false,
+        plain: false,
+    }
+}
+
+#[test]
+fn step_rules() {
+    let k = |n, f, key: u16, page| step(n, f, VIRTUAL_KEY(key), page);
+    assert_eq!(k(5, None, VK_DOWN.0, 3), Some(0));
+    assert_eq!(k(5, Some(0), VK_UP.0, 3), Some(0));
+    assert_eq!(k(5, Some(4), VK_DOWN.0, 3), Some(4));
+    assert_eq!(k(5, Some(2), VK_HOME.0, 3), Some(0));
+    assert_eq!(k(5, Some(2), VK_END.0, 3), Some(4));
+    assert_eq!(k(5, Some(1), VK_NEXT.0, 3), Some(4));
+    assert_eq!(k(5, Some(4), VK_PRIOR.0, 3), Some(1));
+    assert_eq!(k(0, None, VK_DOWN.0, 3), None);
+    assert_eq!(k(5, Some(1), VK_A.0, 3), None);
+}
+
+#[test]
+fn shown_rules() {
+    assert_eq!(shown(0, 100, 128, 80), 48);
+    assert_eq!(shown(200, 100, 128, 80), 100);
+    assert_eq!(shown(90, 100, 128, 80), 90);
+}
+
+thread_local!(static NOTES: std::cell::RefCell<Vec<(u32, usize)>> = Default::default());
+
+unsafe extern "system" fn record(
+    h: HWND,
+    m: u32,
+    w: WPARAM,
+    l: LPARAM,
+    _: usize,
+    _: usize,
+) -> LRESULT {
+    if m == WM_NOTIFY {
+        NOTES.with_borrow_mut(|c| {
+            c.push((
+                (*(l.0 as *const NMHDR)).code,
+                (*(l.0 as *const NmSidebar)).index,
+            ))
+        });
+    }
+    windows::Win32::UI::Shell::DefSubclassProc(h, m, w, l)
+}
+
+#[test]
+fn keyboard_moves_picks_and_menus() {
+    unsafe {
+        let parent = CreateWindowExW(
+            WINDOW_EX_STYLE(0),
+            w!("STATIC"),
+            PCWSTR::null(),
+            WS_OVERLAPPEDWINDOW,
+            0,
+            0,
+            800,
+            600,
+            None,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        let sb = create(parent, 7).unwrap();
+        let _ = MoveWindow(sb, 0, 0, 220, 400, false);
+        let _ = windows::Win32::UI::Shell::SetWindowSubclass(parent, Some(record), 1, 0);
+        set_rows(
+            sb,
+            vec![row("", "Alpha"), row("", "Beta"), row("", "Bravo")],
+        );
+        let key = |k: VIRTUAL_KEY| SendMessageW(sb, WM_KEYDOWN, Some(WPARAM(k.0 as usize)), None);
+        key(VK_DOWN);
+        key(VK_DOWN);
+        assert_eq!(state(sb).unwrap().focus, Some(1));
+        key(VK_RETURN);
+        SendMessageW(sb, WM_CONTEXTMENU, Some(WPARAM(0)), Some(LPARAM(-1)));
+        SendMessageW(
+            sb,
+            WM_CONTEXTMENU,
+            Some(WPARAM(0)),
+            Some(LPARAM(((5i32 as isize) << 16) | 5)),
+        );
+        assert_eq!(
+            NOTES.with_borrow(|c| c.clone()),
+            vec![(SN_PICK, 1), (SN_CONTEXT_KEY, 1)]
+        );
+        // MAKELPARAM(-1, -1) zero-extended, as a 64-bit lparam can carry it, is the keyboard's too.
+        SendMessageW(
+            sb,
+            WM_CONTEXTMENU,
+            Some(WPARAM(0)),
+            Some(LPARAM(0xFFFF_FFFF)),
+        );
+        assert_eq!(
+            NOTES.with_borrow(|c| c.len()),
+            3,
+            "(-1, -1) in the low 32 bits is a keyboard menu"
+        );
+        SendMessageW(sb, WM_CHAR, Some(WPARAM('b' as usize)), None);
+        assert_eq!(state(sb).unwrap().focus, Some(2));
+        SendMessageW(sb, WM_CHAR, Some(WPARAM('b' as usize)), None);
+        assert_eq!(state(sb).unwrap().focus, Some(1));
+        set_rows(sb, vec![row("", "Alpha")]);
+        assert_eq!(state(sb).unwrap().focus, None);
+        let _ = DestroyWindow(parent);
+    }
+}
+
+#[test]
+fn layout_sections_and_hit() {
+    let rows = [row("Favorites", "a"), row("Favorites", "b"), row("This PC", "C:\\")];
+    // Mock measurements: row 30, header 28 at 96 dpi. No real font is consulted.
+    let r = layout_with(&rows, 96, 30, 28);
+    // 8 top + 28 header, then rows of 30 (the layout solver's Balanced row); the next section adds 8 + 28.
+    assert_eq!((r[0].top, r[0].bottom), (36, 66));
+    assert_eq!(r[1].top, 66);
+    assert_eq!(r[2].top, 96 + 8 + 28);
+    assert_eq!(layout_with(&rows, 192, 60, 56)[0].top, 72);
+    assert_eq!(hit(&r, 36), Some(0));
+    assert_eq!(hit(&r, 95), Some(1));
+    assert_eq!(hit(&r, 104), None, "a section header is no row");
+    assert_eq!(hit(&r, 10), None);
+    let top = [row("", "home"), row("Favorites", "a")];
+    let r = layout_with(&top, 96, 30, 28);
+    assert_eq!(
+        (r[0].top, r[1].top),
+        (8, 38 + 8 + 28),
+        "an untitled first row has no header"
+    );
+}
+
+#[test]
+fn current_folder_or_nearest_ancestor() {
+    let t = [
+        "C:\\Users\\v\\Desktop",
+        "C:\\",
+        "D:\\",
+        "C:\\Users\\v\\Desk",
+        "::{20D04FE0-3AEA-1069-A2D8-08002B30309D}",
+    ];
+    let m = |cur: &str| best_match(t.iter().copied(), cur);
+    assert_eq!(m("c:\\users\\V\\desktop"), Some(0));
+    assert_eq!(m("C:\\Users\\v\\Desktop\\x\\y"), Some(0));
+    assert_eq!(
+        m("C:\\Users\\v\\Desktop2"),
+        Some(1),
+        "a name prefix is no ancestor"
+    );
+    assert_eq!(m("C:\\Windows"), Some(1));
+    assert_eq!(m("::{20D04FE0-3AEA-1069-A2D8-08002B30309D}"), Some(4));
+    assert_eq!(m("\\\\server\\share"), None);
+}
+
+#[test]
+fn window_rows_select_and_row_tops() {
+    unsafe {
+        let parent = CreateWindowExW(
+            WINDOW_EX_STYLE(0),
+            w!("STATIC"),
+            PCWSTR::null(),
+            WS_OVERLAPPEDWINDOW,
+            0,
+            0,
+            800,
+            600,
+            None,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        let sb = create(parent, 7).unwrap();
+        let _ = MoveWindow(sb, 0, 0, 220, 400, false);
+        set_theme(sb, &Theme::dark());
+        select(sb, "C:\\Windows");
+        set_rows(
+            sb,
+            vec![row("Favorites", "C:\\Users"), row("This PC", "C:\\")],
+        );
+        assert_eq!(
+            state(sb).unwrap().selected,
+            Some(1),
+            "selection follows the rows"
+        );
+        select(sb, "C:\\Users\\x");
+        assert_eq!(state(sb).unwrap().selected, Some(0));
+        assert_eq!(target(sb, 1), "C:\\");
+        assert_eq!(target(sb, 9), "");
+        assert_eq!(
+            SendMessageW(sb, SM_ROW_TOP, Some(WPARAM(0)), None).0 as i32,
+            layout(&state(sb).unwrap().rows, row_dpi(sb))[0].top
+        );
+        assert_eq!(SendMessageW(sb, SM_ROW_TOP, Some(WPARAM(5)), None).0, -1);
+        assert_eq!(SendMessageW(sb, SM_ROW_TARGET, Some(WPARAM(1)), None).0, 3);
+        let mut buf = [0u16; 8];
+        let n = GetWindowTextW(sb, &mut buf) as usize;
+        assert_eq!(String::from_utf16_lossy(&buf[..n]), "C:\\");
+        assert_eq!(SendMessageW(sb, SM_ROW_TARGET, Some(WPARAM(5)), None).0, -1);
+        set_rows(
+            sb,
+            vec![row("Favorites", "C:\\Users"), row("This PC", "C:\\")],
+        );
+        assert_eq!(state(sb).unwrap().rows.len(), 2);
+        let _ = DestroyWindow(parent);
+    }
+}
+
+#[test]
+fn a_late_bookmark_answer_keeps_focus_and_scroll() {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetFocus};
+    unsafe {
+        let parent = CreateWindowExW(
+            WINDOW_EX_STYLE(0),
+            w!("STATIC"),
+            PCWSTR::null(),
+            WS_OVERLAPPEDWINDOW,
+            0,
+            0,
+            800,
+            600,
+            None,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        let sb = create(parent, 7).unwrap();
+        let _ = MoveWindow(sb, 0, 0, 220, 200, false);
+        let rows = |late_answered: bool| -> Vec<Row> {
+            (0..40)
+                .map(|i| Row {
+                    plain: i == 30 && !late_answered,
+                    ..row("Favorites", &format!("C:\\r{i}"))
+                })
+                .collect()
+        };
+        set_rows(sb, rows(false));
+        let _ = SetFocus(Some(sb));
+        let s = state(sb).unwrap();
+        s.focus = Some(30);
+        s.scroll = 500;
+        let top = SendMessageW(sb, SM_ROW_TOP, Some(WPARAM(30)), None).0;
+        let focus = GetFocus();
+        set_rows(sb, rows(true));
+        assert!(!is_plain(sb, 30), "the answered bookmark is a real row now");
+        assert_eq!(state(sb).unwrap().focus, Some(30));
+        assert_eq!(
+            SendMessageW(sb, SM_ROW_TOP, Some(WPARAM(30)), None).0,
+            top,
+            "the scroll stays"
+        );
+        assert_eq!(GetFocus(), focus);
+        let _ = DestroyWindow(parent);
+    }
+}
+
+#[test]
+fn the_scroll_bar_shows_only_when_rows_do_not_fit_and_rows_stay_where_they_are_hit() {
+    unsafe {
+        let parent = CreateWindowExW(
+            WINDOW_EX_STYLE(0),
+            w!("STATIC"),
+            PCWSTR::null(),
+            WS_OVERLAPPEDWINDOW,
+            0,
+            0,
+            800,
+            600,
+            None,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        let sb = create(parent, 7).unwrap();
+        let _ = MoveWindow(sb, 0, 0, 220, 200, false);
+        // Windows keeps WS_VSCROLL in the style while the bar shows.
+        let shown = || GetWindowLongW(sb, GWL_STYLE) as u32 & WS_VSCROLL.0 != 0;
+        set_rows(
+            sb,
+            (0..3).map(|i| row("Favorites", &format!("C:\\r{i}"))).collect(),
+        );
+        let _ = SendMessageW(sb, WM_SIZE, None, None);
+        assert!(!shown(), "three rows fit: no bar");
+        let mut full = RECT::default();
+        let _ = GetClientRect(sb, &mut full);
+        set_rows(
+            sb,
+            (0..40).map(|i| row("Favorites", &format!("C:\\r{i}"))).collect(),
+        );
+        let _ = SendMessageW(sb, WM_SIZE, None, None);
+        let mut rc = RECT::default();
+        let _ = GetClientRect(sb, &mut rc);
+        assert!(
+            shown() && rc.right < full.right,
+            "forty do not: a bar, and the rows lose its width"
+        );
+        let before = SendMessageW(sb, SM_ROW_TOP, Some(WPARAM(0)), None).0 as i32;
+        let _ = SendMessageW(sb, WM_VSCROLL, Some(WPARAM(SB_PAGEDOWN.0 as usize)), None);
+        let after = SendMessageW(sb, SM_ROW_TOP, Some(WPARAM(0)), None).0 as i32;
+        assert_eq!(
+            before - after,
+            rc.bottom,
+            "a page down moves the rows a page"
+        );
+        assert_eq!(
+            GetScrollPos(sb, SB_VERT),
+            state(sb).unwrap().scroll,
+            "the bar shows where the rows are"
+        );
+        // Clicks, drops and the drop mark find rows by screen point: the row drawn there.
+        for i in [5usize, 12, 20] {
+            let top = SendMessageW(sb, SM_ROW_TOP, Some(WPARAM(i)), None).0 as i32;
+            if top < 0 || top + 4 > rc.bottom {
+                continue;
+            }
+            let mut p = POINT {
+                x: rc.right / 2,
+                y: top + 4,
+            };
+            let _ = ClientToScreen(sb, &mut p);
+            assert_eq!(row_at_screen(sb, p.x, p.y), Some(i), "row {i}");
+        }
+        // Screen readers get the same places.
+        let mut t = access::Tree::default();
+        acc_tree(sb, state(sb).unwrap(), &mut t);
+        assert_eq!(
+            t.items[12].rect.top,
+            SendMessageW(sb, SM_ROW_TOP, Some(WPARAM(12)), None).0 as i32
+        );
+        assert!(t.items[12].rect.right <= rc.right);
+        // End and Home reach the very ends, with the space around the rows.
+        for (key, to) in
+            [(VK_HOME, 0), (VK_END, state(sb).unwrap().bar.0 - rc.bottom), (VK_HOME, 0)]
+        {
+            let _ = SendMessageW(sb, WM_KEYDOWN, Some(WPARAM(key.0 as usize)), None);
+            assert_eq!(state(sb).unwrap().scroll, to);
+        }
+        let _ = DestroyWindow(parent);
+    }
+}
+
+thread_local! {
+    static ACC_NOTES: std::cell::RefCell<Vec<(u32, usize)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+unsafe extern "system" fn rec_parent(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    if msg == WM_NOTIFY {
+        let nm = &*(lparam.0 as *const NmSidebar);
+        ACC_NOTES.with(|n| n.borrow_mut().push((nm.hdr.code, nm.index)));
+        return LRESULT(0);
+    }
+    DefWindowProcW(hwnd, msg, wparam, lparam)
+}
+
+#[test]
+fn accessible_rows() {
+    use rexplorer_core::com::ComInit;
+
+    use crate::acc_test::*;
+    let _com = ComInit::sta();
+    unsafe {
+        let hinst = GetModuleHandleW(None).unwrap().into();
+        let wc = WNDCLASSW {
+            lpfnWndProc: Some(rec_parent),
+            hInstance: hinst,
+            lpszClassName: w!("RexSidebarAccParent"),
+            ..Default::default()
+        };
+        RegisterClassW(&wc);
+        let parent = CreateWindowExW(
+            WINDOW_EX_STYLE(0),
+            w!("RexSidebarAccParent"),
+            PCWSTR::null(),
+            WS_OVERLAPPEDWINDOW,
+            0,
+            0,
+            800,
+            600,
+            None,
+            None,
+            Some(hinst),
+            None,
+        )
+        .unwrap();
+        let sb = create(parent, 7).unwrap();
+        let _ = MoveWindow(sb, 0, 0, 220, 400, false);
+        set_rows(
+            sb,
+            vec![row("Favorites", "C:\\Users"), row("This PC", "C:\\")],
+        );
+        select(sb, "C:\\Users\\x");
+        let acc = object(sb);
+        let k = kids(&acc);
+        assert_eq!(
+            k.iter().map(|k| k.name.as_str()).collect::<Vec<_>>(),
+            ["C:\\Users", "C:\\"]
+        );
+        assert_eq!(
+            k.iter().map(|k| k.description.as_str()).collect::<Vec<_>>(),
+            ["Favorites", "This PC"]
+        );
+        assert!(k.iter().all(|k| k.role == ROLE_SYSTEM_LISTITEM));
+        assert_ne!(k[0].state & STATE_SYSTEM_SELECTED, 0);
+        assert_eq!(k[1].state & STATE_SYSTEM_SELECTED, 0);
+        let dpi = GetDpiForWindow(sb);
+        let r = layout(&state(sb).unwrap().rows, row_dpi(sb));
+        let want = screen(
+            sb,
+            RECT {
+                left: scale(INSET, dpi),
+                top: r[1].top,
+                right: 220 - scale(INSET, dpi),
+                bottom: r[1].bottom,
+            },
+        );
+        assert_eq!(
+            (
+                k[1].rect.left,
+                k[1].rect.top,
+                k[1].rect.right,
+                k[1].rect.bottom
+            ),
+            (want.left, want.top, want.right, want.bottom)
+        );
+        let r0 = root(&acc);
+        assert_eq!(
+            (r0.name.as_str(), r0.role),
+            ("Navigation pane", ROLE_SYSTEM_LIST)
+        );
+        assert_eq!(
+            uia_kids(sb).iter().map(|k| (k.0.as_str(), k.1, k.2)).collect::<Vec<_>>(),
+            [("C:\\Users", 1, 2), ("C:\\", 2, 2)]
+        );
+        ACC_NOTES.with(|n| n.borrow_mut().clear());
+        invoke(&acc, 2).unwrap();
+        assert_eq!(ACC_NOTES.with(|n| n.borrow().clone()), [(SN_PICK, 1)]);
+        ACC_NOTES.with(|n| n.borrow_mut().clear());
+        let y = SendMessageW(sb, SM_ROW_TOP, Some(WPARAM(1)), None).0 as isize + 2;
+        SendMessageW(
+            sb,
+            WM_LBUTTONDOWN,
+            Some(WPARAM(1)),
+            Some(LPARAM(10 | (y << 16))),
+        );
+        SendMessageW(
+            sb,
+            WM_LBUTTONUP,
+            Some(WPARAM(0)),
+            Some(LPARAM(10 | (y << 16))),
+        );
+        assert_eq!(
+            ACC_NOTES.with(|n| n.borrow().clone()),
+            [(SN_PICK, 1)],
+            "the same record as a click"
+        );
+        assert_eq!(
+            state(sb).unwrap().focus,
+            Some(1),
+            "a click moves the keyboard to the row clicked"
+        );
+        let hk = hook();
+        select(sb, "C:\\");
+        assert!(hk.take().contains(&(EVENT_OBJECT_SELECTION, sb, 2)));
+        drop(hk);
+        let _ = DestroyWindow(parent);
+        assert_eq!(
+            acc.accChildCount().unwrap_err().code(),
+            windows::Win32::Foundation::CO_E_OBJNOTCONNECTED
+        );
+    }
+}

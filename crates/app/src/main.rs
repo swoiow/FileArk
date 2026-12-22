@@ -1612,6 +1612,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             panes::TREE_SELECT.forget(hwnd);
             own_cols::DONE.forget(hwnd);
             verify::VERIFY.forget(hwnd);
+            dual::SYNC_DONE.forget(hwnd);
+            UPDATE_DONE.forget(hwnd);
             // The shell asks for a window's properties to be cleared before it goes.
             let _ = rexplorer_core::jumplist::set_window_app_id(hwnd, true);
             PostQuitMessage(0);
@@ -2103,37 +2105,5 @@ fn is_command(code: usize, control: Option<usize>) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
-    #[test]
-    fn only_menus_accelerators_and_toolbars_send_commands() {
-        use super::*;
-        assert!(is_command(0, None));
-        assert!(is_command(1, None));
-        assert!(
-            is_command(0, Some(ID_NAV))
-                && is_command(0, Some(ID_TOOLS))
-                && is_command(0, Some(ID_CMDBAR))
-        );
-        // The label edit (id 1): EN_UPDATE 0x400, EN_CHANGE 0x300, EN_SETFOCUS 0x100, EN_KILLFOCUS 0x200.
-        for code in [0x100, 0x200, 0x300, 0x400] {
-            assert!(!is_command(code, Some(1)));
-        }
-        assert!(!is_command(0, Some(1)));
-        assert!(!is_command(0x300, Some(ID_NAV)));
-    }
-
-    #[test]
-    fn address_enter_refreshes_only_the_place_shown() {
-        use super::address_refreshes;
-        assert!(address_refreshes("C:\\a", "C:\\a", false));
-        assert!(address_refreshes("  ", "C:\\a", true));
-        assert!(!address_refreshes("C:\\a", "C:\\a", true));
-        assert!(!address_refreshes("C:\\b", "C:\\a", false));
-    }
-
-    #[test]
-    fn system_language_is_a_locale_name() {
-        let l = super::system_language();
-        assert!(!l.is_empty() && l.is_ascii() && l.contains('-'), "{l}");
-    }
-}
+#[path = "main_tests.rs"]
+mod tests;
