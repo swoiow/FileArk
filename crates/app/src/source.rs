@@ -1465,6 +1465,11 @@ unsafe fn show_batch(app: *mut App, before: usize, count: usize, done: bool) {
             sort_search(app, c, d);
         }
     }
+    // A completed search recalculates once from the final result set,
+    // not for every streaming batch.
+    if done {
+        crate::column_layout::apply(app, list, (*app).active, false, None);
+    }
     if !dual::lent(app) {
         ui::update_status(app);
     }

@@ -493,17 +493,17 @@ unsafe fn paint(hwnd: HWND, st: &State) {
                     if on {
                         st.theme.selection
                     } else {
-                        crate::theme::pressed(&st.theme)
+                        crate::theme::hover(&st.theme)
                     },
-                    scale(4, dpi),
+                    crate::theme::chrome_radius(dpi),
                 );
             }
-            // The active view's mark beside its fill: a 2 px accent line along the lower edge.
+            // The active view uses the same one-DIP mark as the command bar.
             if on {
                 let inset = scale(12, dpi).min((r.right - r.left) / 5);
                 let bar = RECT {
                     left: r.left + inset,
-                    top: r.bottom - scale(2, dpi).max(1),
+                    top: r.bottom - scale(1, dpi).max(1),
                     right: r.right - inset,
                     bottom: r.bottom,
                 };

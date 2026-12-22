@@ -1,0 +1,336 @@
+//! Highlighted non-Details rows: native geometry and interaction, one
+//! FileArk painter for the entire item. A failed geometry probe leaves the
+//! native painter untouched.
+use windows::Win32::Graphics::Gdi::{
+    DT_EDITCONTROL,
+    DT_WORDBREAK,
+    IntersectClipRect,
+    RestoreDC,
+    SaveDC,
+};
+
+use super::*;
+
+fn valid(r: RECT) -> bool {
+    r.right > r.left && r.bottom > r.top
+}
+
+fn intersect(a: RECT, b: RECT) -> RECT {
+    RECT {
+        left: a.left.max(b.left),
+        top: a.top.max(b.top),
+        right: a.right.min(b.right),
+        bottom: a.bottom.min(b.bottom),
+    }
+}
+
+unsafe fn item_rect(list: HWND, row: usize, kind: u32) -> Option<RECT> {
+    let mut r = RECT {
+        left: kind as i32,
+        ..Default::default()
+    };
+    (SendMessageW(
+        list,
+        LVM_GETITEMRECT,
+        Some(WPARAM(row)),
+        Some(LPARAM(&mut r as *mut _ as isize)),
+    )
+    .0 != 0
+        && valid(r))
+    .then_some(r)
+}
+
+/// Ask the control for the native state-image hit region instead of
+/// assuming a checkbox occupies the icon's left edge in every view.
+/// Native tile/grid checkboxes can be inset, beside or above the icon.
+unsafe fn checkbox_rect(
+    list: HWND,
+    row: usize,
+    bounds: RECT,
+    icon: RECT,
+    dpi: i32,
+) -> Option<RECT> {
+    let himl = HIMAGELIST(
+        SendMessageW(
+            list,
+            LVM_GETIMAGELIST,
+            Some(WPARAM(LVSIL_STATE as usize)),
+            None,
+        )
+        .0,
+    );
+    let (mut w, mut h) = (0, 0);
+    if himl.is_invalid()
+        || !ImageList_GetIconSize(himl, Some(&mut w), Some(&mut h)).as_bool()
+        || w <= 0
+        || h <= 0
+    {
+        return None;
+    }
+    let hit = |x: i32, y: i32| {
+        let mut h = LVHITTESTINFO {
+            pt: POINT { x, y },
+            ..Default::default()
+        };
+        SendMessageW(
+            list,
+            LVM_HITTEST,
+            None,
+            Some(LPARAM(&mut h as *mut _ as isize)),
+        );
+        h.iItem == row as i32 && h.flags.0 & LVHT_ONITEMSTATEICON.0 != 0
+    };
+    let xs = [
+        bounds.left + w / 2,
+        icon.left - w / 2,
+        icon.left + w / 2,
+        icon.right - w / 2,
+        icon.right + w / 2,
+    ];
+    let ys = [
+        bounds.top + h / 2,
+        icon.top - h / 2,
+        icon.top + h / 2,
+        (icon.top + icon.bottom) / 2,
+        icon.bottom - h / 2,
+    ];
+    let tol = (4 * dpi / 96).max(1);
+    let mut found = None;
+    'outer: for y in ys {
+        for x in xs {
+            for delta in [0, tol, -tol] {
+                if hit(x + delta, y) {
+                    found = Some((x + delta, y));
+                    break 'outer;
+                }
+            }
+        }
+    }
+    let (x, y) = found?;
+    // A short walk along the two axes identifies the control's actual
+    // state-image rectangle. Clamp the walk to its image dimensions.
+    let mut r = RECT {
+        left: x,
+        right: x + 1,
+        top: y,
+        bottom: y + 1,
+    };
+    while x - r.left < w && hit(r.left - 1, y) {
+        r.left -= 1;
+    }
+    while r.right - x <= w && hit(r.right, y) {
+        r.right += 1;
+    }
+    while y - r.top < h && hit(x, r.top - 1) {
+        r.top -= 1;
+    }
+    while r.bottom - y <= h && hit(x, r.bottom) {
+        r.bottom += 1;
+    }
+    (valid(r) && r.right - r.left >= w / 2 && r.bottom - r.top >= h / 2).then_some(r)
+}
+
+/// Native label area split into its actual number of lines. The final
+/// line gets any remainder, preserving the same geometry at fractional DPI.
+fn tile_line(label: RECT, line: usize, count: usize) -> RECT {
+    let h = label.bottom - label.top;
+    let count = count.max(1) as i32;
+    RECT {
+        top: label.top + h * line as i32 / count,
+        bottom: label.top + h * (line as i32 + 1) / count,
+        ..label
+    }
+}
+
+/// Returning false is only allowed before any pixel is written. The
+/// caller can then use the native one-layer row unchanged.
+pub(super) unsafe fn draw(
+    app: *mut App,
+    p: &mut dual::PaneRef,
+    cd: &mut NMLVCUSTOMDRAW,
+    visual: &RowVisual,
+) -> bool {
+    use views::View;
+    let view = p.views.view;
+    if view == View::Details {
+        return false;
+    }
+    let row = visual.row;
+    let list = p.list;
+    let dc = cd.nmcd.hdc;
+    let Some(bounds) = item_rect(list, row, LVIR_BOUNDS) else {
+        return false;
+    };
+    let Some(native_icon) = item_rect(list, row, LVIR_ICON) else {
+        return false;
+    };
+    let Some(native_label) = item_rect(list, row, LVIR_LABEL) else {
+        return false;
+    };
+    // Preserve the original origins; clipping a partially visible item
+    // must not shift its text or scale the image down to the visible part.
+    let label = native_label;
+    let icon = native_icon;
+    if !valid(intersect(icon, bounds)) || !valid(intersect(label, bounds)) || !valid(visual.rect) {
+        return false;
+    }
+    let checks = ui::file_check_slot(list) > 0;
+    let check = if checks && visual.checked {
+        let Some(r) = checkbox_rect(list, row, bounds, icon, visual.dpi) else {
+            return false;
+        };
+        Some(r)
+    } else {
+        None
+    };
+    let Some(src) = nav::source_of(app, p.tab) else {
+        return false;
+    };
+    if row >= src.len() {
+        return false;
+    }
+    let Some(identity) = crate::context_menu::row(src, row) else {
+        return false;
+    };
+    let Some(tab) = ({
+        let a = &*app;
+        a.tabs.get(p.tab).and_then(crate::context_menu::TabIdentity::capture)
+    }) else {
+        return false;
+    };
+    let tiles = matches!(view, View::Tiles | View::Content);
+    let cols = if tiles {
+        views::tile_columns(view, src.column_count())
+    } else {
+        Vec::new()
+    };
+    let count = 1 + cols.len();
+    // Leave the native edit child alone for an active label rename. It
+    // owns the visible name, while icon and metadata still paint normally.
+    let editing = SendMessageW(list, LVM_GETEDITCONTROL, None, None).0 != 0
+        && SendMessageW(
+            list,
+            LVM_GETNEXTITEM,
+            Some(WPARAM(usize::MAX)),
+            Some(LPARAM(LVNI_FOCUSED as isize)),
+        )
+        .0 == row as isize;
+    let name = if editing {
+        String::new()
+    } else {
+        source::row_text_in(app, p, row, 0)
+    };
+    let lines: Vec<(usize, String, bool)> = cols
+        .iter()
+        .map(|&sub| {
+            let sub = sub as usize;
+            let bar = crate::places::is_bar_line(app, p, row, sub);
+            (
+                sub,
+                if bar {
+                    String::new()
+                } else {
+                    source::row_text_in(app, p, row, sub)
+                },
+                bar,
+            )
+        })
+        .collect();
+
+    let Some(prepared) = prepare_row_icon(app, p, row) else {
+        return false;
+    };
+    if !{
+        let a = &*app;
+        a.tabs.get(p.tab).is_some_and(|t| tab.matches(t))
+    } || nav::source_of(app, p.tab)
+        .and_then(|s| crate::context_menu::row(s, row))
+        .as_ref()
+        != Some(&identity)
+        || dual::pane_of(app, list)
+            .is_none_or(|other| other.tab != p.tab || other.views.view != view)
+    {
+        return false;
+    }
+    let saved = SaveDC(dc);
+    if saved == 0 {
+        return false;
+    }
+    // Preserve the caller's paint clip and keep all file content inside
+    // the actual item. Do not clip to the smaller rounded highlight fill.
+    let _ = IntersectClipRect(dc, bounds.left, bounds.top, bounds.right, bounds.bottom);
+    let theme = &(*app).theme;
+    paint_row_background(dc, theme, visual);
+    draw_row_icon(dc, &prepared, icon, visual.dim);
+    if let Some(slot) = check {
+        draw_row_check(list, dc, slot, visual.checked);
+    }
+    let font = SendMessageW(list, WM_GETFONT, None, None).0;
+    if font != 0 {
+        let _ = SelectObject(
+            dc,
+            windows::Win32::Graphics::Gdi::HGDIOBJ(font as *mut c_void),
+        );
+    }
+    SetBkMode(dc, TRANSPARENT);
+    SetTextColor(dc, COLORREF(row_ink(theme, visual, 0)));
+    let mut name_rect = if tiles {
+        tile_line(label, 0, count)
+    } else {
+        label
+    };
+    let flags = if view.is_grid() {
+        DT_CENTER | DT_WORDBREAK | DT_EDITCONTROL | DT_END_ELLIPSIS | DT_NOPREFIX
+    } else {
+        DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX
+    };
+    if !editing {
+        theme::draw_text(dc, &name, &mut name_rect, flags);
+    }
+    for (i, (sub, text, bar)) in lines.iter().enumerate() {
+        if *bar {
+            continue;
+        }
+        let mut r = tile_line(label, i + 1, count);
+        if valid(r) {
+            SetTextColor(dc, COLORREF(row_ink(theme, visual, *sub)));
+            theme::draw_text(
+                dc,
+                text,
+                &mut r,
+                DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX,
+            );
+        }
+    }
+    // Reuse the actual drive capacity painter rather than inventing
+    // another ratio or color policy.
+    if lines.iter().any(|(_, _, bar)| *bar) {
+        crate::places::draw_bar(app, p, cd);
+    }
+    let _ = RestoreDC(dc, saved);
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tile_lines_preserve_remainder_and_bounds() {
+        let label = RECT {
+            left: 12,
+            top: 5,
+            right: 130,
+            bottom: 72,
+        };
+        let lines: Vec<_> = (0..4).map(|i| tile_line(label, i, 4)).collect();
+        assert_eq!(lines[0].top, label.top);
+        assert_eq!(lines[3].bottom, label.bottom);
+        assert!(
+            lines
+                .iter()
+                .all(|r| valid(*r) && r.left == label.left && r.right == label.right)
+        );
+        assert!(lines.windows(2).all(|r| r[0].bottom == r[1].top));
+    }
+}

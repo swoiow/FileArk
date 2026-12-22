@@ -683,7 +683,7 @@ pub(crate) unsafe fn more_columns(app: *mut App) {
     if !nav::listing(app).is_some_and(|l| l.folder.parsing_name == folder) {
         return;
     }
-    let mut base = nav::header_layout(app);
+    let mut base = nav::selection_layout(app);
     if base.is_empty() {
         base = shown.iter().map(|&i| (i, 0)).collect();
     }
@@ -693,7 +693,7 @@ pub(crate) unsafe fn more_columns(app: *mut App) {
 /// Shows or hides shell column `index` on the active listing, keeping the widths and order the header has now.
 unsafe fn toggle_column(app: *mut App, all: &[Column], index: u32) {
     let Some(l) = nav::listing(app) else { return };
-    let mut base = nav::header_layout(app);
+    let mut base = nav::selection_layout(app);
     if base.is_empty() {
         base = l.columns.iter().map(|c| (c.index, 0)).collect();
     }
@@ -741,6 +741,7 @@ unsafe fn apply_columns(app: *mut App, all: &[Column], new: Vec<(u32, i32)>) {
     let _ = InvalidateRect(Some((*app).list), None, true);
     crate::own_cols::shown(app);
     nav::remember_folder(app);
+    crate::column_layout::apply(app, (*app).list, (*app).active, false, None);
 }
 
 /// Home's sort after Sort menu pick `id` over its `ncols` columns; a direction without a column sorts by name.

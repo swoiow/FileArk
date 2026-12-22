@@ -377,6 +377,7 @@ unsafe fn columns_again(app: *mut App) {
         nav::apply_layout(app);
     }
     let _ = InvalidateRect(Some((*app).list), None, true);
+    crate::column_layout::apply(app, (*app).list, (*app).active, false, None);
 }
 
 /// Ends the compare: the column, the tints and Differences only's hold go from both panes, which get their own views

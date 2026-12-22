@@ -75,9 +75,8 @@ pub(crate) struct Panes {
     pub overlay_open: bool,
     /// Index for index with the sidebar's rows.
     pub sidebar_places: Vec<Place>,
-    /// The list item under the pointer and whether a WM_MOUSELEAVE is pending for it.
+    /// The row whose preview is pending prefetch (independent of visual hover).
     pub hover: Option<usize>,
-    pub hover_tracking: bool,
     /// When the sidebar's rows were last asked for.
     pub sidebar_at: Option<Instant>,
     /// The preview's copies of FTP files (`remote_subject`).

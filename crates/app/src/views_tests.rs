@@ -302,9 +302,25 @@ fn tile_grid_per_row() {
 
 #[test]
 fn content_width_fills_the_row() {
-    assert_eq!(content_width(1000, 17, 96), 975);
-    assert_eq!(content_width(2000, 34, 192), 1950);
-    assert_eq!(content_width(50, 17, 96), 100);
+    assert_eq!(tile_width(1000, 17, 96, 13.0, true), 975);
+    assert_eq!(tile_width(2000, 34, 192, 13.0, true), 1950);
+    assert_eq!(tile_width(50, 17, 96, 13.0, true), 25);
+}
+
+#[test]
+fn tile_width_is_bounded_and_tracks_each_pane() {
+    assert_eq!(tile_width(1000, 17, 96, 13.0, false), 288);
+    assert_eq!(tile_width(600, 17, 96, 13.0, false), 287);
+    assert_eq!(tile_width(100, 17, 96, 13.0, false), 75);
+    assert_eq!(tile_width(2000, 34, 192, 13.0, false), 576);
+    assert_eq!(tile_width(1000, 17, 96, 26.0, false), 576);
+    for client in 0..2000 {
+        for font in [13.0, 26.0] {
+            let w = tile_width(client, 17, 96, font, false);
+            assert!((1..=(client - 25).max(1)).contains(&w));
+            assert!(w <= (288.0 * font / 13.0) as i32);
+        }
+    }
 }
 
 #[test]

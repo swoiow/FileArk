@@ -919,3 +919,40 @@ fn stock_mac_files_are_removed_and_edited_ones_stay() {
     );
     cleanup("stockmac");
 }
+
+#[test]
+fn inherited_theme_save_is_sparse_and_keeps_explicit_pins() {
+    let t = Theme::from_ini(
+        "mine",
+        "[theme]\nbase=light\naccent=#112233\ntext=#202124\nsurface=invalid\nfont_size=invalid\n",
+    );
+    let saved = t.to_ini();
+    assert!(saved.contains("accent=#112233\n"));
+    assert!(saved.contains("text=#202124\n")); // explicitly pinned at its present base value
+    for inherited in ["surface=", "background=", "font_size=", "dark=", "mica="] {
+        assert!(!saved.contains(inherited), "{saved}");
+    }
+    assert_eq!(Theme::from_ini("mine", &saved), t);
+    let mut edited = t;
+    edited.surface = 0xAABBCC;
+    let saved = edited.to_ini();
+    assert!(saved.contains("surface=#CCBBAA\n"));
+    assert_eq!(Theme::from_ini("mine", &saved).surface, edited.surface);
+}
+
+#[test]
+fn theme_palette_and_legacy_surface_precedence() {
+    let named = Theme::from_ini("LIGHT", "[theme]\nmica=false\n");
+    assert!(!named.dark);
+    assert_eq!(named.background, Theme::light().background);
+    let explicit = Theme::from_ini("mac-light", "[theme]\ndark=true\n");
+    assert!(explicit.dark);
+    assert_eq!(explicit.background, Theme::dark().background);
+    let legacy = Theme::from_ini("custom", "[theme]\ndark=false\nbackground=#112233\n");
+    assert_eq!(legacy.surface, legacy.background);
+    let inherited = Theme::from_ini(
+        "custom",
+        "[theme]\nbase=light\nbackground=#112233\nsurface=#445566\n",
+    );
+    assert_eq!(format_color(inherited.surface), "#445566");
+}

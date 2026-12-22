@@ -1,13 +1,15 @@
 use super::*;
 
-/// The four standard Details columns. Priority decides hiding order at extreme narrow
-/// widths: Type first, then Modified, then Size; Name is preserved and elides.
+/// Semantic roles of Details columns, independent of their position or translated heading.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ColumnId {
     Name,
     Type,
     Date,
     Size,
+    Path,
+    Other,
+    Numeric,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -31,53 +33,95 @@ pub(crate) struct Measurements {
     pub size: Option<i32>,
 }
 
+/// One column contract. Measured header/body widths already include their
+/// own adornments and padding; all values are in logical DIP.
+pub(crate) fn column_spec(
+    id: ColumnId,
+    font_em: f32,
+    header: i32,
+    body: i32,
+    lead: i32,
+) -> ColumnSpec {
+    let f = effective_font(font_em);
+    let (min_em, max_em, weight, priority, non_eliding) = match id {
+        ColumnId::Name => (12., 42., 6, 4, false),
+        ColumnId::Path => (10., 42., 4, 4, false),
+        ColumnId::Type => (5., 20., 1, 1, false),
+        ColumnId::Date => (8., 22., 1, 2, true),
+        ColumnId::Size => (5., 10., 1, 3, true),
+        ColumnId::Numeric => (5., 14., 1, 3, true),
+        ColumnId::Other => (5., 24., 1, 1, false),
+    };
+    let chrome = if id == ColumnId::Name { lead.max(0) } else { 0 };
+    let nominal_min = (min_em * f).ceil() as i32 + chrome;
+    let nominal_max = (max_em * f).ceil() as i32 + chrome;
+    let min = nominal_min.max(header).max(if non_eliding { body } else { 0 });
+    let max = nominal_max.max(min);
+    ColumnSpec {
+        id,
+        min,
+        preferred: body.clamp(min, max),
+        max,
+        weight,
+        priority,
+    }
+}
+
+/// Widths measured by header/body adapters use the same contract as the
+/// renderer-independent default layout.
 pub(crate) fn column_specs(font_em: f32, s: &Spacing, m: &Measurements) -> [ColumnSpec; 4] {
     let f = effective_font(font_em);
     let head = (f * 0.6).ceil() as i32 + 2 * s.unit;
-    let measured = |v: Option<i32>, fallback: f32| v.unwrap_or(fallback.round() as i32).max(0);
-    let name_min = (12.0 * f).ceil() as i32 + s.icon + s.row_icon_gap;
-    let name_max = (42.0 * f).ceil() as i32 + s.icon + s.row_icon_gap;
-    let name = ColumnSpec {
-        id: ColumnId::Name,
-        min: name_min,
-        preferred: (measured(m.name, 20.0 * f) + s.icon + s.row_icon_gap + head)
-            .clamp(name_min, name_max),
-        max: name_max,
-        weight: 6,
-        priority: 4,
-    };
-    let meta = |id, min_em: f32, max_em: f32, v: Option<i32>, priority| {
-        let max = (max_em * f).ceil() as i32;
-        let min = max.min(((min_em * f).max(measured(v, min_em * f) as f32)).ceil() as i32 + head);
-        ColumnSpec {
-            id,
-            min,
-            preferred: (min + 2 * s.unit).min(max),
-            max,
-            weight: 1,
-            priority,
-        }
+    let lead = s.icon + s.row_icon_gap;
+    let make = |id, text: Option<i32>, fallback: f32, extra| {
+        let body = text.unwrap_or(fallback.round() as i32).max(0) + head + extra;
+        column_spec(id, f, 0, body, extra)
     };
     [
-        name,
-        meta(ColumnId::Type, 5.0, 20.0, m.kind, 1),
-        meta(ColumnId::Date, 8.0, 22.0, m.date, 2),
-        meta(ColumnId::Size, 5.0, 10.0, m.size, 3),
+        make(ColumnId::Name, m.name, 20.0 * f, lead),
+        make(ColumnId::Type, m.kind, 5.0 * f, 0),
+        make(ColumnId::Date, m.date, 8.0 * f, 0),
+        make(ColumnId::Size, m.size, 5.0 * f, 0),
     ]
+}
+
+/// Convert constraints once at the render boundary; ceil protects the floor
+/// at fractional display scales, including a moved dual pane.
+pub(crate) fn scale_column(spec: ColumnSpec, dpi: i32) -> ColumnSpec {
+    let px = |dip: i32| ((dip as i64 * dpi.max(1) as i64 + 95) / 96) as i32;
+    ColumnSpec {
+        min: px(spec.min),
+        preferred: px(spec.preferred),
+        max: px(spec.max),
+        ..spec
+    }
+}
+
+/// A manual width is an explicit override, not a second automatic solver.
+pub(crate) fn fixed_column(spec: ColumnSpec, width: i32) -> ColumnSpec {
+    let w = width.max(1);
+    ColumnSpec {
+        min: w,
+        preferred: w,
+        max: w,
+        ..spec
+    }
 }
 
 /// Bounded weighted growth: minimums first, then preferred, then max. Never past max;
 /// leftover budget stays neutral space, it does not stretch a column.
-fn distribute(specs: &[ColumnSpec], budget: i32) -> Vec<i32> {
+pub(crate) fn solve_column_widths(specs: &[ColumnSpec], budget: i32) -> Vec<i32> {
     let mut widths: Vec<i32> = specs.iter().map(|c| c.min).collect();
     let mut rest = (budget - widths.iter().sum::<i32>()).max(0);
-    // Preferred first for all; then only Name grows to max. A metadata column's
-    // preferred is its measured best width — growing it past that just moves the
-    // neutral space, it does not show more.
+    // Weighted rounds in a stable priority order. A larger viewport is
+    // exactly a longer prefix of the same allocation, so no column shrinks
+    // merely because another pixel became available. Batch full rounds.
+    let mut order: Vec<_> = (0..specs.len()).collect();
+    order.sort_by_key(|&i| (std::cmp::Reverse(specs[i].priority), i));
     for target in [
         |c: &ColumnSpec| c.preferred,
         |c: &ColumnSpec| {
-            if c.id == ColumnId::Name {
+            if matches!(c.id, ColumnId::Name | ColumnId::Path) {
                 c.max
             } else {
                 c.preferred
@@ -85,24 +129,21 @@ fn distribute(specs: &[ColumnSpec], budget: i32) -> Vec<i32> {
         },
     ] {
         while rest > 0 {
-            let eligible: Vec<usize> =
-                (0..specs.len()).filter(|&i| widths[i] < target(&specs[i])).collect();
+            let eligible: Vec<_> =
+                order.iter().copied().filter(|&i| widths[i] < target(&specs[i])).collect();
             if eligible.is_empty() {
                 break;
             }
-            let weight: i32 = eligible.iter().map(|&i| specs[i].weight).sum();
-            let (round_rest, mut used) = (rest, 0);
-            for &i in &eligible {
-                let n = rest
-                    .min(target(&specs[i]) - widths[i])
-                    .min(round_rest * specs[i].weight / weight);
+            let weight: i32 = eligible.iter().map(|&i| specs[i].weight.max(1)).sum();
+            let rounds = (rest / weight).max(1);
+            for i in eligible {
+                let n =
+                    rest.min(target(&specs[i]) - widths[i]).min(specs[i].weight.max(1) * rounds);
                 widths[i] += n;
                 rest -= n;
-                used += n;
-            }
-            if used == 0 {
-                widths[eligible[0]] += 1;
-                rest -= 1;
+                if rest == 0 {
+                    break;
+                }
             }
         }
     }
@@ -112,17 +153,17 @@ fn distribute(specs: &[ColumnSpec], budget: i32) -> Vec<i32> {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct ColumnSolution {
     pub specs: [ColumnSpec; 4],
-    /// Visible columns in spec order (Name, Type, Date, Size); hidden ones are absent.
+    /// All configured columns in spec order. An insufficient viewport scrolls.
     pub visible: Vec<ColumnId>,
     /// Solved width per visible column, same order as `visible`. Header and body share
     /// this one solution; there is no second computation to disagree with it.
     pub widths: Vec<i32>,
-    /// Sum of actual columns + gaps + left/right row padding + border, capped at the
-    /// available content width.
+    /// Full content width, including any horizontal overflow beyond the viewport.
     pub row_width: i32,
 }
 
 impl ColumnSolution {
+    #[cfg(test)]
     pub(crate) fn width_of(&self, id: ColumnId) -> i32 {
         self.visible.iter().position(|&v| v == id).map_or(0, |i| self.widths[i])
     }
@@ -135,30 +176,12 @@ pub(crate) fn columns(
     m: &Measurements,
 ) -> ColumnSolution {
     let specs = column_specs(font_em, s, m);
-    let fixed = 2 * s.row_pad_x + 2;
-    let required = |cols: &[ColumnSpec]| {
-        cols.iter().map(|c| c.min).sum::<i32>()
-            + (cols.len() as i32 - 1).max(0) * s.column_gap
-            + fixed
-    };
-    let mut visible: Vec<ColumnSpec> = specs.to_vec();
-    while visible.len() > 1 && required(&visible) > available {
-        let lowest = visible.iter().min_by_key(|c| c.priority).map(|c| c.id);
-        visible.retain(|c| Some(c.id) != lowest);
-    }
-    let budget = (available - fixed - (visible.len() as i32 - 1).max(0) * s.column_gap).max(1);
-    // Extreme narrow: Name alone may elide below its minimum to the viewport width.
-    if visible.len() == 1 && visible[0].min > budget {
-        visible[0].min = budget;
-        visible[0].preferred = visible[0].preferred.max(budget);
-        visible[0].max = visible[0].max.max(budget);
-    }
-    let widths = distribute(&visible, budget);
-    let row_width = available
-        .min(widths.iter().sum::<i32>() + fixed + (visible.len() as i32 - 1).max(0) * s.column_gap);
+    let fixed = 2 * s.row_pad_x + 2 + (specs.len() as i32 - 1).max(0) * s.column_gap;
+    let widths = solve_column_widths(&specs, (available - fixed).max(0));
+    let row_width = widths.iter().sum::<i32>() + fixed;
     ColumnSolution {
         specs,
-        visible: visible.iter().map(|c| c.id).collect(),
+        visible: specs.iter().map(|c| c.id).collect(),
         widths,
         row_width,
     }
@@ -202,4 +225,51 @@ pub(crate) fn grid(
         tile_gap,
         grid_width: available.min(cols * tile_max + (cols - 1).max(0) * tile_gap),
     }
+}
+
+/// Native Tile renderer label and selection geometry in logical DIP. The
+/// control still owns the actual row height and hit rectangle.
+pub(crate) const TILE_LABEL_X: i32 = 8;
+pub(crate) const TILE_LABEL_Y: i32 = 4;
+pub(crate) const TILE_GAP_X: i32 = 8;
+pub(crate) const TILE_GAP_Y: i32 = 4;
+
+/// A native tile width family with a bounded preferred width, independent of
+/// the longest item. Content uses the available width as one row.
+pub(crate) fn native_tile_width(available: f32, font_em: f32, content: bool) -> f32 {
+    let available = available.max(0.0);
+    if content {
+        return available;
+    }
+    let text = (font_em / 13.0).clamp(1.0, 2.25);
+    let (min, pref, max) = (216.0 * text, 248.0 * text, 288.0 * text);
+    if available < min {
+        return available;
+    }
+    let columns = (available / pref).floor().max(1.0);
+    (available / columns).clamp(min, max).min(available)
+}
+
+/// Complete header requirement in the caller's pixel coordinate system.
+pub(crate) fn header_required_width(
+    title: i32,
+    lead: i32,
+    dpi: i32,
+    sorted: bool,
+    filterable: bool,
+) -> i32 {
+    let scale = |dip| dip * dpi.max(1) / 96;
+    title.max(0)
+        + lead.max(0)
+        + scale(HEADER_PAD_DIP)
+        + if sorted {
+            scale(HEADER_SORT_SLOT_DIP)
+        } else {
+            0
+        }
+        + if filterable {
+            scale(HEADER_FILTER_SLOT_DIP)
+        } else {
+            0
+        }
 }

@@ -325,8 +325,8 @@ fn leaving_search_results_keeps_them_for_back() {
 #[test]
 fn index_and_walk_hits_merge_without_duplicates() {
     let _com = ComInit::mta();
-    let dir = long_temp().join(format!("rexplorer-merge-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let fixture = crate::test_temp::TestDir::new_in(&long_temp(), "source-merge").unwrap();
+    let dir = fixture.path();
     for n in ["needle-a.txt", "needle-b.txt"] {
         std::fs::write(dir.join(n), b"x").unwrap();
     }
@@ -378,7 +378,6 @@ fn index_and_walk_hits_merge_without_duplicates() {
             )
         })
         .flatten();
-    let _ = std::fs::remove_dir_all(&dir);
     assert_eq!(from_index.len(), 1);
     assert_eq!(
         walked,

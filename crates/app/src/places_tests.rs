@@ -50,6 +50,12 @@ fn the_bar_shows_the_used_part_and_goes_red_below_a_tenth_free() {
     assert_eq!(used_width(s(100, 100), 100), 0, "empty");
     assert_eq!(used_width(s(100, 0), 100), 100, "full");
     assert_eq!(used_width(s(100, 75), 200), 50);
+    assert_eq!(
+        used_width(s(1000, 999), 100),
+        0,
+        "fraction below one pixel is not exaggerated"
+    );
+    assert_eq!(used_width(s(100, 99), 100), 1);
     assert_eq!(used_width(s(100, 150), 100), 0, "free beyond total");
     assert!(!is_low(s(0, 0)));
     assert!(!is_low(s(1000, 100)), "10 % exactly is not below");
@@ -85,4 +91,15 @@ fn the_free_space_line_uses_the_shells_sizes() {
         line.contains("100") && line.contains("500") && line.contains("GB"),
         "{line}"
     );
+}
+
+#[test]
+fn capacity_levels_are_exact_at_boundaries() {
+    use crate::theme::CapacityLevel::*;
+    let s = |total, free| Space { total, free };
+    assert_eq!(capacity_level(s(0, 0)), Normal);
+    assert_eq!(capacity_level(s(1000, 200)), Normal);
+    assert_eq!(capacity_level(s(1000, 199)), Warning);
+    assert_eq!(capacity_level(s(1000, 100)), Warning);
+    assert_eq!(capacity_level(s(1000, 99)), Critical);
 }

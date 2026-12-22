@@ -14,6 +14,7 @@ mod auto_view;
 #[allow(dead_code)] // parts of the API are for later steps
 mod breadcrumb;
 mod choose_details;
+mod column_layout;
 mod commands;
 mod compare_view;
 mod connect;
@@ -407,9 +408,8 @@ pub(crate) struct App {
     new_zip: Option<std::time::SystemTime>,
     /// The item the list's label edit was opened on; its commit renames that item (and `others`, when several were selected).
     renaming: Option<list::Renaming>,
-    /// Set by `list::begin_rename` around its LVM_EDITLABELW: only that edit may rename every selected item (Tab, Shift+Tab
-    /// and a click on a name open one for their own row).
-    edit_many: bool,
+    /// One-shot authority for an explicit edit open: F2/menu/New or Tab in an already-authorized edit.
+    rename_intent: Option<list::RenameIntent>,
     /// F11: the window placement and style to return to, while full screen.
     fullscreen: Option<(WINDOWPLACEMENT, isize)>,
     /// The rounded field the window paints behind the search Edit.
@@ -718,7 +718,7 @@ fn main() -> Result<()> {
             new_item: None,
             new_zip: None,
             renaming: None,
-            edit_many: false,
+            rename_intent: None,
             fullscreen: None,
             search_field: RECT::default(),
             title_rect: RECT::default(),
@@ -866,7 +866,13 @@ fn main() -> Result<()> {
                 continue;
             }
             let _ = TranslateMessage(&msg);
+            // comctl32 chains label edits on Tab/Shift+Tab. Only a key in
+            // the active, explicitly opened edit may authorize its successor.
+            let chained = list::arm_rename_chain(app, &msg);
             watchdog::timed(&msg, || DispatchMessageW(&msg));
+            if chained {
+                (*app).rename_intent = None;
+            }
         }
         // The window is gone: a rexplorer started from now on opens its own. A copy the shell still runs for this
         // process keeps it (and its dialog) until it ends; a reference nothing lets go of, at most a minute after the
@@ -2166,6 +2172,9 @@ fn is_command(code: usize, control: Option<usize>) -> bool {
         Some(id) => code == 0 && matches!(id, ID_NAV | ID_TOOLS | ID_CMDBAR),
     }
 }
+
+#[cfg(test)]
+mod test_temp;
 
 #[cfg(test)]
 #[path = "main_tests.rs"]

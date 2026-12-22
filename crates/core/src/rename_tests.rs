@@ -287,8 +287,7 @@ fn a_swap_a_cycle_and_a_chain_go_through_temporary_names() {
     assert_eq!(steps(&plain, |_| false), (plain.clone(), vec![]));
 }
 
-#[test]
-fn ten_thousand_items_in_well_under_a_second() {
+fn ten_thousand_item_workload() -> std::time::Duration {
     let names: Vec<String> = (0..10_000).map(|i| format!("photo {i}.jpg")).collect();
     let it: Vec<Item> = names
         .iter()
@@ -311,10 +310,35 @@ fn ten_thousand_items_in_well_under_a_second() {
     let p = preview(&it, &r, &t);
     let plan: Vec<(String, String)> =
         it.iter().zip(&p.rows).map(|(i, r)| (i.path.clone(), r.new.clone())).collect();
-    let _ = steps(&plan, |_| false);
-    assert!(at.elapsed().as_millis() < 300, "{:?}", at.elapsed());
-    assert!(p.ok());
-    assert_eq!(p.rows[9_999].new, "Y-12-21 10000.jpg");
+    let (first, then) = steps(&plan, |_| false);
+    let elapsed = at.elapsed();
+
+    assert!(p.ok(), "preview must complete: {elapsed:?}");
+    assert_eq!(p.rows.len(), it.len());
+    for (i, row) in p.rows.iter().enumerate() {
+        assert!(row.changed && row.problem.is_none());
+        // Find/Replace also applies to the counter: 02026 becomes 0y.
+        let counter = format!("{:05}", i + 1).replace("2026", "y");
+        assert_eq!(row.new, format!("Y-12-21 {counter}.jpg"));
+    }
+    assert_eq!(first, plan);
+    assert!(then.is_empty(), "free destinations need no temporary names");
+    elapsed
+}
+
+#[test]
+fn ten_thousand_items_are_planned_correctly() {
+    ten_thousand_item_workload();
+}
+
+/// Run separately in a release build on an idle machine. The 300 ms target
+/// is a performance budget, not a correctness assertion for parallel debug tests.
+#[test]
+#[ignore = "performance check: run in release with --test-threads=1"]
+fn ten_thousand_items_in_well_under_a_second() {
+    let elapsed = ten_thousand_item_workload();
+    println!("10,000 rename items: {elapsed:?}");
+    assert!(elapsed < std::time::Duration::from_millis(300), "{elapsed:?}");
 }
 
 /// A regular expression that matches the empty text puts the replacement between every two characters: one

@@ -1,5 +1,29 @@
 use super::*;
 
+/// Native selection image slot and visible glyph (logical DIP).
+/// The blank state retains the same slot, so selecting never moves the file icon.
+pub(crate) const LIST_CHECK_SLOT_DIP: i32 = 16;
+pub(crate) const LIST_CHECK_GLYPH_DIP: i32 = 12;
+
+pub(crate) const HEADER_PAD_DIP: i32 = 6;
+pub(crate) const HEADER_SORT_SLOT_DIP: i32 = 14;
+pub(crate) const HEADER_FILTER_SLOT_DIP: i32 = 20;
+pub(crate) const HEADER_FILTER_MIN_DIP: i32 = 48;
+
+/// Visual inset only: Details hover and selection share the same rectangular
+/// background. Keep native row height, content padding and hit targets intact.
+pub(crate) const DETAILS_HIGHLIGHT_X_DIP: i32 = 2;
+pub(crate) const DETAILS_HIGHLIGHT_Y_DIP: i32 = 1;
+
+pub(crate) fn details_highlight_inset(dpi: u32) -> (i32, i32) {
+    let dpi = if dpi == 0 { 96 } else { dpi } as i32;
+    let scale = |dip: i32| ((dip * dpi + 48) / 96).max(1);
+    (
+        scale(DETAILS_HIGHLIGHT_X_DIP),
+        scale(DETAILS_HIGHLIGHT_Y_DIP),
+    )
+}
+
 /// The Spacing Resolver's output: every margin, padding, gap and row metric, derived
 /// from font em `F`, the measured line bound and the density. Viewport width only
 /// moves the outer gutter.

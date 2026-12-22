@@ -236,7 +236,7 @@ fn hover_pressed_in_contrast() {
     assert_eq!(
         (hover(&l), pressed(&l)),
         (
-            blend(l.background, l.text, 0.08),
+            blend(l.background, l.text, 0.05),
             blend(l.background, l.text, 0.14)
         )
     );
@@ -271,7 +271,7 @@ fn roles_follow_the_design_table() {
     );
     assert_eq!(
         (hover(&l), pressed(&l), hover(&d), pressed(&d)),
-        (rgb(0xDFE0E2), rgb(0xD3D4D6), rgb(0x353638), rgb(0x414245))
+        (rgb(0xE6E7E9), rgb(0xD3D4D6), rgb(0x2F3032), rgb(0x414245))
     );
     // The spec's checked pairs, rounded down to two places.
     let at_least = |a: u32, b: u32, min: f32| {
@@ -537,7 +537,8 @@ fn display_scaling_100_to_250() {
         dpis.map(|d| font_height(9, d, 100)),
         [-12, -15, -18, -21, -24, -30]
     );
-    assert_eq!(dpis.map(card_radius), [3, 3, 4, 5, 6, 7]);
+    assert_eq!(dpis.map(card_radius), [0; 6]);
+    assert_eq!(dpis.map(chrome_radius), [0; 6]);
 }
 
 #[test]
@@ -701,9 +702,25 @@ fn apply_does_not_panic() {
             None,
         )
         .unwrap();
+        // A host or CI session can have visual styles disabled entirely.
+        // Establish availability before disabling and restoring this HWND.
+        apply_control(list, &Theme::light());
+        let baseline = OpenThemeData(Some(list), w!("ListView"));
+        let theme_available = !baseline.is_invalid();
+        if theme_available {
+            let _ = CloseThemeData(baseline);
+        }
+        let _ = SetWindowTheme(list, w!(""), w!(""));
         for t in [contrast_theme(Theme::light()), Theme::light(), Theme::dark()] {
             apply_window(parent, &t);
             apply_list(list, &t);
+            // Restore the real native ListView theme even after it was
+            // previously disabled; scrollbar styling belongs to the HWND.
+            if t.contrast.is_none() && theme_available {
+                let probe = OpenThemeData(Some(list), w!("ListView"));
+                assert!(!probe.is_invalid());
+                let _ = CloseThemeData(probe);
+            }
             apply_control(list, &t);
             let b = Brushes::new(&t);
             let dc = GetDC(Some(parent));
@@ -748,4 +765,52 @@ fn mac_palette_contrast_and_caption_fallback() {
     };
     assert!(!custom.mac_inspired());
     assert_eq!(backdrop_type(&custom), DWMSBT_MAINWINDOW);
+}
+
+#[test]
+fn flat_surface_fills_exact_rect_and_hover_uses_its_surface() {
+    on_dib(|dc, at| unsafe {
+        fill_round(
+            dc,
+            &RECT {
+                left: 4,
+                top: 4,
+                right: 12,
+                bottom: 12,
+            },
+            0,
+            0,
+        );
+        assert_eq!(at(4, 4), 0);
+        assert_eq!(at(11, 11), 0);
+        assert_eq!(at(12, 11), 0xA06020);
+        assert_eq!(at(11, 12), 0xA06020);
+    });
+    let t = Theme::light();
+    assert_eq!(hover_on(&t, t.surface), blend(t.surface, t.text, 0.05));
+    assert_ne!(hover_on(&t, t.surface), t.selection);
+}
+
+#[test]
+fn selection_state_image_mask_does_not_paint_an_empty_box() {
+    use windows::Win32::UI::Controls::{
+        ILD_TRANSPARENT,
+        ImageList_Destroy,
+        ImageList_Draw,
+        ImageList_GetIconSize,
+        ImageList_GetImageCount,
+    };
+    on_dib(|dc, at| unsafe {
+        let checks = crate::ui::check_images(&Theme::light(), 96, true);
+        assert!(!checks.is_invalid());
+        assert_eq!(ImageList_GetImageCount(checks), 2);
+        let (mut width, mut height) = (0, 0);
+        assert!(ImageList_GetIconSize(checks, Some(&mut width), Some(&mut height)).as_bool());
+        assert_eq!((width, height), (16, 16));
+        assert!(ImageList_Draw(checks, 0, dc, 2, 2, ILD_TRANSPARENT).as_bool());
+        assert!((2..18).all(|y| (2..18).all(|x| at(x, y) == 0xA06020)));
+        assert!(ImageList_Draw(checks, 1, dc, 2, 2, ILD_TRANSPARENT).as_bool());
+        assert!((2..18).any(|y| (2..18).any(|x| at(x, y) != 0xA06020)));
+        let _ = ImageList_Destroy(Some(checks));
+    });
 }

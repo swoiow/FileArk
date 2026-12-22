@@ -2284,7 +2284,7 @@ unsafe fn paint(hwnd: HWND, s: &mut State) {
                 theme::blend(t.selection, t.surface, 0.4)
             })
         } else if s.hover == Some(e) {
-            Some(theme::hover(t))
+            Some(theme::hover_on(t, t.surface))
         } else {
             None
         }
@@ -2336,9 +2336,9 @@ unsafe fn paint(hwnd: HWND, s: &mut State) {
             continue;
         }
         if let Some(c) = fill_for(i) {
-            theme::fill_round(dc, &r, c, sc(8));
+            theme::fill_round(dc, &r, c, theme::card_radius(dpi));
         }
-        hot(dc, i, &r, sc(8));
+        hot(dc, i, &r, theme::card_radius(dpi));
         let sel = |c: u32| {
             if picked(i) {
                 theme::on_selection(t, c)
@@ -2357,9 +2357,14 @@ unsafe fn paint(hwnd: HWND, s: &mut State) {
                     right: x + icon,
                     bottom: iy + icon,
                 };
-                theme::fill_round(dc, &ph, theme::hover(t), sc(6));
+                theme::fill_round(
+                    dc,
+                    &ph,
+                    theme::hover_on(t, t.surface),
+                    theme::card_radius(dpi),
+                );
                 if let Some(c) = t.contrast {
-                    theme::outline_round(dc, &ph, c.gray, sc(6), 1);
+                    theme::outline_round(dc, &ph, c.gray, theme::card_radius(dpi), 1);
                 }
             }
         }
@@ -2382,14 +2387,14 @@ unsafe fn paint(hwnd: HWND, s: &mut State) {
         let p = dy(*p);
         let on = f == s.filter;
         if on {
-            theme::fill_round(dc, &p, t.selection, (p.bottom - p.top) / 2);
+            theme::fill_round(dc, &p, t.selection, theme::pill_radius(dpi));
             // The active filter's mark beside its fill: a 2 px accent line along the lower edge.
-            let inset = sc(12).min((p.right - p.left) / 5).max((p.bottom - p.top) / 2);
+            let inset = sc(12).min((p.right - p.left) / 5);
             theme::fill_round(
                 dc,
                 &RECT {
                     left: p.left + inset,
-                    top: p.bottom - sc(2).max(1),
+                    top: p.bottom - sc(1).max(1),
                     right: p.right - inset,
                     bottom: p.bottom,
                 },
@@ -2487,9 +2492,9 @@ unsafe fn paint(hwnd: HWND, s: &mut State) {
             ..r
         };
         if let Some(c) = fill_for(n + i) {
-            theme::fill_round(dc, &pill, c, sc(6));
+            theme::fill_round(dc, &pill, c, theme::pill_radius(dpi));
         }
-        hot(dc, n + i, &pill, sc(6));
+        hot(dc, n + i, &pill, theme::pill_radius(dpi));
         let sel = |c: u32| {
             if picked(n + i) {
                 theme::on_selection(t, c)

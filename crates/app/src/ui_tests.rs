@@ -1,17 +1,59 @@
 use windows::Win32::UI::WindowsAndMessaging::{SC_CLOSE, SC_KEYMENU};
 
-use super::check_pixel;
+use super::state_pixel;
 
 #[test]
-fn check_pixels_are_antialiased() {
-    let corner = check_pixel(2, 2, 16, true, 0x245B9C, 0x526075);
-    assert!(
-        corner >> 24 > 0 && corner >> 24 < 255,
-        "corner blends: {corner:#x}"
-    );
-    assert_eq!(check_pixel(8, 8, 16, true, 0x245B9C, 0x526075) >> 24, 255);
-    assert_eq!(check_pixel(8, 8, 16, false, 0x245B9C, 0x526075), 0);
-    assert!(check_pixel(2, 8, 16, false, 0x245B9C, 0x526075) >> 24 > 0);
+fn file_list_style_never_enables_independent_native_checkbox_toggle() {
+    let mut profile = rexplorer_core::settings::Profile::default_profile();
+    for enabled in [false, true] {
+        profile.item_checkboxes = enabled;
+        assert_eq!(
+            super::list_ex(&profile) & windows::Win32::UI::Controls::LVS_EX_CHECKBOXES,
+            0
+        );
+    }
+}
+
+#[test]
+fn selection_check_is_blank_until_selected_but_options_keep_their_boxes() {
+    for g in [16, 20, 24, 32, 48] {
+        let pixel = |x, y, on, selection_only| {
+            state_pixel(x, y, g, on, selection_only, [0x245B9C, 0x526075, 0xFF_FFFF])
+        };
+        assert!((0..g).all(|y| (0..g).all(|x| pixel(x, y, false, true) == 0)));
+        assert_eq!(pixel(0, 0, true, true), 0);
+        assert_eq!(pixel(g / 2, g / 2, true, true) >> 24, 255);
+        // The 16 DIP slot contains a centered 12 DIP glyph (not the old 8 DIP).
+        let coverage: u32 = (0..g).map(|x| pixel(x, g / 2, true, true) >> 24).sum();
+        assert!(
+            (coverage as f32 / 255.0 - g as f32 * 0.75).abs() < 0.05,
+            "glyph width at {g}px"
+        );
+        assert!(
+            (0..g).any(|y| (0..g).any(|x| {
+                let alpha = pixel(x, y, true, true) >> 24;
+                alpha > 0 && alpha < 255
+            })),
+            "DPI-independent antialiasing at {g}px"
+        );
+        // At the actual tick edge an opaque pixel must be a mixture of
+        // accent and ink, not thresholded to either endpoint. Verify the
+        // premultiplied invariant on all pixels as well.
+        assert!(
+            (0..g).any(|y| (0..g).any(|x| {
+                let p = pixel(x, y, true, true);
+                p >> 24 == 255 && (0x245B9C < (p & 0xFF_FFFF)) && (p & 0xFF_FFFF) < 0xFF_FFFF
+            })),
+            "mixed tick edge at {g}px"
+        );
+        for y in 0..g {
+            for x in 0..g {
+                let p = pixel(x, y, true, true);
+                assert!([p >> 16 & 255, p >> 8 & 255, p & 255].iter().all(|c| *c <= p >> 24));
+            }
+        }
+        assert!((0..g).any(|x| pixel(x, g / 2, false, false) >> 24 > 0));
+    }
 }
 
 use super::{crumb_folders, is_bare_menu_key, is_fs_path, next_pane, panes_in_order};
@@ -274,4 +316,58 @@ fn title_subtitle_is_the_folder_file_split() {
     // The design content head, not the status bar's "N items" repeated.
     assert_eq!(super::title_stats(1, 0), "1 folder \u{b7} 0 files");
     assert_eq!(super::title_stats(3, 12), "3 folders \u{b7} 12 files");
+}
+
+#[test]
+fn file_state_images_are_owned_reused_and_detached() {
+    use super::*;
+    unsafe {
+        let controls = INITCOMMONCONTROLSEX {
+            dwSize: size_of::<INITCOMMONCONTROLSEX>() as u32,
+            dwICC: ICC_LISTVIEW_CLASSES,
+        };
+        assert!(InitCommonControlsEx(&controls).as_bool());
+        let host = CreateWindowExW(
+            WINDOW_EX_STYLE(0),
+            w!("STATIC"),
+            PCWSTR::null(),
+            WS_OVERLAPPEDWINDOW,
+            0,
+            0,
+            260,
+            220,
+            None,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        let list = CreateWindowExW(
+            WINDOW_EX_STYLE(0),
+            WC_LISTVIEWW,
+            PCWSTR::null(),
+            WS_CHILD | WINDOW_STYLE(LVS_REPORT | LVS_OWNERDATA | LVS_SHAREIMAGELISTS),
+            0,
+            0,
+            240,
+            180,
+            Some(host),
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        assert!(bind_file_checks(list, &Theme::light(), 96));
+        let first = file_check_images(list).unwrap();
+        assert_eq!(file_check_slot(list), 16);
+        assert!(bind_file_checks(list, &Theme::light(), 96));
+        assert_eq!(file_check_images(list), Some(first));
+        assert!(bind_file_checks(list, &Theme::dark(), 144));
+        assert_eq!(file_check_slot(list), 24);
+        release_file_checks(list);
+        assert!(file_check_images(list).is_none());
+        assert!(state_list(list).is_invalid());
+        release_file_checks(list);
+        DestroyWindow(host).unwrap();
+    }
 }

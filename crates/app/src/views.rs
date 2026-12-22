@@ -6,7 +6,7 @@ use std::ops::Range;
 
 use rexplorer_core::icons::{self, IconTheme};
 use rexplorer_core::images::ImageCache;
-use windows::Win32::Foundation::COLORREF;
+use windows::Win32::Foundation::{COLORREF, SIZE};
 use windows::Win32::Graphics::Gdi::{
     AC_SRC_ALPHA,
     AC_SRC_OVER,
@@ -187,61 +187,95 @@ fn per_row(x0: i32, x1: i32, y0: i32, y1: i32, width: i32) -> i32 {
     }
 }
 
-/// Content tile width: the client area minus the scrollbar and a margin.
-fn content_width(client: i32, scrollbar: i32, dpi: i32) -> i32 {
-    (client - scrollbar - 8 * dpi / 96).max(100 * dpi / 96)
+/// Tile presentation width in physical pixels. Text never chooses the
+/// width: use a density-independent bounded width family (DIP 216/248/288)
+/// scaled with the effective text size. Content is intentionally one wide
+/// row, bounded by the current pane. Narrow panes degrade without a floor
+/// that would force horizontal scrolling. The native control still chooses
+/// tile height, column pitch and text wrapping.
+fn tile_width(client: i32, scrollbar: i32, dpi: i32, font_em: f32, content: bool) -> i32 {
+    let scale = dpi.max(1) as f32 / 96.0;
+    let available =
+        (client - scrollbar - (crate::layout::TILE_GAP_X as f32 * scale).round() as i32).max(1);
+    let w = crate::layout::native_tile_width(available as f32 / scale, font_em, content);
+    ((w * scale).floor() as i32).clamp(1, available)
 }
 
-/// Tells the tile view how many lines a tile has and, for Content, how wide it is. No-op in the other views.
-pub(crate) unsafe fn set_tile_info(app: *mut App) {
-    let a = &*app;
-    let view = a.views.view;
+/// Configures the actual target pane. LVTVIF_FIXEDWIDTH prevents the
+/// native AUTOSIZE mode from expanding every tile to the longest filename.
+/// Label margins leave room around the native text. Heights, wrapping and
+/// inter-item layout are native comctl32 decisions, not a custom grid.
+pub(crate) unsafe fn set_tile_info(app: *mut App, list: HWND) {
+    let Some(p) = dual::pane_of(app, list) else {
+        return;
+    };
+    let view = p.views.view;
     if !matches!(view, View::Tiles | View::Content) {
         return;
     }
-    let mut info = LVTILEVIEWINFO {
+    let dpi = GetDpiForWindow((*app).hwnd).max(1);
+    let mut rc = RECT::default();
+    let _ = GetClientRect(list, &mut rc);
+    // A newly created hidden control may not have a meaningful width yet.
+    // Its first real sizing pass applies the constraint.
+    if rc.right <= rc.left {
+        return;
+    }
+    let dip = |v: i32| (v * dpi as i32 + 48) / 96;
+    let info = LVTILEVIEWINFO {
         cbSize: size_of::<LVTILEVIEWINFO>() as u32,
-        dwMask: LVTVIM_COLUMNS | LVTVIM_TILESIZE,
-        dwFlags: LVTVIF_AUTOSIZE,
+        dwMask: LVTVIM_COLUMNS | LVTVIM_TILESIZE | LVTVIM_LABELMARGIN,
+        dwFlags: LVTVIF_FIXEDWIDTH,
         cLines: tile_columns(view, usize::MAX).len() as i32,
+        sizeTile: SIZE {
+            cx: tile_width(
+                rc.right - rc.left,
+                // GetClientRect already excludes a visible scrollbar.
+                if GetWindowLongW(list, GWL_STYLE) as u32 & WS_VSCROLL.0 == 0 {
+                    GetSystemMetricsForDpi(SM_CXVSCROLL, dpi)
+                } else {
+                    0
+                },
+                dpi as i32,
+                theme::font_em(),
+                view == View::Content,
+            ),
+            cy: 0, // automatic height, respecting the actual font and lines
+        },
+        rcLabelMargin: RECT {
+            left: dip(crate::layout::TILE_LABEL_X),
+            top: dip(crate::layout::TILE_LABEL_Y),
+            right: dip(crate::layout::TILE_LABEL_X),
+            bottom: dip(crate::layout::TILE_LABEL_Y),
+        },
+    };
+    // Both WM_SIZE and layout may arrive for the same dimensions. Don't
+    // reset the native tile layout if this constraint is already installed.
+    let mut old = LVTILEVIEWINFO {
+        cbSize: info.cbSize,
+        dwMask: info.dwMask,
         ..Default::default()
     };
-    if tile_follows_width(app) {
-        let dpi = GetDpiForWindow(a.hwnd);
-        let mut rc = RECT::default();
-        let _ = GetClientRect(a.list, &mut rc);
-        let width = content_width(
-            rc.right,
-            GetSystemMetricsForDpi(SM_CXVSCROLL, dpi),
-            dpi as i32,
-        );
-        info.dwFlags = LVTVIF_FIXEDWIDTH;
-        // Tiles: as wide as at 100 % for this text size, but never wider than the list.
-        info.sizeTile.cx = if view == View::Content {
-            width
-        } else {
-            width.min(TILE_WIDTH * theme::text_dpi(dpi) as i32 / 96)
-        };
+    if SendMessageW(
+        list,
+        LVM_GETTILEVIEWINFO,
+        None,
+        Some(LPARAM(&mut old as *mut _ as isize)),
+    )
+    .0 != 0
+        && old.dwFlags == info.dwFlags
+        && old.sizeTile.cx == info.sizeTile.cx
+        && old.cLines == info.cLines
+        && old.rcLabelMargin == info.rcLabelMargin
+    {
+        return;
     }
     SendMessageW(
-        a.list,
+        list,
         LVM_SETTILEVIEWINFO,
         None,
         Some(LPARAM(&info as *const _ as isize)),
     );
-}
-
-/// A Tiles tile at a larger text size, 96 DPI: comctl32's own width (LVTVIF_AUTOSIZE) follows the longest text and
-/// may be wider than the list, so above 100 % the tile has this width, cut to the list's.
-const TILE_WIDTH: i32 = 280;
-
-/// The tile width is set from the list's width (Content always, Tiles above 100 % text size): again when it resizes.
-pub(crate) unsafe fn tile_follows_width(app: *mut App) -> bool {
-    match (*app).views.view {
-        View::Content => true,
-        View::Tiles => theme::text_scale() > 100,
-        _ => false,
-    }
 }
 
 /// (whole notches, remainder) after adding a wheel delta; 120 is one notch, high-resolution wheels send less.
@@ -893,7 +927,11 @@ pub(crate) unsafe fn resize_grid(app: *mut App, list: HWND) {
     };
     let view = p.views.view;
     let density = pane_density(app, p.tab);
-    if view.px() == 0 || matches!(view, View::Tiles | View::Content) {
+    if matches!(view, View::Tiles | View::Content) {
+        set_tile_info(app, list);
+        return;
+    }
+    if view.px() == 0 {
         return;
     }
     let dpi = GetDpiForWindow((*app).hwnd) as i32;
@@ -1165,7 +1203,7 @@ unsafe fn set_control_view(app: *mut App) {
         let dpi = GetDpiForWindow(a.hwnd) as i32;
         let size = view.px() * dpi / 96;
         if matches!(view, View::Tiles | View::Content) {
-            set_tile_info(app);
+            set_tile_info(app, list);
             SendMessageW(list, LVM_SETVIEW, Some(WPARAM(LV_VIEW_TILE as usize)), None);
         } else {
             // Distance between tile origins from the layout solver's grid: tile width
@@ -1396,11 +1434,11 @@ fn is_picture(parsing: &str) -> bool {
 /// Row `i`'s name for the image cache: its parsing name, or an archive member's path inside its archive.
 unsafe fn row_key(app: *mut App, t: usize, i: usize) -> Option<String> {
     match nav::source_of(app, t)? {
-        Source::Shell(l) => l.items.get(i).map(|it| it.parsing_name()),
+        Source::Shell(l) => l.items.get(i).cloned().map(|it| it.parsing_name()),
         Source::Archive(a) => {
             a.rows.get(i).map(|e| format!("{}\\{}", a.listing.archive.display(), e.path))
         }
-        Source::Search(s) => s.rows.get(i).map(|r| r.item.parsing_name()),
+        Source::Search(s) => s.rows.get(i).map(|r| r.item.clone()).map(|item| item.parsing_name()),
         _ => None,
     }
 }
@@ -1483,11 +1521,24 @@ fn fail_image(v: &mut Views, i: usize) {
 
 /// From the cache when possible (image index), else queued on the worker (placeholder until it lands).
 unsafe fn request(app: *mut App, p: &mut dual::PaneRef, i: usize) -> i32 {
-    let v = &mut *p.views;
-    let Some(place) = placement(v, i) else {
+    let token = p.views.token;
+    let Some(identity) = nav::source_of(app, p.tab).and_then(|s| crate::context_menu::row(s, i))
+    else {
         return 0;
     };
     let Some(parsing) = row_key(app, p.tab, i) else {
+        return 0;
+    };
+    // Shell parsing names may pump messages; do not index an obsolete row.
+    if p.views.token != token
+        || p.views.slots.get(i).is_none()
+        || nav::source_of(app, p.tab).and_then(|s| crate::context_menu::row(s, i)).as_ref()
+            != Some(&identity)
+    {
+        return 0;
+    }
+    let v = &mut *p.views;
+    let Some(place) = placement(v, i) else {
         return 0;
     };
     let never = (*app).profile.never_thumbnails;
@@ -1511,7 +1562,8 @@ unsafe fn request(app: *mut App, p: &mut dual::PaneRef, i: usize) -> i32 {
                     v.view,
                     View::Icons | View::Medium | View::Tiles | View::Content
                 ) && !is_picture(&parsing));
-            t.request(id, l.folder.child_pidl(&l.items[i]), v.size, icon_only)
+            let Some(item) = l.items.get(i) else { return 0 };
+            t.request(id, l.folder.child_pidl(item), v.size, icon_only)
         }
         Some(Source::Search(s)) => {
             let icon_only = never
@@ -1519,11 +1571,12 @@ unsafe fn request(app: *mut App, p: &mut dual::PaneRef, i: usize) -> i32 {
                     v.view,
                     View::Icons | View::Medium | View::Tiles | View::Content
                 ) && !is_picture(&parsing));
-            t.request(id, source::row_pidl(&s.rows[i]), v.size, icon_only)
+            let Some(row) = s.rows.get(i) else { return 0 };
+            t.request(id, source::row_pidl(row), v.size, icon_only)
         }
         // Archive extraction is charged only after request admission.
         Some(Source::Archive(a)) => {
-            let e = &a.rows[i];
+            let Some(e) = a.rows.get(i) else { return 0 };
             let Some(abs) = archive_view::member_pidl(e) else {
                 return 0;
             };

@@ -194,6 +194,9 @@ pub struct Theme {
     /// The built-in palette this theme file inherits (`base=light|dark|mac-light|mac-dark`), if it named one.
     /// One level only: a base naming a custom theme (or itself) is ignored, never read from another file.
     pub base: Option<String>,
+    /// Valid fields explicitly pinned by an inherited theme file, even when
+    /// their values happen to match its current base. Inherited values remain sparse on save.
+    pub overrides: Vec<String>,
     pub dark: bool,
     pub mica: bool,
     pub background: u32,
@@ -254,6 +257,7 @@ impl Theme {
         Theme {
             name: name.into(),
             base: None,
+            overrides: Vec::new(),
             dark,
             mica: true,
             background,
@@ -462,9 +466,10 @@ impl Theme {
         let mut t = match base.as_deref() {
             Some("light" | "mac-light") => Theme::light(),
             Some("dark" | "mac-dark") => Theme::dark(),
-            _ if name == "mac-light" => Theme::light(),
             _ => {
-                let dark = get("dark").and_then(parse_bool).unwrap_or(name != "mac-light");
+                let default_dark =
+                    !matches!(name.to_ascii_lowercase().as_str(), "light" | "mac-light");
+                let dark = get("dark").and_then(parse_bool).unwrap_or(default_dark);
                 if dark { Theme::dark() } else { Theme::light() }
             }
         };
@@ -482,8 +487,13 @@ impl Theme {
             t.mica = b;
         }
         color("background", &mut t.background);
-        // A file from before `surface` existed keeps its look: cards in its background color.
-        t.surface = get("surface").or(get("background")).and_then(parse_color).unwrap_or(t.surface);
+        // A valid base owns the inherited surface; changing its background must not change it.
+        // Only legacy standalone files inherit their missing surface from their specified background.
+        if let Some(c) = get("surface").and_then(parse_color) {
+            t.surface = c;
+        } else if t.base.is_none() && get("surface").is_none() {
+            color("background", &mut t.surface);
+        }
         color("text", &mut t.text);
         color("secondary_text", &mut t.secondary_text);
         color("accent", &mut t.accent);
@@ -506,6 +516,23 @@ impl Theme {
         if let Some(n) = get("font_size").and_then(|v| v.parse::<i32>().ok()) {
             t.font_size = n.clamp(6, 72); // sizes are multiplied by the display scale: a huge one overflows
         }
+        if t.base.is_some() {
+            // Keep valid, explicitly supplied keys, including same-value pins; discard invalid
+            // overrides rather than converting their inherited fallback to an explicit value.
+            t.overrides = THEME_KEYS
+                .iter()
+                .filter(|&&key| match key {
+                    "dark" | "mica" => get(key).and_then(parse_bool).is_some(),
+                    "background" | "surface" | "text" | "secondary_text" | "accent"
+                    | "selection" | "border" => get(key).and_then(parse_color).is_some(),
+                    "font" => get(key).is_some_and(|v| !v.is_empty()),
+                    "font_size" => get(key).and_then(|v| v.parse::<i32>().ok()).is_some(),
+                    "icon_theme" => get(key).filter(one_name).is_some(),
+                    _ => false,
+                })
+                .map(|key| (*key).to_string())
+                .collect();
+        }
         t.format = loaded_format(get("format"));
         let unknown: Vec<(String, String)> = keys
             .iter()
@@ -519,12 +546,8 @@ impl Theme {
         t
     }
 
-    pub fn to_ini(&self) -> String {
-        let mut k = vec![("format".to_string(), self.format.to_string())];
-        if let Some(b) = &self.base {
-            k.push(("base".to_string(), b.clone()));
-        }
-        k.extend([
+    fn palette_fields(&self) -> Vec<(String, String)> {
+        let mut k = vec![
             ("dark".to_string(), self.dark.to_string()),
             ("mica".to_string(), self.mica.to_string()),
             ("background".to_string(), format_color(self.background)),
@@ -537,12 +560,35 @@ impl Theme {
             ("accent".to_string(), format_color(self.accent)),
             ("selection".to_string(), format_color(self.selection)),
             ("border".to_string(), format_color(self.border)),
-        ]);
+        ];
         if let Some(i) = &self.icon_theme {
             k.push(("icon_theme".into(), i.clone()));
         }
         k.push(("font".into(), self.font.clone()));
         k.push(("font_size".into(), self.font_size.to_string()));
+        k
+    }
+
+    pub fn to_ini(&self) -> String {
+        let mut k = vec![("format".to_string(), self.format.to_string())];
+        let fields = self.palette_fields();
+        if let Some(b) = &self.base {
+            k.push(("base".to_string(), b.clone()));
+            let inherited = match b.as_str() {
+                "light" | "mac-light" => Some(Theme::light()),
+                "dark" | "mac-dark" => Some(Theme::dark()),
+                _ => None,
+            }
+            .map(|theme| theme.palette_fields());
+            k.extend(fields.into_iter().filter(|(key, value)| {
+                self.overrides.contains(key)
+                    || inherited
+                        .as_ref()
+                        .is_none_or(|base| !base.iter().any(|(k, v)| k == key && v == value))
+            }));
+        } else {
+            k.extend(fields);
+        }
         k.extend(self.extra.iter().filter(|(n, _)| n == "theme").flat_map(|(_, k)| k.clone()));
         let mut sections = vec![("theme".to_string(), k)];
         sections.extend(self.extra.iter().filter(|(n, _)| n != "theme").cloned());

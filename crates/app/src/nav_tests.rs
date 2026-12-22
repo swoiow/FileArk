@@ -1058,8 +1058,7 @@ fn chosen_columns_keep_name_first() {
 
 #[test]
 fn default_columns_come_from_the_solver() {
-    // The widths `defaults` applies are the solver's column solution: Name grows
-    // first, slack past max stays neutral, narrow hides Type then Modified.
+    // All configured columns retain their constraint floors under overflow.
     let density = crate::layout::Density::Balanced;
     let spacing = crate::layout::spacing(1024, 13.0, 0, density);
     let m = crate::layout::Measurements {
@@ -1074,17 +1073,22 @@ fn default_columns_come_from_the_solver() {
     );
     assert!(wide.row_width <= 826);
     let narrow = crate::layout::columns(300, 13.0, &spacing, &m);
-    assert_eq!(narrow.width_of(crate::layout::ColumnId::Type), 0);
+    assert!(narrow.width_of(crate::layout::ColumnId::Type) > 0);
+    assert!(narrow.row_width > 300);
     assert!(narrow.width_of(crate::layout::ColumnId::Name) > 0);
 }
 
 #[test]
-fn search_columns_share_the_width() {
-    assert_eq!(search_widths(1000), [360, 448, 112, 80]);
-    assert_eq!(search_widths(700), [266, 242, 112, 80]);
-    assert_eq!(search_widths(640), [243, 205, 112, 80]);
-    assert_eq!(search_widths(400), [220, 180, 112, 80]);
-    assert_eq!(search_widths(200), [136, 112, 112, 80]);
+fn search_columns_share_the_same_solver() {
+    use crate::layout::{ColumnId, column_spec, solve_column_widths};
+    let specs = [ColumnId::Name, ColumnId::Path, ColumnId::Type, ColumnId::Size]
+        .map(|id| column_spec(id, 13.0, 65, 120, 26));
+    let narrow = solve_column_widths(&specs, 200);
+    assert_eq!(narrow, specs.iter().map(|s| s.min).collect::<Vec<_>>());
+    let wide = solve_column_widths(&specs, 1000);
+    assert!(wide.iter().sum::<i32>() <= 1000);
+    assert!(wide[1] >= narrow[1]);
+    assert!(wide[3] >= narrow[3]);
 }
 
 #[test]
@@ -1329,4 +1333,26 @@ fn encrypted_archive_is_never_retried_through_windows_shell() {
         Error::from_hresult(ERROR_INVALID_PASSWORD.to_hresult()),
     ));
     assert!(may_ask(&shell));
+}
+
+#[test]
+fn fit_all_auto_mode_preserves_column_order() {
+    assert_eq!(
+        auto_layout(vec![(0, 300), (3, 90), (2, 200)]),
+        [(0, 0), (3, 0), (2, 0)]
+    );
+}
+
+#[test]
+fn column_resize_and_reorder_do_not_freeze_automatic_peers() {
+    let saved = [(0, 0), (3, 90), (2, 0)];
+    let reordered = vec![(2, 180), (0, 400), (3, 90)];
+    assert_eq!(
+        merge_width_modes(reordered.clone(), &saved, None),
+        [(2, 0), (0, 0), (3, 90)]
+    );
+    assert_eq!(
+        merge_width_modes(reordered, &saved, Some(2)),
+        [(2, 180), (0, 0), (3, 90)]
+    );
 }

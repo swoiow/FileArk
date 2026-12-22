@@ -132,7 +132,7 @@ pub(crate) fn arrange(context: &str, items: Vec<Contribution>) -> Vec<Entry> {
 /// Match the semantic location and concrete selected rows, rather than trusting the current active index.
 /// No shell attributes or file reads here; a menu message loop may reload, switch, or sort a tab.
 #[derive(PartialEq, Eq)]
-enum RowIdentity {
+pub(crate) enum RowIdentity {
     Shell(Vec<u8>),
     Search(Vec<u8>, Vec<u8>),
     Archive(rexplorer_core::archive::Entry),
@@ -159,7 +159,7 @@ fn place(src: &Source) -> Option<PlaceIdentity> {
     })
 }
 
-fn row(src: &Source, i: usize) -> Option<RowIdentity> {
+pub(crate) fn row(src: &Source, i: usize) -> Option<RowIdentity> {
     Some(match src {
         Source::Shell(l) => RowIdentity::Shell(source::pidl_bytes(&l.items.get(i)?.pidl).into()),
         Source::Search(s) => {
@@ -178,14 +178,14 @@ fn row(src: &Source, i: usize) -> Option<RowIdentity> {
     })
 }
 
-struct TabIdentity {
+pub(crate) struct TabIdentity {
     id: Arc<AtomicU64>,
     generation: u64,
     place: PlaceIdentity,
 }
 
 impl TabIdentity {
-    fn capture(t: &crate::nav::Tab) -> Option<Self> {
+    pub(crate) fn capture(t: &crate::nav::Tab) -> Option<Self> {
         if t.loading.is_some() {
             return None;
         }
@@ -196,7 +196,7 @@ impl TabIdentity {
         })
     }
 
-    fn matches(&self, t: &crate::nav::Tab) -> bool {
+    pub(crate) fn matches(&self, t: &crate::nav::Tab) -> bool {
         t.loading.is_none()
             && Arc::ptr_eq(&self.id, &t.latest)
             && self.generation == t.latest.load(Ordering::Relaxed)

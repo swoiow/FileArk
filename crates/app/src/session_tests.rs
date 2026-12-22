@@ -118,8 +118,9 @@ fn a_window_writes_only_what_it_changed_over_what_the_others_wrote() {
 
 #[test]
 fn save_folders_rereads_the_file_and_skips_when_nothing_changed() {
-    let dir = std::env::temp_dir().join(format!("rexplorer-merge-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let fixture =
+        crate::test_temp::TestDir::new_in(&std::env::temp_dir(), "session-merge").unwrap();
+    let dir = fixture.path();
     let p = dir.join("folders.txt");
     std::fs::write(
         &p,
@@ -157,7 +158,6 @@ fn save_folders_rereads_the_file_and_skips_when_nothing_changed() {
     let text = std::fs::read_to_string(&p).unwrap();
     assert_eq!(parse_folders(&text).0.len(), 1, "{text}");
     assert!(!text.contains("pw") && s.folders.iter().any(|(k, _)| k == "ftp://u:pw@h/x"));
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]

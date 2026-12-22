@@ -686,7 +686,8 @@ unsafe fn paint(hwnd: HWND, s: &mut State) {
     let _ = DeleteObject(bg.into());
     SetBkMode(dc, TRANSPARENT);
     let old_font = SelectObject(dc, s.font.into());
-    let (radius, inner, m) = (scale(8, dpi), scale(6, dpi), scale(2, dpi));
+    let radius = theme::chrome_radius(dpi);
+    let (inner, m) = (radius, scale(1, dpi).max(1));
     // Each group's segment: one surface pill around its buttons.
     for g in 0..s.groups {
         let members: Vec<RECT> = (0..s.buttons.len())
@@ -737,7 +738,14 @@ unsafe fn paint(hwnd: HWND, s: &mut State) {
         }
         let fill = match (b.enabled, s.pressed == Some(i), s.hover == Some(i)) {
             (true, true, true) => Some(theme::pressed(t)),
-            (true, _, true) => Some(theme::hover(t)),
+            (true, _, true) => Some(theme::hover_on(
+                t,
+                if b.group.is_some() {
+                    t.surface
+                } else {
+                    t.background
+                },
+            )),
             _ if b.checked => Some(t.selection),
             _ => None,
         };
@@ -759,12 +767,12 @@ unsafe fn paint(hwnd: HWND, s: &mut State) {
                 theme::hot_outline(dc, &fr, t, rad, dpi);
             }
         }
-        // A checked toggle keeps its mark under hover and press: a 2 px accent line along the fill's lower edge.
+        // A checked toggle retains a one-DIP accent marker while hovered/pressed.
         if b.checked {
             let inset = scale(12, dpi).min((fr.right - fr.left) / 5);
             let bar = RECT {
                 left: fr.left + inset,
-                top: fr.bottom - scale(2, dpi).max(1),
+                top: fr.bottom - scale(1, dpi).max(1),
                 right: fr.right - inset,
                 bottom: fr.bottom,
             };

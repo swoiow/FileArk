@@ -236,7 +236,13 @@ pub fn apply_control(hwnd: HWND, t: &Theme) {
 }
 
 pub fn apply_list(list: HWND, t: &Theme) {
-    apply_control(list, t);
+    // Keep the native themed ListView, in particular both nonclient scrollbars.
+    // FileArk owns highlighted item drawing via CDRF_SKIPDEFAULT, not HWND theming.
+    if t.contrast.is_some() {
+        let _ = unsafe { SetWindowTheme(list, PCWSTR::null(), PCWSTR::null()) };
+    } else {
+        apply_control(list, t);
+    }
     unsafe {
         // No background of its own: the list's custom draw paints the card, and icons then draw transparently
         // (with a color, the icon views paint it behind each icon, over the selection pill).
@@ -254,7 +260,11 @@ pub fn apply_list(list: HWND, t: &Theme) {
             } else {
                 w!("ItemsView")
             };
-            let _ = SetWindowTheme(header, name, None);
+            if t.contrast.is_some() {
+                let _ = SetWindowTheme(header, PCWSTR::null(), PCWSTR::null());
+            } else {
+                let _ = SetWindowTheme(header, name, None);
+            }
         }
         let _ = InvalidateRect(Some(list), None, true);
     }
@@ -272,7 +282,15 @@ pub fn ctl_color(hdc: HDC, t: &Theme, b: &Brushes) -> HBRUSH {
 /// Fills `r` with `color`, corners rounded by `radius` pixels (no outline).
 pub unsafe fn fill_round(dc: HDC, r: &RECT, color: u32, radius: i32) {
     unsafe {
+        if r.right <= r.left || r.bottom <= r.top {
+            return;
+        }
         let brush = CreateSolidBrush(COLORREF(color));
+        if radius <= 0 {
+            FillRect(dc, r, brush);
+            let _ = DeleteObject(brush.into());
+            return;
+        }
         let (ob, op) = (
             SelectObject(dc, brush.into()),
             SelectObject(dc, GetStockObject(NULL_PEN)),
@@ -403,14 +421,18 @@ pub unsafe fn paint_corners(dc: HDC, rect: &RECT, radius: i32, outer: u32) {
     }
 }
 
-/// Corner radius of the content cards (the list, the Home page, the preview) at `dpi`.
-/// The design's corner radius: 3 logical px.
-pub fn card_radius(dpi: u32) -> i32 {
-    3 * dpi as i32 / 96
+/// FileArk work surfaces are flat rectangles, independent of display DPI.
+pub fn card_radius(_dpi: u32) -> i32 {
+    0
 }
 
-/// Corner radius of selection/hover pills everywhere (list, sidebar, tabs,
-/// suggestions): the design's single micro radius, same as cards.
+/// Fields and segmented commands share the same flat desktop geometry.
+pub fn chrome_radius(dpi: u32) -> i32 {
+    card_radius(dpi)
+}
+
+/// Selection/hover rects (list, sidebar, tabs, suggestions) share the
+/// flat work-surface geometry.
 pub fn pill_radius(dpi: u32) -> i32 {
     card_radius(dpi)
 }
@@ -418,6 +440,9 @@ pub fn pill_radius(dpi: u32) -> i32 {
 /// Paints the corners of the card window `card` on `dc`, a DC of `owner` (the card itself, or a child of it such as
 /// the list's header) in `owner`'s client coordinates. Call at the end of the owner's painting.
 pub unsafe fn paint_card_corners(card: HWND, owner: HWND, dc: HDC, outer: u32) {
+    if card_radius(96) == 0 {
+        return;
+    }
     unsafe {
         let mut wr = RECT::default();
         if GetWindowRect(card, &mut wr).is_err() {
@@ -433,6 +458,9 @@ pub unsafe fn paint_card_corners(card: HWND, owner: HWND, dc: HDC, outer: u32) {
 /// After a card's own handling of `msg`: its scroll bars (non-client) may have been redrawn, square, so their
 /// corners are painted again. A resize repaints the whole card, frame included, as the corners moved.
 pub unsafe fn card_message(card: HWND, msg: u32, outer: u32) {
+    if card_radius(96) == 0 {
+        return;
+    }
     unsafe {
         match msg {
             WM_SIZE => {
@@ -497,6 +525,10 @@ pub unsafe fn paint_frame_corners(hwnd: HWND, radius: i32, outer: u32) {
 /// Explorer view, the palette popup).
 pub fn round_corners(hwnd: HWND, radius: i32) {
     unsafe {
+        if radius <= 0 {
+            let _ = SetWindowRgn(hwnd, None, true);
+            return;
+        }
         let mut r = RECT::default();
         if GetWindowRect(hwnd, &mut r).is_ok() {
             // The region belongs to the window from here on.
@@ -768,12 +800,17 @@ pub fn blend(a: u32, b: u32, t: f32) -> u32 {
     })
 }
 
-pub fn hover(t: &Theme) -> u32 {
+/// Hover is a subtle neutral tint of the actual surface, not selection.
+pub fn hover_on(t: &Theme, surface: u32) -> u32 {
     if t.contrast.is_some() {
-        t.background
+        surface
     } else {
-        blend(t.background, t.text, 0.08)
+        blend(surface, t.text, 0.05)
     }
+}
+
+pub fn hover(t: &Theme) -> u32 {
+    hover_on(t, t.background)
 }
 
 /// The row tint of a folder compare's mark, `kind` 0 only here, 1 newer or older, 2 different or clash: the card's
@@ -790,6 +827,26 @@ pub fn compare_tint(t: &Theme, kind: u8) -> Option<u32> {
         *HUES.get(kind as usize)?,
         if t.dark { 0.24 } else { 0.16 },
     ))
+}
+
+/// Semantic storage capacity level; colors are independent of selection and hover.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CapacityLevel {
+    Normal,
+    Warning,
+    Critical,
+}
+
+pub(crate) fn capacity_ink(t: &Theme, level: CapacityLevel) -> u32 {
+    match level {
+        CapacityLevel::Normal => t.accent,
+        CapacityLevel::Warning => rgb(if t.dark { 0xE5AD55 } else { 0xA9670A }),
+        CapacityLevel::Critical => rgb(if t.dark { 0xF07870 } else { 0xB42318 }),
+    }
+}
+
+pub(crate) fn capacity_track(t: &Theme) -> u32 {
+    blend(t.surface, t.text, 0.14)
 }
 
 pub fn pressed(t: &Theme) -> u32 {
@@ -1068,21 +1125,28 @@ pub fn on_selection(t: &Theme, color: u32) -> u32 {
 
 /// Outlines `r` (same right/bottom +1 convention as `fill_round`) with a `width`-px pen drawn inside `r`, corners rounded by `radius`.
 pub unsafe fn outline_round(dc: HDC, r: &RECT, color: u32, radius: i32, width: i32) {
+    if r.right <= r.left || r.bottom <= r.top || width <= 0 {
+        return;
+    }
     unsafe {
         let pen = CreatePen(PS_INSIDEFRAME, width, COLORREF(color));
         let (ob, op) = (
             SelectObject(dc, GetStockObject(NULL_BRUSH)),
             SelectObject(dc, pen.into()),
         );
-        let _ = RoundRect(
-            dc,
-            r.left,
-            r.top,
-            r.right + 1,
-            r.bottom + 1,
-            2 * radius,
-            2 * radius,
-        );
+        if radius <= 0 {
+            let _ = Rectangle(dc, r.left, r.top, r.right + 1, r.bottom + 1);
+        } else {
+            let _ = RoundRect(
+                dc,
+                r.left,
+                r.top,
+                r.right + 1,
+                r.bottom + 1,
+                2 * radius,
+                2 * radius,
+            );
+        }
         SelectObject(dc, ob);
         SelectObject(dc, op);
         let _ = DeleteObject(pen.into());

@@ -266,103 +266,228 @@ pub(crate) fn list_ex(p: &Profile) -> u32 {
         LVS_EX_ONECLICKACTIVATE | underline
     } else {
         0
-    }) | if p.item_checkboxes {
-        LVS_EX_CHECKBOXES
-    } else {
-        0
-    } | if p.item_tips { LVS_EX_INFOTIP } else { 0 }
+    }) | if p.item_tips { LVS_EX_INFOTIP } else { 0 }
 }
 
 /// Sets the profile's extended list styles; the check boxes' state images come from our own dispinfo answers.
 pub(crate) unsafe fn sync_list_style(app: *mut App) {
     sync_list_style_of(app, (*app).list);
-    if let Some(l) = crate::dual::other_list(app) {
+    // A hidden second pane still owns its control and its image list:
+    // apply profile changes to it as well, so disabling releases both.
+    if let Some(l) = (*app).dual.as_ref().map(|d| d.list) {
         sync_list_style_of(app, l);
     }
+}
+
+/// File lists have LVS_SHAREIMAGELISTS: the app owns only these state
+/// images, and never lets LVS_EX_CHECKBOXES create or toggle native ones.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct CheckSpec {
+    dpi: i32,
+    colors: [u32; 3],
+}
+
+struct CheckBinding {
+    spec: CheckSpec,
+    images: HIMAGELIST,
+}
+
+thread_local! {
+    static FILE_CHECKS: std::cell::RefCell<std::collections::HashMap<isize, CheckBinding>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
+}
+
+unsafe fn state_list(list: HWND) -> HIMAGELIST {
+    HIMAGELIST(
+        SendMessageW(
+            list,
+            LVM_GETIMAGELIST,
+            Some(WPARAM(LVSIL_STATE as usize)),
+            None,
+        )
+        .0,
+    )
+}
+
+/// The actual attached, app-owned image list, not merely the profile switch.
+pub(crate) unsafe fn file_check_images(list: HWND) -> Option<HIMAGELIST> {
+    let attached = state_list(list);
+    FILE_CHECKS.with(|all| {
+        all.borrow()
+            .get(&(list.0 as isize))
+            .filter(|binding| attached == binding.images && attached.0 != 0)
+            .map(|binding| binding.images)
+    })
+}
+
+/// Width of the actual attached state-image slot in physical pixels.
+pub(crate) unsafe fn file_check_slot(list: HWND) -> i32 {
+    let Some(images) = file_check_images(list) else {
+        return 0;
+    };
+    // Win32 requires both output pointers, even when only the width is needed.
+    let (mut width, mut height) = (0, 0);
+    if ImageList_GetIconSize(images, Some(&mut width), Some(&mut height)).as_bool() {
+        width
+    } else {
+        0
+    }
+}
+
+/// Disable callbacks, detach then destroy the owned list. Call before the
+/// control is destroyed; a second call is deliberately harmless.
+pub(crate) unsafe fn release_file_checks(list: HWND) {
+    let binding = FILE_CHECKS.with(|all| all.borrow_mut().remove(&(list.0 as isize)));
+    let Some(binding) = binding else { return };
+    SendMessageW(
+        list,
+        LVM_SETCALLBACKMASK,
+        Some(WPARAM(LVIS_CUT.0 as usize)),
+        None,
+    );
+    if state_list(list) == binding.images {
+        SendMessageW(
+            list,
+            LVM_SETIMAGELIST,
+            Some(WPARAM(LVSIL_STATE as usize)),
+            Some(LPARAM(0)),
+        );
+    }
+    let _ = ImageList_Destroy(Some(binding.images));
+}
+
+unsafe fn ensure_file_checks(app: *mut App, list: HWND) -> bool {
+    bind_file_checks(
+        list,
+        &(*app).theme,
+        theme::text_dpi(GetDpiForWindow(list)) as i32,
+    )
+}
+
+unsafe fn bind_file_checks(list: HWND, theme: &Theme, dpi: i32) -> bool {
+    let spec = CheckSpec {
+        dpi,
+        colors: [theme.accent, theme::field_edge(theme), theme::on_accent(theme)],
+    };
+    let current = file_check_images(list);
+    if current.is_some()
+        && FILE_CHECKS.with(|all| {
+            all.borrow().get(&(list.0 as isize)).is_some_and(|binding| binding.spec == spec)
+        })
+    {
+        return true;
+    }
+    let images = check_images(theme, spec.dpi, true);
+    release_file_checks(list);
+    if images.0 == 0 {
+        return false;
+    }
+    FILE_CHECKS.with(|all| all.borrow_mut().insert(list.0 as isize, CheckBinding { spec, images }));
+    SendMessageW(
+        list,
+        LVM_SETIMAGELIST,
+        Some(WPARAM(LVSIL_STATE as usize)),
+        Some(LPARAM(images.0)),
+    );
+    if file_check_images(list).is_none() {
+        release_file_checks(list);
+        return false;
+    }
+    true
 }
 
 /// `sync_list_style` for one list.
 pub(crate) unsafe fn sync_list_style_of(app: *mut App, list: HWND) {
     let p = &(*app).profile;
-    // The control owns the state image list it holds even with LVS_SHAREIMAGELISTS: it destroys it when the check
-    // box style is cleared or the theme changes. So each list we hand it is a fresh one, never kept on our side.
+    // The style mask deliberately includes CHECKBOXES, but list_ex never
+    // sets it: automatic checkbox mutations would be a second authority.
     SendMessageW(
         list,
         LVM_SETEXTENDEDLISTVIEWSTYLE,
         Some(WPARAM(LIST_EX_PROFILE as usize)),
         Some(LPARAM(list_ex(p) as isize)),
     );
-    // LVIS_CUT: cut files show a faded icon (fill_dispinfo).
+    let enabled = if p.item_checkboxes {
+        ensure_file_checks(app, list)
+    } else {
+        release_file_checks(list);
+        false
+    };
     SendMessageW(
         list,
         LVM_SETCALLBACKMASK,
         Some(WPARAM(
-            (LVIS_CUT.0
-                | if p.item_checkboxes {
-                    LVIS_STATEIMAGEMASK.0
-                } else {
-                    0
-                }) as usize,
+            (LVIS_CUT.0 | if enabled { LVIS_STATEIMAGEMASK.0 } else { 0 }) as usize,
         )),
         None,
     );
-    if p.item_checkboxes {
-        let checks = check_images(
-            &(*app).theme,
-            theme::text_dpi(GetDpiForWindow((*app).hwnd)) as i32,
-        );
-        let auto = HIMAGELIST(
-            SendMessageW(
-                list,
-                LVM_SETIMAGELIST,
-                Some(WPARAM(LVSIL_STATE as usize)),
-                Some(LPARAM(checks.0)),
-            )
-            .0,
-        );
-        if auto.0 != 0 && auto != checks {
-            let _ = ImageList_Destroy(Some(auto));
-        }
-    }
 }
 
-/// The list's check box state images (1 unchecked, 2 checked) in the theme's colors: the system's stay light
-/// on the dark list, and keep their size at a larger text size. Pass the text DPI (`theme::text_dpi`).
-pub(crate) unsafe fn check_images(t: &Theme, dpi: i32) -> HIMAGELIST {
-    let g = 16 * dpi / 96;
-    let il = ImageList_Create(g, g, ILC_COLOR32, 2, 0);
-    let dc = CreateCompatibleDC(None);
+/// Exactly two native Boolean state images. File lists hide unchecked slots
+/// (including hover); the Choose Details dialog uses actual option checkboxes.
+pub(crate) unsafe fn check_images(t: &Theme, dpi: i32, selection_only: bool) -> HIMAGELIST {
+    let slot = if selection_only {
+        crate::layout::LIST_CHECK_SLOT_DIP
+    } else {
+        16
+    };
+    let g = (slot * dpi / 96).max(1);
+    let il = ImageList_Create(g, g, ILC_COLOR32 | ILC_MASK, 2, 0);
+    if il.0 == 0 {
+        return il;
+    }
     // COLORREF is 0x00BBGGRR, DIB pixels 0x00RRGGBB.
     let rgb = |c: u32| (c & 0x00FF00) | (c & 0xFF) << 16 | (c >> 16) & 0xFF;
-    for on in [false, true] {
+    let colors = [rgb(t.accent), rgb(theme::field_edge(t)), rgb(theme::on_accent(t))];
+    for state in 0..2 {
         let Some((bmp, bits)) = views::dib(g, g) else {
-            continue;
+            let _ = ImageList_Destroy(Some(il));
+            return HIMAGELIST::default();
         };
-        let old = SelectObject(dc, bmp.into());
-        let _ = GdiFlush();
-        // Per-pixel antialiased (4x4 supersampled coverage, premultiplied alpha):
-        // RoundRect plus a binary key color gave visibly jagged corners.
         let px = std::slice::from_raw_parts_mut(bits as *mut u32, (g * g) as usize);
         for y in 0..g {
             for x in 0..g {
-                px[(y * g + x) as usize] =
-                    check_pixel(x, y, g, on, rgb(t.accent), rgb(t.secondary_text));
+                px[(y * g + x) as usize] = state_pixel(x, y, g, state == 1, selection_only, colors);
             }
         }
-        SelectObject(dc, old);
-        ImageList_Add(il, bmp, None);
+        // An entirely transparent 32-bit DIB may be treated as opaque RGB by
+        // comctl32; the explicit mask makes the blank slot unconditionally invisible.
+        let index = if state == 0 && selection_only {
+            ImageList_AddMasked(il, bmp, COLORREF(0))
+        } else {
+            ImageList_Add(il, bmp, None)
+        };
         let _ = DeleteObject(bmp.into());
+        if index != state {
+            let _ = ImageList_Destroy(Some(il));
+            return HIMAGELIST::default();
+        }
     }
-    let _ = DeleteDC(dc);
     il
+}
+
+fn state_pixel(x: i32, y: i32, g: i32, on: bool, selection_only: bool, colors: [u32; 3]) -> u32 {
+    if selection_only && !on {
+        0
+    } else {
+        let edge = if selection_only {
+            (crate::layout::LIST_CHECK_SLOT_DIP - crate::layout::LIST_CHECK_GLYPH_DIP) as f32
+                / (2.0 * crate::layout::LIST_CHECK_SLOT_DIP as f32)
+        } else {
+            1.0 / 6.0
+        };
+        check_pixel(x, y, g, on, edge, colors)
+    }
 }
 
 /// One check-box pixel, premultiplied ARGB: a rounded square (accent fill and a
 /// white tick when on, a secondary ring when off), 4x4 supersampled. Pure.
-fn check_pixel(x: i32, y: i32, g: i32, on: bool, accent: u32, ring: u32) -> u32 {
+fn check_pixel(x: i32, y: i32, g: i32, on: bool, edge_fraction: f32, colors: [u32; 3]) -> u32 {
+    let [accent, ring, ink] = colors;
     let (mut covered, mut tick_n, mut inner_n) = (0u32, 0u32, 0u32);
-    let radius = g as f32 / 6.0;
-    let inset = (g as f32 / 16.0).max(0.75);
+    let edge = g as f32 * edge_fraction;
+    let radius = g as f32 / 8.0;
+    let inset = g as f32 / 14.0;
     let tick = [(0.30, 0.54), (0.45, 0.69), (0.72, 0.34)];
     let seg = |px: f32, py: f32, a: (f32, f32), b: (f32, f32)| {
         let (ax, ay, bx, by) = (
@@ -391,13 +516,13 @@ fn check_pixel(x: i32, y: i32, g: i32, on: bool, accent: u32, ring: u32) -> u32 
                 x as f32 + (i as f32 + 0.5) / 4.0,
                 y as f32 + (j as f32 + 0.5) / 4.0,
             );
-            if rr(sx, sy, 2.0, g as f32 - 2.0, radius) <= 0.0 {
+            if rr(sx, sy, edge, g as f32 - edge, radius) <= 0.0 {
                 covered += 1;
                 if rr(
                     sx,
                     sy,
-                    2.0 + inset,
-                    g as f32 - 2.0 - inset,
+                    edge + inset,
+                    g as f32 - edge - inset,
                     (radius - inset).max(0.0),
                 ) <= 0.0
                 {
@@ -405,29 +530,25 @@ fn check_pixel(x: i32, y: i32, g: i32, on: bool, accent: u32, ring: u32) -> u32 
                 }
                 if on
                     && seg(sx, sy, tick[0], tick[1]).min(seg(sx, sy, tick[1], tick[2]))
-                        <= g as f32 / 13.0
+                        <= g as f32 / 16.0
                 {
                     tick_n += 1;
                 }
             }
         }
     }
-    if covered == 0 {
-        return 0;
-    }
-    let color = if tick_n * 2 >= covered {
-        0xFF_FFFF
-    } else if on || inner_n * 2 < covered {
-        if on { accent } else { ring }
+    // Each of the 16 samples contributes its actual color or zero. Blend
+    // tick/ink into the accent (or ring into transparency) before rounding.
+    let (fill_n, ink_n, fill) = if on {
+        (covered - tick_n, tick_n, accent)
     } else {
-        // Off and inside the ring: transparent, only the ring's coverage counts.
-        let a = ((covered - inner_n) as f32 / 16.0 * 255.0).round() as u32;
-        let pm = |c: u32| c * a / 255;
-        return a << 24 | pm(ring >> 16 & 0xFF) << 16 | pm(ring >> 8 & 0xFF) << 8 | pm(ring & 0xFF);
+        (covered - inner_n, 0, ring)
     };
-    let a = (covered as f32 / 16.0 * 255.0).round() as u32;
-    let pm = |c: u32| c * a / 255;
-    a << 24 | pm(color >> 16 & 0xFF) << 16 | pm(color >> 8 & 0xFF) << 8 | pm(color & 0xFF)
+    let a = ((fill_n + ink_n) * 255 + 8) / 16;
+    let pm = |shift: u32| {
+        (((fill >> shift & 0xFF) * fill_n + (ink >> shift & 0xFF) * ink_n + 8) / 16).min(a)
+    };
+    a << 24 | pm(16) << 16 | pm(8) << 8 | pm(0)
 }
 
 pub(crate) unsafe fn apply_theme(app: *mut App) {
@@ -871,7 +992,8 @@ pub(crate) unsafe fn paint(app: *mut App) {
     let f = (*app).search_field;
     if f.right > f.left {
         let dpi = GetDpiForWindow(hwnd);
-        theme::fill_round(dc, &f, t.surface, scale(8, dpi));
+        let radius = theme::chrome_radius(dpi);
+        theme::fill_round(dc, &f, t.surface, radius);
         // A 1 px edge, the secondary text under the pointer, 2 px in the focus colour while the box has the focus.
         let edge = RECT {
             right: f.right - 1,
@@ -883,7 +1005,7 @@ pub(crate) unsafe fn paint(app: *mut App) {
                 dc,
                 &edge,
                 theme::focus_color(t, t.surface),
-                scale(8, dpi),
+                radius,
                 scale(2, dpi).max(1),
             );
         } else {
@@ -892,7 +1014,7 @@ pub(crate) unsafe fn paint(app: *mut App) {
             } else {
                 theme::field_edge(t)
             };
-            theme::outline_round(dc, &edge, hot, scale(8, dpi), 1);
+            theme::outline_round(dc, &edge, hot, radius, 1);
         }
         let glyphs = theme::icon_font(dpi, 16);
         let old = SelectObject(dc, glyphs.into());

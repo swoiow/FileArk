@@ -154,6 +154,17 @@ pub(crate) fn is_low(s: Space) -> bool {
     s.total > 0 && (s.free as u128) * 10 < s.total as u128
 }
 
+/// Warning below 20% free; critical below 10%. No invented warning for unknown capacity.
+pub(crate) fn capacity_level(s: Space) -> theme::CapacityLevel {
+    if is_low(s) {
+        theme::CapacityLevel::Critical
+    } else if s.total > 0 && (s.free as u128) * 5 < s.total as u128 {
+        theme::CapacityLevel::Warning
+    } else {
+        theme::CapacityLevel::Normal
+    }
+}
+
 /// "{free} free of {total}", both formatted as the shell does in Details.
 pub(crate) fn space_line(s: Space) -> String {
     trf(
@@ -300,82 +311,105 @@ pub(crate) unsafe fn has_bar(app: *mut App, p: &crate::dual::PaneRef, i: usize) 
     row_space(app, p, i).is_some()
 }
 
-/// Paints the bar of the row `cd` is about, in the tile's empty first line: as wide as the text area, 12 px at 96 DPI,
-/// the used part in the accent (red below 10 % free), or in the text color with an outline in a contrast theme. A
-/// mirrored (right to left) list paints it from the right on its own.
+/// A flat storage gauge in the tile's middle label line. Used fill never
+/// exceeds the measured ratio; in contrast themes retain an outlined track.
 pub(crate) unsafe fn draw_bar(app: *mut App, p: &crate::dual::PaneRef, cd: &NMLVCUSTOMDRAW) {
     use windows::Win32::Graphics::Gdi::{CreateSolidBrush, DeleteObject, FillRect};
     let i = cd.nmcd.dwItemSpec;
-    let Some(s) = row_space(app, p, i) else {
+    let Some(s) = row_space(app, p, i).filter(|s| s.total > 0) else {
         return;
     };
     let (list, t) = (p.list, &(*app).theme);
-    // The label rectangle spans the name and its two lines; the bar sits on the second of three equal rows.
     let mut label = RECT {
         left: LVIR_LABEL as i32,
         ..Default::default()
     };
-    SendMessageW(
+    if SendMessageW(
         list,
         LVM_GETITEMRECT,
         Some(WPARAM(i)),
         Some(LPARAM(&mut label as *mut _ as isize)),
-    );
+    )
+    .0 == 0
+    {
+        return;
+    }
     let dpi = GetDpiForWindow(list) as i32;
-    let (h, radius) = (12 * dpi / 96, 3 * dpi / 96);
+    let px = |dip: i32| ((dip * dpi + 48) / 96).max(1);
     let line = (label.bottom - label.top) / 3;
+    let h = px(7).min(line.saturating_sub(2));
+    if h <= 0 {
+        return;
+    }
     let top = label.top + line + (line - h) / 2;
     let track = RECT {
         left: label.left,
         top,
-        right: label.right - 4 * dpi / 96,
+        right: label.right - px(4),
         bottom: top + h,
     };
-    let selected = cd.nmcd.uItemState.0 & windows::Win32::UI::Controls::CDIS_SELECTED.0 != 0;
+    if track.right <= track.left {
+        return;
+    }
+    let selected = SendMessageW(
+        list,
+        windows::Win32::UI::Controls::LVM_GETITEMSTATE,
+        Some(WPARAM(i)),
+        Some(LPARAM(
+            windows::Win32::UI::Controls::LVIS_SELECTED.0 as isize,
+        )),
+    )
+    .0 != 0;
     let dc = cd.nmcd.hdc;
-    match t.contrast {
-        Some(_) => {
-            let ink = if selected {
-                theme::on_selection(t, t.text)
-            } else {
-                t.text
-            };
-            theme::outline_round(dc, &track, ink, radius, (dpi / 96).max(1));
-            let used = RECT {
-                right: track.left + used_width(s, track.right - track.left),
+    let solid = |r: &RECT, color: u32| {
+        if r.right <= r.left || r.bottom <= r.top {
+            return;
+        }
+        let b = CreateSolidBrush(COLORREF(color));
+        FillRect(dc, r, b);
+        let _ = DeleteObject(b.into());
+    };
+    let (area, ink) = if t.contrast.is_some() {
+        let ink = if selected {
+            theme::on_selection(t, t.text)
+        } else {
+            t.text
+        };
+        // Preserve the outline but measure the used proportion inside it.
+        let border = px(1);
+        theme::outline_round(
+            dc,
+            &RECT {
+                right: track.right - 1,
+                bottom: track.bottom - 1,
                 ..track
-            };
-            if used.right > used.left {
-                let b = CreateSolidBrush(COLORREF(ink));
-                FillRect(
-                    dc,
-                    &RECT {
-                        left: used.left + 2,
-                        top: used.top + 2,
-                        right: used.right - 2,
-                        bottom: used.bottom - 2,
-                    },
-                    b,
-                );
-                let _ = DeleteObject(b.into());
-            }
-        }
-        None => {
-            theme::fill_round(dc, &track, theme::blend(t.surface, t.text, 0.22), radius);
-            let w = used_width(s, track.right - track.left);
-            if w > 0 {
-                let color = if is_low(s) { 0x001C_2BC4 } else { t.accent };
-                theme::fill_round(
-                    dc,
-                    &RECT {
-                        right: track.left + w.max(2 * radius),
-                        ..track
-                    },
-                    color,
-                    radius,
-                );
-            }
-        }
+            },
+            ink,
+            0,
+            border,
+        );
+        (
+            RECT {
+                left: track.left + border,
+                top: track.top + border,
+                right: track.right - border,
+                bottom: track.bottom - border,
+            },
+            ink,
+        )
+    } else {
+        solid(&track, theme::capacity_track(t));
+        (track, theme::capacity_ink(t, capacity_level(s)))
+    };
+    let used = used_width(s, area.right - area.left);
+    if used > 0 {
+        solid(
+            &RECT {
+                right: area.left + used,
+                ..area
+            },
+            ink,
+        );
     }
 }
 

@@ -34,6 +34,19 @@ use crate::ui::Entry;
 
 pub(crate) unsafe fn on_notify(app: *mut App, lparam: LPARAM) -> LRESULT {
     let hdr = &*(lparam.0 as *const NMHDR);
+    // A native delayed rename may arrive in a different pane: reject it
+    // before the focus gate can turn that notification into a user action.
+    if hdr.hwndFrom != (*app).list {
+        if hdr.code == LVN_BEGINLABELEDITW {
+            return LRESULT(1);
+        }
+        if hdr.code == LVN_ENDLABELEDITW {
+            if (*app).renaming.as_ref().is_some_and(|r| r.list == hdr.hwndFrom) {
+                (*app).renaming = None;
+            }
+            return LRESULT(0);
+        }
+    }
     // Gate 2: anything but painting and cell text from the other list moves the focus there first; while it cannot (a
     // handler is pumping), the notification acts on nothing. Echoes of a state change (it lost the focus, a row's
     // state changed by code) are no user action there: they act on nothing and move no focus, or the focus leaving
@@ -68,36 +81,6 @@ pub(crate) unsafe fn on_notify(app: *mut App, lparam: LPARAM) -> LRESULT {
             let di = &mut *(lparam.0 as *mut NMLVDISPINFOW);
             if let Some(mut p) = dual::pane_of(app, hdr.hwndFrom) {
                 fill_dispinfo(app, &mut p, &mut di.item);
-            }
-        }
-        // A click on a row's check box toggles its selection: a row is checked while it is selected.
-        NM_CLICK if (*app).profile.item_checkboxes => {
-            let nm = &*(lparam.0 as *const NMITEMACTIVATE);
-            let mut hit = LVHITTESTINFO {
-                pt: nm.ptAction,
-                ..Default::default()
-            };
-            SendMessageW(
-                (*app).list,
-                LVM_HITTEST,
-                None,
-                Some(LPARAM(&mut hit as *mut _ as isize)),
-            );
-            if hit.iItem >= 0 && hit.flags.0 & LVHT_ONITEMSTATEICON.0 != 0 {
-                let i = hit.iItem as usize;
-                let selected = SendMessageW(
-                    (*app).list,
-                    LVM_GETITEMSTATE,
-                    Some(WPARAM(i)),
-                    Some(LPARAM(LVIS_SELECTED.0 as isize)),
-                )
-                .0 != 0;
-                set_item_state(
-                    (*app).list,
-                    i,
-                    LIST_VIEW_ITEM_STATE_FLAGS(if selected { 0 } else { LVIS_SELECTED.0 }),
-                    LVIS_SELECTED,
-                );
             }
         }
         LVN_GETINFOTIPW => {
@@ -162,21 +145,37 @@ pub(crate) unsafe fn on_notify(app: *mut App, lparam: LPARAM) -> LRESULT {
             let nm = &*(lparam.0 as *const NMLVKEYDOWN);
             on_key(app, VIRTUAL_KEY(nm.wVKey));
         }
-        // Only shell items and search results can be renamed.
+        // A delayed second click is not a rename command. The native
+        // ListView may ask independently of LVM_EDITLABELW: deny it unless
+        // one explicit intent authorizes this pane and item.
         LVN_BEGINLABELEDITW => {
-            // The ListView selects all the text after this returns, so the stem selection is posted behind it.
-            // Tab and Shift+Tab in the edit are comctl32's own: commit, then edit the next / previous row.
-            let i = (*(lparam.0 as *const NMLVDISPINFOW)).item.iItem as usize;
-            // Tab's next edit opens before comctl32 narrows the selection to its row: only F2's may take the others.
-            let many = std::mem::take(&mut (*app).edit_many);
+            let i = (*(lparam.0 as *const NMLVDISPINFOW)).item.iItem;
+            let Some(intent) = (*app).rename_intent.take() else {
+                return LRESULT(1);
+            };
+            if i < 0 || !intent.allows(app, hdr.hwndFrom, i as usize) {
+                return LRESULT(1);
+            }
+            let i = i as usize;
+            let Some(identity) = source(app).and_then(|s| crate::context_menu::row(s, i)) else {
+                return LRESULT(1);
+            };
             if let Some(Source::Sftp(_)) = source(app) {
+                (*app).renaming = Some(Renaming {
+                    list: hdr.hwndFrom,
+                    tab: intent.tab,
+                    identity,
+                    item: String::new(),
+                    others: Vec::new(),
+                    other_rows: Vec::new(),
+                    ext: String::new(),
+                });
                 return LRESULT(0);
             }
             let Some(item) = editable_item(app, i) else {
                 return LRESULT(1);
             };
-            // The rows to rename with it are read now: a click away changes the selection before the commit arrives.
-            let rows = if many {
+            let rows = if intent.many {
                 selected_indices((*app).list)
             } else {
                 Vec::new()
@@ -186,29 +185,52 @@ pub(crate) unsafe fn on_notify(app: *mut App, lparam: LPARAM) -> LRESULT {
                 .map_or_else(Vec::new, |paths| {
                     paths.into_iter().zip(&rows).filter(|&(_, &r)| r != i).map(|(p, _)| p).collect()
                 });
+            let other_rows = if others.is_empty() {
+                Vec::new()
+            } else {
+                let Some(src) = source(app) else {
+                    return LRESULT(1);
+                };
+                let Some(rows) = rows
+                    .into_iter()
+                    .filter(|&r| r != i)
+                    .map(|r| Some((r, crate::context_menu::row(src, r)?)))
+                    .collect::<Option<Vec<_>>>()
+                else {
+                    return LRESULT(1);
+                };
+                rows
+            };
+            let name = item.parsing_name();
+            if name.is_empty() {
+                return LRESULT(1);
+            }
+            let ext = source::shown_ext(&item);
+            let stem = source::rename_stem(&item);
+            // Reading Shell names may pump messages. Do not open a stale edit.
+            if !intent.allows(app, hdr.hwndFrom, i)
+                || source(app).and_then(|s| crate::context_menu::row(s, i)).as_ref()
+                    != Some(&identity)
+            {
+                return LRESULT(1);
+            }
             (*app).renaming = Some(Renaming {
-                item: item.parsing_name(),
+                list: hdr.hwndFrom,
+                tab: intent.tab,
+                identity,
+                item: name,
                 others,
-                ext: source::shown_ext(&item),
+                other_rows,
+                ext,
             });
-            if let Some(n) = source::rename_stem(&item) {
+            if let Some(n) = stem {
                 select_stem_later((*app).list, n);
             }
             return LRESULT(0);
         }
         LVN_ENDLABELEDITW => {
             let di = &*(lparam.0 as *const NMLVDISPINFOW);
-            if let Some(Source::Sftp(_)) = source(app) {
-                if !di.item.pszText.is_null() {
-                    crate::sftp_view::rename(
-                        app,
-                        di.item.iItem as usize,
-                        &di.item.pszText.to_string().unwrap_or_default(),
-                    );
-                }
-                return LRESULT(0);
-            }
-            on_end_edit(app, &di.item);
+            on_end_edit(app, hdr.hwndFrom, &di.item);
         }
         LVN_ODFINDITEMW => {
             // Type-to-select: a virtual list holds no text, so it asks us. 0 would mean "item 0 matches".
@@ -421,8 +443,13 @@ unsafe fn fill_dispinfo(app: *mut App, p: &mut dual::PaneRef, item: &mut LVITEMW
     {
         item.state = LIST_VIEW_ITEM_STATE_FLAGS(item.state.0 | LVIS_CUT.0);
     }
-    // With check boxes a row is checked while it is selected.
-    if item.mask.contains(LVIF_STATE) && item.iSubItem == 0 && (*app).profile.item_checkboxes {
+    // State 1 is an invisible unchecked slot; state 2 is visible. Selection
+    // is the sole authority, even during keyboard and programmatic changes.
+    if item.mask.contains(LVIF_STATE)
+        && item.iSubItem == 0
+        && item.stateMask.0 & LVIS_STATEIMAGEMASK.0 != 0
+        && ui::file_check_images(p.list).is_some()
+    {
         let selected = SendMessageW(
             p.list,
             LVM_GETITEMSTATE,
@@ -2374,20 +2401,19 @@ pub(crate) unsafe fn fit_column(app: *mut App, pos: Option<usize>) {
 }
 
 unsafe fn fit(app: *mut App, only: Option<usize>) {
-    if (*app).views.view != views::View::Details || !IsWindowVisible((*app).list).as_bool() {
+    let list = (*app).list;
+    if (*app).views.view != views::View::Details || !IsWindowVisible(list).as_bool() {
         return;
     }
-    let header = HWND(SendMessageW((*app).list, LVM_GETHEADER, None, None).0 as *mut c_void);
-    let n = SendMessageW(header, HDM_GETITEMCOUNT, None, None).0.max(0) as usize;
-    for i in (0..n).filter(|&i| only.is_none_or(|p| p == i)) {
-        SendMessageW(
-            (*app).list,
-            LVM_SETCOLUMNWIDTH,
-            Some(WPARAM(i)),
-            Some(LPARAM(LVSCW_AUTOSIZE as isize)),
-        );
+    if crate::column_layout::apply(app, list, (*app).active, true, only) {
+        let _ = KillTimer(Some((*app).hwnd), crate::TIMER_COLUMNS);
+        if let Some(pos) = only {
+            nav::mark_column_width(app, pos);
+            nav::remember_layout(app);
+        } else {
+            nav::remember_auto_columns(app);
+        }
     }
-    SetTimer(Some((*app).hwnd), crate::TIMER_COLUMNS, 100, None);
 }
 
 /// Esc: a cut shown in this folder stops being a cut. A cut made elsewhere is left alone.
@@ -2690,11 +2716,19 @@ pub(crate) unsafe fn begin_rename(app: *mut App) {
     if IsWindowVisible((*app).home).as_bool() {
         home::begin_rename((*app).home, i as usize);
     } else {
+        // Capture the row before setting focus: the focus call may pump.
+        let Some(intent) = RenameIntent::capture(app, Some(i as usize), true) else {
+            return;
+        };
         let _ = SetFocus(Some(list));
-        // LVN_BEGINLABELEDITW, sent from inside this call, takes the mark; an edit that did not open leaves none.
-        (*app).edit_many = true;
+        // The synchronous notification consumes the one-shot intent;
+        // failure to open must leave no grant for a delayed mouse click.
+        if !intent.allows(app, list, i as usize) {
+            return;
+        }
+        (*app).rename_intent = Some(intent);
         SendMessageW(list, LVM_EDITLABELW, Some(WPARAM(i as usize)), None);
-        (*app).edit_many = false;
+        (*app).rename_intent = None;
     }
 }
 
@@ -2736,8 +2770,67 @@ unsafe fn editable_item(app: *mut App, i: usize) -> Option<ShellItem> {
     }
 }
 
+/// Authorization belongs to one active list and unchanged tab generation.
+pub(crate) struct RenameIntent {
+    list: HWND,
+    tab: crate::context_menu::TabIdentity,
+    row: Option<(usize, crate::context_menu::RowIdentity)>,
+    many: bool,
+}
+
+impl RenameIntent {
+    unsafe fn capture(app: *mut App, row: Option<usize>, many: bool) -> Option<Self> {
+        let row = match row {
+            Some(i) => Some((i, crate::context_menu::row(source(app)?, i)?)),
+            None => None,
+        };
+        Some(Self {
+            list: (*app).list,
+            tab: crate::context_menu::TabIdentity::capture(cur(app))?,
+            row,
+            many,
+        })
+    }
+
+    unsafe fn allows(&self, app: *mut App, list: HWND, row: usize) -> bool {
+        self.list == list
+            && list == (*app).list
+            && self.tab.matches(cur(app))
+            && self.row.as_ref().is_none_or(|(wanted, identity)| {
+                *wanted == row
+                    && source(app).and_then(|s| crate::context_menu::row(s, row)).as_ref()
+                        == Some(identity)
+            })
+    }
+}
+
+/// Authorize the native Tab/Shift+Tab chain during this edit's keyboard dispatch, never a later mouse event.
+pub(crate) unsafe fn arm_rename_chain(app: *mut App, msg: &MSG) -> bool {
+    if !matches!(msg.message, WM_KEYDOWN | WM_CHAR) || msg.wParam.0 != VK_TAB.0 as usize {
+        return false;
+    }
+    let list = (*app).list;
+    let edit = HWND(SendMessageW(list, LVM_GETEDITCONTROL, None, None).0 as *mut c_void);
+    if edit.is_invalid() || edit != msg.hwnd {
+        return false;
+    }
+    if !(*app)
+        .renaming
+        .as_ref()
+        .is_some_and(|r| r.list == list && r.tab.matches(cur(app)))
+    {
+        return false;
+    }
+    (*app).rename_intent = RenameIntent::capture(app, None, false);
+    (*app).rename_intent.is_some()
+}
+
 /// The label edit in progress.
 pub(crate) struct Renaming {
+    list: HWND,
+    tab: crate::context_menu::TabIdentity,
+    identity: crate::context_menu::RowIdentity,
+    other_rows: Vec<(usize, crate::context_menu::RowIdentity)>,
     /// Parsing name of the item it was opened on.
     pub item: String,
     /// The other selected paths, in list order, when several were selected (empty for a single rename): they take
@@ -2759,23 +2852,43 @@ pub(crate) fn typed_stem<'a>(typed: &'a str, ext: &str) -> &'a str {
     }
 }
 
-unsafe fn on_end_edit(app: *mut App, item: &LVITEMW) {
-    let opened = (*app).renaming.take();
-    if item.pszText.is_null() {
+unsafe fn on_end_edit(app: *mut App, list: HWND, item: &LVITEMW) {
+    let Some(opened) = (*app).renaming.take() else {
+        return;
+    };
+    if item.pszText.is_null()
+        || item.iItem < 0
+        || opened.list != list
+        || list != (*app).list
+        || !opened.tab.matches(cur(app))
+    {
         return;
     }
-    // The commit names a row by position; it goes to the item the edit was opened on, wherever it is now, and is
-    // dropped when that item is gone (the folder changed under the edit).
-    let n = source(app).map_or(0, |s| s.len());
-    let Some(opened) = opened else { return };
-    let row = edit_row(&opened.item, item.iItem as usize, n, |i| {
-        editable_item(app, i).map(|it| it.parsing_name())
-    });
+    let Some(src) = source(app) else { return };
+    let matches = |i| crate::context_menu::row(src, i).as_ref() == Some(&opened.identity);
+    let index = item.iItem as usize;
+    let row = if matches(index) {
+        Some(index)
+    } else {
+        (0..src.len()).find(|&i| matches(i))
+    };
+    let Some(i) = row else { return };
+    // A bulk rename never acts on a replacement row from a changed selection.
+    if !opened
+        .other_rows
+        .iter()
+        .all(|(r, id)| crate::context_menu::row(src, *r).as_ref() == Some(id))
+    {
+        return;
+    }
+    let sftp = matches!(src, Source::Sftp(_));
     let typed = item.pszText.to_string().unwrap_or_default();
-    match row {
-        Some(i) if opened.others.is_empty() => rename_item(app, i, &typed, true),
-        Some(i) => rename_many(app, i, &typed, &opened),
-        None => {}
+    if sftp {
+        crate::sftp_view::rename(app, i, &typed);
+    } else if opened.others.is_empty() {
+        rename_item(app, i, &typed, true);
+    } else {
+        rename_many(app, i, &typed, &opened);
     }
 }
 
@@ -2830,6 +2943,9 @@ pub(crate) unsafe fn rename_item(app: *mut App, index: usize, name: &str, cell: 
 
 /// Puts the renamed `target` back in the row that held `before` (a parsing name; `index` is where it was).
 unsafe fn write_back(app: *mut App, before: &str, index: usize, done: bool, target: ShellItem) {
+    if done {
+        crate::column_layout::invalidate((*app).list);
+    }
     // The rename's error and conflict dialogs pump messages: the listing may have changed, so the row is found
     // again by the old name, and nothing is written back when it is gone.
     // Search results are updated in place: a refresh would run the search again.
@@ -3034,8 +3150,145 @@ pub(crate) unsafe fn rename_several(app: *mut App) {
     }
 }
 
-/// Selected and hot rows (and icon tiles) as rounded pills: the pill is painted first, then the control draws the
-/// item as unselected over it with a transparent text background.
+#[path = "row_render_details.rs"]
+mod row_render_details;
+#[path = "row_render_icons.rs"]
+mod row_render_icons;
+
+struct RowVisual {
+    row: usize,
+    rect: RECT,
+    fill: u32,
+    selected: bool,
+    checked: bool,
+    hot: bool,
+    dim: bool,
+    focus: bool,
+    ring: bool,
+    dpi: i32,
+}
+
+/// Called only after the complete custom item geometry has been validated.
+unsafe fn paint_row_background(dc: HDC, t: &Theme, visual: &RowVisual) {
+    let radius = theme::pill_radius(visual.dpi as u32);
+    if visual.selected || visual.hot || visual.fill != t.surface {
+        theme::fill_round(dc, &visual.rect, visual.fill, radius);
+    }
+    if visual.hot && !visual.selected {
+        theme::hot_outline(dc, &visual.rect, t, radius, visual.dpi as u32);
+    }
+    if visual.focus {
+        let _ = windows::Win32::Graphics::Gdi::DrawFocusRect(dc, &visual.rect);
+    }
+    if visual.ring {
+        theme::focus_ring(dc, &visual.rect, t, visual.fill, radius, visual.dpi as u32);
+    }
+}
+
+fn row_ink(t: &Theme, visual: &RowVisual, sub: usize) -> u32 {
+    let ink = if visual.dim || (sub > 0 && !visual.selected) {
+        t.secondary_text
+    } else {
+        t.text
+    };
+    if visual.selected {
+        theme::on_selection(t, ink)
+    } else {
+        ink
+    }
+}
+
+/// Existing icon providers already bake Shell overlays, cloud badges and
+/// thumbnails into the list images. Resolve the index before touching the DC:
+/// a provider can pump messages, so the item renderer must revalidate afterward.
+struct RowImage {
+    list: HIMAGELIST,
+    index: i32,
+    width: i32,
+    height: i32,
+}
+
+unsafe fn prepare_row_icon(app: *mut App, p: &mut dual::PaneRef, row: usize) -> Option<RowImage> {
+    let large = p.views.view.px() > 0;
+    let index = if large {
+        views::image(app, p, row)
+    } else {
+        let icon = source::small_icon(app, p, row);
+        views::tall_icon(app, p, icon)
+    };
+    if index < 0 {
+        return None;
+    }
+    let list = HIMAGELIST(
+        SendMessageW(
+            p.list,
+            LVM_GETIMAGELIST,
+            Some(WPARAM(if large {
+                LVSIL_NORMAL as usize
+            } else {
+                LVSIL_SMALL as usize
+            })),
+            None,
+        )
+        .0,
+    );
+    if list.is_invalid() {
+        return None;
+    }
+    let (mut width, mut height) = (0, 0);
+    if !ImageList_GetIconSize(list, Some(&mut width), Some(&mut height)).as_bool() {
+        return None;
+    }
+    Some(RowImage {
+        list,
+        index,
+        width,
+        height,
+    })
+}
+
+unsafe fn draw_row_icon(dc: HDC, image: &RowImage, rect: RECT, dim: bool) {
+    let x = rect.left + (rect.right - rect.left - image.width) / 2;
+    let y = rect.top + (rect.bottom - rect.top - image.height) / 2;
+    let style = ILD_TRANSPARENT
+        | if dim {
+            ILD_BLEND50
+        } else {
+            IMAGE_LIST_DRAW_STYLE(0)
+        };
+    let _ = ImageList_Draw(image.list, image.index, dc, x, y, style);
+}
+
+/// The graphics-only projection of real LVIS_SELECTED; the checkbox module
+/// alone owns its state image list, and the native control owns selection.
+unsafe fn draw_row_check(list: HWND, dc: HDC, slot_rect: RECT, checked: bool) {
+    if !checked {
+        return;
+    }
+    let Some(il) = ui::file_check_images(list) else {
+        return;
+    };
+    let (mut w, mut h) = (0, 0);
+    if !ImageList_GetIconSize(il, Some(&mut w), Some(&mut h)).as_bool() {
+        return;
+    }
+    let x = slot_rect.left + (slot_rect.right - slot_rect.left - w) / 2;
+    let y = slot_rect.top + (slot_rect.bottom - slot_rect.top - h) / 2;
+    let _ = ImageList_Draw(il, 1, dc, x, y, ILD_TRANSPARENT);
+}
+
+/// A successful full owner draw suppresses native content and highlight.
+/// Failed preflight issues no custom paint and falls back to one native layer.
+fn owner_draw_result(drawn: bool) -> u32 {
+    if drawn {
+        CDRF_SKIPDEFAULT
+    } else {
+        CDRF_DODEFAULT
+    }
+}
+
+/// FileArk owns one row background (selection wins over hover). The unthemed
+/// native control draws its content over that background, not a second highlight.
 unsafe fn draw_item(app: *mut App, p: &mut dual::PaneRef, cd: &mut NMLVCUSTOMDRAW) -> u32 {
     // A group's stages carry its id in dwItemSpec, not a row.
     if cd.dwItemType == LVCDI_GROUP {
@@ -3073,8 +3326,10 @@ unsafe fn draw_item(app: *mut App, p: &mut dual::PaneRef, cd: &mut NMLVCUSTOMDRA
             )
             .0 as u32;
             // The folder a drag would drop into looks selected, as in Explorer (the hover is too faint in dark themes).
-            let selected = state & LVIS_SELECTED.0 != 0 || p.view.drop_row == Some(i);
-            let hot = cd.nmcd.uItemState.0 & CDIS_HOT.0 != 0;
+            let checked = state & LVIS_SELECTED.0 != 0;
+            let selected = checked || p.view.drop_row == Some(i);
+            let native_hot = cd.nmcd.uItemState.0 & CDIS_HOT.0 != 0;
+            let hot = ROW_HOT.get() == Some((list.0 as isize, i)) || native_hot;
             // The keyboard focus is drawn here, since CDIS_FOCUS is stripped below. Contrast: a rectangle. Other
             // themes: the shared focus ring, on a selected row too (its stripe stays), once the keyboard is in use
             // (the system's focus-cue state, as for every other control).
@@ -3099,11 +3354,15 @@ unsafe fn draw_item(app: *mut App, p: &mut dual::PaneRef, cd: &mut NMLVCUSTOMDRA
             let fill = if selected {
                 t.selection
             } else if hot {
-                theme::hover(t)
+                theme::hover_on(t, t.surface)
             } else {
                 tint.unwrap_or(t.surface)
             };
-            if selected || hot || focus || ring || tint.is_some() {
+            let dim = is_cut(app, p.tab, i);
+            p.view.dim_row = dim.then_some(i);
+            let native_highlight =
+                cd.nmcd.uItemState.0 & (CDIS_SELECTED.0 | CDIS_HOT.0 | CDIS_FOCUS.0) != 0;
+            if selected || hot || focus || ring || tint.is_some() || native_highlight {
                 // nmcd.rc is the item's rect; asking the list for it here (LVM_GETITEMRECT) stops it drawing the item.
                 let r = cd.nmcd.rc;
                 let mut client = RECT::default();
@@ -3111,10 +3370,17 @@ unsafe fn draw_item(app: *mut App, p: &mut dual::PaneRef, cd: &mut NMLVCUSTOMDRA
                 let dpi = GetDpiForWindow(list) as i32;
                 // A details row spans the visible width, whatever the columns add up to.
                 let details = p.views.view == views::View::Details;
-                // Tile/icon pills start at the item edge so the native checkbox
-                // sits inside the ring with padding, not cut by it.
-                let (m, v) = if details {
-                    (4 * dpi / 96, dpi / 96)
+                // A tile's native hit rect remains unchanged. Inset only
+                // its visual fill to leave an 8 DIP horizontal / 4 DIP
+                // vertical gap between adjacent highlighted tiles.
+                let tiles = matches!(p.views.view, views::View::Tiles | views::View::Content);
+                let (m, v) = if tiles {
+                    (
+                        (crate::layout::TILE_GAP_X * dpi + 96) / 192,
+                        (crate::layout::TILE_GAP_Y * dpi + 96) / 192,
+                    )
+                } else if details {
+                    crate::layout::details_highlight_inset(dpi as u32)
                 } else {
                     (dpi / 96, dpi / 96)
                 };
@@ -3133,35 +3399,31 @@ unsafe fn draw_item(app: *mut App, p: &mut dual::PaneRef, cd: &mut NMLVCUSTOMDRA
                     right: (right - m).min(client.right - 1),
                     bottom: r.bottom - v,
                 };
-                if selected || hot || tint.is_some() {
-                    theme::fill_round(cd.nmcd.hdc, &pill, fill, theme::pill_radius(dpi as u32));
-                }
-                if hot && !selected {
-                    theme::hot_outline(
-                        cd.nmcd.hdc,
-                        &pill,
-                        t,
-                        theme::pill_radius(dpi as u32),
-                        dpi as u32,
-                    );
-                }
-                if focus {
-                    let _ = windows::Win32::Graphics::Gdi::DrawFocusRect(cd.nmcd.hdc, &pill);
-                }
-                if ring {
-                    theme::focus_ring(
-                        cd.nmcd.hdc,
-                        &pill,
-                        t,
-                        fill,
-                        theme::pill_radius(dpi as u32),
-                        dpi as u32,
-                    );
-                }
+                let visual = RowVisual {
+                    row: i,
+                    rect: pill,
+                    fill,
+                    selected,
+                    checked,
+                    hot,
+                    dim,
+                    focus,
+                    ring,
+                    dpi,
+                };
+                // Never draw a manual fill and then let Explorer draw its own.
+                // Renderers validate the native item geometry before touching the DC.
+                SEL_ROW.set(None);
+                LABEL_COLORS.set(None);
+                let drawn = if details {
+                    row_render_details::draw(app, p, cd, &visual)
+                } else {
+                    row_render_icons::draw(app, p, cd, &visual)
+                };
+                return owner_draw_result(drawn);
             }
-            cd.nmcd.uItemState.0 &= !(CDIS_SELECTED.0 | CDIS_HOT.0 | CDIS_FOCUS.0);
-            let dim = is_cut(app, p.tab, i);
-            p.view.dim_row = dim.then_some(i);
+            // Ordinary rows remain native, with FileArk's text colors and
+            // existing specialized postpaint for labels and capacity gauges.
             SEL_ROW.set(selected.then_some((list.0 as isize, i)));
             let ink = if dim { t.secondary_text } else { t.text };
             cd.clrText = COLORREF(if selected {
@@ -3297,7 +3559,7 @@ unsafe fn draw_filename(app: *mut App, p: &mut dual::PaneRef, dc: HDC, i: usize,
 
 /// Where a row's name starts in its first column, from the column's edge: the first row's label against its bounds,
 /// else 6 px plus a small icon and 4.
-unsafe fn name_offset(list: HWND, dpi: i32) -> i32 {
+pub(crate) unsafe fn name_offset(list: HWND, dpi: i32) -> i32 {
     let (mut b, mut l) = (
         RECT {
             left: LVIR_BOUNDS as i32,
@@ -3326,7 +3588,8 @@ unsafe fn name_offset(list: HWND, dpi: i32) -> i32 {
     if got && l.left > b.left {
         l.left - b.left
     } else {
-        (6 + 16 + 4) * dpi / 96
+        let text_dpi = theme::text_dpi(dpi as u32) as i32;
+        (6 + 16 + 4) * text_dpi / 96 + ui::file_check_slot(list)
     }
 }
 
@@ -3446,7 +3709,7 @@ unsafe fn draw_group(app: *mut App, p: &dual::PaneRef, cd: &NMLVCUSTOMDRAW) -> u
         dc,
         windows::Win32::Graphics::Gdi::HGDIOBJ(font as *mut c_void),
     );
-    SetTextColor(dc, COLORREF(t.text));
+    SetTextColor(dc, COLORREF(t.secondary_text));
     crate::theme::draw_text(
         dc,
         &header,
@@ -3462,7 +3725,7 @@ unsafe fn draw_group(app: *mut App, p: &dual::PaneRef, cd: &NMLVCUSTOMDRAW) -> u
         dc,
         &RECT {
             left: r.left + pad,
-            top: r.bottom - dpi / 96,
+            top: r.bottom - (dpi / 96).max(1),
             right: r.right - pad,
             bottom: r.bottom,
         },
@@ -3481,7 +3744,12 @@ const FILTER_CLEAR: usize = 1000;
 /// 20 px at 96 DPI, on a column at least 48 px wide. Returns the zone's (left, right) in the header's coordinates
 /// (a mirrored header counts them from the right, as its item rectangles do).
 fn filter_zone(item_left: i32, item_right: i32, dpi: i32) -> Option<(i32, i32)> {
-    (item_right - item_left >= 48 * dpi / 96).then(|| (item_right - 20 * dpi / 96, item_right))
+    (item_right - item_left >= crate::layout::HEADER_FILTER_MIN_DIP * dpi / 96).then(|| {
+        (
+            item_right - crate::layout::HEADER_FILTER_SLOT_DIP * dpi / 96,
+            item_right,
+        )
+    })
 }
 
 /// Changes the active shell listing through `change` (its filters), then re-splits, sorts and groups it and puts the
@@ -3907,7 +4175,109 @@ unsafe fn group_menu(app: *mut App, id: usize, at: POINT) {
 /// The list's own timer that restores full-row select during a marquee (an id the ListView's own timers do not use).
 const MARQUEE_TIMER: usize = 0x5258;
 
-/// The header is 32 px high (96 DPI) whatever the font asks for.
+// There is one mouse pointer per UI thread. Track its file-list HWND and row,
+// not the active tab (inactive dual panes need the same hover behavior).
+thread_local! {
+    static ROW_HOT: Cell<Option<(isize, usize)>> = const { Cell::new(None) };
+    static ROW_TRACK: Cell<Option<isize>> = const { Cell::new(None) };
+}
+
+/// A delayed leave from another pane must not clear the current pane's hover.
+fn next_row_hot(
+    old: Option<(isize, usize)>,
+    list: isize,
+    row: Option<usize>,
+) -> Option<(isize, usize)> {
+    match row {
+        Some(i) => Some((list, i)),
+        None if old.is_some_and(|(h, _)| h == list) => None,
+        None => old,
+    }
+}
+
+unsafe fn set_row_hot(list: HWND, row: Option<usize>) {
+    let old = ROW_HOT.get();
+    let next = next_row_hot(old, list.0 as isize, row);
+    if next == old {
+        return;
+    }
+    ROW_HOT.set(next);
+    // Only the two rows that changed, never re-hit-test during paint.
+    for (h, i) in [old, next].into_iter().flatten() {
+        let hwnd = HWND(h as *mut c_void);
+        if IsWindow(Some(hwnd)).as_bool()
+            && i < SendMessageW(hwnd, LVM_GETITEMCOUNT, None, None).0.max(0) as usize
+        {
+            SendMessageW(
+                hwnd,
+                LVM_REDRAWITEMS,
+                Some(WPARAM(i)),
+                Some(LPARAM(i as isize)),
+            );
+        }
+    }
+}
+
+unsafe fn update_row_hover(hwnd: HWND, msg: u32, lparam: LPARAM) -> Option<usize> {
+    let id = hwnd.0 as isize;
+    match msg {
+        WM_MOUSEMOVE => {
+            if ROW_TRACK.get() != Some(id) {
+                let mut tme = TRACKMOUSEEVENT {
+                    cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                    dwFlags: TME_LEAVE,
+                    hwndTrack: hwnd,
+                    dwHoverTime: 0,
+                };
+                if TrackMouseEvent(&mut tme).is_ok() {
+                    ROW_TRACK.set(Some(id));
+                }
+            }
+            let mut ht = LVHITTESTINFO {
+                pt: POINT {
+                    x: lparam.0 as i16 as i32,
+                    y: (lparam.0 >> 16) as i16 as i32,
+                },
+                ..Default::default()
+            };
+            let row = usize::try_from(
+                SendMessageW(
+                    hwnd,
+                    LVM_HITTEST,
+                    None,
+                    Some(LPARAM(&mut ht as *mut _ as isize)),
+                )
+                .0,
+            )
+            .ok();
+            set_row_hot(hwnd, row);
+            row
+        }
+        WM_MOUSELEAVE => {
+            if ROW_TRACK.get() == Some(id) {
+                ROW_TRACK.set(None);
+            }
+            set_row_hot(hwnd, None);
+            None
+        }
+        WM_NCDESTROY => {
+            if ROW_TRACK.get() == Some(id) {
+                ROW_TRACK.set(None);
+            }
+            ROW_HOT.set(next_row_hot(ROW_HOT.get(), id, None));
+            None
+        }
+        WM_VSCROLL | WM_HSCROLL | WM_MOUSEWHEEL | WM_MOUSEHWHEEL | LVM_SCROLL | WM_SIZE
+        | WM_SHOWWINDOW | LVM_SETITEMCOUNT | LVM_SETVIEW | WM_KEYDOWN => {
+            // Row geometry/identity changed; no stale highlight after scroll,
+            // view switch, hide, reload or keyboard navigation.
+            set_row_hot(hwnd, None);
+            None
+        }
+        _ => None,
+    }
+}
+
 /// Window property on the header: the hovered column + 1 (0 none). The header never reports CDIS_HOT to a
 /// custom draw that skips its default painting, so the hover is tracked here (#79).
 const HEADER_HOT: PCWSTR = w!("RexHeaderHot");
@@ -4054,7 +4424,7 @@ thread_local! {
 }
 
 /// The 600 weight copy of `font`, made once per font (the list's changes with the DPI, text size and theme).
-unsafe fn semibold(font: HFONT) -> HFONT {
+pub(crate) unsafe fn semibold(font: HFONT) -> HFONT {
     let (base, bold) = HEADER_FONT.get();
     if base == font.0 as isize && bold != 0 {
         return HFONT(bold as *mut c_void);
@@ -4091,6 +4461,102 @@ impl Drop for UserInput {
     }
 }
 
+/// A checkbox press is consumed before the native list handles it; the
+/// matching up is eaten too (including the second press of a double click).
+const CHECK_PRESS: PCWSTR = w!("FileArk.CheckPress");
+
+unsafe fn check_input(app: *mut App, list: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> bool {
+    match msg {
+        WM_LBUTTONUP => {
+            let pressed = GetPropW(list, CHECK_PRESS).0 as usize != 0;
+            let _ = RemovePropW(list, CHECK_PRESS);
+            return pressed;
+        }
+        WM_CANCELMODE | WM_CAPTURECHANGED => {
+            let _ = RemovePropW(list, CHECK_PRESS);
+            return false;
+        }
+        WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
+            let _ = RemovePropW(list, CHECK_PRESS);
+        }
+        _ => return false,
+    }
+    if ui::file_check_images(list).is_none() {
+        return false;
+    }
+    // Shift-click keeps the native range-selection path. Ctrl or plain
+    // click on the actual state image toggles only that row, as a checkbox.
+    if wparam.0 & windows::Win32::System::SystemServices::MK_SHIFT.0 as usize != 0 {
+        return false;
+    }
+    let mut hit = LVHITTESTINFO {
+        pt: POINT {
+            x: lparam.0 as i16 as i32,
+            y: (lparam.0 >> 16) as i16 as i32,
+        },
+        ..Default::default()
+    };
+    SendMessageW(
+        list,
+        LVM_HITTEST,
+        None,
+        Some(LPARAM(&mut hit as *mut _ as isize)),
+    );
+    if hit.iItem < 0 || hit.flags.0 & LVHT_ONITEMSTATEICON.0 == 0 {
+        return false;
+    }
+    let _ = SetPropW(
+        list,
+        CHECK_PRESS,
+        Some(windows::Win32::Foundation::HANDLE(
+            std::ptr::dangling_mut::<c_void>(),
+        )),
+    );
+    if msg != WM_LBUTTONDBLCLK {
+        let Some(tab) = crate::context_menu::TabIdentity::capture(cur(app)) else {
+            return true;
+        };
+        let row = hit.iItem as usize;
+        let Some(identity) = source(app).and_then(|s| crate::context_menu::row(s, row)) else {
+            return true;
+        };
+        let _ = SetFocus(Some(list));
+        if (*app).list != list || !tab.matches(cur(app)) {
+            return true;
+        }
+        SendMessageW(
+            list,
+            LVM_HITTEST,
+            None,
+            Some(LPARAM(&mut hit as *mut _ as isize)),
+        );
+        if hit.iItem < 0
+            || hit.iItem as usize != row
+            || hit.flags.0 & LVHT_ONITEMSTATEICON.0 == 0
+            || source(app).and_then(|s| crate::context_menu::row(s, row)).as_ref()
+                != Some(&identity)
+        {
+            return true;
+        }
+        let selected = SendMessageW(
+            list,
+            LVM_GETITEMSTATE,
+            Some(WPARAM(row)),
+            Some(LPARAM(LVIS_SELECTED.0 as isize)),
+        )
+        .0 != 0;
+        set_item_state(
+            list,
+            row,
+            LIST_VIEW_ITEM_STATE_FLAGS(if selected { 0 } else { LVIS_SELECTED.0 }),
+            LVIS_SELECTED,
+        );
+        set_item_state(list, row, LVIS_FOCUSED, LVIS_FOCUSED);
+        SendMessageW(list, LVM_SETSELECTIONMARK, None, Some(LPARAM(row as isize)));
+    }
+    true
+}
+
 /// Middle-click support (the ListView ignores the middle button), the flat header and the card's rounded corners.
 pub(crate) unsafe extern "system" fn subclass(
     hwnd: HWND,
@@ -4125,6 +4591,18 @@ pub(crate) unsafe extern "system" fn subclass(
     } else if matches!(msg, WM_LBUTTONDOWN | WM_RBUTTONDOWN) {
         KEYBOARD_FOCUS.store(false, std::sync::atomic::Ordering::Relaxed);
     }
+    if matches!(
+        msg,
+        LVM_SETITEMCOUNT | LVM_INSERTCOLUMNW | LVM_DELETECOLUMN | WM_NCDESTROY
+    ) {
+        crate::column_layout::invalidate(hwnd);
+    }
+    if msg == WM_DESTROY || msg == WM_NCDESTROY {
+        ui::release_file_checks(hwnd);
+        nav::clear_column_width_mark(hwnd);
+        let _ = RemovePropW(hwnd, CHECK_PRESS);
+    }
+    let hover_row = update_row_hover(hwnd, msg, lparam);
     // Gate 1: a press or the focus in the other pane's list moves the focus to that pane before the list acts on it.
     if hwnd != (*(data as *mut App)).list {
         if matches!(
@@ -4145,18 +4623,32 @@ pub(crate) unsafe extern "system" fn subclass(
             return other_list_message(data as *mut App, hwnd, msg, wparam, lparam);
         }
     }
-    // The user finished resizing or dragging a column: read the header a moment later, once it has applied the change.
+    if check_input(data as *mut App, hwnd, msg, wparam, lparam) {
+        return LRESULT(0);
+    }
+    // The user finished resizing or reordering a header. Read the order
+    // after the native event, but persist only an explicitly resized column.
     if msg == WM_NOTIFY {
         let nm = &*(lparam.0 as *const NMHDR);
         if matches!(nm.code, HDN_ENDTRACKW | HDN_ENDDRAG | HDN_DIVIDERDBLCLICKW)
             && nm.hwndFrom.0 as usize == SendMessageW(hwnd, LVM_GETHEADER, None, None).0 as usize
         {
-            SetTimer(
-                Some((*(data as *mut App)).hwnd),
-                crate::TIMER_COLUMNS,
-                100,
-                None,
-            );
+            let app = data as *mut App;
+            nav::flush_columns(app);
+            let header = &*(lparam.0 as *const NMHEADERW);
+            let pos = usize::try_from(header.iItem).ok();
+            if nm.code == HDN_DIVIDERDBLCLICKW {
+                // Consume the notification before ListView's default native
+                // autosize can bypass the bounded column solver.
+                fit_column(app, pos);
+                return LRESULT(0);
+            }
+            if nm.code == HDN_ENDTRACKW
+                && let Some(pos) = pos
+            {
+                nav::mark_column_width(app, pos);
+            }
+            SetTimer(Some((*app).hwnd), crate::TIMER_COLUMNS, 100, None);
         }
     }
     if (WM_APP + 0x60..=WM_APP + 0x62).contains(&msg) {
@@ -4356,32 +4848,8 @@ pub(crate) unsafe extern "system" fn subclass(
         }
     }
     if msg == WM_MOUSEMOVE {
-        if !(*app).panes.hover_tracking {
-            let mut tme = TRACKMOUSEEVENT {
-                cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
-                dwFlags: TME_LEAVE,
-                hwndTrack: hwnd,
-                dwHoverTime: 0,
-            };
-            (*app).panes.hover_tracking = TrackMouseEvent(&mut tme).is_ok();
-        }
-        let mut ht = LVHITTESTINFO {
-            pt: POINT {
-                x: lparam.0 as i16 as i32,
-                y: (lparam.0 >> 16) as i16 as i32,
-            },
-            ..Default::default()
-        };
-        let i = SendMessageW(
-            hwnd,
-            LVM_HITTEST,
-            None,
-            Some(LPARAM(&mut ht as *mut _ as isize)),
-        )
-        .0;
-        crate::panes::set_hover(app, usize::try_from(i).ok());
+        crate::panes::set_hover(app, hover_row);
     } else if msg == WM_MOUSELEAVE {
-        (*app).panes.hover_tracking = false;
         crate::panes::stop_hover(app);
     } else if msg == WM_MOUSEWHEEL {
         if wparam.0 & windows::Win32::System::SystemServices::MK_CONTROL.0 as usize != 0 {
@@ -4391,8 +4859,8 @@ pub(crate) unsafe extern "system" fn subclass(
         crate::panes::stop_hover(app);
     }
     let r = DefSubclassProc(hwnd, msg, wparam, lparam);
-    if msg == WM_SIZE && views::tile_follows_width(app) {
-        views::set_tile_info(app); // the tile is as wide as the list, or at most as wide
+    if msg == WM_SIZE {
+        views::set_tile_info(app, hwnd);
     }
     theme::card_message(hwnd, msg, (*(data as *mut App)).theme.background);
     r
@@ -4417,6 +4885,9 @@ unsafe fn other_list_message(
         set_drop_row_of(app, hwnd, None);
     }
     let r = DefSubclassProc(hwnd, msg, wparam, lparam);
+    if msg == WM_SIZE {
+        views::set_tile_info(app, hwnd);
+    }
     theme::card_message(hwnd, msg, (*app).theme.background);
     r
 }
@@ -4477,7 +4948,7 @@ unsafe fn draw_header(app: *mut App, list: HWND, nm: &NMCUSTOMDRAW) -> u32 {
             );
             let lfont = HFONT(SendMessageW(list, WM_GETFONT, None, None).0 as *mut c_void);
             let old_font = SelectObject(nm.hdc, semibold(lfont).into());
-            let p = 6 * dpi / 96;
+            let p = crate::layout::HEADER_PAD_DIP * dpi / 96;
             // The filter's glyph at the trailing edge: always on a filtered column, on a hovered one where a click
             // would open the filter (`filter_zone`).
             let filter_glyph = dual::pane_of(app, list)
@@ -4500,7 +4971,7 @@ unsafe fn draw_header(app: *mut App, list: HWND, nm: &NMCUSTOMDRAW) -> u32 {
                     }
                 });
             let room = if filter_glyph.is_some() {
-                20 * dpi / 96
+                crate::layout::HEADER_FILTER_SLOT_DIP * dpi / 96
             } else {
                 0
             };
@@ -4511,7 +4982,11 @@ unsafe fn draw_header(app: *mut App, list: HWND, nm: &NMCUSTOMDRAW) -> u32 {
                 p
             };
             let right_aligned = hi.fmt.0 & HDF_RIGHT.0 != 0;
-            let slot = if sorted { 14 * dpi / 96 } else { 0 };
+            let slot = if sorted {
+                crate::layout::HEADER_SORT_SLOT_DIP * dpi / 96
+            } else {
+                0
+            };
             let mut tr = RECT {
                 left: r.left + lead,
                 right: (r.right - p - room).max(r.left + lead),

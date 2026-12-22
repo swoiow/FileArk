@@ -1006,3 +1006,20 @@ fn copy_as_path_refuses_names_that_break_out_of_the_quotes() {
     assert!(!pastable("C:\\x.rar\\y\ncalc"));
     assert!(!pastable("C:\\x.rar\\y\rcalc"));
 }
+
+#[test]
+fn list_hover_belongs_to_the_pointer_not_the_active_pane() {
+    let a = next_row_hot(None, 10, Some(3));
+    assert_eq!(a, Some((10, 3)));
+    let b = next_row_hot(a, 20, Some(7));
+    assert_eq!(b, Some((20, 7)));
+    assert_eq!(next_row_hot(b, 10, None), b); // delayed leave of old pane
+    assert_eq!(next_row_hot(b, 20, None), None);
+    assert_eq!(next_row_hot(a, 10, Some(4)), Some((10, 4)));
+}
+
+#[test]
+fn custom_row_paint_never_requests_a_second_native_layer() {
+    assert_eq!(owner_draw_result(true), CDRF_SKIPDEFAULT);
+    assert_eq!(owner_draw_result(false), CDRF_DODEFAULT);
+}

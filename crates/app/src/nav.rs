@@ -1640,6 +1640,9 @@ unsafe fn show_source(app: *mut App, mode: Show) {
             }
         }
     }
+    // All uses of the old source/item references are finished before
+    // measuring Shell cells, whose providers can pump messages.
+    crate::column_layout::apply(app, list, (*app).active, false, None);
     if lent {
         return;
     }
@@ -2302,16 +2305,79 @@ pub(crate) unsafe fn flush_columns(app: *mut App) {
     }
 }
 
-/// After the user resized or dragged a header: takes the header's widths and order into the listing and remembers them.
+// Header order is independent from a column's automatic/manual width mode.
+const WIDTH_EDIT: PCWSTR = w!("FileArk.WidthEdit");
+
+fn merge_width_modes(
+    measured: Vec<(u32, i32)>,
+    saved: &[(u32, i32)],
+    edited: Option<u32>,
+) -> Vec<(u32, i32)> {
+    measured
+        .into_iter()
+        .map(|(id, width)| {
+            (
+                id,
+                if edited == Some(id) {
+                    width.max(1)
+                } else {
+                    saved.iter().find(|(col, _)| *col == id).map_or(0, |(_, w)| *w)
+                },
+            )
+        })
+        .collect()
+}
+
+pub(crate) unsafe fn mark_column_width(app: *mut App, pos: usize) {
+    let Some(id) = listing(app).and_then(|l| l.columns.get(pos)).map(|c| c.index) else {
+        return;
+    };
+    let _ = SetPropW(
+        (*app).list,
+        WIDTH_EDIT,
+        Some(windows::Win32::Foundation::HANDLE(
+            (id as usize + 1) as *mut c_void,
+        )),
+    );
+}
+
+pub(crate) unsafe fn clear_column_width_mark(list: HWND) {
+    let _ = RemovePropW(list, WIDTH_EDIT);
+}
+
+/// Only the explicitly resized column becomes manual. Reordering headers
+/// preserves every column's prior automatic/manual mode.
 pub(crate) unsafe fn remember_layout(app: *mut App) {
-    let layout = header_layout(app);
-    if layout.is_empty() {
+    let mark = GetPropW((*app).list, WIDTH_EDIT).0 as usize;
+    clear_column_width_mark((*app).list);
+    let edited = mark.checked_sub(1).and_then(|n| u32::try_from(n).ok());
+    let measured = header_layout(app);
+    if measured.is_empty() {
         return;
     }
     if let Some(Source::Shell(l)) = &mut cur(app).source {
-        l.layout = layout;
+        l.layout = merge_width_modes(measured, &l.layout, edited);
     }
     remember_folder(app);
+}
+
+/// Fit All enables automatic sizing while preserving the chosen columns and display order.
+fn auto_layout(mut layout: Vec<(u32, i32)>) -> Vec<(u32, i32)> {
+    for (_, width) in &mut layout {
+        *width = 0;
+    }
+    layout
+}
+
+pub(crate) unsafe fn remember_auto_columns(app: *mut App) {
+    clear_column_width_mark((*app).list);
+    let layout = auto_layout(header_layout(app));
+    if !layout.is_empty() {
+        if let Some(Source::Shell(l)) = &mut cur(app).source {
+            l.layout = layout;
+        }
+        remember_folder(app);
+    }
 }
 
 /// `layout` with column `index` shown or hidden: removed when there, else appended at its default width. Name stays.
@@ -2399,6 +2465,24 @@ pub(crate) unsafe fn header_layout(app: *mut App) -> Vec<(u32, i32)> {
     layout_of(&order, &shown, &widths)
 }
 
+/// The current display order with the stored manual/automatic modes. Toggling
+/// a column must not freeze automatically calculated pixel widths.
+pub(crate) unsafe fn selection_layout(app: *mut App) -> Vec<(u32, i32)> {
+    let Some(l) = listing(app) else {
+        return Vec::new();
+    };
+    let saved = l.layout.clone();
+    header_layout(app)
+        .into_iter()
+        .map(|(id, _)| {
+            (
+                id,
+                saved.iter().find(|(col, _)| *col == id).map_or(0, |(_, w)| *w),
+            )
+        })
+        .collect()
+}
+
 /// Puts the listing's remembered widths and order on the header (after set_columns).
 pub(crate) unsafe fn apply_layout(app: *mut App) {
     let Some(l) = listing(app).filter(|l| !l.layout.is_empty()) else {
@@ -2425,213 +2509,34 @@ pub(crate) unsafe fn apply_layout(app: *mut App) {
     );
 }
 
-/// Uncustomized file-system Details columns (name, size, type, date) for a list `v` wide, all in 96-DPI pixels. Type,
-/// then date, then the name give up room before the list scrolls; `titles` is the least size, type and date need to
-/// show their headings, which a translation can make wider than the column's own share.
-/// Bounded text measurements for the solver's column specs, cached per folder: at
-/// most 64 items sampled across the listing (names at P80, metadata at the sample
-/// maximum), so a resize never walks a large folder through Shell calls. Headings
-/// floor the metadata widths. All values are text widths in logical px; the solver
-/// adds icon, gaps and heading room itself.
-unsafe fn measure_columns(
-    dc: windows::Win32::Graphics::Gdi::HDC,
-    l: &Listing,
-    at: [usize; 4],
-    titles: [i32; 3],
-    dpi: i32,
-) -> crate::layout::Measurements {
-    // (folder, item count, dpi, text size) -> measurements; one entry, the folder on screen.
-    type Cache = std::cell::RefCell<
-        Option<(
-            String,
-            usize,
-            i32,
-            u32,
-            u32,
-            [i32; 3],
-            crate::layout::Measurements,
-        )>,
-    >;
-    thread_local! {
-        static CACHE: Cache = const { std::cell::RefCell::new(None) };
-    }
-    // Font face/size changes move every measured width without moving dpi or
-    // text scale; headings move with locale. Both are part of the key.
-    let key = (
-        l.folder.parsing_name.clone(),
-        l.items.len(),
-        dpi,
-        theme::text_scale(),
-        theme::font_em().to_bits(),
-        titles,
-    );
-    if let Some(m) = CACHE.with(|c| {
-        c.borrow()
-            .as_ref()
-            .filter(|(p, n, d, s, f, h, _)| {
-                p == &key.0 && (*n, *d, *s, *f, *h) == (key.1, key.2, key.3, key.4, key.5)
-            })
-            .map(|e| e.6)
-    }) {
-        return m;
-    }
-    let measure = |text: &str| {
-        let mut size = windows::Win32::Foundation::SIZE::default();
-        let _ = windows::Win32::Graphics::Gdi::GetTextExtentPoint32W(
-            dc,
-            &text.encode_utf16().collect::<Vec<_>>(),
-            &mut size,
-        );
-        size.cx * 96 / dpi
-    };
-    let stride = (l.items.len() / 64).max(1);
-    let (mut names, mut meta) = (Vec::new(), [0; 3]);
-    for item in l.items.iter().step_by(stride).take(64) {
-        names.push(measure(&item.display_name()));
-        for (id, slot) in meta.iter_mut().enumerate() {
-            *slot = (*slot).max(measure(&item.detail(l.columns[at[id + 1]].index)));
-        }
-    }
-    names.sort_unstable();
-    let name = (!names.is_empty()).then(|| names[(names.len() * 4 / 5).min(names.len() - 1)]);
-    let m = crate::layout::Measurements {
-        name,
-        kind: Some(meta[1].max(titles[1])),
-        date: Some(meta[2].max(titles[2])),
-        size: Some(meta[0].max(titles[0])),
-    };
-    CACHE.with(|c| *c.borrow_mut() = Some((key.0, key.1, key.2, key.3, key.4, key.5, m)));
-    m
-}
-
-/// The standard folder's four columns from the layout solver, in display order and
-/// physical px: min first, weighted growth to preferred then max, neutral slack
-/// past max, and Type/Modified/Size hidden (width 0) in that order when the minimum
-/// budget fails. A user layout (dragged widths, folder memory) opts out entirely.
-/// shortcut: a hidden column dragged by the user can be remembered as width 0 in the
-/// folder memory; widening the window does not restore it (the memory wins by design).
-unsafe fn defaults(list: HWND, l: &Listing, compact: bool) -> Option<[i32; 4]> {
-    if !l.layout.is_empty()
-        || l.columns.len() != 4
-        || l.columns[0].index != 0
-        || !ui::is_fs_path(&l.folder.parsing_name)
-    {
-        return None;
-    }
-    let mut rc = RECT::default();
-    let _ = GetClientRect(list, &mut rc);
-    // Room for the vertical scroll bar a long folder brings, so its arrival does not start a horizontal one.
-    use windows::Win32::UI::WindowsAndMessaging::{
-        GWL_STYLE,
-        GetSystemMetrics,
-        GetWindowLongW,
-        SM_CXVSCROLL,
-        WS_VSCROLL,
-    };
-    if GetWindowLongW(list, GWL_STYLE) as u32 & WS_VSCROLL.0 == 0 {
-        rc.right -= GetSystemMetrics(SM_CXVSCROLL);
-    }
-    let dpi = GetDpiForWindow(list).max(96) as i32;
-    let dc = windows::Win32::Graphics::Gdi::GetDC(Some(list));
-    let font = SendMessageW(list, WM_GETFONT, None, None).0;
-    let old = windows::Win32::Graphics::Gdi::SelectObject(
-        dc,
-        windows::Win32::Graphics::Gdi::HGDIOBJ(font as *mut c_void),
-    );
-    // Where size (1), type (2) and date (3) are among the columns, and what their headings need.
-    let (mut at, mut titles) = ([0usize; 4], [0; 3]);
-    for (i, col) in l.columns.iter().enumerate().skip(1) {
-        let Some(key) = l.folder.column_key(col.index) else {
-            break;
-        };
-        let id = match (key.fmtid.to_u128(), key.pid) {
-            (0xB725F130_47EF_101A_A5F1_02608C9EEBAC, 12) => 1,
-            (0x28636AA6_953D_11D2_B5D6_00C04FD918D0, 11) => 2,
-            (0xB725F130_47EF_101A_A5F1_02608C9EEBAC, 14) => 3,
-            _ => break,
-        };
-        at[id] = i;
-        let mut size = windows::Win32::Foundation::SIZE::default();
-        let _ = windows::Win32::Graphics::Gdi::GetTextExtentPoint32W(
-            dc,
-            &col.title.encode_utf16().collect::<Vec<_>>(),
-            &mut size,
-        );
-        titles[id - 1] = size.cx * 96 / dpi;
-    }
-    if at[1..].contains(&0) {
-        windows::Win32::Graphics::Gdi::SelectObject(dc, old);
-        windows::Win32::Graphics::Gdi::ReleaseDC(Some(list), dc);
-        return None;
-    }
-    let measurements = measure_columns(dc, l, at, titles, dpi);
-    windows::Win32::Graphics::Gdi::SelectObject(dc, old);
-    windows::Win32::Graphics::Gdi::ReleaseDC(Some(list), dc);
-    let density = crate::layout::Density::from_compact(compact);
-    let spacing = crate::layout::spacing(
-        rc.right * 96 / dpi,
-        theme::font_em(),
-        theme::line(dpi as u32) * 96 / dpi,
-        density,
-    );
-    // The list card's own outer margin is the solver's; columns budget inside it.
-    let available = (rc.right.max(1) * 96 / dpi - 2 * spacing.outer_x).max(1);
-    let sol = crate::layout::columns(available, theme::font_em(), &spacing, &measurements);
-    let by_id = [
-        sol.width_of(crate::layout::ColumnId::Name),
-        sol.width_of(crate::layout::ColumnId::Size),
-        sol.width_of(crate::layout::ColumnId::Type),
-        sol.width_of(crate::layout::ColumnId::Date),
-    ];
-    let mut result = [0; 4];
-    for (id, w) in by_id.into_iter().enumerate() {
-        result[at[id]] = w * dpi / 96;
-    }
-    Some(result)
-}
-
+/// One solver for automatic layout in either pane; manual positive widths
+/// stay fixed while automatic slots recalculate on window/scale changes.
 pub(crate) unsafe fn resize_defaults(app: *mut App, list: HWND, tab: usize) {
     crate::views::resize_grid(app, list);
-    let Some(Source::Shell(l)) = source_of(app, tab) else {
-        return;
-    };
-    if let Some(widths) = defaults(list, l, (*app).profile.compact_view) {
-        for (i, width) in widths.into_iter().enumerate() {
-            if SendMessageW(list, LVM_GETCOLUMNWIDTH, Some(WPARAM(i)), None).0 != width as isize {
-                SendMessageW(
-                    list,
-                    LVM_SETCOLUMNWIDTH,
-                    Some(WPARAM(i)),
-                    Some(LPARAM(width as isize)),
-                );
-            }
-        }
-    }
+    crate::column_layout::apply(app, list, tab, false, None);
 }
 
 pub(crate) unsafe fn set_columns(app: *mut App, columns: &[Column]) {
     let list = (*app).list;
     while SendMessageW(list, LVM_DELETECOLUMN, Some(WPARAM(0)), None).0 != 0 {}
-    // Default widths are counted in characters, so they follow the text size.
-    let dpi = theme::text_dpi(GetDpiForWindow((*app).hwnd)) as i32;
-    // A search's columns share the list's width so the end of each folder shows (saved widths still win later).
-    let search = matches!(source(app), Some(Source::Search(_))).then(|| {
-        let mut c = RECT::default();
-        let _ = GetClientRect(list, &mut c);
-        let display = GetDpiForWindow((*app).hwnd) as i32;
-        search_widths(c.right * 96 / display.max(1)).map(|w| w * display / 96)
-    });
-    let standard = listing(app).and_then(|l| defaults(list, l, (*app).profile.compact_view));
+    // Provisional insertion widths use the same constraints. The measured
+    // solver replaces them as soon as the Details header is present.
+    let dpi = GetDpiForWindow(list).max(96) as i32;
     for (i, c) in columns.iter().enumerate() {
         let mut title: Vec<u16> = c.title.encode_utf16().collect();
         title.push(0);
-        let mut cx = c.width_chars.max(8) * 7 * dpi / 96;
-        if i == 0 {
-            cx = cx.max(280 * dpi / 96);
-        }
-        if let Some(w) = search.as_ref().or(standard.as_ref()).and_then(|w| w.get(i)) {
-            cx = *w;
-        }
+        let role = if i == 0 {
+            crate::layout::ColumnId::Name
+        } else if c.right_align {
+            crate::layout::ColumnId::Numeric
+        } else {
+            crate::layout::ColumnId::Other
+        };
+        let cx = crate::layout::scale_column(
+            crate::layout::column_spec(role, theme::font_em(), 0, 0, 26),
+            dpi,
+        )
+        .min;
         let col = LVCOLUMNW {
             mask: LVCF_TEXT | LVCF_WIDTH | LVCF_FMT | LVCF_SUBITEM,
             fmt: if c.right_align {
@@ -2652,19 +2557,6 @@ pub(crate) unsafe fn set_columns(app: *mut App, columns: &[Column]) {
         );
     }
     list::set_sort_arrow(app);
-}
-
-/// A search's Name, Folder, Type and Size widths (96-DPI px) in a list `v` wide: from 640 Size 80, Type 112, Name
-/// 38 % (220 to 360) and Folder the rest; narrower, Name 55 % (at least 136) and Folder the rest (at least 112), Type
-/// and Size beyond.
-fn search_widths(v: i32) -> [i32; 4] {
-    if v >= 640 {
-        let name = (v * 38 / 100).clamp(220, 360);
-        [name, v - name - 80 - 112, 112, 80]
-    } else {
-        let name = 136.max((v * 55 + 50) / 100);
-        [name, 112.max(v - name), 112, 80]
-    }
 }
 
 /// Reloads the active tab; a search runs again. Nothing while a navigation is in flight: reloading the place being

@@ -1,0 +1,373 @@
+//! Win32 measurement adapter. Only layout::columns decides final widths.
+//! Keep at most two pane measurements, so resizes do not rescan a folder.
+
+use std::cell::{Cell, RefCell};
+
+use windows::Win32::Foundation::{PROPERTYKEY, SIZE};
+use windows::Win32::Graphics::Gdi::{GetDC, GetTextExtentPoint32W, ReleaseDC, SelectObject};
+use windows::Win32::UI::Shell::IShellFolder2;
+use windows::core::Interface;
+
+use super::*;
+use crate::context_menu::TabIdentity;
+use crate::layout::{self, ColumnId, ColumnSpec};
+
+#[derive(PartialEq, Eq)]
+struct Key {
+    list: isize,
+    count: usize,
+    columns: Vec<(u32, String, bool)>,
+    font: isize,
+    face: String,
+    font_size: i32,
+    dpi: i32,
+    text_scale: u32,
+    extensions: bool,
+    checks: bool,
+}
+
+struct Cached {
+    key: Key,
+    tab: TabIdentity,
+    specs: Vec<ColumnSpec>, // physical px, independent of viewport
+}
+
+thread_local! {
+    static CACHE: RefCell<Vec<Cached>> = const { RefCell::new(Vec::new()) };
+    static MEASURING: Cell<bool> = const { Cell::new(false) };
+    static APPLYING: Cell<bool> = const { Cell::new(false) };
+}
+
+struct Measuring;
+impl Drop for Measuring {
+    fn drop(&mut self) {
+        MEASURING.set(false);
+    }
+}
+struct Applying;
+impl Drop for Applying {
+    fn drop(&mut self) {
+        APPLYING.set(false);
+    }
+}
+
+pub(crate) fn invalidate(list: HWND) {
+    CACHE.with(|c| c.borrow_mut().retain(|e| e.key.list != list.0 as isize));
+}
+
+unsafe fn identity_for(app: *mut App, tab: usize) -> Option<TabIdentity> {
+    let a = &*app;
+    a.tabs.get(tab).and_then(TabIdentity::capture)
+}
+
+unsafe fn same_tab(app: *mut App, tab: usize, identity: &TabIdentity) -> bool {
+    let a = &*app;
+    a.tabs.get(tab).is_some_and(|t| identity.matches(t))
+}
+
+/// Reacquire the pane by HWND and check the tab's generation after Shell calls.
+unsafe fn current(app: *mut App, list: HWND, tab: usize, identity: &TabIdentity) -> bool {
+    same_tab(app, tab, identity)
+        && dual::pane_of(app, list)
+            .is_some_and(|p| p.tab == tab && p.views.view == views::View::Details)
+}
+
+unsafe fn roles(app: *mut App, tab: usize, cols: &[Column]) -> Vec<ColumnId> {
+    let (shell, search) = match nav::source_of(app, tab) {
+        Some(Source::Shell(l)) => (l.folder.folder.cast::<IShellFolder2>().ok(), false),
+        Some(Source::Search(_)) => (None, true),
+        _ => (None, false),
+    };
+    cols.iter()
+        .enumerate()
+        .map(|(pos, col)| {
+            if pos == 0 {
+                return ColumnId::Name;
+            }
+            if let Some(folder) = &shell {
+                let mut key = PROPERTYKEY::default();
+                if folder.MapColumnToSCID(col.index, &mut key).is_ok() {
+                    match (key.fmtid.to_u128(), key.pid) {
+                        (0xB725F130_47EF_101A_A5F1_02608C9EEBAC, 12) => return ColumnId::Size,
+                        (0x28636AA6_953D_11D2_B5D6_00C04FD918D0, 11) => return ColumnId::Type,
+                        (0xB725F130_47EF_101A_A5F1_02608C9EEBAC, 14) => return ColumnId::Date,
+                        _ => {}
+                    }
+                }
+            } else if matches!(
+                nav::source_of(app, tab),
+                Some(Source::Search(_) | Source::Archive(_) | Source::Sftp(_))
+            ) {
+                return match pos {
+                    1 if search => ColumnId::Path,
+                    1 => ColumnId::Date,
+                    2 => ColumnId::Type,
+                    3 => ColumnId::Size,
+                    _ => ColumnId::Other,
+                };
+            }
+            if col.right_align {
+                ColumnId::Numeric
+            } else {
+                ColumnId::Other
+            }
+        })
+        .collect()
+}
+
+unsafe fn measure(app: *mut App, list: HWND, tab: usize, force: bool) -> Option<Vec<ColumnSpec>> {
+    let src = nav::source_of(app, tab)?;
+    let cols = src.columns();
+    if cols.is_empty() {
+        return Some(Vec::new());
+    }
+    let identity = identity_for(app, tab)?;
+    let count = src.len();
+    let dpi = GetDpiForWindow(list).max(96) as i32;
+    let font = SendMessageW(list, WM_GETFONT, None, None).0;
+    let key = Key {
+        list: list.0 as isize,
+        count,
+        columns: cols.iter().map(|c| (c.index, c.title.clone(), c.right_align)).collect(),
+        font,
+        face: (*app).theme.font.clone(),
+        font_size: (*app).theme.font_size,
+        dpi,
+        text_scale: theme::text_scale(),
+        extensions: (*app).profile.show_extensions,
+        checks: crate::ui::file_check_slot(list) > 0,
+    };
+    if !force
+        && let Some(specs) = CACHE.with(|c| {
+            c.borrow()
+                .iter()
+                .find(|e| e.key == key && same_tab(app, tab, &e.tab))
+                .map(|e| e.specs.clone())
+        })
+    {
+        return Some(specs);
+    }
+    // Shell providers may pump messages, including resize. Never start a
+    // nested measurement or hold a RefCell borrow across that boundary.
+    if MEASURING.replace(true) {
+        return None;
+    }
+    let _guard = Measuring;
+    let roles = roles(app, tab, &cols);
+    if !current(app, list, tab, &identity) {
+        return None;
+    }
+
+    // Text size follows the effective list font. Measurement does not mutate
+    // native column widths. Bound work to a representative current sample.
+    let mut body = vec![Vec::<i32>::new(); cols.len()];
+    let sample = count.min(64);
+    for n in 0..sample {
+        let i = if sample <= 1 {
+            0
+        } else {
+            n * (count - 1) / (sample - 1)
+        };
+        for (sub, widths) in body.iter_mut().enumerate() {
+            if !current(app, list, tab, &identity)
+                || nav::source_of(app, tab).is_none_or(|s| s.column_count() != cols.len())
+            {
+                return None;
+            }
+            let mut pane = dual::pane_of(app, list)?;
+            let text = source::row_text_in(app, &mut pane, i, sub);
+            if !current(app, list, tab, &identity) {
+                return None;
+            }
+            let wide = HSTRING::from(text);
+            // LVM_GETSTRINGWIDTH measures one string with the actual list font,
+            // unlike LVSCW_AUTOSIZE it never changes column geometry.
+            let px = SendMessageW(
+                list,
+                LVM_GETSTRINGWIDTHW,
+                None,
+                Some(LPARAM(wide.as_ptr() as isize)),
+            )
+            .0
+            .max(0);
+            widths.push(px as i32);
+        }
+    }
+    if !current(app, list, tab, &identity) {
+        return None;
+    }
+    let gdi = GetDC(Some(list));
+    if gdi.is_invalid() {
+        return None;
+    }
+    let bold = list::semibold(HFONT(font as *mut c_void));
+    let old = SelectObject(gdi, bold.into());
+    let mut titles = Vec::with_capacity(cols.len());
+    for c in &cols {
+        let mut size = SIZE::default();
+        let _ = GetTextExtentPoint32W(gdi, &c.title.encode_utf16().collect::<Vec<_>>(), &mut size);
+        titles.push(size.cx.max(0));
+    }
+    SelectObject(gdi, old);
+    ReleaseDC(Some(list), gdi);
+    let logical = |px: i32| ((px.max(0) as i64 * 96 + dpi as i64 - 1) / dpi as i64) as i32;
+    // The same Name lead the custom header uses. Empty listings still
+    // reserve the icon and selected-only checkbox slot.
+    let em = theme::font_em();
+    let name_lead = list::name_offset(list, dpi);
+    let pad = layout::HEADER_PAD_DIP * dpi / 96;
+    let shell = nav::listing_of(app, tab).is_some_and(nav::filterable);
+    let specs = roles
+        .iter()
+        .enumerate()
+        .map(|(pos, &role)| {
+            let lead = if pos == 0 { name_lead } else { pad };
+            let filter = shell && !crate::own_cols::is_own(cols[pos].index);
+            // Reserve sort/filter slots regardless of transient hover or sort
+            // order, so labels do not jump or truncate on interaction.
+            let header = logical(layout::header_required_width(
+                titles[pos],
+                lead,
+                dpi,
+                true,
+                filter,
+            ));
+            let widths = &mut body[pos];
+            widths.sort_unstable();
+            let measured = if role == ColumnId::Name && !widths.is_empty() {
+                widths[(widths.len() - 1) * 4 / 5]
+            } else {
+                widths.last().copied().unwrap_or(0)
+            };
+            let content = logical(measured + lead + pad);
+            layout::scale_column(
+                layout::column_spec(role, em, header, content, logical(name_lead)),
+                dpi,
+            )
+        })
+        .collect::<Vec<_>>();
+    if !current(app, list, tab, &identity)
+        || nav::source_of(app, tab).is_none_or(|s| {
+            s.columns()
+                .iter()
+                .map(|c| (c.index, c.title.clone(), c.right_align))
+                .collect::<Vec<_>>()
+                != key.columns
+        })
+    {
+        return None;
+    }
+    CACHE.with(|c| {
+        let mut c = c.borrow_mut();
+        c.retain(|e| e.key.list != key.list);
+        if c.len() >= 2 {
+            c.remove(0);
+        }
+        c.push(Cached {
+            key,
+            tab: identity,
+            specs: specs.clone(),
+        });
+    });
+    Some(specs)
+}
+
+/// Apply the single solver to the live pane. Explicit Fit All ignores saved
+/// widths; regular resize honors manual widths. Fit One fixes all other columns.
+pub(crate) unsafe fn apply(
+    app: *mut App,
+    list: HWND,
+    tab: usize,
+    force: bool,
+    only: Option<usize>,
+) -> bool {
+    if APPLYING.replace(true) {
+        return false;
+    }
+    let _applying = Applying;
+    let Some(p) = dual::pane_of(app, list) else {
+        return false;
+    };
+    if p.tab != tab || p.views.view != views::View::Details {
+        return false;
+    }
+    let Some(identity) = identity_for(app, tab) else {
+        return false;
+    };
+    let cols = nav::source_of(app, tab).map(Source::columns).unwrap_or_default();
+    let saved = nav::listing_of(app, tab).map(|l| l.layout.clone()).unwrap_or_default();
+    let all_manual = !force
+        && only.is_none()
+        && !cols.is_empty()
+        && cols.iter().all(|c| saved.iter().any(|(id, w)| *id == c.index && *w > 0));
+    let mut specs = if all_manual {
+        // No reason to read shell properties for columns a user has fixed.
+        cols.iter()
+            .map(|_| layout::column_spec(ColumnId::Other, theme::font_em(), 0, 0, 0))
+            .collect()
+    } else {
+        let Some(specs) = measure(app, list, tab, force) else {
+            return false;
+        };
+        specs
+    };
+    if !current(app, list, tab, &identity) {
+        return false;
+    }
+    if cols.len() != specs.len() {
+        return false;
+    }
+    let header = HWND(SendMessageW(list, LVM_GETHEADER, None, None).0 as *mut c_void);
+    if SendMessageW(header, HDM_GETITEMCOUNT, None, None).0 != specs.len() as isize {
+        return false;
+    }
+    let dpi = GetDpiForWindow(list).max(96) as i32;
+    for (i, spec) in specs.iter_mut().enumerate() {
+        let fixed = if let Some(pos) = only {
+            (pos != i)
+                .then(|| SendMessageW(list, LVM_GETCOLUMNWIDTH, Some(WPARAM(i)), None).0 as i32)
+        } else if !force {
+            saved
+                .iter()
+                .find(|(id, w)| *id == cols[i].index && *w > 0)
+                .map(|(_, w)| (*w).max(20) * dpi / 96)
+        } else {
+            None
+        };
+        if let Some(w) = fixed {
+            *spec = layout::fixed_column(*spec, w);
+        } else if only.is_some() {
+            spec.max = spec.preferred;
+        }
+    }
+    // The client excludes the real scrollbars and outer card margins;
+    // per-column padding is already part of the constraints. A first
+    // sizing pass can make a scrollbar appear/disappear: solve once more
+    // for that actual viewport, rather than subtracting it twice.
+    for _ in 0..2 {
+        let mut rc = RECT::default();
+        let _ = GetClientRect(list, &mut rc);
+        let budget = (rc.right - rc.left).max(0);
+        let widths = layout::solve_column_widths(&specs, budget);
+        for (i, width) in widths.into_iter().enumerate() {
+            if !current(app, list, tab, &identity) {
+                return false;
+            }
+            if only.is_none_or(|p| p == i)
+                && SendMessageW(list, LVM_GETCOLUMNWIDTH, Some(WPARAM(i)), None).0 != width as isize
+            {
+                SendMessageW(
+                    list,
+                    LVM_SETCOLUMNWIDTH,
+                    Some(WPARAM(i)),
+                    Some(LPARAM(width as isize)),
+                );
+            }
+        }
+        let _ = GetClientRect(list, &mut rc);
+        if (rc.right - rc.left).max(0) == budget {
+            break;
+        }
+    }
+    current(app, list, tab, &identity)
+}

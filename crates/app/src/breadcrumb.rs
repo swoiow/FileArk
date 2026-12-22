@@ -218,7 +218,7 @@ pub fn create(parent: HWND, id: usize) -> Result<HWND> {
             text: t.text,
             secondary: t.secondary_text,
             selection: t.selection,
-            hover_fill: crate::theme::hover(&t),
+            hover_fill: crate::theme::hover_on(&t, t.surface),
             accent: t.accent,
             contrast: t.contrast,
             theme: t.clone(),
@@ -737,7 +737,8 @@ unsafe fn paint(hwnd: HWND, st: &mut State) {
         // the address Edit over it has the focus. outline_round includes right and bottom: one pixel in keeps them in.
         let bg = CreateSolidBrush(COLORREF(st.background));
         FillRect(mem, &rc, bg);
-        fill_round(mem, &rc, st.surface, s(8));
+        let radius = crate::theme::chrome_radius(dpi as u32);
+        fill_round(mem, &rc, st.surface, radius);
         let edge = RECT {
             right: cw - 1,
             bottom: ch - 1,
@@ -748,7 +749,7 @@ unsafe fn paint(hwnd: HWND, st: &mut State) {
                 mem,
                 &edge,
                 crate::theme::focus_color(&st.theme, st.surface),
-                s(8),
+                radius,
                 s(2).max(1),
             );
         } else {
@@ -757,7 +758,7 @@ unsafe fn paint(hwnd: HWND, st: &mut State) {
             } else {
                 crate::theme::field_edge(&st.theme)
             };
-            crate::theme::outline_round(mem, &edge, hot, s(8), 1);
+            crate::theme::outline_round(mem, &edge, hot, radius, 1);
         }
 
         let text_font = if st.font.is_invalid() {
@@ -868,7 +869,7 @@ unsafe fn paint(hwnd: HWND, st: &mut State) {
         let last = st.crumbs.len().checked_sub(1);
         // The current folder is the semibold crumb; a contrast theme keeps its selection fill.
         if let (Some((c, _)), true) = (st.layout.items.last(), st.contrast.is_some()) {
-            fill_round(mem, &at(c), st.selection, s(6));
+            fill_round(mem, &at(c), st.selection, radius);
         }
         let hover_rect = match st.hover {
             Hit::Crumb(i) if i >= first && Some(i) != last => {
@@ -886,9 +887,9 @@ unsafe fn paint(hwnd: HWND, st: &mut State) {
             _ => None,
         };
         if let Some(r) = hover_rect {
-            fill_round(mem, &r, st.hover_fill, s(6));
+            fill_round(mem, &r, st.hover_fill, radius);
             if let Some(c) = st.contrast {
-                crate::theme::outline_round(mem, &r, c.hot, s(6), (dpi / 96).max(1));
+                crate::theme::outline_round(mem, &r, c.hot, radius, (dpi / 96).max(1));
             }
         }
 

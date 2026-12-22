@@ -100,7 +100,7 @@ fn inspector_overlays_rather_than_breaking_the_main_minimum() {
 }
 
 #[test]
-fn columns_hide_in_priority_order_and_never_stretch_past_max() {
+fn columns_preserve_floors_and_scroll_instead_of_hiding() {
     let s = spacing(1024, 13.0, 0, Density::Compact);
     let m = Measurements::default();
     let wide = columns(4000, 13.0, &s, &m);
@@ -119,26 +119,20 @@ fn columns_hide_in_priority_order_and_never_stretch_past_max() {
         );
     }
     assert!(wide.row_width < 4000, "remaining area is neutral");
-    // Narrowing hides Type, then Date, then Size; Name always remains.
-    let mut seen = Vec::new();
+    // Narrowing retains every selected column. A minimum overflow is scrollable.
     for available in (120..900).step_by(20) {
         let c = columns(available, 13.0, &s, &m);
-        assert!(c.visible.contains(&ColumnId::Name));
-        assert!(c.row_width <= available.max(1));
+        assert_eq!(c.visible.len(), 4);
+        let fixed = 2 * s.row_pad_x + 2 + 3 * s.column_gap;
+        let required = c.specs.iter().map(|c| c.min).sum::<i32>() + fixed;
+        assert!(c.row_width <= available.max(required));
         for (id, w) in c.visible.iter().zip(&c.widths) {
             let spec = c.specs.iter().find(|x| x.id == *id).unwrap();
-            assert!(
-                *w <= spec.max && (*w >= spec.min || c.visible.len() == 1),
-                "{id:?} {w} in {spec:?}"
-            );
-        }
-        if seen.last() != Some(&c.visible.len()) {
-            seen.push(c.visible.len());
+            assert!(*w <= spec.max && *w >= spec.min, "{id:?} {w} in {spec:?}");
         }
     }
-    assert_eq!(seen, [1, 2, 3, 4], "columns return in reverse hiding order");
     let narrow = columns(300, 13.0, &s, &m);
-    assert!(!narrow.visible.contains(&ColumnId::Type));
+    assert!(narrow.visible.contains(&ColumnId::Type) && narrow.row_width > 300);
 }
 
 #[test]
@@ -213,7 +207,11 @@ fn invariants_hold_across_the_design_matrix() {
                                 "main min w={width} f={font}"
                             );
                         }
-                        assert!(sol.columns.row_width <= sol.available.max(1));
+                        let minimum = sol.columns.specs.iter().map(|c| c.min).sum::<i32>()
+                            + 2 * s.row_pad_x
+                            + 2
+                            + 3 * s.column_gap;
+                        assert!(sol.columns.row_width <= sol.available.max(minimum));
                         assert!(sol.grid.tile_width <= sol.grid.tile_max && sol.grid.columns >= 1);
                     }
                 }
@@ -231,4 +229,97 @@ fn folder_heading_hidden_reclaims_exactly_one_band() {
         tabs + header_bands(true) * header - (tabs + header_bands(false) * header),
         header
     );
+}
+
+#[test]
+fn explicit_fit_respects_the_content_and_custom_header_chrome() {
+    assert_eq!(header_required_width(40, 6, 96, true, true), 86);
+    assert_eq!(header_required_width(80, 12, 192, true, true), 172);
+    let size = column_spec(ColumnId::Size, 13.0, 86, 32, 0);
+    assert!(size.min >= 86);
+    let size = column_spec(ColumnId::Size, 13.0, 86, 180, 0);
+    assert_eq!(size.min, 180);
+    assert_eq!(solve_column_widths(&[size], 64), [180]);
+}
+
+#[test]
+fn size_column_measured_floor_can_exceed_nominal_max_without_compression() {
+    let s = spacing(1024, 13.0, 0, Density::Balanced);
+    let m = Measurements {
+        size: Some(180),
+        ..Measurements::default()
+    };
+    let sol = columns(1024, 13.0, &s, &m);
+    let spec = sol.specs.iter().find(|c| c.id == ColumnId::Size).unwrap();
+    assert!(spec.min > 180 && spec.max >= spec.min);
+    assert!(sol.width_of(ColumnId::Size) >= spec.min);
+    let narrow = columns(180, 13.0, &s, &m);
+    assert_eq!(narrow.width_of(ColumnId::Size), spec.min);
+    assert!(narrow.row_width > 180);
+}
+
+#[test]
+fn all_sources_share_constraints_and_physical_pixel_budget() {
+    let kinds = [
+        ColumnId::Name,
+        ColumnId::Path,
+        ColumnId::Other,
+        ColumnId::Numeric,
+        ColumnId::Size,
+    ];
+    for dpi in [96, 120, 144, 192, 216] {
+        let specs: Vec<_> = kinds
+            .iter()
+            .map(|&id| scale_column(column_spec(id, 13.0, 100, 180, 26), dpi))
+            .collect();
+        let minimum: i32 = specs.iter().map(|c| c.min).sum();
+        for available in [100, minimum - 1, minimum, minimum + 121, 4000] {
+            let widths = solve_column_widths(&specs, available);
+            assert_eq!(widths.len(), specs.len());
+            assert!(widths.iter().sum::<i32>() <= available.max(minimum));
+            assert!(widths.iter().zip(&specs).all(|(w, spec)| *w >= spec.min && *w <= spec.max));
+            if available < minimum {
+                assert_eq!(widths, specs.iter().map(|c| c.min).collect::<Vec<_>>());
+            }
+        }
+        let mut manual = specs.clone();
+        manual[1] = fixed_column(manual[1], 333);
+        assert_eq!(solve_column_widths(&manual, 2000)[1], 333);
+    }
+}
+
+#[test]
+fn wider_window_never_shrinks_any_automatic_column() {
+    let specs = [
+        ColumnId::Name,
+        ColumnId::Path,
+        ColumnId::Type,
+        ColumnId::Date,
+        ColumnId::Size,
+        ColumnId::Other,
+    ]
+    .map(|id| column_spec(id, 13.0, 80, 180, 26));
+    let mut prior = solve_column_widths(&specs, 0);
+    for w in 1..3000 {
+        let next = solve_column_widths(&specs, w);
+        assert!(
+            next.iter().zip(&prior).all(|(after, before)| after >= before),
+            "at {w}"
+        );
+        prior = next;
+    }
+}
+
+#[test]
+fn details_highlight_has_only_a_dpi_scaled_visual_inset() {
+    for (dpi, expected) in [
+        (0, (2, 1)),
+        (96, (2, 1)),
+        (120, (3, 1)),
+        (144, (3, 2)),
+        (192, (4, 2)),
+        (240, (5, 3)),
+    ] {
+        assert_eq!(details_highlight_inset(dpi), expected, "DPI {dpi}");
+    }
 }
