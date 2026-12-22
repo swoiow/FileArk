@@ -226,7 +226,11 @@ fn driver(root: PathBuf, csv: PathBuf) {
                     match child_trial(&exe, &root, scenario, method, workers, repeat) {
                         Ok(line) => {
                             let parts: Vec<&str> = line.split(',').collect();
-                            assert_eq!(parts.len(), 17, "invalid result row");
+                            if parts.len() != CSV.split(',').count() {
+                                eprintln!("TRIAL_ERROR invalid CSV row: {line}");
+                                failed += 1;
+                                continue;
+                            }
                             let check = (parts[8].to_owned(), parts[9].to_owned());
                             if let Some(first) = identities.get(scenario) {
                                 if first != &check {

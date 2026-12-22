@@ -20,14 +20,30 @@ jobs:
         with:
           persist-credentials: false
       - name: Rust toolchain
-        shell: pwsh
-        run: rustup toolchain install 1.100.1 --profile minimal
+        id: setup_rust
+        uses: pylab-me/esg-action-rust/setup@bf789d29cf91a2e2c4c01f956792ab0c1feab24c # v0.2.2
+        with:
+          toolchain: 1.100.1
+          target: x86_64-pc-windows-msvc
+      - name: Restore benchmark Cargo cache
+        id: cargo_cache
+        uses: pylab-me/esg-action-rust@bf789d29cf91a2e2c4c01f956792ab0c1feab24c # v0.2.2
+        with:
+          key-prefix: fileark-worker-benchmark
+          profile-name: release
+          toolchain: ${{ steps.setup_rust.outputs.toolchain }}
+          target-triple: ${{ steps.setup_rust.outputs.target }}
+          manifests: |
+            Cargo.toml
+            crates/*/Cargo.toml
+            vendor/unrar-ng/Cargo.toml
+          lockfiles: Cargo.lock
       - name: Runner information
         shell: pwsh
         run: |
-          Get-CimInstance Win32_OperatingSystem | Select-Object Caption, Version, BuildNumber
-          Get-CimInstance Win32_Processor | Select-Object Name, NumberOfCores, NumberOfLogicalProcessors
-          Get-CimInstance Win32_ComputerSystem | Select-Object TotalPhysicalMemory
+          Get-CimInstance Win32_OperatingSystem | Select-Object Caption, Version, BuildNumber | Format-List
+          Get-CimInstance Win32_Processor | Select-Object Name, NumberOfCores, NumberOfLogicalProcessors | Format-List
+          Get-CimInstance Win32_ComputerSystem | Select-Object TotalPhysicalMemory | Format-List
           rustc +1.100.1 -Vv
       - name: Run Release benchmark
         shell: pwsh
@@ -43,3 +59,17 @@ jobs:
           path: ${{ runner.temp }}/fileark-worker-results.csv
           if-no-files-found: warn
           retention-days: 7
+      - name: Save benchmark Cargo cache
+        if: success() && github.ref == 'refs/heads/benchmark/windows-worker-vs-async' && (steps.cargo_cache.outputs.registry-cache-hit != 'true' || steps.cargo_cache.outputs.target-cache-hit != 'true')
+        uses: pylab-me/esg-action-rust/save@bf789d29cf91a2e2c4c01f956792ab0c1feab24c # v0.2.2
+        with:
+          registry-key: ${{ steps.cargo_cache.outputs.registry-key }}
+          target-key: ${{ steps.cargo_cache.outputs.target-key }}
+          registry-paths: ${{ steps.cargo_cache.outputs.registry-paths }}
+          manifests: |
+            Cargo.toml
+            crates/core/Cargo.toml
+            crates/app/Cargo.toml
+            vendor/unrar-ng/Cargo.toml
+          save-registry: ${{ steps.cargo_cache.outputs.registry-cache-hit != 'true' }}
+          save-target: ${{ steps.cargo_cache.outputs.target-cache-hit != 'true' }}

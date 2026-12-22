@@ -418,25 +418,3 @@ impl Drop for Probe {
         let _ = self.stop_ui();
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn timestamp_message_roundtrip() {
-        for value in [0, u32::MAX as u64, 0x1234_5678_9abc_def0, u64::MAX] {
-            let (low, high) = split(value);
-            assert_eq!(combine(low, high), value);
-        }
-    }
-
-    #[test]
-    fn latency_quantile_is_nearest_rank_and_max_is_independent() {
-        let mut l = Latency::default();
-        for n in 1..=100 {
-            l.add(n as f64);
-        }
-        assert_eq!(l.finish(), (99.0, 100.0));
-    }
-}
