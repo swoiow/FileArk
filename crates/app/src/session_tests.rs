@@ -786,3 +786,77 @@ fn density_schema_migrations_keep_v1_and_refuse_future_writes() {
     assert_eq!(std::fs::read_to_string(&path).unwrap(), future);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn a_stale_or_damaged_v1_backup_rotates_instead_of_being_trusted() {
+    // Rollback, then the old binary edits folders.txt and this build
+    // migrates again: the first backup no longer holds the bytes being
+    // replaced, so the second copy rotates beside it, neither overwritten.
+    let dir = std::env::temp_dir().join(format!("fileark-folder-rotate-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("folders.txt");
+    let backup = path.with_extension("txt.v1.bak");
+    let rotated = PathBuf::from(format!("{}.1", backup.display()));
+    let first = "format=1\ndetails\t0\t0\t-\t0:300\tC:\\first\n";
+    std::fs::write(&path, first).unwrap();
+    let mut session = Session::default();
+    session.remember("C:\\new", fv("icons", (0, false), None, &[]));
+    save_folders_to(&path, &mut session);
+    assert!(std::fs::read_to_string(&path).unwrap().starts_with("format=2\n"));
+    assert_eq!(std::fs::read_to_string(&backup).unwrap(), first);
+    assert!(!rotated.exists(), "a matching backup needs no rotation");
+    // The user rolls back to the v1 file; the old binary then remembers
+    // another folder in it before this build writes again.
+    let second = "format=1\ndetails\t0\t0\t-\t0:300\tC:\\second\n";
+    std::fs::write(&path, second).unwrap();
+    session.remember("C:\\again", fv("list", (0, false), None, &[]));
+    save_folders_to(&path, &mut session);
+    let v2 = std::fs::read_to_string(&path).unwrap();
+    assert!(v2.starts_with("format=2\n"), "{v2}");
+    assert!(
+        v2.contains("C:\\second"),
+        "the rolled-back edit migrates: {v2}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&backup).unwrap(),
+        first,
+        "kept as it was"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&rotated).unwrap(),
+        second,
+        "the bytes actually replaced are the new rollback copy"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+
+    // An empty or truncated backup from an interrupted first migration is
+    // not a rollback copy either: it is kept, and the real bytes rotate.
+    for (tag, damaged) in [("empty", ""), ("truncated", "format=1\ndet")] {
+        let dir = std::env::temp_dir().join(format!("fileark-folder-{tag}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("folders.txt");
+        let backup = path.with_extension("txt.v1.bak");
+        let rotated = PathBuf::from(format!("{}.1", backup.display()));
+        let original = "format=1\ndetails\t0\t0\t-\t0:300\tC:\\old\n";
+        std::fs::write(&path, original).unwrap();
+        std::fs::write(&backup, damaged).unwrap();
+        let mut session = Session::default();
+        session.remember("C:\\new", fv("icons", (0, false), None, &[]));
+        save_folders_to(&path, &mut session);
+        assert!(
+            std::fs::read_to_string(&path).unwrap().starts_with("format=2\n"),
+            "{tag}: migration still happens, with a real backup"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&backup).unwrap(),
+            damaged,
+            "{tag}: kept"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&rotated).unwrap(),
+            original,
+            "{tag}: rotated copy holds the replaced bytes"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

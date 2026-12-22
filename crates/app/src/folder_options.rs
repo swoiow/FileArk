@@ -85,6 +85,7 @@ const ID_DENSITY_COMPACT: i32 = 147;
 const ID_DENSITY_BALANCED: i32 = 148;
 const ID_DENSITY_GALLERY: i32 = 149;
 const ID_DENSITY_ROOMY: i32 = 150;
+const ID_FOLDER_TITLE: i32 = 151;
 
 const PAGES: [&str; 3] = ["fo.page_general", "fo.page_view", "fo.page_search"];
 const TAB: (i32, i32, i32, i32) = (12, 12, 72, 28);
@@ -572,6 +573,7 @@ fn list_rows() -> Vec<Row> {
         row(Kind::Check, 1, ID_EXT, "fo.hide_ext"),
         row(Kind::Check, 1, ID_PROTECTED, "fo.hide_protected"),
         row(Kind::Check, 1, ID_STATUS, "fo.show_status"),
+        row(Kind::Check, 1, ID_FOLDER_TITLE, "fo.show_folder_title"),
         row(Kind::Check, 1, ID_PREVIEW, "fo.preview_handlers"),
         row(Kind::Check, 1, ID_CHECKS, "fo.check_boxes"),
         row(Kind::Check, 1, ID_NO_THUMBS, "fo.never_thumbs"),
@@ -1240,6 +1242,7 @@ unsafe fn load(st: &mut State, p: &Profile, page: Option<usize>) {
             (ID_HIDDEN_HIDE, !p.show_hidden),
             (ID_EXT, !p.show_extensions),
             (ID_STATUS, p.show_status),
+            (ID_FOLDER_TITLE, p.show_folder_title),
             (ID_PREVIEW, p.preview_handlers),
             (ID_CHECKS, p.item_checkboxes),
             (ID_PROTECTED, !p.show_protected),
@@ -1324,6 +1327,7 @@ unsafe fn profile_of(st: &State, base: &Profile) -> Profile {
         show_hidden: get_on(st, ID_HIDDEN_SHOW),
         show_extensions: !get_on(st, ID_EXT),
         show_status: get_on(st, ID_STATUS),
+        show_folder_title: get_on(st, ID_FOLDER_TITLE),
         preview_handlers: get_on(st, ID_PREVIEW),
         item_checkboxes: get_on(st, ID_CHECKS),
         show_protected: !get_on(st, ID_PROTECTED),

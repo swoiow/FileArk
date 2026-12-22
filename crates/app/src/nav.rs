@@ -167,9 +167,9 @@ impl Measured {
 
     fn remove(&mut self, kind: ItemKind) {
         match kind {
-            ItemKind::Folder => self.folders -= 1,
+            ItemKind::Folder => self.folders = self.folders.saturating_sub(1),
             ItemKind::File(family) => self.composition.remove_family(family),
-            ItemKind::Unknown => self.unknown -= 1,
+            ItemKind::Unknown => self.unknown = self.unknown.saturating_sub(1),
         }
     }
 

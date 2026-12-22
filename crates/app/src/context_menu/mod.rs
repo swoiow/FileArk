@@ -237,8 +237,12 @@ impl Snapshot {
         let tab = TabIdentity::capture(t)?;
         let src = t.source.as_ref()?;
         let rows = sel.into_iter().map(|i| Some((i, row(src, i)?))).collect::<Option<Vec<_>>>()?;
-        let other = crate::dual::other_tab(app)
-            .and_then(|i| (&(*app).tabs).get(i).and_then(TabIdentity::capture));
+        let other = crate::dual::other_tab(app).and_then(|i| {
+            // Explicit field borrow: `(*app).tabs.get(i)` would be an implicit autoref through the
+            // raw pointer, which dangerous_implicit_autorefs (deny) rejects.
+            let tabs = &(*app).tabs;
+            tabs.get(i).and_then(TabIdentity::capture)
+        });
         Some(Self {
             list,
             tab,
@@ -246,7 +250,7 @@ impl Snapshot {
             rows,
             focused,
             other,
-            clipboard: GetClipboardSequenceNumber(),
+            clipboard: clipboard_sequence(),
         })
     }
 
@@ -264,18 +268,24 @@ impl Snapshot {
     }
 
     pub(crate) unsafe fn current(&self, app: *mut App) -> bool {
-        if self.list != (*app).list
-            || !(&(*app).tabs).get((*app).active).is_some_and(|tab| self.tab.matches(tab))
-        {
+        // Explicit field borrows, as in `capture`: no implicit autoref through the raw pointer, and
+        // each borrow ends before the next call that could pump messages.
+        let active_ok = {
+            let tabs = &(*app).tabs;
+            tabs.get((*app).active).is_some_and(|tab| self.tab.matches(tab))
+        };
+        if self.list != (*app).list || !active_ok {
             return false;
         }
-        if let Some(other) = &self.other {
-            if !crate::dual::other_tab(app)
-                .and_then(|i| (&(*app).tabs).get(i))
+        if let Some(other) = &self.other
+            && !crate::dual::other_tab(app)
+                .and_then(|i| {
+                    let tabs = &(*app).tabs;
+                    tabs.get(i)
+                })
                 .is_some_and(|t| other.matches(t))
-            {
-                return false;
-            }
+        {
+            return false;
         }
         if self.on_item {
             let sel = crate::list::selected_indices(self.list);
@@ -307,8 +317,14 @@ impl Snapshot {
     }
 
     pub(crate) unsafe fn clipboard_current(&self) -> bool {
-        self.clipboard == GetClipboardSequenceNumber()
+        self.clipboard == clipboard_sequence()
     }
+}
+
+/// The clipboard's change counter: equal values mean the clipboard has not been replaced since.
+/// Paste picks compare it against the value taken when their transfer was planned.
+pub(crate) fn clipboard_sequence() -> u32 {
+    unsafe { GetClipboardSequenceNumber() }
 }
 
 #[cfg(test)]

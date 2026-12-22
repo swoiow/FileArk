@@ -228,7 +228,7 @@ impl ArchiveListing {
                 let dir = archive::cache_target(&root, &e.path).ok_or_else(|| {
                     Error::Archive(ArchiveError::Failed(tr("err.archive_destination").into()))
                 })?;
-                archive::ensure_directory(&dir)?;
+                archive::ensure_directory(cache_root(&root), &dir)?;
                 out.push(dir);
             } else {
                 out.push(extract_into(&self.archive, e, &root)?);
@@ -249,10 +249,18 @@ pub fn extract_dir() -> PathBuf {
     DIR.get_or_init(|| process_cache("rexplorer-archive")).clone()
 }
 
-/// A cache hit requires a plain file with exactly one hard link, expected size, and a reparse-free parent chain.
+/// The trust boundary for a per-archive cache directory: the process cache root directly above it. The root
+/// chain (temp folder, cache root) may resolve through a junction or cloud folder; the per-archive directory
+/// and everything below it must be plain.
+fn cache_root(root: &Path) -> &Path {
+    root.parent().unwrap_or(root)
+}
+
+/// A cache hit requires a plain file with exactly one hard link and the expected size, under plain
+/// directories below the cache root (the root chain itself may resolve through a junction or cloud folder).
 pub fn cached_member(root: &Path, e: &Entry) -> Option<PathBuf> {
     let path = archive::cache_target(root, &e.path)?;
-    (!e.is_dir && archive::cached_file(&path, e.size)).then_some(path)
+    (!e.is_dir && archive::cached_file(cache_root(root), &path, e.size)).then_some(path)
 }
 
 pub fn cleanup_dir(path: &Path) {
@@ -266,8 +274,8 @@ pub fn extract_into(archive: &Path, e: &Entry, root: &Path) -> Result<PathBuf, E
     if let Some(path) = cached_member(root, e) {
         return Ok(path);
     }
-    match archive::extract_to_cache(archive, &e.path, root) {
-        Ok(p) if archive::cached_file(&p, e.size) => Ok(p),
+    match archive::extract_to_cache(archive, &e.path, cache_root(root), root) {
+        Ok(p) if archive::cached_file(cache_root(root), &p, e.size) => Ok(p),
         Ok(_) => Err(Error::Archive(ArchiveError::Failed(
             tr("err.archive_destination").into(),
         ))),

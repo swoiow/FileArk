@@ -1626,8 +1626,16 @@ pub(crate) unsafe fn native_menu(
     let sel = snapshot.indices();
     let menu = if on_item {
         selection_menu(app, &sel)
+    } else if let Some(l) = listing(app) {
+        ContextMenu::for_background(&l.folder, hwnd).ok()
+    } else if let Some(Source::Search(search)) = source(app) {
+        // Search background: the searched folder's own background menu (its Paste, New and Properties
+        // act on that folder), so Shift+right-click and the Windows menu entry are never a dead key.
+        ShellFolder::from_pidl(&search.root)
+            .ok()
+            .and_then(|folder| ContextMenu::for_background(&folder, hwnd).ok())
     } else {
-        listing(app).and_then(|l| ContextMenu::for_background(&l.folder, hwnd).ok())
+        None
     };
     let Some(mut menu) = menu else { return };
     let home = listing(app).is_some_and(nav::is_home);
@@ -1779,13 +1787,26 @@ pub(crate) unsafe fn native_menu(
     if !own.is_empty() {
         own.push(Entry::sep());
     }
-    // The shell's Paste runs inside show_in, into the one selected folder or the background's folder: what it may
-    // create is read now, while the names are still free.
-    let paste_dest = listing(app).and_then(|l| match (on_item, sel.as_slice()) {
-        (true, [i]) => l.items.get(*i).filter(|it| it.is_folder()).map(|it| it.parsing_name()),
-        (true, _) => None,
-        (false, _) => Some(l.folder.parsing_name.clone()),
-    });
+    // The shell's Paste runs inside show_in, into the one selected folder or the background's folder (for
+    // Search, the searched folder): what it may create is read now, while the names are still free. The
+    // clipboard sequence is taken before that read, so a change during or after it cancels the paste
+    // pick instead of pasting other files under this plan's undo record.
+    let paste_seq = crate::context_menu::clipboard_sequence();
+    let paste_dest = match source(app) {
+        Some(Source::Shell(l)) => match (on_item, sel.as_slice()) {
+            (true, [i]) => l.items.get(*i).filter(|it| it.is_folder()).map(|it| it.parsing_name()),
+            (true, _) => None,
+            (false, _) => Some(l.folder.parsing_name.clone()),
+        },
+        Some(Source::Search(search)) => match (on_item, sel.as_slice()) {
+            (true, [i]) => {
+                search.rows.get(*i).filter(|r| r.is_folder).map(|r| r.item.parsing_name())
+            }
+            (true, _) => None,
+            (false, _) => Some(search.root_parsing.clone()),
+        },
+        _ => None,
+    };
     // Reading the folder can hang on a slow share: only when there is something to paste.
     let paste_pairs = paste_dest
         .filter(|_| commands::clipboard_has_files())
@@ -1798,9 +1819,17 @@ pub(crate) unsafe fn native_menu(
     } else {
         commands::names_now(app)
     };
-    let picked = track_menu_checked(app, menu, &own, pt, extended, || {
-        snapshot.current(app) && snapshot.clipboard_current()
-    });
+    // The clipboard snapshot guards paste picks only: copying elsewhere while the menu is open does
+    // not cancel Open, Properties or any other pick.
+    let picked = track_menu_checked(
+        app,
+        menu,
+        &own,
+        pt,
+        extended,
+        || snapshot.current(app),
+        || crate::context_menu::clipboard_sequence() == paste_seq,
+    );
     match picked {
         Ok(Picked::Rename) if snapshot.current(app) && snapshot.focused_selected() => {
             begin_rename(app)
@@ -1834,6 +1863,13 @@ pub(crate) unsafe fn native_menu(
         }
         Ok(Picked::Own(id)) if snapshot.current(app) && id >= VIEW_BASE => {
             commands::pick_view(app, id - VIEW_BASE)
+        }
+        Ok(Picked::Own(id))
+            if snapshot.current(app)
+                && (id == CMD_PASTE as usize || id == CMD_PASTE_SHORTCUT as usize)
+                && crate::context_menu::clipboard_sequence() != paste_seq =>
+        {
+            let _ = MessageBeep(MB_OK);
         }
         Ok(Picked::Own(id)) if snapshot.current(app) => on_command(app, id as u16),
         // As the Delete key: to the bin and into the undo log; Shift held at the click deletes for good, as in Explorer.
@@ -1878,6 +1914,7 @@ pub(crate) unsafe fn track_menu(
         pt,
         GetKeyState(VK_SHIFT.0 as i32) < 0,
         || true,
+        || true,
     )
 }
 
@@ -1888,6 +1925,7 @@ pub(crate) unsafe fn track_menu_checked(
     pt: POINT,
     extended: bool,
     valid: impl Fn() -> bool,
+    paste_current: impl Fn() -> bool,
 ) -> Result<Picked> {
     let hwnd = (*app).hwnd;
     let mut bitmaps = Vec::new();
@@ -1901,7 +1939,7 @@ pub(crate) unsafe fn track_menu_checked(
         .active_menu
         .as_ref()
         .map_or(Err(windows::Win32::Foundation::E_UNEXPECTED.into()), |m| {
-            m.show_in_checked(hwnd, hmenu, at, pt.x, pt.y, extended, valid)
+            m.show_in_checked(hwnd, hmenu, at, pt.x, pt.y, extended, valid, paste_current)
         });
     (*app).active_menu = None;
     let _ = DestroyMenu(hmenu);

@@ -221,3 +221,14 @@ fn invariants_hold_across_the_design_matrix() {
         }
     }
 }
+
+#[test]
+fn folder_heading_hidden_reclaims_exactly_one_band() {
+    assert_eq!(header_bands(false), 2);
+    assert_eq!(header_bands(true), 3);
+    let (tabs, header) = (30, 38);
+    assert_eq!(
+        tabs + header_bands(true) * header - (tabs + header_bands(false) * header),
+        header
+    );
+}

@@ -233,7 +233,7 @@ pub(crate) unsafe fn fileark_menu(
             entry(CMD_REFRESH, "menu.list.refresh", 0xE72C),
         ));
     }
-    if on_item || listing(app).is_some() {
+    if on_item || listing(app).is_some() || search {
         entries.push(("-", Entry::sep()));
         entries.push((
             "cmd.windows_menu",
@@ -314,10 +314,11 @@ pub(crate) unsafe fn fileark_menu(
                 let (parent, item) = ShellFolder::split_pidl(&pidl)?;
                 ContextMenu::for_items(&parent, &[&item], (*app).hwnd).ok()
             });
-            if let Some(m) = menu {
-                if snapshot.current(app) && m.invoke_verb((*app).hwnd, "pintohome", false).is_ok() {
-                    panes::sidebar_changed(app);
-                }
+            if let Some(m) = menu
+                && snapshot.current(app)
+                && m.invoke_verb((*app).hwnd, "pintohome", false).is_ok()
+            {
+                panes::sidebar_changed(app);
             }
         }
         id => on_command(app, id as u16),

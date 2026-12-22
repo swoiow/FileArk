@@ -33,6 +33,12 @@ impl Region {
     }
 }
 
+/// Header and command bar occupy two bands; the optional folder heading is
+/// another band only while requested. Units are those of the supplied header.
+pub(crate) fn header_bands(show_folder_title: bool) -> i32 {
+    2 + i32::from(show_folder_title)
+}
+
 /// Chrome band heights: tabs, header bar, the controls centered in it, status bar.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Chrome {

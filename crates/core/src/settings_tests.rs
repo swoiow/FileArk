@@ -217,6 +217,7 @@ fn save_then_load() {
         show_frequent: false,
         show_cloud_files: false,
         show_status: false,
+        show_folder_title: true,
         preview_handlers: false,
         item_checkboxes: true,
         show_protected: true,
@@ -252,6 +253,7 @@ fn missing_new_keys_take_defaults() {
         &[("show_hidden".into(), "true".into()), ("search_delay_ms".into(), "junk".into())],
     );
     assert!(p.show_hidden && p.show_extensions && !p.single_click);
+    assert!(!p.show_folder_title);
     assert_eq!((p.search_delay_ms, p.hover_preview_ms), (250, 2000));
     assert_eq!(p.underline_titles, "hover");
     assert!(
@@ -764,9 +766,11 @@ fn folder_options_persists_all_serialized_changes_once() {
     new.density = "gallery".into();
     new.tab_reuse = "focus".into();
     new.diag_log = true;
+    new.show_folder_title = true;
     new.expand_to_folder = None;
     let changes: std::collections::BTreeMap<_, _> = new.changed_keys(&old).into_iter().collect();
-    assert_eq!(changes.len(), 4);
+    assert_eq!(changes.len(), 5);
+    assert_eq!(changes["show_folder_title"], "true");
     assert_eq!(changes["density"], "gallery");
     assert_eq!(changes["tab_reuse"], "focus");
     assert_eq!(changes["diag_log"], "true");

@@ -68,10 +68,10 @@ impl Composition {
     }
 
     pub(crate) fn remove_family(&mut self, family: FileFamily) {
-        self.files -= 1;
+        self.files = self.files.saturating_sub(1);
         match family {
-            FileFamily::Media => self.media -= 1,
-            FileFamily::DocCode => self.doc_code -= 1,
+            FileFamily::Media => self.media = self.media.saturating_sub(1),
+            FileFamily::DocCode => self.doc_code = self.doc_code.saturating_sub(1),
             FileFamily::Other => {}
         }
     }
