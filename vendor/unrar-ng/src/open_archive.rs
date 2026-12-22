@@ -933,6 +933,8 @@ pub struct FileHeader {
     pub file_time: u32,
     pub method: u32,
     pub file_attr: u32,
+    /// Native RARHeaderDataEx redirection type (0 is an ordinary member).
+    pub redir_type: u32,
 }
 
 impl FileHeader {
@@ -1013,6 +1015,7 @@ impl From<native::HeaderDataEx> for FileHeader {
         let file_time = header.file_time;
         let method = header.method;
         let file_attr = header.file_attr;
+        let redir_type = header.redir_type;
 
         FileHeader {
             filename: PathBuf::from(filename.to_os_string()),
@@ -1022,6 +1025,7 @@ impl From<native::HeaderDataEx> for FileHeader {
             file_time,
             method,
             file_attr,
+            redir_type,
         }
     }
 }

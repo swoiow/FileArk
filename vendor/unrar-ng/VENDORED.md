@@ -1,7 +1,7 @@
-# unrar-ng 0.7.7, vendored with one fix
+# unrar-ng 0.7.7, vendored with two narrow patches
 
 Source: the `unrar-ng` 0.7.7 package from crates.io (https://github.com/ttys3/unrar.rs, MIT OR Apache-2.0; both
-license texts are beside this file). `src/` is the published `src/` unchanged except for the fix below, and
+license texts are beside this file). `src/` is the published `src/` unchanged except for the patches below, and
 `README.md` is its readme (the library includes it as its documentation); the examples and the changelog are not
 copied. `unrar-ng-sys` (the bundled C++ library) still comes from crates.io.
 
@@ -24,7 +24,12 @@ stack `archive::list` > `RARProcessFileW` > `MergeArchive` > `DllVolNotify` > `I
 
 The fix reads up to the string's terminating NUL (`from_ptr_str`), which `std::wstring::data()` always has.
 
+## Redirection metadata
+
+Expose the existing `HeaderDataEx.redir_type` scalar on `FileHeader` so callers can refuse links and file-copy/reference
+records before extraction. No native or ABI change. Nonzero values are treated as unsupported redirection by FileArk.
+
 ## When to drop this folder
 
-When a release of `unrar-ng` no longer reads a fixed length there: delete `vendor/unrar-ng` and the
+When a release of `unrar-ng` no longer reads a fixed length there and exposes the redirection metadata: delete `vendor/unrar-ng` and the
 `[patch.crates-io]` entry in the workspace `Cargo.toml`, and run `cargo update -p unrar-ng`.
