@@ -1,4 +1,4 @@
-//! Win32 measurement adapter. Only layout::columns decides final widths.
+//! Win32 measurement adapter. layout::solve_column_widths decides final widths.
 //! Keep at most two pane measurements, so resizes do not rescan a folder.
 
 use std::cell::{Cell, RefCell};

@@ -737,7 +737,14 @@ unsafe fn paint(hwnd: HWND, s: &mut State) {
             continue;
         }
         let fill = match (b.enabled, s.pressed == Some(i), s.hover == Some(i)) {
-            (true, true, true) => Some(theme::pressed(t)),
+            (true, true, true) => Some(theme::pressed_on(
+                t,
+                if b.group.is_some() {
+                    t.surface
+                } else {
+                    t.background
+                },
+            )),
             (true, _, true) => Some(theme::hover_on(
                 t,
                 if b.group.is_some() {

@@ -1,4 +1,4 @@
-//! Selection/hover/focus matrix (UI-POLICY as-built, state matrix v1).
+//! Selection/hover/focus matrix (UI-POLICY, Settled geometry, state matrix v1).
 
 /// Whether the focus ring shows: only for the unselected focused item, and
 /// only when focus arrived by keyboard (mouse-origin focus shows no ring).

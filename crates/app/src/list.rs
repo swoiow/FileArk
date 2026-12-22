@@ -3155,6 +3155,7 @@ mod row_render_details;
 #[path = "row_render_icons.rs"]
 mod row_render_icons;
 
+#[derive(Clone, Copy)]
 struct RowVisual {
     row: usize,
     rect: RECT,

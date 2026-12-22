@@ -375,13 +375,12 @@ fn sessions_before_the_sidebar_get_it() {
 
 #[test]
 fn missing_file_is_default_and_save_load_equal() {
-    let dir = std::env::temp_dir().join(format!("rexplorer-session-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let fixture = crate::test_temp::TestDir::new_in(&std::env::temp_dir(), "session").unwrap();
+    let dir = fixture.path();
     let p = dir.join("session.txt");
     assert_eq!(load_from(&p), Session::default());
     save_to(&p, &sample()).unwrap();
     assert_eq!(load_from(&p), sample());
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 fn fv(view: &str, sort: (u32, bool), group: Option<u32>, cols: &[(u32, i32)]) -> FolderView {
@@ -458,8 +457,8 @@ fn folders_bounded_and_bad_lines_skipped() {
 
 #[test]
 fn folders_file_round_trip() {
-    let dir = std::env::temp_dir().join(format!("rexplorer-folders-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let fixture = crate::test_temp::TestDir::new_in(&std::env::temp_dir(), "folders").unwrap();
+    let dir = fixture.path();
     let p = dir.join("folders.txt");
     let read = || std::fs::read_to_string(&p).map(|t| parse_folders(&t).0).unwrap_or_default();
     assert!(read().is_empty());
@@ -477,7 +476,6 @@ fn folders_file_round_trip() {
     )];
     std::fs::write(&p, format_folders(&f, &[])).unwrap();
     assert_eq!(read(), f);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -756,8 +754,9 @@ fn older_build_keeps_split_as_extra() {
 
 #[test]
 fn density_schema_migrations_keep_v1_and_refuse_future_writes() {
-    let dir = std::env::temp_dir().join(format!("fileark-folder-format-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let fixture =
+        crate::test_temp::TestDir::new_in(&std::env::temp_dir(), "folder-format").unwrap();
+    let dir = fixture.path();
     let path = dir.join("folders.txt");
     let original = "format=1\ndetails\t0\t0\t-\t0:300\tC:\\old\n";
     std::fs::write(&path, original).unwrap();
@@ -784,7 +783,6 @@ fn density_schema_migrations_keep_v1_and_refuse_future_writes() {
     session.remember("C:\\third", fv("list", (0, false), None, &[]));
     save_folders_to(&path, &mut session);
     assert_eq!(std::fs::read_to_string(&path).unwrap(), future);
-    let _ = std::fs::remove_dir_all(dir);
 }
 
 #[test]
@@ -792,8 +790,9 @@ fn a_stale_or_damaged_v1_backup_rotates_instead_of_being_trusted() {
     // Rollback, then the old binary edits folders.txt and this build
     // migrates again: the first backup no longer holds the bytes being
     // replaced, so the second copy rotates beside it, neither overwritten.
-    let dir = std::env::temp_dir().join(format!("fileark-folder-rotate-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let fixture =
+        crate::test_temp::TestDir::new_in(&std::env::temp_dir(), "folder-rotate").unwrap();
+    let dir = fixture.path();
     let path = dir.join("folders.txt");
     let backup = path.with_extension("txt.v1.bak");
     let rotated = PathBuf::from(format!("{}.1", backup.display()));
@@ -827,13 +826,14 @@ fn a_stale_or_damaged_v1_backup_rotates_instead_of_being_trusted() {
         second,
         "the bytes actually replaced are the new rollback copy"
     );
-    let _ = std::fs::remove_dir_all(&dir);
 
     // An empty or truncated backup from an interrupted first migration is
     // not a rollback copy either: it is kept, and the real bytes rotate.
     for (tag, damaged) in [("empty", ""), ("truncated", "format=1\ndet")] {
-        let dir = std::env::temp_dir().join(format!("fileark-folder-{tag}-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let fixture =
+            crate::test_temp::TestDir::new_in(&std::env::temp_dir(), &format!("folder-{tag}"))
+                .unwrap();
+        let dir = fixture.path();
         let path = dir.join("folders.txt");
         let backup = path.with_extension("txt.v1.bak");
         let rotated = PathBuf::from(format!("{}.1", backup.display()));
@@ -857,6 +857,5 @@ fn a_stale_or_damaged_v1_backup_rotates_instead_of_being_trusted() {
             original,
             "{tag}: rotated copy holds the replaced bytes"
         );
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

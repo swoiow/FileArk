@@ -2,8 +2,8 @@
 //! adaptive/min/max widths and sidebar minimum width are solved together here, never as
 //! separate per-widget dimensions. Pure functions in logical pixels (DIP): no HWND, no
 //! shell calls, so the invariants are testable off Windows. Renderers consume the
-//! solution and add no padding or gap of their own; a user-dragged width is a
-//! *preferred* input to the solver, not an authoritative output.
+//! solution and add no padding or gap of their own; a user-dragged width is
+//! authoritative and fixed, automatic widths are solved around it.
 //!
 //! Inputs are measured by the caller (font em and line bound, nav label width, column
 //! content widths from bounded sampling); this module only does arithmetic.

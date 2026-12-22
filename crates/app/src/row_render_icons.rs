@@ -15,6 +15,35 @@ fn valid(r: RECT) -> bool {
     r.right > r.left && r.bottom > r.top
 }
 
+fn union(a: RECT, b: RECT) -> RECT {
+    RECT {
+        left: a.left.min(b.left),
+        top: a.top.min(b.top),
+        right: a.right.max(b.right),
+        bottom: a.bottom.max(b.bottom),
+    }
+}
+
+/// Fill rect extended over the checkbox strip. Only the side(s) the strip
+/// actually protrudes past get the pad, so an inside strip (first column,
+/// grid overlay) leaves the fill untouched and RTL mirrors for free.
+fn cover_checkbox(fill: RECT, slot: RECT, pad: i32) -> RECT {
+    let mut r = union(fill, slot);
+    if slot.left < fill.left {
+        r.left -= pad;
+    }
+    if slot.right > fill.right {
+        r.right += pad;
+    }
+    if slot.top < fill.top {
+        r.top -= pad;
+    }
+    if slot.bottom > fill.bottom {
+        r.bottom += pad;
+    }
+    r
+}
+
 fn intersect(a: RECT, b: RECT) -> RECT {
     RECT {
         left: a.left.max(b.left),
@@ -175,11 +204,15 @@ pub(super) unsafe fn draw(
         return false;
     }
     let checks = ui::file_check_slot(list) > 0;
-    let check = if checks && visual.checked {
-        let Some(r) = checkbox_rect(list, row, bounds, icon, visual.dpi) else {
+    // Probe the strip even unchecked (hover): the fill must cover it either
+    // way. Only a checked row treats a failed probe as fatal, since its
+    // glyph has nowhere else to come from.
+    let check = if checks {
+        let r = checkbox_rect(list, row, bounds, icon, visual.dpi);
+        if visual.checked && r.is_none() {
             return false;
-        };
-        Some(r)
+        }
+        r
     } else {
         None
     };
@@ -256,11 +289,24 @@ pub(super) unsafe fn draw(
     if saved == 0 {
         return false;
     }
+    // The native item rect can exclude the checkbox strip (tiles past the
+    // first column park it in the inter-tile gap), so the fill rect unions
+    // the strip in; otherwise the checkbox sits on bare surface beside its
+    // own selection. Details needs no union: its fill starts at the client
+    // edge. Pad by the Details highlight inset so the glyph is not flush
+    // with the fill edge.
+    let (pad, _) = crate::layout::details_highlight_inset(visual.dpi.max(0) as u32);
+    let mut visual = *visual;
+    if let Some(slot) = check {
+        visual.rect = cover_checkbox(visual.rect, slot, pad);
+    }
     // Preserve the caller's paint clip and keep all file content inside
-    // the actual item. Do not clip to the smaller rounded highlight fill.
-    let _ = IntersectClipRect(dc, bounds.left, bounds.top, bounds.right, bounds.bottom);
+    // the actual item plus its checkbox strip. Do not clip to the smaller
+    // rounded highlight fill.
+    let clip = union(bounds, visual.rect);
+    let _ = IntersectClipRect(dc, clip.left, clip.top, clip.right, clip.bottom);
     let theme = &(*app).theme;
-    paint_row_background(dc, theme, visual);
+    paint_row_background(dc, theme, &visual);
     draw_row_icon(dc, &prepared, icon, visual.dim);
     if let Some(slot) = check {
         draw_row_check(list, dc, slot, visual.checked);
@@ -273,7 +319,7 @@ pub(super) unsafe fn draw(
         );
     }
     SetBkMode(dc, TRANSPARENT);
-    SetTextColor(dc, COLORREF(row_ink(theme, visual, 0)));
+    SetTextColor(dc, COLORREF(row_ink(theme, &visual, 0)));
     let mut name_rect = if tiles {
         tile_line(label, 0, count)
     } else {
@@ -293,7 +339,7 @@ pub(super) unsafe fn draw(
         }
         let mut r = tile_line(label, i + 1, count);
         if valid(r) {
-            SetTextColor(dc, COLORREF(row_ink(theme, visual, *sub)));
+            SetTextColor(dc, COLORREF(row_ink(theme, &visual, *sub)));
             theme::draw_text(
                 dc,
                 text,
@@ -332,5 +378,39 @@ mod tests {
                 .all(|r| valid(*r) && r.left == label.left && r.right == label.right)
         );
         assert!(lines.windows(2).all(|r| r[0].bottom == r[1].top));
+    }
+
+    #[test]
+    fn fill_covers_the_checkbox_strip() {
+        let fill = RECT {
+            left: 340,
+            top: 60,
+            right: 640,
+            bottom: 130,
+        };
+        // Strip parked in the gap left of the tile: fill extends over it.
+        let slot = RECT {
+            left: 322,
+            top: 88,
+            right: 338,
+            bottom: 104,
+        };
+        let r = cover_checkbox(fill, slot, 2);
+        assert_eq!((r.left, r.right, r.top, r.bottom), (320, 640, 60, 130));
+        // RTL mirror: strip right of the tile.
+        let slot = RECT {
+            left: 642,
+            right: 658,
+            ..slot
+        };
+        let r = cover_checkbox(fill, slot, 2);
+        assert_eq!((r.left, r.right), (340, 660));
+        // Strip already inside: fill unchanged.
+        let slot = RECT {
+            left: 344,
+            right: 360,
+            ..slot
+        };
+        assert_eq!(cover_checkbox(fill, slot, 2), fill);
     }
 }

@@ -537,8 +537,9 @@ fn display_scaling_100_to_250() {
         dpis.map(|d| font_height(9, d, 100)),
         [-12, -15, -18, -21, -24, -30]
     );
-    assert_eq!(dpis.map(card_radius), [0; 6]);
-    assert_eq!(dpis.map(chrome_radius), [0; 6]);
+    assert_eq!(dpis.map(card_radius), [3, 3, 4, 5, 6, 7]);
+    assert_eq!(dpis.map(chrome_radius), [3, 3, 4, 5, 6, 7]);
+    assert_eq!(dpis.map(pill_radius), [3, 3, 4, 5, 6, 7]);
 }
 
 #[test]

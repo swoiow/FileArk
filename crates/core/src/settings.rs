@@ -318,7 +318,7 @@ impl Theme {
     pub fn mac_inspired(&self) -> bool {
         self.contrast.is_none()
             && matches!(
-                self.name.as_str(),
+                self.name.to_ascii_lowercase().as_str(),
                 "light" | "dark" | "mac-light" | "mac-dark"
             )
     }
@@ -1166,10 +1166,10 @@ impl Settings {
 
     /// Falls back to "dark", then to the first theme.
     pub fn theme(&self, name: &str) -> &Theme {
-        let find = |n: &str| self.themes.iter().find(|t| t.name == n);
+        let find = |n: &str| self.themes.iter().find(|t| t.name.eq_ignore_ascii_case(n));
         // mac-light/mac-dark are aliases of the defaults now; a user's own file under either
         // name is loaded into `themes` and wins over the alias.
-        let alias = match name {
+        let alias = match name.to_ascii_lowercase().as_str() {
             "mac-light" => Some("light"),
             "mac-dark" => Some("dark"),
             _ => None,

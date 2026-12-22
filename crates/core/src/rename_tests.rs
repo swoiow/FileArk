@@ -312,7 +312,6 @@ fn ten_thousand_item_workload() -> std::time::Duration {
         it.iter().zip(&p.rows).map(|(i, r)| (i.path.clone(), r.new.clone())).collect();
     let (first, then) = steps(&plan, |_| false);
     let elapsed = at.elapsed();
-
     assert!(p.ok(), "preview must complete: {elapsed:?}");
     assert_eq!(p.rows.len(), it.len());
     for (i, row) in p.rows.iter().enumerate() {
@@ -338,7 +337,10 @@ fn ten_thousand_items_are_planned_correctly() {
 fn ten_thousand_items_in_well_under_a_second() {
     let elapsed = ten_thousand_item_workload();
     println!("10,000 rename items: {elapsed:?}");
-    assert!(elapsed < std::time::Duration::from_millis(300), "{elapsed:?}");
+    assert!(
+        elapsed < std::time::Duration::from_millis(300),
+        "{elapsed:?}"
+    );
 }
 
 /// A regular expression that matches the empty text puts the replacement between every two characters: one

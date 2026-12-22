@@ -378,10 +378,11 @@ unsafe fn bind_file_checks(list: HWND, theme: &Theme, dpi: i32) -> bool {
         return true;
     }
     let images = check_images(theme, spec.dpi, true);
-    release_file_checks(list);
     if images.0 == 0 {
-        return false;
+        // Keep the previous binding: a failed rebuild must not strip checks.
+        return current.is_some();
     }
+    release_file_checks(list);
     FILE_CHECKS.with(|all| all.borrow_mut().insert(list.0 as isize, CheckBinding { spec, images }));
     SendMessageW(
         list,

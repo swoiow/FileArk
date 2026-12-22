@@ -421,18 +421,18 @@ pub unsafe fn paint_corners(dc: HDC, rect: &RECT, radius: i32, outer: u32) {
     }
 }
 
-/// FileArk work surfaces are flat rectangles, independent of display DPI.
-pub fn card_radius(_dpi: u32) -> i32 {
-    0
+/// The single micro radius (UI-POLICY): 3 DIP on cards, fields and pills alike.
+pub fn card_radius(dpi: u32) -> i32 {
+    3 * dpi as i32 / 96
 }
 
-/// Fields and segmented commands share the same flat desktop geometry.
+/// Fields and segmented commands share the same micro radius.
 pub fn chrome_radius(dpi: u32) -> i32 {
     card_radius(dpi)
 }
 
 /// Selection/hover rects (list, sidebar, tabs, suggestions) share the
-/// flat work-surface geometry.
+/// single micro radius.
 pub fn pill_radius(dpi: u32) -> i32 {
     card_radius(dpi)
 }
@@ -440,9 +440,6 @@ pub fn pill_radius(dpi: u32) -> i32 {
 /// Paints the corners of the card window `card` on `dc`, a DC of `owner` (the card itself, or a child of it such as
 /// the list's header) in `owner`'s client coordinates. Call at the end of the owner's painting.
 pub unsafe fn paint_card_corners(card: HWND, owner: HWND, dc: HDC, outer: u32) {
-    if card_radius(96) == 0 {
-        return;
-    }
     unsafe {
         let mut wr = RECT::default();
         if GetWindowRect(card, &mut wr).is_err() {
@@ -458,9 +455,6 @@ pub unsafe fn paint_card_corners(card: HWND, owner: HWND, dc: HDC, outer: u32) {
 /// After a card's own handling of `msg`: its scroll bars (non-client) may have been redrawn, square, so their
 /// corners are painted again. A resize repaints the whole card, frame included, as the corners moved.
 pub unsafe fn card_message(card: HWND, msg: u32, outer: u32) {
-    if card_radius(96) == 0 {
-        return;
-    }
     unsafe {
         match msg {
             WM_SIZE => {
@@ -849,12 +843,16 @@ pub(crate) fn capacity_track(t: &Theme) -> u32 {
     blend(t.surface, t.text, 0.14)
 }
 
-pub fn pressed(t: &Theme) -> u32 {
+pub fn pressed_on(t: &Theme, surface: u32) -> u32 {
     if t.contrast.is_some() {
         t.selection
     } else {
-        blend(t.background, t.text, 0.14)
+        blend(surface, t.text, 0.14)
     }
+}
+
+pub fn pressed(t: &Theme) -> u32 {
+    pressed_on(t, t.background)
 }
 
 /// Which built-in palette `t` shows unchanged (Some(dark)), or None for a person's own colors.

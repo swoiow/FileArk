@@ -690,7 +690,7 @@ pub(crate) unsafe fn more_columns(app: *mut App) {
     apply_columns(app, &pool, layout_after(&base, &picked));
 }
 
-/// Shows or hides shell column `index` on the active listing, keeping the widths and order the header has now.
+/// Shows or hides shell column `index` on the active listing, keeping the order and manual widths; automatic columns re-solve.
 unsafe fn toggle_column(app: *mut App, all: &[Column], index: u32) {
     let Some(l) = nav::listing(app) else { return };
     let mut base = nav::selection_layout(app);

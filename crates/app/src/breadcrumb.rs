@@ -1,4 +1,4 @@
-//! Breadcrumb path bar, window class "RexCrumbs": a borderless rounded field of pill-shaped crumbs.
+//! Breadcrumb path bar, window class "RexCrumbs": a borderless field of crumbs.
 //!
 //! The parent owns the text Edit and overlays it when it receives `CN_EDIT`.
 
@@ -733,7 +733,7 @@ unsafe fn paint(hwnd: HWND, st: &mut State) {
         let old_bmp = SelectObject(mem, bmp.into());
         crate::rtl::match_dc(mem, hdc);
 
-        // The field: a surface pill with a 1 px edge, the secondary text under the pointer, a 2 px focus stroke while
+        // The field: a surface rect with a 1 px edge, the secondary text under the pointer, a 2 px focus stroke while
         // the address Edit over it has the focus. outline_round includes right and bottom: one pixel in keeps them in.
         let bg = CreateSolidBrush(COLORREF(st.background));
         FillRect(mem, &rc, bg);
@@ -855,7 +855,7 @@ unsafe fn paint(hwnd: HWND, st: &mut State) {
             .collect();
         sync_tips(hwnd, st, trimmed);
 
-        // Each crumb is its own pill, 28 px in the 32 px field (both grow with the text size): hover fill, the
+        // Each crumb is its own rect, 28 px in the 32 px field (both grow with the text size): hover fill, the
         // current folder (last crumb) in the selection color.
         let top = (ch - ch * 28 / 32) / 2;
         let (bottom, origin) = (top + ch * 28 / 32, st.origin);
