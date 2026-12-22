@@ -995,8 +995,13 @@ fn startup_session(profile: &Profile, explicit_profile: bool) -> session::Sessio
         s.preview_width = profile.preview_width;
     }
     s.show_details &= !s.show_preview;
-    s.tree_width = panes::clamp_width(s.tree_width);
-    s.preview_width = panes::clamp_width(s.preview_width);
+    // 0 is Auto (solver-decided); only an explicit drag width is clamped.
+    if s.tree_width != 0 {
+        s.tree_width = panes::clamp_width(s.tree_width);
+    }
+    if s.preview_width != 0 {
+        s.preview_width = panes::clamp_width(s.preview_width);
+    }
     s
 }
 
@@ -1809,6 +1814,7 @@ unsafe fn on_command(app: *mut App, cmd: u16) {
             if GetFocus() == addr {
                 // Losing focus hides the Edit and restores its text. An Esc that closes the suggestions never gets here.
                 let _ = SetFocus(Some(ui::view_hwnd(app)));
+            } else if panes::close_overlay(app) {
             } else if !nav::stop_loading(app)
                 && !source::cancel_search(app)
                 && !verify::stop()

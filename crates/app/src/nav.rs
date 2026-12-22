@@ -131,6 +131,12 @@ pub(crate) struct Listing {
     pub layout: Vec<(u32, i32)>,
     /// The view this folder was last left in (None: the last one chosen anywhere).
     pub view: Option<views::View>,
+    /// The view came from composition auto-classification, not the user: it must
+    /// not be remembered as a folder override (sorting alone would lock it in).
+    pub view_auto: bool,
+    /// Effective density for this folder: folder override, else auto suggestion,
+    /// else None (shared preset). Resolved at load; panes consume it.
+    pub density: Option<crate::layout::Density>,
     /// Home and Quick Access: what the Home page shows, built with the listing.
     pub home: Option<home::Content>,
     /// A filesystem folder the file system refuses to read (listed empty): why (the status bar says it).
@@ -774,7 +780,12 @@ fn load(
     // suggest one (image-heavy toward large icons, long document/code lists toward
     // details). Only the view is wired; density waits for a per-folder mechanism
     // (`auto_view::classify`).
+    let mut view_auto = false;
+    let mut density = fv
+        .filter(|f| !f.density.is_empty())
+        .map(|f| crate::layout::Density::from_name(&f.density));
     let view = fv
+        .filter(|f| !f.view.is_empty())
         .map(|f| views::View::parse(&f.view))
         .or_else(|| places::default_view(&folder.parsing_name))
         .or_else(|| pictures.as_deref().and_then(|roots| default_view(&folder.parsing_name, roots)))
@@ -785,7 +796,13 @@ fn load(
                 crate::auto_view::classify(crate::auto_view::Composition::of(
                     names.iter().map(|n| n.as_str()),
                 ))
-                .map(|s| s.view)
+                .map(|s| {
+                    view_auto = true;
+                    if density.is_none() {
+                        density = Some(s.density);
+                    }
+                    s.view
+                })
             })?
         });
     let icons = vec![ICON_UNKNOWN; items.len()];
@@ -806,6 +823,8 @@ fn load(
         hide: Default::default(),
         layout: fv.map_or(Vec::new(), |f| f.cols.clone()),
         view,
+        view_auto,
+        density,
         home: None,
         denied,
         id: LISTINGS.fetch_add(1, Ordering::Relaxed) + 1,
@@ -2079,10 +2098,22 @@ pub(crate) unsafe fn remember_folder(app: *mut App) {
     };
     let cols = l.layout.iter().copied().filter(|c| c.0 != compare).collect();
     let fv = session::FolderView {
-        view: view.name().to_string(),
+        // An auto-classified view is a proposal, not an override: store empty
+        // so the next open re-classifies instead of locking today's guess in.
+        view: if l.view_auto {
+            String::new()
+        } else {
+            view.name().to_string()
+        },
         sort: (l.sort_col, l.sort_desc),
         group: l.group,
         cols,
+        // Preserve an explicit density override; an auto suggestion stays a proposal.
+        density: if l.view_auto {
+            String::new()
+        } else {
+            l.density.map_or(String::new(), |d| d.name().to_string())
+        },
     };
     (*app).session.remember(&l.folder.parsing_name, fv);
     session_changed(app);
@@ -2235,21 +2266,37 @@ unsafe fn measure_columns(
     dpi: i32,
 ) -> crate::layout::Measurements {
     // (folder, item count, dpi, text size) -> measurements; one entry, the folder on screen.
-    type Cache = std::cell::RefCell<Option<(String, usize, i32, u32, crate::layout::Measurements)>>;
+    type Cache = std::cell::RefCell<
+        Option<(
+            String,
+            usize,
+            i32,
+            u32,
+            u32,
+            [i32; 3],
+            crate::layout::Measurements,
+        )>,
+    >;
     thread_local! {
         static CACHE: Cache = const { std::cell::RefCell::new(None) };
     }
+    // Font face/size changes move every measured width without moving dpi or
+    // text scale; headings move with locale. Both are part of the key.
     let key = (
         l.folder.parsing_name.clone(),
         l.items.len(),
         dpi,
         theme::text_scale(),
+        theme::font_em().to_bits(),
+        titles,
     );
     if let Some(m) = CACHE.with(|c| {
         c.borrow()
             .as_ref()
-            .filter(|(p, n, d, s, _)| p == &key.0 && (*n, *d, *s) == (key.1, key.2, key.3))
-            .map(|e| e.4)
+            .filter(|(p, n, d, s, f, h, _)| {
+                p == &key.0 && (*n, *d, *s, *f, *h) == (key.1, key.2, key.3, key.4, key.5)
+            })
+            .map(|e| e.6)
     }) {
         return m;
     }
@@ -2278,7 +2325,7 @@ unsafe fn measure_columns(
         date: Some(meta[2].max(titles[2])),
         size: Some(meta[0].max(titles[0])),
     };
-    CACHE.with(|c| *c.borrow_mut() = Some((key.0, key.1, key.2, key.3, m)));
+    CACHE.with(|c| *c.borrow_mut() = Some((key.0, key.1, key.2, key.3, key.4, key.5, m)));
     m
 }
 
@@ -2369,6 +2416,7 @@ unsafe fn defaults(list: HWND, l: &Listing, compact: bool) -> Option<[i32; 4]> {
 }
 
 pub(crate) unsafe fn resize_defaults(app: *mut App, list: HWND, tab: usize) {
+    crate::views::resize_grid(app, list);
     let Some(Source::Shell(l)) = source_of(app, tab) else {
         return;
     };
@@ -2812,6 +2860,16 @@ unsafe fn reuse_target(app: *mut App, target: &Target) -> Option<usize> {
             .map(|s| rexplorer_core::com::take_cotaskmem_string(s))
     });
     (*app).tabs.iter().position(|tab| {
+        // Only a plain folder tab is the same place: a Search/Usage/archive tab
+        // whose root happens to match is a different working context.
+        if !matches!(tab.source, Some(Source::Shell(_))) {
+            return false;
+        }
+        // A tab mid-navigation still shows its old place; matching it would
+        // reuse a destination it is already leaving.
+        if tab.pending != 0 || tab.loading.is_some() {
+            return false;
+        }
         let shell_pidl = match &tab.source {
             Some(Source::Shell(l)) => Some(&l.folder.pidl),
             _ => None,
@@ -2827,10 +2885,14 @@ unsafe fn reuse_target(app: *mut App, target: &Target) -> Option<usize> {
         {
             return true;
         }
-        crate::tab_reuse::find_match(&name, [tab.name.as_str()]).is_some()
-            || tab.source.as_ref().is_some_and(|s| {
-                crate::tab_reuse::find_match(&name, [s.parsing_name().as_str()]).is_some()
-            })
+        // String identity only for namespace roots, whose parsing names are
+        // canonical. Ordinary folders match by PIDL / filesystem path above:
+        // a case-folded string compare would merge case-sensitive twins.
+        crate::tab_reuse::is_namespace_root(&name)
+            && (crate::tab_reuse::find_match(&name, [tab.name.as_str()]).is_some()
+                || tab.source.as_ref().is_some_and(|s| {
+                    crate::tab_reuse::find_match(&name, [s.parsing_name().as_str()]).is_some()
+                }))
     })
 }
 
@@ -4073,6 +4135,7 @@ mod tests {
                 sort: (0, false),
                 group: None,
                 cols: Vec::new(),
+                density: String::new(),
             },
         )];
         let loaded = load(
@@ -4250,6 +4313,7 @@ mod tests {
                 sort: (0, false),
                 group: None,
                 cols: Vec::new(),
+                density: String::new(),
             },
         )];
         let view = |p: &str| match load(

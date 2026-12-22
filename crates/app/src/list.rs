@@ -2953,9 +2953,15 @@ unsafe fn draw_item(app: *mut App, p: &mut dual::PaneRef, cd: &mut NMLVCUSTOMDRA
                 let mut client = RECT::default();
                 let _ = GetClientRect(list, &mut client);
                 let dpi = GetDpiForWindow(list) as i32;
-                let (m, v) = (4 * dpi / 96, dpi / 96);
                 // A details row spans the visible width, whatever the columns add up to.
                 let details = p.views.view == views::View::Details;
+                // Tile/icon pills start at the item edge so the native checkbox
+                // sits inside the ring with padding, not cut by it.
+                let (m, v) = if details {
+                    (4 * dpi / 96, dpi / 96)
+                } else {
+                    (dpi / 96, dpi / 96)
+                };
                 let (left, right) = if details {
                     (client.left, client.right)
                 } else {
@@ -2968,16 +2974,29 @@ unsafe fn draw_item(app: *mut App, p: &mut dual::PaneRef, cd: &mut NMLVCUSTOMDRA
                     bottom: r.bottom - v,
                 };
                 if selected || hot || tint.is_some() {
-                    theme::fill_round(cd.nmcd.hdc, &pill, fill, 6 * dpi / 96);
+                    theme::fill_round(cd.nmcd.hdc, &pill, fill, theme::pill_radius(dpi as u32));
                 }
                 if hot && !selected {
-                    theme::hot_outline(cd.nmcd.hdc, &pill, t, 6 * dpi / 96, dpi as u32);
+                    theme::hot_outline(
+                        cd.nmcd.hdc,
+                        &pill,
+                        t,
+                        theme::pill_radius(dpi as u32),
+                        dpi as u32,
+                    );
                 }
                 if focus {
                     let _ = windows::Win32::Graphics::Gdi::DrawFocusRect(cd.nmcd.hdc, &pill);
                 }
                 if ring {
-                    theme::focus_ring(cd.nmcd.hdc, &pill, t, fill, 6 * dpi / 96, dpi as u32);
+                    theme::focus_ring(
+                        cd.nmcd.hdc,
+                        &pill,
+                        t,
+                        fill,
+                        theme::pill_radius(dpi as u32),
+                        dpi as u32,
+                    );
                 }
             }
             cd.nmcd.uItemState.0 &= !(CDIS_SELECTED.0 | CDIS_HOT.0 | CDIS_FOCUS.0);
@@ -4264,8 +4283,8 @@ unsafe fn draw_header(app: *mut App, list: HWND, nm: &NMCUSTOMDRAW) -> u32 {
                     right: r.right - m,
                     bottom: r.bottom - m,
                 };
-                theme::fill_round(nm.hdc, &hr, theme::hover(t), 6 * dpi / 96);
-                theme::hot_outline(nm.hdc, &hr, t, 6 * dpi / 96, dpi as u32);
+                theme::fill_round(nm.hdc, &hr, theme::hover(t), theme::pill_radius(dpi as u32));
+                theme::hot_outline(nm.hdc, &hr, t, theme::pill_radius(dpi as u32), dpi as u32);
             }
             let mut buf = [0u16; 260];
             let mut hi = HDITEMW {

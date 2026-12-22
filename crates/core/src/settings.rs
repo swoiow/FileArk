@@ -454,6 +454,9 @@ pub struct Profile {
     pub show_protected: bool,
     /// List and sidebar rows at 22 px instead of 28 (Explorer's "Decrease space between items").
     pub compact_view: bool,
+    /// Semantic density preset name: compact | balanced | gallery | roomy.
+    /// Empty means derive from `compact_view` (the pre-preset setting).
+    pub density: String,
     /// File icons everywhere, never thumbnails.
     pub never_thumbnails: bool,
     /// The window title shows the folder's full path.
@@ -484,8 +487,8 @@ impl Profile {
             view: "details".into(),
             show_tree: false,
             show_preview: false,
-            tree_width: 220,
-            preview_width: 360,
+            tree_width: 0, // 0 = Auto: the solver decides
+            preview_width: 0,
             show_hidden: false,
             show_extensions: true,
             single_click: false,
@@ -504,6 +507,7 @@ impl Profile {
             item_checkboxes: false,
             show_protected: false,
             compact_view: false,
+            density: String::new(),
             never_thumbnails: false,
             full_path_title: false,
             item_tips: true,
@@ -570,6 +574,7 @@ impl Profile {
                 self.show_protected.to_string(),
             ),
             ("compact_view".to_string(), self.compact_view.to_string()),
+            ("density".to_string(), self.density.clone()),
             (
                 "never_thumbnails".to_string(),
                 self.never_thumbnails.to_string(),
@@ -652,6 +657,7 @@ impl Profile {
                 "item_checkboxes" => p.item_checkboxes = parse_bool(v).unwrap_or(p.item_checkboxes),
                 "show_protected" => p.show_protected = parse_bool(v).unwrap_or(p.show_protected),
                 "compact_view" => p.compact_view = parse_bool(v).unwrap_or(p.compact_view),
+                "density" => p.density = v.trim().to_lowercase(),
                 "never_thumbnails" => {
                     p.never_thumbnails = parse_bool(v).unwrap_or(p.never_thumbnails)
                 }
@@ -1216,6 +1222,7 @@ dark=false"
             item_checkboxes: true,
             show_protected: true,
             compact_view: true,
+            density: "gallery".to_string(),
             never_thumbnails: true,
             full_path_title: true,
             item_tips: false,

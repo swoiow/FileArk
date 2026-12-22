@@ -14,6 +14,8 @@
 pub(crate) enum Density {
     Compact,
     Balanced,
+    Gallery,
+    Roomy,
 }
 
 impl Density {
@@ -25,11 +27,40 @@ impl Density {
         }
     }
 
+    /// The profile's density preset; empty derives from the legacy compact flag.
+    pub(crate) fn resolve(name: &str, compact: bool) -> Density {
+        if name.is_empty() {
+            Density::from_compact(compact)
+        } else {
+            Density::from_name(name)
+        }
+    }
+
+    pub(crate) fn from_name(name: &str) -> Density {
+        match name {
+            "compact" => Density::Compact,
+            "gallery" => Density::Gallery,
+            "roomy" => Density::Roomy,
+            _ => Density::Balanced,
+        }
+    }
+
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Density::Compact => "compact",
+            Density::Balanced => "balanced",
+            Density::Gallery => "gallery",
+            Density::Roomy => "roomy",
+        }
+    }
+
     /// (row padding Y, row gap, icon, card min width, card gap) at font 13, scaled by F/13.
     fn preset(self) -> (f32, f32, f32, f32, f32) {
         match self {
             Density::Compact => (4.0, 0.0, 16.0, 140.0, 8.0),
             Density::Balanced => (7.0, 0.0, 18.0, 160.0, 12.0),
+            Density::Gallery => (10.0, 4.0, 24.0, 200.0, 16.0),
+            Density::Roomy => (12.0, 6.0, 20.0, 180.0, 16.0),
         }
     }
 }

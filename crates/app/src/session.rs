@@ -53,6 +53,8 @@ pub struct FolderView {
     /// The shown columns in display order: shell index and width in 96-DPI pixels (0 = the shell's default). Empty
     /// means the folder's default columns.
     pub cols: Vec<(u32, i32)>,
+    /// Per-folder density override (compact|balanced|gallery|roomy); empty = shared preset.
+    pub density: String,
 }
 
 /// folders.txt keys of the defaults "Apply to Folders" stores: no path starts with `*`, so an older build reads them
@@ -137,12 +139,13 @@ pub fn format_folders(f: &[(String, FolderView)], extra: &[String]) -> String {
             v.cols.iter().take(MAX_COLS).map(|(i, w)| format!("{i}:{w}")).collect();
         let group = v.group.map_or("-".to_string(), |g| g.to_string());
         out.push_str(&format!(
-            "{}\t{}\t{}\t{}\t{}\t{}\n",
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
             v.view,
             v.sort.0,
             v.sort.1 as u8,
             group,
             cols.join(","),
+            v.density,
             key
         ));
     }
@@ -171,10 +174,17 @@ pub fn parse_folders(text: &str) -> (Vec<(String, FolderView)>, Vec<String>) {
         if out.len() >= MAX_FOLDERS {
             break;
         }
-        let f: Vec<&str> = line.splitn(6, '\t').collect();
-        let [view, col, desc, group, cols, key] = f[..] else {
-            unread.push(line);
-            continue;
+        let f: Vec<&str> = line.splitn(7, '\t').collect();
+        let (view, col, desc, group, cols, density, key) = match f[..] {
+            [view, col, desc, group, cols, density, key] => {
+                (view, col, desc, group, cols, density, key)
+            }
+            // Pre-density lines: no override column.
+            [view, col, desc, group, cols, key] => (view, col, desc, group, cols, "", key),
+            _ => {
+                unread.push(line);
+                continue;
+            }
         };
         let (Ok(col), true) = (col.parse::<u32>(), matches!(desc, "0" | "1")) else {
             unread.push(line);
@@ -208,6 +218,7 @@ pub fn parse_folders(text: &str) -> (Vec<(String, FolderView)>, Vec<String>) {
                 sort: (col, desc == "1"),
                 group,
                 cols,
+                density: density.to_string(),
             },
         ));
     }
@@ -238,8 +249,8 @@ impl Default for Session {
             show_sidebar: true,
             show_preview: false,
             show_details: false,
-            tree_width: 220,
-            preview_width: 360,
+            tree_width: 0,
+            preview_width: 0,
             split: None,
             split_focus_second: false,
             split_ratio: 500,
@@ -301,8 +312,16 @@ pub fn parse(text: &str) -> Session {
     // A split naming the active tab, or no saved tab, is one pane.
     s.split = s.split.filter(|&t| t < s.tabs.len() && t != s.active);
     s.split_ratio = s.split_ratio.clamp(100, 900);
-    s.tree_width = s.tree_width.clamp(120, 1200);
-    s.preview_width = s.preview_width.clamp(120, 1200);
+    s.tree_width = if s.tree_width == 0 {
+        0
+    } else {
+        s.tree_width.clamp(120, 1200)
+    };
+    s.preview_width = if s.preview_width == 0 {
+        0
+    } else {
+        s.preview_width.clamp(120, 1200)
+    };
     s
 }
 
@@ -506,6 +525,7 @@ mod tests {
             sort: (col, true),
             group: Some(2),
             cols: vec![(0, 300), (3, 0)],
+            density: String::new(),
         }
     }
 
@@ -871,6 +891,7 @@ mod tests {
             sort,
             group,
             cols: cols.to_vec(),
+            density: String::new(),
         }
     }
 
@@ -1022,7 +1043,8 @@ mod tests {
             let s = parse(&junk(seed, 120));
             assert!(s.active < s.tabs.len().max(1), "seed {seed}");
             assert!(
-                (120..=1200).contains(&s.tree_width) && (120..=1200).contains(&s.preview_width),
+                (s.tree_width == 0 || (120..=1200).contains(&s.tree_width))
+                    && (s.preview_width == 0 || (120..=1200).contains(&s.preview_width)),
                 "seed {seed}"
             );
             assert!(!(s.show_details && s.show_preview), "seed {seed}");
@@ -1124,7 +1146,7 @@ mod tests {
         let text = format_folders(&mine, &[]);
         assert_eq!(
             text,
-            format!("format={FORMAT}\ndetails\t0\t0\t-\t0:300,{own}:480,3:0\tC:\\x\n")
+            format!("format={FORMAT}\ndetails\t0\t0\t-\t0:300,{own}:480,3:0\t\tC:\\x\n")
         );
         // An older build reads it with this same parser: the line and the column's key stay, and it writes them back.
         let (read, extra) = parse_folders(&text);

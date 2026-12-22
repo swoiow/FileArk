@@ -337,19 +337,10 @@ impl Views {
     }
 }
 
-/// Details row height in 96-DPI pixels, by density (Explorer's "Decrease space between items").
-pub(crate) const fn row_height(compact: bool) -> i32 {
-    if compact { 26 } else { 32 }
-}
-
 /// The profile's `compact_view`, for the list's row images and the sidebar's rows (see `folder_options::sync`).
 pub(crate) static COMPACT: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
-/// The row height now in force.
-pub(crate) fn row() -> i32 {
-    row_height(COMPACT.load(std::sync::atomic::Ordering::Relaxed))
-}
 /// A file or sidebar row at display `dpi` in physical px: the layout solver's row
 /// height (max(line, icon) + 2*paddingY + border) for the current density, so rows,
 /// regions and columns share one spacing authority instead of a second formula here.
@@ -790,6 +781,40 @@ pub(crate) unsafe fn theme_icon_for(v: &mut Views, name: &str, folder: bool) -> 
     )
 }
 
+/// Re-solves icon pitch for the list's current width (resize, pane split):
+/// geometry only, no image-list reset, so thumbnails and scroll survive.
+pub(crate) unsafe fn resize_grid(app: *mut App, list: HWND) {
+    let view = (*app).views.view;
+    if view.px() == 0 || matches!(view, View::Tiles | View::Content) {
+        return;
+    }
+    let dpi = GetDpiForWindow((*app).hwnd) as i32;
+    let tdpi = theme::text_dpi(dpi as u32) as i32;
+    let mut rc = RECT::default();
+    let _ = GetClientRect(list, &mut rc);
+    if rc.right <= 0 {
+        return;
+    }
+    let density =
+        crate::layout::Density::from_compact(COMPACT.load(std::sync::atomic::Ordering::Relaxed));
+    let min_tile =
+        view.px() + 2 * crate::layout::spacing(0, theme::font_em(), 0, density).card_pad_x;
+    let grid = crate::layout::grid(
+        rc.right * 96 / dpi,
+        theme::font_em(),
+        density,
+        Some(min_tile),
+    );
+    let cx = (grid.tile_width + grid.tile_gap) * dpi / 96;
+    let cy = view.px() * dpi / 96 + 44 * tdpi / 96;
+    SendMessageW(
+        list,
+        LVM_SETICONSPACING,
+        Some(WPARAM(0)),
+        Some(LPARAM(((cy as isize) << 16) | cx as isize)),
+    );
+}
+
 /// Switches the list to `view` without saving it (a folder opening in the view it remembers).
 pub(crate) unsafe fn show_view(app: *mut App, view: View) {
     if (*app).views.view != view {
@@ -807,6 +832,7 @@ pub(crate) unsafe fn set_view(app: *mut App, view: View) {
     nav::flush_columns(app);
     if let Some(Source::Shell(l)) = &mut nav::cur(app).source {
         l.view = Some(view);
+        l.view_auto = false; // explicit choice becomes the override
     }
     let a = &mut *app;
     if a.views.view != view {
@@ -883,7 +909,7 @@ pub(crate) unsafe fn apply(app: *mut App) {
                 Some(min_tile),
             );
             let cx = if rc.right > 0 {
-                grid.tile_width * dpi / 96
+                (grid.tile_width + grid.tile_gap) * dpi / 96
             } else {
                 size + 40 * tdpi / 96
             };
@@ -1563,12 +1589,6 @@ mod tests {
             1,
         );
         assert_eq!(one, [6, 6, 6, 6], "the average of what it covers");
-    }
-
-    #[test]
-    fn rows_are_26_px_compact_and_32_px_otherwise() {
-        assert_eq!((row_height(false), row_height(true)), (32, 26));
-        assert!(row_height(true) > SMALL, "the icon still fits its row");
     }
 
     #[test]

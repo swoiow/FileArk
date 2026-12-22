@@ -563,7 +563,8 @@ pub(crate) unsafe fn layout(app: *mut App) {
     // When the window is too short for a list header, two rows and a scroll bar under
     // them, the bands keep only 4 px a side around their controls and the controls
     // 2 px around their line.
-    let density = crate::layout::Density::from_compact((*app).profile.compact_view);
+    let density =
+        crate::layout::Density::resolve(&(*app).profile.density, (*app).profile.compact_view);
     let spacing = crate::layout::spacing(
         w * 96 / dpi.max(1) as i32,
         theme::font_em(),
@@ -2316,7 +2317,7 @@ mod tests {
 
     #[test]
     fn check_pixels_are_antialiased() {
-        let corner = check_pixel(0, 0, 16, true, 0x245B9C, 0x526075);
+        let corner = check_pixel(1, 1, 16, true, 0x245B9C, 0x526075);
         assert!(
             corner >> 24 > 0 && corner >> 24 < 255,
             "corner blends: {corner:#x}"

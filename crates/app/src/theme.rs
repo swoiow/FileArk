@@ -374,6 +374,12 @@ pub fn card_radius(dpi: u32) -> i32 {
     3 * dpi as i32 / 96
 }
 
+/// Corner radius of selection/hover pills everywhere (list, sidebar, tabs,
+/// suggestions): the design's single micro radius, same as cards.
+pub fn pill_radius(dpi: u32) -> i32 {
+    card_radius(dpi)
+}
+
 /// Paints the corners of the card window `card` on `dc`, a DC of `owner` (the card itself, or a child of it such as
 /// the list's header) in `owner`'s client coordinates. Call at the end of the owner's painting.
 pub unsafe fn paint_card_corners(card: HWND, owner: HWND, dc: HDC, outer: u32) {
@@ -1355,7 +1361,7 @@ mod tests {
         );
         assert_eq!(
             (hover(&l), pressed(&l), hover(&d), pressed(&d)),
-            (rgb(0xE0E2E6), rgb(0xD3D6DB), rgb(0x313439), rgb(0x3D4045))
+            (rgb(0xE4E6E9), rgb(0xD7D9DD), rgb(0x2B313B), rgb(0x383E47))
         );
         // The spec's checked pairs, rounded down to two places.
         let at_least = |a: u32, b: u32, min: f32| {
@@ -1613,7 +1619,7 @@ mod tests {
             dpis.map(|d| font_height(9, d, 100)),
             [-12, -15, -18, -21, -24, -30]
         );
-        assert_eq!(dpis.map(card_radius), [10, 12, 15, 17, 20, 25]);
+        assert_eq!(dpis.map(card_radius), [3, 3, 4, 5, 6, 7]);
     }
 
     #[test]

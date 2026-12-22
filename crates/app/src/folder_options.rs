@@ -1292,6 +1292,7 @@ unsafe fn profile_of(st: &State, base: &Profile) -> Profile {
         show_protected: !get_on(st, ID_PROTECTED),
         never_thumbnails: get_on(st, ID_NO_THUMBS),
         compact_view: get_on(st, ID_COMPACT),
+        density: base.density.clone(),
         full_path_title: get_on(st, ID_FULL_PATH),
         item_tips: get_on(st, ID_TIPS),
         verify_copies: get_on(st, ID_VERIFY),
@@ -2287,6 +2288,7 @@ unsafe fn folder_view(app: *mut App) -> Option<(nav::FolderKind, session::Folder
             sort: (l.sort_col, l.sort_desc),
             group: l.group,
             cols: l.layout.clone(),
+            density: String::new(),
         },
     ))
 }

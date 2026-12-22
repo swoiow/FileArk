@@ -69,6 +69,9 @@ pub struct Row {
 
 // ---- pure model -----------------------------------------------------------------------------
 
+// Nav spacing is its own semantic scale (decoupled from file density, per the
+// design policy): fixed DIP constants, DPI-scaled at use. The region width and
+// row height come from the solver; these insets are the nav renderer's own.
 const TOP: i32 = 8;
 const HEADER: i32 = 28;
 const GAP: i32 = 8;
@@ -200,12 +203,12 @@ impl State {
     unsafe fn sync(&mut self, hwnd: HWND) {
         let dpi = row_dpi(hwnd);
         if self.rects_dpi != dpi
-            || self.rects_row != crate::views::row()
+            || self.rects_row != crate::views::row_px(dpi)
             || self.rects.len() != self.rows.len()
         {
             self.rects = layout(&self.rows, dpi);
             self.rects_dpi = dpi;
-            self.rects_row = crate::views::row();
+            self.rects_row = crate::views::row_px(dpi);
         }
         // Keep the scroll inside the content.
         let mut rc = RECT::default();
@@ -797,11 +800,11 @@ unsafe fn paint(hwnd: HWND, s: &mut State) {
         let mut fill = t.background;
         if s.selected == Some(i) {
             fill = t.selection;
-            theme::fill_round(dc, &pill, fill, sc(6));
+            theme::fill_round(dc, &pill, fill, theme::pill_radius(dpi));
         } else if s.hover == Some(i) {
             fill = theme::hover(t);
-            theme::fill_round(dc, &pill, fill, sc(6));
-            theme::hot_outline(dc, &pill, t, sc(6), dpi);
+            theme::fill_round(dc, &pill, fill, theme::pill_radius(dpi));
+            theme::hot_outline(dc, &pill, t, theme::pill_radius(dpi), dpi);
         }
         if let Some(h) = row.icon {
             let _ = DrawIconEx(
@@ -863,7 +866,7 @@ unsafe fn paint(hwnd: HWND, s: &mut State) {
         // border saying the same thing. The ring marks focus only when the row
         // is not the selected one.
         if focused && s.focus == Some(i) && s.selected != Some(i) {
-            theme::focus_ring(dc, &pill, t, fill, sc(6), dpi);
+            theme::focus_ring(dc, &pill, t, fill, theme::pill_radius(dpi), dpi);
         }
     }
     SelectObject(dc, old_font);

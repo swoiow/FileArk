@@ -68,6 +68,11 @@ pub(crate) struct Panes {
     pub list_rect: RECT,
     /// The layout solver's region gap in physical px, for the dual divider; 0 until first layout.
     pub gap: i32,
+    /// The left region currently solves as an overlay (window too narrow to dock).
+    pub left_overlay: bool,
+    /// The overlay is explicitly open; closed is the default so a narrow window
+    /// never has navigation permanently covering the files.
+    pub overlay_open: bool,
     /// Index for index with the sidebar's rows.
     pub sidebar_places: Vec<Place>,
     /// The list item under the pointer and whether a WM_MOUSELEAVE is pending for it.
@@ -308,9 +313,29 @@ pub(crate) unsafe fn toggle_tree(app: *mut App) {
 
 /// Ctrl+B: the sidebar on or off; the tree stays as it is.
 pub(crate) unsafe fn toggle_sidebar(app: *mut App) {
+    // In overlay territory Ctrl+B opens/closes the floating navigation; the
+    // session's docked preference is not touched.
+    if (*app).panes.left_overlay {
+        (*app).panes.overlay_open = !(*app).panes.overlay_open;
+        if (*app).panes.overlay_open {
+            let _ = ShowWindow((*app).sidebar, SW_SHOW);
+        }
+        ui::layout(app);
+        return;
+    }
     let s = &mut (*app).session;
     s.show_sidebar = !s.show_sidebar;
     show_left(app);
+}
+
+/// Esc closes an open navigation overlay; true when it did.
+pub(crate) unsafe fn close_overlay(app: *mut App) -> bool {
+    if (*app).panes.left_overlay && (*app).panes.overlay_open {
+        (*app).panes.overlay_open = false;
+        ui::layout(app);
+        return true;
+    }
+    false
 }
 
 /// Shows the left panes the session asks for (the sidebar, the tree, both or none) and lays out.
@@ -445,16 +470,33 @@ pub(crate) unsafe fn layout(app: *mut App, top: i32, bottom: i32, w: i32) {
         height: h * 96 / dpi.max(1) as i32,
         font_em: theme::font_em(),
         measured_line: theme::line(dpi) * 96 / dpi.max(1) as i32,
-        density: crate::layout::Density::from_compact(a.profile.compact_view),
+        density: crate::nav::listing(app).and_then(|l| l.density).unwrap_or_else(|| {
+            crate::layout::Density::resolve(&a.profile.density, a.profile.compact_view)
+        }),
         left_count: n,
         nav_label: nav_label_width(app, dpi),
         // Stored at 100 % text; the preferred input grows with the text as before.
-        left_preferred: Some(tree_width * left_growth(theme::text_scale()) / 100),
+        left_preferred: (tree_width > 0)
+            .then(|| tree_width * left_growth(theme::text_scale()) / 100),
         inspector,
-        inspector_preferred: Some(preview_width),
+        inspector_preferred: (preview_width > 0).then_some(preview_width),
         grid_view: a.views.view.px() > 0,
         measurements: Default::default(),
     });
+    // Applied-geometry snapshot for the diag log (no paths, no file names):
+    // what the solver decided, readable when a layout looks wrong.
+    rexplorer_core::diag::event(
+        "geometry",
+        format!(
+            "w={} left={:?}/{} inspector={:?}/{} main={}",
+            sol.main.right(),
+            sol.left.mode,
+            sol.left.width,
+            sol.inspector.mode,
+            sol.inspector.width,
+            sol.main.w
+        ),
+    );
     let px = |dip: i32| dip * dpi as i32 / 96;
     let gap = px(sol.gap);
     a.panes.gap = gap;
@@ -511,8 +553,15 @@ pub(crate) unsafe fn layout(app: *mut App, top: i32, bottom: i32, w: i32) {
             );
         }
     }
+    a.panes.left_overlay = sol.left.mode == crate::layout::RegionMode::Overlay;
+    if a.panes.left_overlay && !a.panes.overlay_open {
+        let _ = ShowWindow(a.sidebar, SW_HIDE);
+        if let Some(t) = a.panes.tree.as_ref() {
+            let _ = ShowWindow(t.hwnd(), SW_HIDE);
+        }
+    }
     // The sidebar, then the tree right of it; both take the one solved width, and the splitter after the last sizes both.
-    if n > 0 {
+    if n > 0 && !(a.panes.left_overlay && !a.panes.overlay_open) {
         let tw = px(if sol.left.mode == crate::layout::RegionMode::Dock {
             sol.left.width
         } else {

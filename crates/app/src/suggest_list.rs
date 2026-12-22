@@ -655,17 +655,17 @@ unsafe fn paint(app: *mut App, hwnd: HWND) {
             ..row
         };
         if selected {
-            theme::fill_round(mem, &inner, t.selection, sc(6, s.dpi));
+            theme::fill_round(mem, &inner, t.selection, theme::pill_radius(s.dpi));
         } else if s.hot == Some(i) {
             if t.contrast.is_none() {
                 theme::fill_round(
                     mem,
                     &inner,
                     theme::blend(t.surface, t.text, 0.08),
-                    sc(6, s.dpi),
+                    theme::pill_radius(s.dpi),
                 );
             }
-            theme::hot_outline(mem, &inner, t, sc(6, s.dpi), s.dpi);
+            theme::hot_outline(mem, &inner, t, theme::pill_radius(s.dpi), s.dpi);
         }
         SetTextColor(
             mem,

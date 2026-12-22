@@ -989,7 +989,7 @@ unsafe fn draw(dc: HDC, s: &State, lay: &TabLayout, dpi: u32, cw: i32, ch: i32) 
         scale(if theme::text_scale() > 100 { 14 } else { 12 }, dpi),
     );
     let pad = scale(12, dpi);
-    let radius = scale(8, dpi);
+    let radius = theme::pill_radius(dpi);
     let m = scale(4, dpi);
     // Each tab is a pill inset in its slot: active = surface, hovered = the hover fill, others transparent.
     let pill = |r: &RECT| RECT {

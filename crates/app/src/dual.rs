@@ -489,7 +489,9 @@ unsafe fn turn_on_with(app: *mut App, other: Option<usize>) -> bool {
                 || nav::Target::Name(nav::cur(app).name.clone()),
                 |s| s.location(),
             );
-            nav::new_tab(app, target, false, None);
+            // The partner must be its own tab: reuse would merge into the active
+            // one and leave both panes sharing a single tab's state.
+            nav::new_tab_no_reuse(app, target, false, None);
             (*app).tabs.len() - 1
         }
     };
