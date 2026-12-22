@@ -72,8 +72,10 @@ pub fn set_menu_theme(dark: bool) {
 
 /// How often a menu that just opened is painted again, and how many times: past the end of its fade-in (200 ms).
 /// Few and gentle: an erase-every-20-ms repaint is itself visible flicker on builds without the white-menu bug.
-const REPAINT_MS: u32 = 70;
-const REPAINTS: u8 = 3;
+// One repaint after the fade would end (~200ms): repainting during the
+// submenu fade is itself the flicker. TPM_NOANIMATION covers top menus only.
+const REPAINT_MS: u32 = 250;
+const REPAINTS: u8 = 1;
 
 thread_local! {
     /// Menu windows still to be painted again, with the times left, and the timer that does it (0: none).

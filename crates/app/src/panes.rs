@@ -477,7 +477,7 @@ pub(crate) unsafe fn layout(app: *mut App, top: i32, bottom: i32, w: i32) {
         nav_label: nav_label_width(app, dpi),
         // Stored at 100 % text; the preferred input grows with the text as before.
         left_preferred: (tree_width > 0)
-            .then(|| tree_width * left_growth(theme::text_scale()) / 100),
+            .then_some(tree_width * left_growth(theme::text_scale()) / 100),
         inspector,
         inspector_preferred: (preview_width > 0).then_some(preview_width),
         grid_view: a.views.view.px() > 0,

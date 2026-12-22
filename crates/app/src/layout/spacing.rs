@@ -1,0 +1,78 @@
+use super::*;
+
+/// The Spacing Resolver's output: every margin, padding, gap and row metric, derived
+/// from font em `F`, the measured line bound and the density. Viewport width only
+/// moves the outer gutter.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Spacing {
+    /// Base spacing unit U = round(clamp(2, F/4, 5)).
+    pub unit: i32,
+    pub outer_x: i32,
+    pub outer_y: i32,
+    pub row_pad_x: i32,
+    pub row_pad_y: i32,
+    pub row_gap: i32,
+    pub icon: i32,
+    pub row_icon_gap: i32,
+    pub column_gap: i32,
+    /// Line height: ceil(max(1.35F, measured line bound)).
+    pub line: i32,
+    /// max(line, icon) + 2*row_pad_y + 2*border; the gap lives outside the row.
+    pub row_height: i32,
+    pub nav_outer_x: i32,
+    pub nav_pad_x: i32,
+    pub nav_pad_y: i32,
+    pub nav_icon: i32,
+    pub nav_icon_gap: i32,
+    pub nav_indent: i32,
+    pub card_pad_x: i32,
+    pub card_pad_y: i32,
+    /// Small breathing room between the main card and the frame around it (one unit):
+    /// the folder content never sits flush against the chrome or the window edge.
+    pub content_pad: i32,
+}
+
+/// The design tokens are calibrated for font 11..18. Past that (Windows text size up
+/// to 225 %) spacing and region bounds stop growing; the measured line bound still
+/// grows rows and chrome, so text is never squeezed by the cap.
+/// shortcut: geometry past 18F is uncalibrated by the prototype; revisit with real
+/// 225 % measurements rather than extrapolating the ratios.
+pub(crate) fn effective_font(font_em: f32) -> f32 {
+    font_em.clamp(1.0, 18.0)
+}
+
+pub(crate) fn clamp_f(lo: f32, x: f32, hi: f32) -> f32 {
+    lo.max(x.min(hi))
+}
+
+pub(crate) fn spacing(width: i32, font_em: f32, measured_line: i32, density: Density) -> Spacing {
+    let f = effective_font(font_em);
+    let u = f / 13.0;
+    let unit = clamp_f(2.0, f / 4.0, 5.0).round() as i32;
+    let (pad, gap, icon, _, _) = density.preset();
+    let line = (f * 1.35).max(measured_line as f32).ceil() as i32;
+    let row_pad_y = (pad * u).round().max(0.0) as i32;
+    let icon = (icon * u).round() as i32;
+    Spacing {
+        unit,
+        outer_x: clamp_f(2.0 * unit as f32, width as f32 * 0.012, 5.0 * unit as f32).round() as i32,
+        outer_y: 2 * unit,
+        row_pad_x: 2 * unit,
+        row_pad_y,
+        row_gap: (gap * u).round().max(0.0) as i32,
+        icon,
+        row_icon_gap: 2 * unit,
+        column_gap: 3 * unit,
+        line,
+        row_height: line.max(icon) + 2 * row_pad_y + 2,
+        nav_outer_x: 2 * unit,
+        nav_pad_x: 2 * unit,
+        nav_pad_y: unit,
+        nav_icon: (18.0 * u).round() as i32,
+        nav_icon_gap: 2 * unit,
+        nav_indent: 4 * unit,
+        card_pad_x: 2 * unit,
+        card_pad_y: 2 * unit,
+        content_pad: unit,
+    }
+}

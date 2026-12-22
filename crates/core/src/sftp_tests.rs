@@ -608,7 +608,7 @@ fn ssh_arguments_keep_the_host_after_the_double_dash() {
     let dash = args.iter().position(|x| x == "--").unwrap();
     assert_eq!(&args[dash + 1..], ["example.com", "sftp"]);
     assert_eq!(&args[..5], ["-s", "-l", "bob", "-p", "2222"]);
-    assert!(args.contains(&"StrictHostKeyChecking=ask".to_string()));
+    assert!(args.iter().any(|i| i == "StrictHostKeyChecking=ask"));
     assert!(args.iter().any(|x| x == r#"UserKnownHostsFile="C:/Users/A B/AppData/Roaming/100%%/rexplorer/known_hosts" ~/.ssh/known_hosts"#), "{args:?}");
     // AppData redirected to a share: ssh's word splitting would read `\\srv` as `\srv`, a folder on the current drive.
     assert_eq!(
