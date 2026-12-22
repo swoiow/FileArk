@@ -18,6 +18,7 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 20
     env:
+      RUSTUP_TOOLCHAIN: '1.100.1'
       CARGO_TARGET_DIR: ${{ github.workspace }}/target/runtime-comparison
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -31,6 +32,7 @@ jobs:
           target: x86_64-pc-windows-msvc
       - name: Restore benchmark Cargo cache
         id: cargo_cache
+        continue-on-error: true
         uses: pylab-me/esg-action-rust@bf789d29cf91a2e2c4c01f956792ab0c1feab24c # v0.2.2
         with:
           key-prefix: fileark-runtime-benchmark
@@ -48,6 +50,7 @@ jobs:
           Get-CimInstance Win32_ComputerSystem | Select-Object TotalPhysicalMemory | Format-List
           rustc +1.100.1 -Vv
       - name: Build Release benchmark
+        id: build
         shell: pwsh
         run: cargo +1.100.1 build --release --locked --manifest-path benchmarks/runtime-comparison/Cargo.toml
       - name: Measure matched workloads
@@ -65,7 +68,8 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
       - name: Save benchmark Cargo cache
-        if: success() && github.ref == 'refs/heads/benchmark/windows-worker-vs-async' && (steps.cargo_cache.outputs.registry-cache-hit != 'true' || steps.cargo_cache.outputs.target-cache-hit != 'true')
+        continue-on-error: true
+        if: always() && steps.build.outcome == 'success' && steps.cargo_cache.outcome == 'success' && github.ref == 'refs/heads/benchmark/windows-worker-vs-async' && (steps.cargo_cache.outputs.registry-cache-hit != 'true' || steps.cargo_cache.outputs.target-cache-hit != 'true')
         uses: pylab-me/esg-action-rust/save@bf789d29cf91a2e2c4c01f956792ab0c1feab24c # v0.2.2
         with:
           registry-key: ${{ steps.cargo_cache.outputs.registry-key }}
