@@ -268,15 +268,34 @@ fn open_named(p: &Path, directory: bool) -> std::io::Result<File> {
         .open(p)
 }
 
-/// Walk the absolute directory path from its root. Check each component before moving to the next; a missing
-/// component may be created, but a link, non-directory, device namespace, parent step, or uninspectable object
-/// is never accepted. In particular create_dir_all cannot be used here: it can walk through a preexisting junction.
-/// Keep every inspected directory pinned until the caller completes its path-based operation.
-fn directory_chain(path: &Path, create: bool) -> Result<Vec<File>, ArchiveError> {
+/// Walk the absolute directory path from its root, with `root` as the trust boundary. The root chain — `root`
+/// itself and its ancestors — is the destination the user picked (or the temp cache root this process picked):
+/// a junction, a directory symlink or a cloud-files reparse point there resolves as the user arranged it, so
+/// extracting into a junction folder or a OneDrive folder works. Below the root nothing is the user's
+/// arrangement: member directories and any pre-existing junction subdirectory are archive- or planter-shaped,
+/// so a reparse point there fails closed, as do a non-directory, a device namespace, a parent step, or an
+/// uninspectable object anywhere. A missing component may be created; create_dir_all cannot be used for that:
+/// it would walk through a pre-existing junction below the root without checking. Keep every inspected
+/// directory pinned until the caller completes its path-based operation. The pin on a root-chain reparse point
+/// holds the link itself, not its target; swapping a target under a running extraction is the same-user race
+/// this module does not claim to sandbox.
+fn directory_chain(root: &Path, path: &Path, create: bool) -> Result<Vec<File>, ArchiveError> {
+    let root = std::path::absolute(root).map_err(err)?;
     let absolute = std::path::absolute(path).map_err(err)?;
+    // The boundary is lexical: callers build `path` by joining member names onto `root`, so the root's
+    // components must be the path's first components as spelled. Anything else is not below this root.
+    let trusted = root.components().count();
+    let below = absolute
+        .components()
+        .take(trusted)
+        .map(|c| c.as_os_str())
+        .eq(root.components().map(|c| c.as_os_str()));
+    if !below || absolute.components().count() < trusted {
+        return Err(err(crate::i18n::tr("err.archive_destination")));
+    }
     let mut at = PathBuf::new();
     let mut guards = Vec::new();
-    for component in absolute.components() {
+    for (depth, component) in absolute.components().enumerate() {
         match component {
             Component::Prefix(p) => {
                 if !matches!(
@@ -317,7 +336,15 @@ fn directory_chain(path: &Path, create: bool) -> Result<Vec<File>, ArchiveError>
             opened => opened.map_err(err)?,
         };
         let m = file.metadata().map_err(err)?;
-        if !m.is_dir() || m.file_attributes() & 0x400 != 0 {
+        // Reparse points resolve only on the root chain (depth < trusted); below it they fail closed.
+        // A root-chain link's own handle metadata need not report a directory (a junction's does not
+        // reliably), so there the target decides: it must resolve to a directory. A plain component
+        // anywhere, and every component below the root, must itself be a plain directory.
+        let reparse = m.file_attributes() & 0x400 != 0;
+        let plain_dir = m.is_dir() && !reparse;
+        let root_link_dir =
+            depth < trusted && reparse && std::fs::metadata(&at).is_ok_and(|t| t.is_dir());
+        if !plain_dir && !root_link_dir {
             return Err(err(crate::i18n::tr("err.archive_destination")));
         }
         guards.push(file);
@@ -328,9 +355,9 @@ fn directory_chain(path: &Path, create: bool) -> Result<Vec<File>, ArchiveError>
     Ok(guards)
 }
 
-/// Creates a directory without following any existing reparse point in its path.
-pub fn ensure_directory(path: &Path) -> Result<(), ArchiveError> {
-    directory_chain(path, true).map(|_| ())
+/// Creates `path` at or below the trusted `root` without following any reparse point below the root.
+pub fn ensure_directory(root: &Path, path: &Path) -> Result<(), ArchiveError> {
+    directory_chain(root, path, true).map(|_| ())
 }
 
 /// Whether `p` is a plain file and its only name: not a link, and not a hard link sharing a file with another name.
@@ -355,25 +382,30 @@ fn single_file(p: &Path) -> bool {
     single_file_size(p).is_some()
 }
 
-/// A cached file is usable only when every parent directory and the file itself are safe, and the expected
-/// length matches. This check is also used by callers that skip extraction on a cache hit.
-pub fn cached_file(path: &Path, size: u64) -> bool {
+/// A cached file below the trusted `root` is usable only when every parent directory below the root is a
+/// plain directory, the file itself is plain and single-linked, and the expected length matches. The root
+/// chain may resolve through a junction or cloud reparse point, as in `directory_chain`. This check is also
+/// used by callers that skip extraction on a cache hit.
+pub fn cached_file(root: &Path, path: &Path, size: u64) -> bool {
     let Some(parent) = path.parent() else {
         return false;
     };
-    let Ok(_guards) = directory_chain(parent, false) else {
+    let Ok(_guards) = directory_chain(root, parent, false) else {
         return false;
     };
     single_file_size(path) == Some(size)
 }
 
-/// Removes only a plain directory whose complete path is inspectable. The standard Windows recursive remover
-/// does not follow links inside it. Never use an unchecked cache path for recursive cleanup.
+/// Removes a cache or stage directory: its parent is the trusted root (the temp chain and the cache root
+/// above it may resolve through reparse points), but the directory itself must be plain — a junction planted
+/// at the cache root's own name is left alone, never emptied through. The standard Windows recursive remover
+/// does not follow links inside it. Never use an unchecked cache path for recursive cleanup, and never for a
+/// directory nested below a member path: only a direct child of a trusted root.
 pub fn cleanup_directory(path: &Path) {
-    if path.file_name().is_none() {
+    let Some(parent) = path.parent().filter(|_| path.file_name().is_some()) else {
         return;
-    }
-    if let Ok(mut guards) = directory_chain(path, false) {
+    };
+    if let Ok(mut guards) = directory_chain(parent, path, false) {
         // The directory itself must be released to remove it; retain its ancestor guards.
         drop(guards.pop());
         let _ = std::fs::remove_dir_all(path);
@@ -384,17 +416,19 @@ pub fn cleanup_directory(path: &Path) {
 struct Stage(PathBuf, Vec<File>);
 
 impl Stage {
-    fn new(root: &Path) -> Result<Self, ArchiveError> {
+    /// The stage is created in `dest_dir` (at or below the trusted `root`); the caller holds the
+    /// destination's directory guards, so `dest_dir` cannot be swapped for a junction meanwhile.
+    fn new(root: &Path, dest_dir: &Path) -> Result<Self, ArchiveError> {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         for _ in 0..32 {
-            let p = root.join(format!(
+            let p = dest_dir.join(format!(
                 ".fileark-extract-{}-{}",
                 std::process::id(),
                 NEXT.fetch_add(1, Ordering::Relaxed)
             ));
             match std::fs::create_dir(&p) {
                 Ok(()) => {
-                    let guards = directory_chain(&p, false)?;
+                    let guards = directory_chain(root, &p, false)?;
                     return Ok(Self(p, guards));
                 }
                 Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
@@ -427,11 +461,15 @@ pub fn cache_target(root: &Path, path: &str) -> Option<PathBuf> {
 
 /// A safe destination whose leaf does not yet exist. A metadata failure other than NotFound is a refusal, not
 /// license to overwrite. The normalised usable name is the only fallback we accept from unrar.
-fn destination(root: &Path, path: &str) -> Result<(PathBuf, Vec<File>), ArchiveError> {
-    let target =
-        member_target(root, path).ok_or_else(|| err(crate::i18n::tr("err.archive_destination")))?;
+fn destination(
+    root: &Path,
+    dest_dir: &Path,
+    path: &str,
+) -> Result<(PathBuf, Vec<File>), ArchiveError> {
+    let target = member_target(dest_dir, path)
+        .ok_or_else(|| err(crate::i18n::tr("err.archive_destination")))?;
     let parent = target.parent().ok_or_else(|| err(crate::i18n::tr("err.archive_destination")))?;
-    let guards = directory_chain(parent, true)?;
+    let guards = directory_chain(root, parent, true)?;
     match std::fs::symlink_metadata(&target) {
         Err(e) if e.kind() == ErrorKind::NotFound => Ok((target, guards)),
         _ => Err(err(crate::i18n::tr("err.archive_destination"))),
@@ -442,6 +480,7 @@ fn destination(root: &Path, path: &str) -> Result<(PathBuf, Vec<File>), ArchiveE
 /// appeared between the check and the rename, and refuses cross-volume copying. Stage is on the target volume.
 fn publish(
     archive: &Path,
+    root: &Path,
     stage: &Stage,
     path: &str,
     size: u64,
@@ -451,8 +490,8 @@ fn publish(
     use windows::core::HSTRING;
     let made = stage.0.join(usable(path));
     let parent = made.parent().ok_or_else(|| err(crate::i18n::tr("err.archive_link")))?;
-    let _guards = directory_chain(parent, false)?;
-    if !cached_file(&made, size) {
+    let _guards = directory_chain(root, parent, false)?;
+    if !cached_file(root, &made, size) {
         return Err(err(crate::i18n::tr("err.archive_link")));
     }
     inherit_motw(archive, &made);
@@ -572,24 +611,28 @@ pub fn children<'a>(entries: &'a [Entry], parent: &str) -> Vec<&'a Entry> {
 
 /// Extracts member `entry_path` (a file) under a new or empty directory, never publishing links or overwriting.
 pub fn extract(archive: &Path, entry_path: &str, dest_dir: &Path) -> Result<PathBuf, ArchiveError> {
-    extract_member(archive, entry_path, dest_dir, true)
+    extract_member(archive, entry_path, dest_dir, dest_dir, true)
 }
 
 /// Cache use: ordinary members may be published beside earlier members, but never replace any existing leaf.
+/// `root` is the temp cache root (its chain may resolve through reparse points); `dest_dir` is this archive's
+/// directory at or below it and must itself be plain, like every member directory below it.
 pub fn extract_to_cache(
     archive: &Path,
     entry_path: &str,
+    root: &Path,
     dest_dir: &Path,
 ) -> Result<PathBuf, ArchiveError> {
     if cache_target(dest_dir, entry_path).is_none() {
         return Err(err(crate::i18n::tr("err.archive_destination")));
     }
-    extract_member(archive, entry_path, dest_dir, false)
+    extract_member(archive, entry_path, root, dest_dir, false)
 }
 
 fn extract_member(
     archive: &Path,
     entry_path: &str,
+    root: &Path,
     dest_dir: &Path,
     empty: bool,
 ) -> Result<PathBuf, ArchiveError> {
@@ -601,7 +644,7 @@ fn extract_member(
             &[("name", &entry_path)],
         )));
     }
-    let _root = directory_chain(dest_dir, true)?;
+    let _root = directory_chain(root, dest_dir, true)?;
     if empty && std::fs::read_dir(dest_dir).map_err(err)?.next().is_some() {
         return Err(err(crate::i18n::trf(
             "err.extract_not_empty",
@@ -625,11 +668,11 @@ fn extract_member(
                 return Err(err(crate::i18n::tr("err.archive_destination")));
             }
             let size = h.entry().unpacked_size;
-            let (target, _parents) = destination(dest_dir, &path)?;
-            let stage = Stage::new(dest_dir)?;
+            let (target, _parents) = destination(root, dest_dir, &path)?;
+            let stage = Stage::new(root, dest_dir)?;
             // Only a newly created directory is handed to unrar, never the user's extraction tree.
             h.extract_with_base(&stage.0).map_err(fail)?;
-            publish(archive, &stage, &path, size, &target)?;
+            publish(archive, root, &stage, &path, size, &target)?;
             return Ok(target);
         }
         cur = h.skip().map_err(fail)?;
@@ -661,7 +704,7 @@ fn check_password(archive: &Path) -> Result<(), ArchiveError> {
 /// verified regular files with a no-replace rename. Each refused/conflicting member is counted.
 pub fn extract_all(archive: &Path, dest_dir: &Path) -> Result<(), ArchiveError> {
     check_password(archive)?;
-    let _root = directory_chain(dest_dir, true)?;
+    let _root = directory_chain(dest_dir, dest_dir, true)?;
     let fail = |e| rar_err(archive, e);
     let mut cur = with_archive(archive, |a| a.open_for_processing()).map_err(fail)?;
     let mut kept = 0usize;
@@ -679,17 +722,17 @@ pub fn extract_all(archive: &Path, dest_dir: &Path) -> Result<(), ArchiveError> 
             cur = h.skip().map_err(fail)?;
             continue;
         }
-        let Ok((target, _parents)) = destination(dest_dir, &path) else {
+        let Ok((target, _parents)) = destination(dest_dir, dest_dir, &path) else {
             kept += 1;
             cur = h.skip().map_err(fail)?;
             continue;
         };
         let size = h.entry().unpacked_size;
-        let stage = Stage::new(dest_dir)?;
+        let stage = Stage::new(dest_dir, dest_dir)?;
         // RAII removes partial data too, including when a missing volume or password returns an error. Earlier
         // successfully published files already carry their zone mark.
         cur = h.extract_with_base(&stage.0).map_err(fail)?;
-        if publish(archive, &stage, &path, size, &target).is_err() {
+        if publish(archive, dest_dir, &stage, &path, size, &target).is_err() {
             kept += 1;
         }
     }

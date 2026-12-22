@@ -699,24 +699,29 @@ fn archive_error_text_is_the_message_shown() {
 }
 
 #[test]
-fn existing_junction_ancestors_are_refused_without_touching_their_target() {
-    let dir = tmp("junction-parents");
+fn junction_below_the_chosen_root_is_refused_but_the_root_chain_resolves() {
+    let dir = tmp("junction-boundary");
     let rar = rar_of(
         &dir.join("src"),
         &[M::File("docs/a.txt", b"evil"), M::File("ok.txt", b"good")],
     );
+    let mklink = |link: &Path, target: &Path| {
+        let made = std::process::Command::new("cmd.exe")
+            .args(["/c", "mklink", "/J"])
+            .arg(link)
+            .arg(target)
+            .output()
+            .is_ok_and(|o| o.status.success());
+        assert!(made, "mklink /J {} failed", link.display());
+    };
+    // Below the chosen root: a pre-existing junction where a member directory belongs fails closed and
+    // its target is untouched; the plain member beside it still lands.
     let outside = dir.join("outside");
     let out = dir.join("out");
     std::fs::create_dir_all(&outside).unwrap();
     std::fs::create_dir_all(&out).unwrap();
     let junction = out.join("docs");
-    let made = std::process::Command::new("cmd.exe")
-        .args(["/c", "mklink", "/J"])
-        .arg(&junction)
-        .arg(&outside)
-        .output()
-        .is_ok_and(|o| o.status.success());
-    assert!(made, "mklink /J failed");
+    mklink(&junction, &outside);
     let result = extract_all(&rar, &out);
     assert_eq!(
         result.unwrap_err().to_string(),
@@ -725,16 +730,65 @@ fn existing_junction_ancestors_are_refused_without_touching_their_target() {
     assert!(!outside.join("a.txt").exists());
     assert_eq!(std::fs::read(out.join("ok.txt")).unwrap(), b"good");
     assert!(is_link(&junction));
-    // The same junction is also refused as the destination itself and as its parent's parent, including the
-    // single-member cache path. No creation occurs through it, even when the target would be empty.
-    assert!(extract(&rar, r"docs\a.txt", &junction).is_err());
-    assert!(extract_to_cache(&rar, r"docs\a.txt", &junction.join("nested")).is_err());
-    assert!(extract_all(&rar, &junction).is_err());
+    assert!(ensure_directory(&out, &junction).is_err(), "below the root");
+    assert!(
+        !cached_file(&out, &junction.join("a.txt"), 4),
+        "a cache hit never reads through a junction below the root"
+    );
+    // Cache use below a cache root is the same: the per-archive directory and member directories must
+    // be plain, so a junction planted at either name is refused without touching its target.
+    let cache = dir.join("cache");
+    std::fs::create_dir_all(&cache).unwrap();
+    let planted = cache.join("per-archive");
+    mklink(&planted, &outside);
+    assert!(extract_to_cache(&rar, r"docs\a.txt", &cache, &planted).is_err());
     assert!(std::fs::read_dir(&outside).unwrap().next().is_none());
-    cleanup_directory(&junction);
-    assert!(is_link(&junction), "cache cleanup must not enter a link");
-    assert!(outside.is_dir());
-    std::fs::remove_dir(&junction).unwrap();
+    std::fs::remove_dir(&planted).unwrap();
+    std::fs::create_dir_all(cache.join("per-archive")).unwrap();
+    mklink(&cache.join("per-archive").join("docs"), &outside);
+    assert!(extract_to_cache(&rar, r"docs\a.txt", &cache, &cache.join("per-archive")).is_err());
+    assert!(std::fs::read_dir(&outside).unwrap().next().is_none());
+    std::fs::remove_dir(cache.join("per-archive").join("docs")).unwrap();
+    // The root chain itself resolves: the destination the user picked may be a junction (or sit under
+    // one, as a cloud folder does), and extraction lands in its target.
+    let chosen_target = dir.join("chosen-target");
+    std::fs::create_dir_all(&chosen_target).unwrap();
+    let chosen = dir.join("chosen");
+    mklink(&chosen, &chosen_target);
+    let landed = extract(&rar, r"docs\a.txt", &chosen).unwrap();
+    assert_eq!(std::fs::read(&landed).unwrap(), b"evil");
+    assert_eq!(
+        std::fs::read(chosen_target.join("docs").join("a.txt")).unwrap(),
+        b"evil",
+        "written through the chosen junction, into its target"
+    );
+    assert!(
+        cached_file(&chosen, &landed, 4),
+        "the root chain may resolve"
+    );
+    extract_all(&rar, &chosen.join("nested")).unwrap();
+    assert_eq!(
+        std::fs::read(chosen_target.join("nested").join("ok.txt")).unwrap(),
+        b"good",
+        "a destination under a junction ancestor resolves too"
+    );
+    // A temp cache root that is itself a junction resolves the same way.
+    let cache_target_dir = dir.join("cache-target");
+    std::fs::create_dir_all(&cache_target_dir).unwrap();
+    let cache_root = dir.join("cache-root");
+    mklink(&cache_root, &cache_target_dir);
+    let cached =
+        extract_to_cache(&rar, "ok.txt", &cache_root, &cache_root.join("per-archive")).unwrap();
+    assert_eq!(std::fs::read(&cached).unwrap(), b"good");
+    assert!(cache_target_dir.join("per-archive").join("ok.txt").exists());
+    // Cleanup is stricter than extraction: a junction at the cache directory's own name is never
+    // emptied through, even though extracting into it as a chosen root would resolve.
+    cleanup_directory(&chosen);
+    assert!(is_link(&chosen), "cache cleanup must not enter a link");
+    assert!(chosen_target.join("docs").join("a.txt").exists());
+    for link in [&junction, &chosen, &cache_root] {
+        std::fs::remove_dir(link).unwrap();
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -743,14 +797,14 @@ fn staged_publish_never_replaces_a_file_appearing_after_the_check() {
     let dir = tmp("publish-race");
     let rar = fixture(&dir);
     let out = dir.join("out");
-    let _root = directory_chain(&out, true).unwrap();
-    let (target, _parents) = destination(&out, r"docs\a.txt").unwrap();
-    let stage = Stage::new(&out).unwrap();
+    let _root = directory_chain(&out, &out, true).unwrap();
+    let (target, _parents) = destination(&out, &out, r"docs\a.txt").unwrap();
+    let stage = Stage::new(&out, &out).unwrap();
     let staged = stage.0.join(r"docs\a.txt");
     std::fs::create_dir_all(staged.parent().unwrap()).unwrap();
     std::fs::write(&staged, b"hello").unwrap();
     std::fs::write(&target, b"mine").unwrap();
-    assert!(publish(&rar, &stage, r"docs\a.txt", 5, &target).is_err());
+    assert!(publish(&rar, &out, &stage, r"docs\a.txt", 5, &target).is_err());
     assert_eq!(std::fs::read(&target).unwrap(), b"mine");
     let stage_path = stage.0.clone();
     drop(stage);
@@ -767,11 +821,11 @@ fn cached_file_refuses_hard_links_and_wrong_size() {
     let actual = dir.join("actual.txt");
     let alias = dir.join("alias.txt");
     std::fs::write(&actual, b"hello").unwrap();
-    assert!(cached_file(&actual, 5));
-    assert!(!cached_file(&actual, 4));
+    assert!(cached_file(&dir, &actual, 5));
+    assert!(!cached_file(&dir, &actual, 4));
     std::fs::hard_link(&actual, &alias).unwrap();
-    assert!(!cached_file(&actual, 5));
-    assert!(!cached_file(&alias, 5));
+    assert!(!cached_file(&dir, &actual, 5));
+    assert!(!cached_file(&dir, &alias, 5));
     let _ = std::fs::remove_dir_all(&dir);
 }
 

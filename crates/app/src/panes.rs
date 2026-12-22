@@ -1004,7 +1004,7 @@ pub(crate) unsafe fn sidebar_menu(app: *mut App, index: usize, at: Option<POINT>
     let list = (*app).list;
     let tab = nav::cur(app).latest.clone();
     let generation = tab.load(Ordering::Relaxed);
-    let valid = || {
+    let valid = &|| {
         (*app).list == list
             && std::sync::Arc::ptr_eq(&nav::cur(app).latest, &tab)
             && tab.load(Ordering::Relaxed) == generation
@@ -1056,6 +1056,10 @@ pub(crate) unsafe fn sidebar_menu(app: *mut App, index: usize, at: Option<POINT>
             return;
         }
         // The expensive remote probe and undo preparation are only for the explicitly requested provider.
+        // The clipboard sequence is taken before planning the transfer from it: a clipboard changed
+        // while the native menu is open cancels its Paste (and Paste shortcut) pick instead of pasting
+        // other files under this plan's undo record; other picks are not cancelled by it.
+        let paste_seq = crate::context_menu::clipboard_sequence();
         let paste_pairs = if alive && ui::is_fs_path(&target) && commands::clipboard_has_files() {
             list::plan_transfer(&rexplorer_core::dragdrop::clipboard_paths(), &target)
         } else {
@@ -1069,14 +1073,15 @@ pub(crate) unsafe fn sidebar_menu(app: *mut App, index: usize, at: Option<POINT>
             for verb in hide {
                 menu.hide_verb(verb);
             }
-            match list::track_menu_checked(app, menu, &[], pt, extended, &valid) {
-                Ok(Picked::Invoked(verb)) => {
-                    if verb.eq_ignore_ascii_case("paste") {
-                        (*app).undo.record(rexplorer_core::undo::Op::Transfer(paste_pairs));
-                    }
-                    sidebar_changed(app);
+            if let Ok(Picked::Invoked(verb)) =
+                list::track_menu_checked(app, menu, &[], pt, extended, valid, || {
+                    crate::context_menu::clipboard_sequence() == paste_seq
+                })
+            {
+                if verb.eq_ignore_ascii_case("paste") {
+                    (*app).undo.record(rexplorer_core::undo::Op::Transfer(paste_pairs));
                 }
-                _ => {}
+                sidebar_changed(app);
             }
         }
         None

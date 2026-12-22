@@ -1225,10 +1225,10 @@ pub(crate) unsafe fn reset_in(app: *mut App, p: &mut dual::PaneRef, count: usize
     }
     v.slots = vec![UNKNOWN; count];
     v.visible = 0..count;
-    if !v.normal.is_invalid() {
-        if !ImageList_Remove(v.normal, -1).as_bool() || !placeholder(v.normal, v.size) {
-            release_images(v, p.list);
-        }
+    if !v.normal.is_invalid()
+        && (!ImageList_Remove(v.normal, -1).as_bool() || !placeholder(v.normal, v.size))
+    {
+        release_images(v, p.list);
     }
 }
 

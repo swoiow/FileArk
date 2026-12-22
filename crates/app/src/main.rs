@@ -938,6 +938,11 @@ unsafe fn update_now(app: *mut App) {
 }
 
 unsafe fn open_release_page(hwnd: HWND) {
+    // Defense in depth: while FileArk updates are paused, no path opens the upstream release page,
+    // whatever notice state or message brought the caller here.
+    if !rexplorer_core::update::FILEARK_UPDATES_ENABLED {
+        return;
+    }
     let page = HSTRING::from(rexplorer_core::update::RELEASE_PAGE);
     ShellExecuteW(
         Some(hwnd),
@@ -1361,7 +1366,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             }
         }
         WM_UPDATE_FOUND => {
-            if let Some((v, installed)) = UPDATE_FOUND.take(hwnd) {
+            // Drained either way; while updates are paused a found notice is never acted on.
+            if let Some((v, installed)) = UPDATE_FOUND.take(hwnd)
+                && rexplorer_core::update::FILEARK_UPDATES_ENABLED
+            {
                 // Elevated (--elevated), the installer would run elevated from a folder this user can write unelevated.
                 if UPDATE.set(v).is_ok() && installed && !rexplorer_core::elevation::is_elevated() {
                     set_notice(Notice::Install);

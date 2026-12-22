@@ -589,10 +589,12 @@ pub(crate) unsafe fn layout(app: *mut App) {
         scale(chrome.header, dpi),
         scale(chrome.control, dpi),
     );
+    let show_folder_title = (*app).profile.show_folder_title;
+    let bands = crate::layout::header_bands(show_folder_title);
     let need = theme::band(32, 8, dpi)
         + 2 * views::row_px(dpi)
         + windows::Win32::UI::HiDpi::GetSystemMetricsForDpi(SM_CYHSCROLL, dpi);
-    if rc.bottom - sh - th - 2 * hh < need {
+    if rc.bottom - sh - th - bands * hh < need {
         let line = theme::line(dpi);
         nh = nh.min(line + scale(4, dpi));
         hh = hh.min(nh + scale(8, dpi));
@@ -668,13 +670,23 @@ pub(crate) unsafe fn layout(app: *mut App) {
     let lists = [Some((*app).list), crate::dual::other_list(app)]
         .map(|l| l.filter(|&l| IsWindowVisible(l).as_bool()));
     let shown = lists.map(|l| l.and_then(|l| shown_focus_row(l)));
-    (*app).title_rect = RECT {
-        left: pad,
-        top: th + 2 * hh,
-        right: w - pad,
-        bottom: th + 3 * hh,
+    let content_top = th + bands * hh;
+    let title_rect = if show_folder_title {
+        RECT {
+            left: pad,
+            top: th + 2 * hh,
+            right: w - pad,
+            bottom: content_top,
+        }
+    } else {
+        RECT::default()
     };
-    panes::layout(app, th + 3 * hh, rc.bottom - sh, w);
+    let old_title = std::mem::replace(&mut (*app).title_rect, title_rect);
+    if old_title != title_rect {
+        let _ = InvalidateRect(Some((*app).hwnd), Some(&old_title), true);
+        invalidate_title(app);
+    }
+    panes::layout(app, content_top, rc.bottom - sh, w);
     nav::resize_defaults(app, (*app).list, (*app).active);
     if let (Some(list), Some(tab)) = (crate::dual::other_list(app), crate::dual::other_tab(app)) {
         nav::resize_defaults(app, list, tab);
@@ -2275,6 +2287,30 @@ pub(crate) unsafe fn update_status(app: *mut App) {
     let selected = SendMessageW((*app).list, LVM_GETSELECTEDCOUNT, None, None).0 as usize;
     let held = listing(app).map_or(0, |l| l.held.len());
     let mut left = statusbar::summary(count, held, selected, selected_bytes(app, selected));
+    // The content heading is optional, but its useful context remains
+    // available on the existing status strip when the heading is hidden.
+    if !(*app).profile.show_folder_title
+        && let Some(l) = listing(app)
+    {
+        if selected == 0
+            && held == 0
+            && let Some((folders, files)) = l.title_counts()
+            && folders.saturating_add(files) == count as u64
+        {
+            left = title_stats(folders, files);
+        }
+        let density = l.density.unwrap_or_else(|| {
+            crate::layout::Density::resolve(&(*app).profile.density, (*app).profile.compact_view)
+        });
+        if let Some(badge) = crate::presentation::viewbar::badge(
+            l.view_auto,
+            tr("tb.auto_view_label"),
+            tr(crate::presentation::viewbar::density_label_key(density)),
+        ) {
+            left.push_str("  \u{b7}  ");
+            left.push_str(&badge);
+        }
+    }
     if let Some(Source::Shell(l)) = source(app)
         && let Some(e) = &l.denied
     {
@@ -2349,6 +2385,9 @@ pub(crate) fn title_stats(folders: u64, files: u64) -> String {
 /// (`view_auto`), naming the effective density; a manual view choice
 /// clears it and the badge goes with it.
 unsafe fn paint_title(app: *mut App, dc: windows::Win32::Graphics::Gdi::HDC) {
+    if !(*app).profile.show_folder_title {
+        return;
+    }
     use windows::Win32::Graphics::Gdi::{
         DT_CENTER,
         DT_END_ELLIPSIS,

@@ -41,9 +41,11 @@ impl std::error::Error for SettingsError {
 
 type Section = (String, Vec<(String, String)>);
 
-/// The format this build writes: `format=` in settings.ini's `[general]`, in a theme's `[theme]`, and a line of
-/// session.txt and folders.txt. A file without one is format 0 (0.1.x), which format 1 reads as is: 1 only added keys.
-/// A format only ever adds keys; one from a newer build is read for what this build knows and the rest is kept.
+/// The format this build writes: `format=` in settings.ini's `[general]` (covering `[keys]`), in a theme's
+/// `[theme]`, and as the first line of session.txt. folders.txt is not covered by this constant: it carries
+/// its own format (2, for the density field) in the app's session module. A file without one is format 0
+/// (0.1.x), which format 1 reads as is: 1 only added keys. A format here only ever adds keys; one from a
+/// newer build is read for what this build knows and the rest is kept.
 pub const FORMAT: u32 = 1;
 
 /// The format of the data once loaded: the file's own when it is newer, else this build's (older ones are migrated).
@@ -481,6 +483,8 @@ pub struct Profile {
     /// Explorer's "Show files from Office.com".
     pub show_cloud_files: bool,
     pub show_status: bool,
+    /// Optional content heading below the command bar (not the window caption).
+    pub show_folder_title: bool,
     pub preview_handlers: bool,
     pub item_checkboxes: bool,
     /// Hidden items that are also system files (protected) show only when this and `show_hidden` are on.
@@ -536,6 +540,7 @@ impl Profile {
             show_frequent: true,
             show_cloud_files: true,
             show_status: true,
+            show_folder_title: false,
             preview_handlers: true,
             item_checkboxes: false,
             show_protected: false,
@@ -594,6 +599,10 @@ impl Profile {
                 self.show_cloud_files.to_string(),
             ),
             ("show_status".to_string(), self.show_status.to_string()),
+            (
+                "show_folder_title".to_string(),
+                self.show_folder_title.to_string(),
+            ),
             (
                 "preview_handlers".to_string(),
                 self.preview_handlers.to_string(),
@@ -701,6 +710,9 @@ impl Profile {
                     p.show_cloud_files = parse_bool(v).unwrap_or(p.show_cloud_files)
                 }
                 "show_status" => p.show_status = parse_bool(v).unwrap_or(p.show_status),
+                "show_folder_title" => {
+                    p.show_folder_title = parse_bool(v).unwrap_or(p.show_folder_title)
+                }
                 "preview_handlers" => {
                     p.preview_handlers = parse_bool(v).unwrap_or(p.preview_handlers)
                 }

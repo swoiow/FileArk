@@ -236,10 +236,14 @@ impl ContextMenu {
         y: i32,
         extended: bool,
     ) -> Result<Picked> {
-        self.show_in_checked(hwnd, menu, at, x, y, extended, || true)
+        self.show_in_checked(hwnd, menu, at, x, y, extended, || true, || true)
     }
 
     /// Explicit provider with a caller-owned snapshot: reject stale context after any modal loop.
+    /// `valid` is the context itself (tab, selection, place). `paste_current` is consulted only when the
+    /// pick is a paste verb: the caller planned the transfer (and its undo record) from the clipboard as
+    /// it was when the menu was built, so a clipboard changed meanwhile must not paste different files
+    /// under that record — while a copy elsewhere must not cancel an unrelated Open or Properties pick.
     #[allow(clippy::too_many_arguments)]
     pub fn show_in_checked(
         &self,
@@ -250,6 +254,7 @@ impl ContextMenu {
         y: i32,
         extended: bool,
         valid: impl Fn() -> bool,
+        paste_current: impl Fn() -> bool,
     ) -> Result<Picked> {
         if !valid() {
             return Ok(Picked::Cancelled);
@@ -258,7 +263,7 @@ impl ContextMenu {
         if !valid() {
             return Ok(Picked::Cancelled);
         }
-        self.track_checked(hwnd, menu, &prepared, x, y, valid)
+        self.track_checked(hwnd, menu, &prepared, x, y, valid, paste_current)
     }
 
     /// The slow half of `show_in`: asks the shell's handlers and the packaged commands, and inserts their entries.
@@ -290,9 +295,10 @@ impl ContextMenu {
         x: i32,
         y: i32,
     ) -> Result<Picked> {
-        self.track_checked(hwnd, menu, prepared, x, y, || true)
+        self.track_checked(hwnd, menu, prepared, x, y, || true, || true)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn track_checked(
         &self,
         hwnd: HWND,
@@ -301,6 +307,7 @@ impl ContextMenu {
         x: i32,
         y: i32,
         valid: impl Fn() -> bool,
+        paste_current: impl Fn() -> bool,
     ) -> Result<Picked> {
         let Prepared {
             selection,
@@ -363,6 +370,13 @@ impl ContextMenu {
             // Send to's entries have no verb: only then is the Send to folder read.
             let zip = !new && verb.is_empty() && is_send_to_zip(menu, picked);
             if !valid() {
+                return Ok(Picked::Cancelled);
+            }
+            // Paste and Paste shortcut act on the clipboard as it is now, not as the caller planned
+            // for: only these verbs consult the clipboard snapshot, nothing else is cancelled by it.
+            if (verb.eq_ignore_ascii_case("paste") || verb.eq_ignore_ascii_case("pastelink"))
+                && !paste_current()
+            {
                 return Ok(Picked::Cancelled);
             }
             if verb.eq_ignore_ascii_case("properties") && self.scattered_properties()? {

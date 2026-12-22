@@ -484,26 +484,45 @@ fn save_folders_to(p: &Path, s: &mut Session) {
     }
 }
 
-/// The previous user-data format is kept once before any v2 write. Never
-/// truncate a prior backup; if we cannot create one, don't migrate.
+/// The previous user-data format is kept before any v2 write. An existing
+/// backup is trusted only when it holds exactly the bytes about to be
+/// replaced: after a rollback the old binary may have edited folders.txt
+/// again, and an earlier backup may be empty or truncated. A mismatch is
+/// never overwritten; the new copy rotates to `.bak.1`, `.bak.2`, ... (a
+/// bounded run, then the migration is refused rather than writing without
+/// a rollback copy). A candidate that is not a plain file (a link, a
+/// directory) is likewise skipped, never followed.
 fn keep_folders_v1(path: &Path, bytes: &[u8]) -> bool {
     use std::io::Write;
     let backup = path.with_extension("txt.v1.bak");
-    match std::fs::OpenOptions::new().write(true).create_new(true).open(&backup) {
-        Ok(mut file) => {
-            let ok = file.write_all(bytes).and_then(|_| file.sync_all()).is_ok();
-            drop(file);
-            if !ok {
-                let _ = std::fs::remove_file(&backup);
+    for n in 0..=8 {
+        let candidate = if n == 0 {
+            backup.clone()
+        } else {
+            PathBuf::from(format!("{}.{n}", backup.display()))
+        };
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(&candidate) {
+            Ok(mut file) => {
+                let ok = file.write_all(bytes).and_then(|_| file.sync_all()).is_ok();
+                drop(file);
+                if !ok {
+                    let _ = std::fs::remove_file(&candidate);
+                }
+                return ok;
             }
-            ok
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                let same = std::fs::symlink_metadata(&candidate)
+                    .is_ok_and(|m| m.is_file() && !m.is_symlink())
+                    && std::fs::read(&candidate).is_ok_and(|held| held == bytes);
+                if same {
+                    return true;
+                }
+                // Not this file's rollback copy: keep it and rotate.
+            }
+            Err(_) => return false,
         }
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-            // A previous completed migration already made the rollback copy.
-            std::fs::symlink_metadata(&backup).is_ok_and(|m| m.is_file() && !m.is_symlink())
-        }
-        Err(_) => false,
     }
+    false
 }
 
 pub fn load_from(p: &Path) -> Session {
