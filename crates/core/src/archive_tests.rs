@@ -163,7 +163,7 @@ fn dos_names_and_dotted_steps_never_land_anywhere() {
     let _ = std::fs::remove_dir_all(&dir);
     assert_eq!(names, ["ok.txt"], "listed: only the safe member");
     assert_eq!(
-        all.unwrap_err().message(),
+        all.unwrap_err().to_string(),
         crate::i18n::trf("err.extract_kept", &[("count", &10)])
     );
     assert_eq!(one, [true; 4]);
@@ -201,7 +201,7 @@ fn link_entries_are_never_left_behind() {
     let _ = std::fs::remove_dir_all(&dir);
     // All five links: the ones unrar refuses quietly and the ones it makes and we remove.
     assert_eq!(
-        all.unwrap_err().message(),
+        all.unwrap_err().to_string(),
         crate::i18n::trf("err.extract_kept", &[("count", &5)])
     );
     assert!(one.is_err());
@@ -240,20 +240,20 @@ fn encrypted_members_ask_for_the_password_and_take_only_the_right_one() {
     let dir = rar.parent().unwrap().to_path_buf();
     let names: Vec<String> = list(&rar).unwrap().into_iter().map(|e| e.path).collect();
     let plain = extract(&rar, "readme.txt", &dir.join("a")).map(|p| std::fs::read(p).unwrap());
-    let missing = extract(&rar, "secret.txt", &dir.join("b")).map_err(|e| password_needed(&e));
-    let all_missing = extract_all(&rar, &dir.join("none")).map_err(|e| password_needed(&e));
+    let missing = extract(&rar, "secret.txt", &dir.join("b"));
+    let all_missing = extract_all(&rar, &dir.join("none"));
     set_password(&rar, pw("not it"));
-    let all_wrong = extract_all(&rar, &dir.join("none")).map_err(|e| password_needed(&e));
+    let all_wrong = extract_all(&rar, &dir.join("none"));
     let none_written = !dir.join("none").join("readme.txt").exists();
     set_password(&rar, pw("not it"));
-    let wrong = extract(&rar, "secret.txt", &dir.join("c")).map_err(|e| password_needed(&e));
-    let after_wrong = extract(&rar, "secret.txt", &dir.join("d")).map_err(|e| password_needed(&e));
+    let wrong = extract(&rar, "secret.txt", &dir.join("c"));
+    let after_wrong = extract(&rar, "secret.txt", &dir.join("d"));
     set_password(&rar, pw("rexplorer-pw"));
     let right = extract(&rar, "secret.txt", &dir.join("e")).map(|p| std::fs::read(p).unwrap());
     let all = extract_all(&rar, &dir.join("all"));
     let all_secret = std::fs::read(dir.join("all").join("secret.txt"));
     forget_password(&rar);
-    let forgotten = extract(&rar, "secret.txt", &dir.join("f")).map_err(|e| password_needed(&e));
+    let forgotten = extract(&rar, "secret.txt", &dir.join("f"));
     let _ = std::fs::remove_dir_all(&dir);
     assert_eq!(
         names,
@@ -261,42 +261,42 @@ fn encrypted_members_ask_for_the_password_and_take_only_the_right_one() {
         "the names are not encrypted"
     );
     assert_eq!(plain.unwrap(), b"plain");
-    assert_eq!(missing.unwrap_err(), Some(false));
+    assert_eq!(missing.unwrap_err(), ArchiveError::PasswordMissing);
     assert_eq!(
         (all_missing.unwrap_err(), all_wrong.unwrap_err()),
-        (Some(false), Some(true))
+        (ArchiveError::PasswordMissing, ArchiveError::PasswordWrong)
     );
     assert!(
         none_written,
         "Extract all asks before writing the plain member"
     );
-    assert_eq!(wrong.unwrap_err(), Some(true));
+    assert_eq!(wrong.unwrap_err(), ArchiveError::PasswordWrong);
     assert_eq!(
         after_wrong.unwrap_err(),
-        Some(false),
+        ArchiveError::PasswordMissing,
         "a refused password is forgotten"
     );
     assert_eq!(right.unwrap(), b"top secret\r\n");
     assert!(all.is_ok(), "{all:?}");
     assert_eq!(all_secret.unwrap(), b"top secret\r\n");
-    assert_eq!(forgotten.unwrap_err(), Some(false));
+    assert_eq!(forgotten.unwrap_err(), ArchiveError::PasswordMissing);
 }
 
 #[test]
 fn encrypted_headers_ask_before_listing() {
     let rar = fixture_copy("enc-headers.rar", "encheaders");
     let dir = rar.parent().unwrap().to_path_buf();
-    let missing = list(&rar).map_err(|e| password_needed(&e));
+    let missing = list(&rar);
     set_password(&rar, pw("contrasena"));
-    let wrong = list(&rar).map_err(|e| password_needed(&e));
+    let wrong = list(&rar);
     set_password(&rar, pw("contraseña"));
     let names = list(&rar).map(|l| l.into_iter().map(|e| e.path).collect::<Vec<_>>());
     let data = extract(&rar, r"docs\hidden.txt", &dir.join("x")).map(|p| std::fs::read(p).unwrap());
     // Not forget_passwords: tests run side by side and share the store.
     forget_password(&rar);
     let _ = std::fs::remove_dir_all(&dir);
-    assert_eq!(missing.unwrap_err(), Some(false));
-    assert_eq!(wrong.unwrap_err(), Some(true));
+    assert_eq!(missing.unwrap_err(), ArchiveError::PasswordMissing);
+    assert_eq!(wrong.unwrap_err(), ArchiveError::PasswordWrong);
     // "ñ" goes through the ANSI code page: on one without it the password cannot be typed (see with_archive).
     let mut acp = [0u8; 8];
     let mut lost = windows::core::BOOL(0);
@@ -323,7 +323,7 @@ fn passwords_are_wiped() {
 fn only_the_first_volume_opens() {
     assert!(first_volume(VolumeInfo::None).is_ok() && first_volume(VolumeInfo::First).is_ok());
     assert_eq!(
-        first_volume(VolumeInfo::Subsequent).unwrap_err().message(),
+        first_volume(VolumeInfo::Subsequent).unwrap_err().to_string(),
         crate::i18n::tr("err.rar_middle_volume")
     );
 }
@@ -391,8 +391,8 @@ fn multi_volume_middle_or_missing_volume_fails_clearly() {
     let wrote = dir.join("o1").exists();
     let _ = std::fs::remove_dir_all(&dir);
     let want = crate::i18n::tr("err.rar_middle_volume");
-    assert_eq!(l.unwrap_err().message(), want);
-    assert_eq!(x.unwrap_err().message(), want);
+    assert_eq!(l.unwrap_err().to_string(), want);
+    assert_eq!(x.unwrap_err().to_string(), want);
     assert!(!wrote, "nothing written");
 
     // Sizes come from the whole set: listing the set with a gap fails too.
@@ -413,8 +413,8 @@ fn multi_volume_middle_or_missing_volume_fails_clearly() {
         .collect();
     let _ = std::fs::remove_dir_all(&dir);
     let missing = crate::i18n::tr("err.rar_volume_missing");
-    assert_eq!(l.unwrap_err().message(), missing);
-    assert_eq!(x.unwrap_err().message(), missing);
+    assert_eq!(l.unwrap_err().to_string(), missing);
+    assert_eq!(x.unwrap_err().to_string(), missing);
     for (p, n) in left {
         assert!(
             whole.iter().any(|e| e.path.eq_ignore_ascii_case(&p) && e.size == n),
@@ -488,7 +488,7 @@ fn hard_link_and_copy_members_reach_no_other_file() {
     );
     assert!(single_file(Path::new("Cargo.toml")));
     assert_eq!(
-        kept.unwrap_err().message(),
+        kept.unwrap_err().to_string(),
         crate::i18n::trf("err.extract_kept", &[("count", &2)])
     );
     assert_eq!(
@@ -648,7 +648,7 @@ fn a_name_unrar_writes_elsewhere_never_replaces_a_file() {
         "listed: only the member unrar writes under the name shown"
     );
     assert_eq!(
-        all.unwrap_err().message(),
+        all.unwrap_err().to_string(),
         crate::i18n::trf("err.extract_kept", &[("count", &3)])
     );
     assert!(one.is_err());
@@ -683,4 +683,110 @@ fn fuzz_member_paths_never_escape_the_destination() {
     for seed in 0..500 {
         fuzz_check(&crate::fuzz::Rng::new(seed).text(crate::fuzz::TOKENS, 20));
     }
+}
+
+#[test]
+fn archive_error_text_is_the_message_shown() {
+    assert_eq!(
+        ArchiveError::PasswordMissing.to_string(),
+        crate::i18n::tr("err.password_missing")
+    );
+    assert_eq!(
+        ArchiveError::PasswordWrong.to_string(),
+        crate::i18n::tr("err.password_wrong")
+    );
+    assert_eq!(ArchiveError::Failed("boom".into()).to_string(), "boom");
+}
+
+#[test]
+fn existing_junction_ancestors_are_refused_without_touching_their_target() {
+    let dir = tmp("junction-parents");
+    let rar = rar_of(
+        &dir.join("src"),
+        &[M::File("docs/a.txt", b"evil"), M::File("ok.txt", b"good")],
+    );
+    let outside = dir.join("outside");
+    let out = dir.join("out");
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::create_dir_all(&out).unwrap();
+    let junction = out.join("docs");
+    let made = std::process::Command::new("cmd.exe")
+        .args(["/c", "mklink", "/J"])
+        .arg(&junction)
+        .arg(&outside)
+        .output()
+        .is_ok_and(|o| o.status.success());
+    assert!(made, "mklink /J failed");
+    let result = extract_all(&rar, &out);
+    assert_eq!(
+        result.unwrap_err().to_string(),
+        crate::i18n::trf("err.extract_kept", &[("count", &1)])
+    );
+    assert!(!outside.join("a.txt").exists());
+    assert_eq!(std::fs::read(out.join("ok.txt")).unwrap(), b"good");
+    assert!(is_link(&junction));
+    // The same junction is also refused as the destination itself and as its parent's parent, including the
+    // single-member cache path. No creation occurs through it, even when the target would be empty.
+    assert!(extract(&rar, r"docs\a.txt", &junction).is_err());
+    assert!(extract_to_cache(&rar, r"docs\a.txt", &junction.join("nested")).is_err());
+    assert!(extract_all(&rar, &junction).is_err());
+    assert!(std::fs::read_dir(&outside).unwrap().next().is_none());
+    cleanup_directory(&junction);
+    assert!(is_link(&junction), "cache cleanup must not enter a link");
+    assert!(outside.is_dir());
+    std::fs::remove_dir(&junction).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn staged_publish_never_replaces_a_file_appearing_after_the_check() {
+    let dir = tmp("publish-race");
+    let rar = fixture(&dir);
+    let out = dir.join("out");
+    let _root = directory_chain(&out, true).unwrap();
+    let (target, _parents) = destination(&out, r"docs\a.txt").unwrap();
+    let stage = Stage::new(&out).unwrap();
+    let staged = stage.0.join(r"docs\a.txt");
+    std::fs::create_dir_all(staged.parent().unwrap()).unwrap();
+    std::fs::write(&staged, b"hello").unwrap();
+    std::fs::write(&target, b"mine").unwrap();
+    assert!(publish(&rar, &stage, r"docs\a.txt", 5, &target).is_err());
+    assert_eq!(std::fs::read(&target).unwrap(), b"mine");
+    let stage_path = stage.0.clone();
+    drop(stage);
+    assert!(!stage_path.exists());
+    drop(_parents);
+    drop(_root);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn cached_file_refuses_hard_links_and_wrong_size() {
+    let dir = tmp("cache-hardlink");
+    std::fs::create_dir_all(&dir).unwrap();
+    let actual = dir.join("actual.txt");
+    let alias = dir.join("alias.txt");
+    std::fs::write(&actual, b"hello").unwrap();
+    assert!(cached_file(&actual, 5));
+    assert!(!cached_file(&actual, 4));
+    std::fs::hard_link(&actual, &alias).unwrap();
+    assert!(!cached_file(&actual, 5));
+    assert!(!cached_file(&alias, 5));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn cache_names_cannot_alias_unrars_fallback() {
+    let root = Path::new(r"C:\cache");
+    assert_eq!(
+        cache_target(root, "report_.txt"),
+        Some(root.join("report_.txt"))
+    );
+    assert!(cache_target(root, "report?.txt").is_none());
+    assert!(cache_target(root, "../outside.txt").is_none());
+    assert_eq!(
+        member_target(root, "report?.txt"),
+        Some(root.join("report_.txt")),
+        "explicit extract may use the known fallback spelling, but cache keys may not"
+    );
 }

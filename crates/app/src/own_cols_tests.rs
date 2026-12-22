@@ -1,5 +1,13 @@
 use super::*;
 
+fn test_stamp(bytes: u64, modified: u64) -> Stamp {
+    Stamp {
+        bytes,
+        modified,
+        identity: Some((7, 9)),
+    }
+}
+
 fn temp(tag: &str) -> std::path::PathBuf {
     let d = std::env::temp_dir().join(format!("rexplorer-own-cols-{tag}-{}", std::process::id()));
     std::fs::create_dir_all(&d).unwrap();
@@ -71,13 +79,13 @@ fn a_value_shows_for_its_pidl_and_is_asked_once_for_a_row_near_the_screen() {
     let mut h = Hashes::idle(0, Arc::default(), Arc::default());
     assert_eq!(h.show("C:\\A.txt", b"p1", false), None);
     assert!(
-        h.queue.0.lock().unwrap().is_empty(),
+        h.queue.0.lock().unwrap().columns.is_empty(),
         "a row far from the screen asks nothing"
     );
     assert_eq!(h.show("C:\\A.txt", b"p1", true), None);
     assert_eq!(h.show("C:\\A.txt", b"p1", true), None);
     assert_eq!(
-        h.queue.0.lock().unwrap().len(),
+        h.queue.0.lock().unwrap().columns.len(),
         1,
         "asked once until answered"
     );
@@ -85,8 +93,9 @@ fn a_value_shows_for_its_pidl_and_is_asked_once_for_a_row_near_the_screen() {
     h.answered(Found {
         path: "C:\\A.txt".into(),
         pidl: b"p1".to_vec(),
-        stamp: Some((1, 2)),
+        stamp: Some(test_stamp(1, 2)),
         value: v.clone(),
+        generation: h.cancel.clone(),
     });
     assert_eq!(h.show("C:\\A.txt", b"p1", true), Some(v.clone()));
     assert_eq!(h.fresh("C:\\A.txt", b"p1"), Some(v.clone()));
@@ -95,14 +104,14 @@ fn a_value_shows_for_its_pidl_and_is_asked_once_for_a_row_near_the_screen() {
         None,
         "case-sensitive directories can hold both names"
     );
-    // Reloaded with another PIDL (size or time changed, or not): the old value shows while it is checked.
-    h.queue.0.lock().unwrap().clear();
-    assert_eq!(h.show("C:\\A.txt", b"p2", true), Some(v.clone()));
+    // Reloaded with another PIDL (size or time changed, or not): pending until checked.
+    h.queue.0.lock().unwrap().columns.clear();
+    assert_eq!(h.show("C:\\A.txt", b"p2", true), None);
     assert_eq!(h.fresh("C:\\A.txt", b"p2"), None);
-    let asks = std::mem::take(&mut *h.queue.0.lock().unwrap());
+    let asks = std::mem::take(&mut h.queue.0.lock().unwrap().columns);
     assert_eq!(
         asks[0].prev,
-        Some(((1, 2), v)),
+        Some((test_stamp(1, 2), v)),
         "the check carries the size and time it was read at"
     );
     // Gone to another folder: nothing asked stays queued or asked.
@@ -110,7 +119,9 @@ fn a_value_shows_for_its_pidl_and_is_asked_once_for_a_row_near_the_screen() {
     let cancel = h.cancel.clone();
     h.cancel_all();
     assert!(
-        cancel.load(Ordering::SeqCst) && h.queue.0.lock().unwrap().is_empty() && h.asked.is_empty()
+        cancel.load(Ordering::SeqCst)
+            && h.queue.0.lock().unwrap().columns.is_empty()
+            && h.asked.is_empty()
     );
     assert!(
         !h.cancel.load(Ordering::SeqCst),
@@ -176,4 +187,117 @@ fn copy_text_is_the_digest_alone_or_one_line_per_file() {
         format!("{}  a\r\n{}  b c\r\n", "01".repeat(32), "02".repeat(32))
     );
     assert_eq!(copy_text(&[]), "");
+}
+
+#[test]
+fn column_admission_bounds_queued_and_in_flight_requests() {
+    let mut h = Hashes::idle(1, Arc::default(), Arc::default());
+    for i in 0..MAX_ASKED * 3 {
+        h.show(&format!("C:\\file-{i}"), b"p", true);
+    }
+    assert_eq!(h.asked.len(), MAX_ASKED);
+    assert_eq!(h.queue.0.lock().unwrap().columns.len(), MAX_ASKED);
+    let ask = h.queue.0.lock().unwrap().columns.pop().unwrap();
+    h.show("C:\\another", b"p", true);
+    assert_eq!(
+        h.asked.len(),
+        MAX_ASKED,
+        "worker owns popped reservation until reply"
+    );
+    let retired = ask.cancel.clone();
+    h.cancel_all();
+    h.show(&ask.path, b"new", true);
+    h.answered(Found {
+        path: ask.path.clone(),
+        pidl: ask.pidl,
+        stamp: None,
+        value: Value::Digest([1; 32]),
+        generation: retired,
+    });
+    assert!(
+        h.asked.contains_key(&ask.path),
+        "old generation must not remove new reservation"
+    );
+    assert!(h.known.is_empty());
+    assert_eq!(h.asked.len(), 1);
+    h.cancel_all();
+    h.show("C:\\large", &vec![0; MAX_ASKED_BYTES + 1], true);
+    assert!(
+        h.asked.is_empty(),
+        "byte guard independently limits admission"
+    );
+}
+
+#[test]
+fn copy_owner_cancels_old_result_and_cannot_be_confused_by_reused_window() {
+    let mut s = CopyState::default();
+    let old = s.begin(1, 111);
+    assert_eq!(s.publish(&old, 1, vec![("old".into(), [1; 32])]), Some(1));
+    let new = s.begin(2, 222);
+    assert!(old.load(Ordering::SeqCst));
+    assert!(s.take(1).is_none());
+    assert!(s.publish(&old, 1, Vec::new()).is_none());
+    assert!(!s.cancel(1));
+    assert_eq!(s.publish(&new, 1, vec![("new".into(), [2; 32])]), Some(2));
+    let result = s.take(2).unwrap();
+    assert_eq!(result.sequence, 222);
+    assert_eq!(result.digests[0].0, "new");
+    assert!(s.take(2).is_none());
+    let reused = s.begin(2, 333);
+    assert!(s.publish(&new, 1, Vec::new()).is_none());
+    assert!(s.cancel(2));
+    assert!(reused.load(Ordering::SeqCst));
+}
+
+#[test]
+fn copy_work_is_prioritized_and_batch_partial_result_names_the_file() {
+    let mut h = Hashes::idle(0, Arc::default(), Arc::default());
+    h.show("C:\\column", b"p", true);
+    let ticket = Arc::new(AtomicBool::new(false));
+    h.submit_copy(CopyJob {
+        ticket: ticket.clone(),
+        files: Vec::new(),
+    });
+    h.show("C:\\another", b"p", true);
+    assert!(
+        matches!(next(&h.queue, &h.stop), Some(Work::Copy(job)) if Arc::ptr_eq(&job.ticket, &ticket))
+    );
+    assert!(matches!(next(&h.queue, &h.stop), Some(Work::Column(_))));
+    assert_eq!(
+        batch_text(&[("one".into(), [1; 32])], 2),
+        format!("{}  one\r\n", "01".repeat(32))
+    );
+}
+
+#[test]
+fn digest_of_a_changed_file_is_not_published() {
+    let value = Value::Digest([8; 32]);
+    assert_eq!(
+        checked_value(
+            value.clone(),
+            Some(test_stamp(1, 1)),
+            Some(test_stamp(1, 2))
+        ),
+        (Value::Unreadable(io::ErrorKind::InvalidData), None)
+    );
+    let replaced = Stamp {
+        identity: Some((7, 10)),
+        ..test_stamp(1, 1)
+    };
+    assert_eq!(
+        checked_value(value.clone(), Some(test_stamp(1, 1)), Some(replaced)),
+        (Value::Unreadable(io::ErrorKind::InvalidData), None)
+    );
+    assert_eq!(
+        checked_value(value.clone(), Some(test_stamp(1, 1)), None),
+        (Value::Unreadable(io::ErrorKind::InvalidData), None)
+    );
+    assert_eq!(
+        checked_value(
+            value.clone(),
+            Some(test_stamp(1, 1)),
+            Some(test_stamp(1, 1))
+        ),
+        (value, Some(test_stamp(1, 1)))
+    );
 }

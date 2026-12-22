@@ -60,3 +60,43 @@ fn doc_code_dominance_needs_a_long_list_for_compact_details() {
     );
     assert_eq!(classify(comp(100, 0, 59)), None, "59 % does not dominate");
 }
+
+#[test]
+fn streamed_add_matches_of_and_thresholds() {
+    // The live-listing callers stream names through `add` one at a time;
+    // the counts (and therefore the 12/40/60 % thresholds) must be exactly
+    // what measuring a collected list gave.
+    let names: Vec<String> = (0..40)
+        .map(|i| {
+            if i < 24 {
+                format!(r"C:\p\f{i}.rs")
+            } else {
+                format!(r"C:\p\f{i}.bin")
+            }
+        })
+        .collect();
+    let mut streamed = Composition::default();
+    for n in &names {
+        streamed.add(n);
+    }
+    assert_eq!(streamed, Composition::of(names.iter().map(|n| n.as_str())));
+    assert_eq!(streamed, comp(40, 0, 24));
+    assert_eq!(
+        classify(streamed).map(|s| s.view),
+        Some(View::Details),
+        "24/40 = 60 % at the compact floor, streamed or collected"
+    );
+}
+
+#[test]
+fn cached_family_can_be_removed_and_replaced() {
+    let mut c = Composition::default();
+    c.add_family(FileFamily::of_name("report.PDF"));
+    c.add_family(FileFamily::of_name("photo.JPG"));
+    c.remove_family(FileFamily::DocCode);
+    c.add_family(FileFamily::of_name("report.bin"));
+    assert_eq!(c, comp(2, 1, 0));
+    c.remove_family(FileFamily::Media);
+    c.remove_family(FileFamily::Other);
+    assert_eq!(c, Composition::default());
+}

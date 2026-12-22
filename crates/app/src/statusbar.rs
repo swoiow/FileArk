@@ -70,7 +70,7 @@ fn scale(v: i32, dpi: u32) -> i32 {
 }
 
 /// The bar's height at display `dpi`: the layout solver's status band.
-/// Band height from injected measurements: pure, mockable in tests (see `views::row_px_with`).
+/// Band height from injected measurements: pure, mockable in tests (see the density solver in `layout`).
 pub fn height_with(dpi: u32, font_em: f32, measured_line: i32) -> i32 {
     let s = crate::layout::spacing(0, font_em, measured_line, crate::layout::Density::Balanced);
     crate::layout::chrome(800, font_em, &s).status * dpi as i32 / 96

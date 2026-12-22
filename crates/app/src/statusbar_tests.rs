@@ -146,7 +146,7 @@ fn view_buttons_stay_clear_of_the_texts_run_their_view_and_are_accessible() {
             set_text(
                 sb,
                 "12 items, 3 selected, 4.5 MB",
-                "default  \u{b7}  rexplorer 1.0.0 is out",
+                "default  \u{b7}  FileArk 1.0.0 is out",
             );
             set_view_buttons(sb, true, Some(0));
             let st = &*state(sb);

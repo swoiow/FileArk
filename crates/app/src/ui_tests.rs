@@ -268,3 +268,10 @@ fn f6_cycles_two_lists() {
         "Shift+F6 from the second list goes back to the first"
     );
 }
+
+#[test]
+fn title_subtitle_is_the_folder_file_split() {
+    // The design content head, not the status bar's "N items" repeated.
+    assert_eq!(super::title_stats(1, 0), "1 folder \u{b7} 0 files");
+    assert_eq!(super::title_stats(3, 12), "3 folders \u{b7} 12 files");
+}

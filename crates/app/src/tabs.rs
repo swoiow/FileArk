@@ -1,4 +1,10 @@
-//! Custom-drawn tab strip of pill-shaped tabs, window class "RexTabs".
+//! Custom-drawn tab strip, window class "RexTabs". Tab geometry follows the
+//! design v0.4/v0.5 prototype: 3 DIP between tabs, 12 DIP padding, tab
+//! min-width 132 (90 in a narrow window), the active tab on the surface
+//! colour with a border. Two as-built deviations stay: the single micro
+//! radius 3 (the prototype's square active tab predates that decision) and
+//! the All-button overflow with an equal-width cap, which the prototype
+//! does not model.
 //! The parent receives WM_NOTIFY with an `NmTab` (TN_SELECT / TN_CLOSE / TN_NEW); it owns adding and removing tabs.
 
 use std::ffi::c_void;
@@ -74,7 +80,7 @@ fn scale(px: i32, dpi: u32) -> i32 {
 }
 
 /// The strip's height at display `dpi`: the layout solver's tabs band.
-/// Band height from injected measurements: pure, mockable in tests (see `views::row_px_with`).
+/// Band height from injected measurements: pure, mockable in tests (see the density solver in `layout`).
 pub fn height_with(dpi: u32, font_em: f32, measured_line: i32) -> i32 {
     let s = crate::layout::spacing(0, font_em, measured_line, crate::layout::Density::Balanced);
     crate::layout::chrome(800, font_em, &s).tabs * dpi as i32 / 96
@@ -108,14 +114,18 @@ pub struct TabLayout {
     extra: i32,
     h: i32,
     close: i32,
+    /// Text/close padding inside a tab slot (design: 12 DIP).
     pad: i32,
+    /// Gap between neighbouring tab pills (design: 3 DIP).
+    gap: i32,
     new_w: i32,
     all: bool,
 }
 
 /// The strip's layout at display `dpi` and `pct` percent text size: the + button (36) after the tabs, tab widths
-/// equal from 80 up to 180 (220 at large text), and when `count` tabs do not fit at 80 the All button (36) before +
-/// and as many whole tabs as fit, `first` moved the least that shows `active`.
+/// equal from the design min-width (132, or 90 when the window is at most 850 DIP wide) up to 180 (220 at large
+/// text), and when `count` tabs do not fit at the minimum the All button (36) before + and as many whole tabs as
+/// fit, `first` moved the least that shows `active`.
 pub fn layout_at(
     count: usize,
     width: i32,
@@ -126,7 +136,11 @@ pub fn layout_at(
 ) -> TabLayout {
     let new_w = scale(36, dpi);
     let grow = 32 * (pct as i32 - 100) / 100;
-    let (max_w, min_w) = (scale((180 + grow).clamp(180, 220), dpi), scale(80, dpi));
+    let narrow = width * 96 / dpi.max(1) as i32 <= 850;
+    let (max_w, min_w) = (
+        scale((180 + grow).clamp(180, 220), dpi),
+        scale(if narrow { 90 } else { 132 }, dpi),
+    );
     let all = count > 0 && width - new_w < count as i32 * min_w;
     let room = (width - new_w - if all { new_w } else { 0 }).max(0);
     let shown = if all {
@@ -150,7 +164,8 @@ pub fn layout_at(
         extra,
         h: height(dpi),
         close: scale(24, dpi),
-        pad: scale(6, dpi),
+        pad: scale(12, dpi),
+        gap: scale(3, dpi),
         new_w,
         all,
     }
@@ -219,7 +234,24 @@ impl TabLayout {
         }
     }
 
-    /// The close button: a square 6 px from the tab's trailing edge.
+    /// The painted tab inside its slot: full band height (the design's
+    /// stretched tab), inset by half the 3 DIP gap on each side it shares
+    /// with a neighbour; the first shown tab is flush with the strip edge.
+    pub fn pill_rect(&self, i: usize) -> RECT {
+        let r = self.rect(i);
+        if r.right == r.left {
+            return r;
+        }
+        let left_inset = if i == self.first { 0 } else { self.gap / 2 };
+        RECT {
+            left: r.left + left_inset,
+            top: r.top,
+            right: r.right - (self.gap - self.gap / 2),
+            bottom: r.bottom,
+        }
+    }
+
+    /// The close button: a square one padding (12 DIP) from the tab's trailing edge.
     pub fn close_rect(&self, i: usize) -> RECT {
         let r = self.rect(i);
         if r.right == r.left {
@@ -991,35 +1023,29 @@ unsafe fn draw(dc: HDC, s: &State, lay: &TabLayout, dpi: u32, cw: i32, ch: i32) 
     let pad = scale(12, dpi);
     let radius = theme::pill_radius(dpi);
     let m = scale(4, dpi);
-    // Each tab is a pill inset in its slot: active = surface, hovered = the hover fill, others transparent.
-    let pill = |r: &RECT| RECT {
-        left: r.left + m / 2,
-        top: r.top + m,
-        right: r.right - m / 2,
-        bottom: r.bottom - m,
-    };
+    // Each tab fills its slot's height with the design's 3 DIP gap to its
+    // neighbours (TabLayout::pill_rect): active = surface with a border,
+    // hovered = the hover fill, others transparent on the strip. Bold
+    // title + primary text carry the active state with the surface; there
+    // is no separate accent mark (design v0.4).
     let fmt = DT_END_ELLIPSIS | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX;
     let glyph_fmt = DT_CENTER | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX;
 
     for (i, title) in s.titles.iter().enumerate().filter(|(i, _)| lay.is_shown(*i)) {
         let r = lay.rect(i);
-        let p = pill(&r);
+        let p = lay.pill_rect(i);
         let is_active = i == s.active;
         let hovered = matches!(s.hover, Hit::Tab(j) | Hit::Close(j) if j == i);
         if is_active {
             theme::fill_round(dc, &p, t.surface, radius);
-            // Surface and background are the same color in a contrast theme: the pill needs an edge.
+            // The design's border token; in a contrast theme surface and
+            // background are the same color, so the edge takes the text
+            // color at double width there.
             if t.contrast.is_some() {
                 theme::outline_round(dc, &p, t.text, radius, scale(2, dpi));
+            } else {
+                theme::outline_round(dc, &p, t.border, radius, scale(1, dpi).max(1));
             }
-            // The active mark: an accent line 2 px high along the pill's lower edge, 12 px in from both ends.
-            let line = RECT {
-                left: p.left + pad,
-                top: p.bottom - scale(2, dpi).max(1),
-                right: p.right - pad,
-                bottom: p.bottom,
-            };
-            fill(dc, &line, t.accent);
         } else if hovered {
             theme::fill_round(dc, &p, theme::hover(t), radius);
             theme::hot_outline(dc, &p, t, radius, dpi);

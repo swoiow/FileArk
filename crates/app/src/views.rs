@@ -1,7 +1,8 @@
 //! List views (details, icons, thumbnails), the icon-view image list fed by the thumbs worker, and icon themes.
 //! Icon and thumbnail images are rendered on the thumbs worker; the UI thread only copies finished bitmaps.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 
 use rexplorer_core::icons::{self, IconTheme};
 use rexplorer_core::images::ImageCache;
@@ -147,6 +148,16 @@ impl View {
     pub fn of_command(cmd: u16) -> Option<View> {
         Self::COMMANDS.iter().find(|c| c.1 == cmd).map(|c| c.0)
     }
+
+    /// The grid family the view toolbar's Details/Grid segment reports:
+    /// the icon views. Tiles/Content are tile rows and List/Small are
+    /// text rows; neither side of the segment claims them.
+    pub fn is_grid(self) -> bool {
+        matches!(
+            self,
+            View::Medium | View::Icons | View::Thumbnails | View::ExtraLarge
+        )
+    }
 }
 
 /// The header positions a tile shows under its name (Tiles: two, Content: three), from `ncols` header columns.
@@ -254,13 +265,45 @@ pub(crate) unsafe fn on_ctrl_wheel(app: *mut App, delta: i16) {
 
 const UNKNOWN: i32 = -1;
 const REQUESTED: i32 = -2;
+/// Rendering failed (the worker's terminal `None` outcome): the placeholder
+/// stays and the row is not re-requested while it remains in the window —
+/// an immediate UNKNOWN would re-ask on the next paint and spin on a file
+/// that cannot render. Leaving the window (scroll away and back) or a
+/// reset returns it to UNKNOWN, which is the retry.
+const FAILED: i32 = -3;
+
+/// Slot after a failed outcome lands: only a row still waiting moves.
+fn slot_after_failure(slot: i32) -> i32 {
+    if slot == REQUESTED { FAILED } else { slot }
+}
+
+/// A failed row retries when it leaves the rendered window. Pending rows
+/// retain their attempt until the worker really terminates it.
+fn slot_after_leaving_window(slot: i32) -> i32 {
+    if slot == FAILED { UNKNOWN } else { slot }
+}
 const LOOKAHEAD: i32 = 16;
-// shortcut: past this many images the list is wiped and visible items re-added (cache hits); a ring of slots would avoid the flash
 const TALL_MAX: i32 = 1500;
 
-/// Images the normal list may hold before it is wiped: about 96 MB of pixels, so big sizes hold fewer.
-fn max_images(size: i32) -> i32 {
-    ((96 << 20) / (size * size * 4).max(1)).clamp(64, 1500)
+/// The target pane's resolved density, independent of keyboard focus.
+unsafe fn pane_density(app: *mut App, tab: usize) -> crate::layout::Density {
+    if let Some(Source::Shell(l)) = nav::source_of(app, tab)
+        && let Some(density) = l.density
+    {
+        return density;
+    }
+    crate::layout::Density::resolve(&(*app).profile.density, (*app).profile.compact_view)
+}
+
+/// Source kinds rendered by the native ListView. Home replaces the focused
+/// ListView with its own page, but when lent/unfocused it may show rows.
+unsafe fn wants_images(app: *mut App, tab: usize, view: View, home_page: bool) -> bool {
+    view.px() > 0
+        && match nav::source_of(app, tab) {
+            Some(Source::Shell(l)) => !home_page || !nav::is_home(l),
+            Some(Source::Archive(_) | Source::Search(_) | Source::Sftp(_)) => true,
+            _ => false,
+        }
 }
 
 struct ThemeIcons {
@@ -277,8 +320,18 @@ pub(crate) struct Views {
     /// LVSIL_NORMAL list for the icon views; index 0 is the transparent placeholder.
     normal: HIMAGELIST,
     size: i32,
-    /// Image index per item of the active listing, or UNKNOWN / REQUESTED.
+    /// Image index per item of the active listing, or UNKNOWN / REQUESTED / FAILED.
     slots: Vec<i32>,
+    /// This pane's image-budget quota in bytes (0 = released/hidden).
+    quota: u64,
+    /// Current attempt per pending row. The worker's reservations, not this
+    /// map, account actual live queued/active/result resources.
+    pending: HashMap<usize, thumbs::Attempt>,
+    failed: HashSet<usize>,
+    /// Image-list index minus one -> the row currently owning the slot.
+    owners: Vec<usize>,
+    visible: Range<usize>,
+    retry_images: bool,
     /// Goes into the high bits of each request id, so deliveries for an older listing are recognised.
     token: usize,
     /// Bytes of archive members this listing's thumbnails have asked to extract (archive_view::VIEW_MAX).
@@ -314,7 +367,13 @@ impl Views {
             thumbs: None,
             row_icons: None,
             own: Default::default(),
-            cache: ImageCache::new(512),
+            quota: 0,
+            pending: HashMap::new(),
+            failed: HashSet::new(),
+            owners: Vec::new(),
+            visible: 0..0,
+            retry_images: false,
+            cache: ImageCache::new(0),
             icon_theme: None,
             small: HIMAGELIST::default(),
             tall: HIMAGELIST::default(),
@@ -337,35 +396,50 @@ impl Views {
     }
 }
 
-/// The profile's `compact_view`, for the list's row images and the sidebar's rows (see `folder_options::sync`).
-pub(crate) static COMPACT: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
+/// Resolved profile density for the sidebar and shared chrome. File rows
+/// and grids instead resolve the listing's override for their own pane.
+static PROFILE_DENSITY: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(1);
 
-/// A file or sidebar row at display `dpi` in physical px: the layout solver's row
-/// height (max(line, icon) + 2*paddingY + border) for the current density, so rows,
-/// regions and columns share one spacing authority instead of a second formula here.
-/// Row height in physical px from injected measurements: pure, mockable in tests.
-/// `font_em` and `measured_line` are logical px; production measures them at the boundary
-/// (`row_px`), tests pass fixed values so geometry never depends on the machine's fonts.
-pub(crate) fn row_px_with(dpi: u32, font_em: f32, measured_line: i32, compact: bool) -> i32 {
-    let s = crate::layout::spacing(
-        0,
-        font_em,
-        measured_line,
-        crate::layout::Density::from_compact(compact),
-    );
+pub(crate) fn set_profile_density(density: crate::layout::Density) {
+    use crate::layout::Density;
+    let value = match density {
+        Density::Compact => 0,
+        Density::Balanced => 1,
+        Density::Gallery => 2,
+        Density::Roomy => 3,
+    };
+    PROFILE_DENSITY.store(value, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn profile_density() -> crate::layout::Density {
+    use crate::layout::Density;
+    match PROFILE_DENSITY.load(std::sync::atomic::Ordering::Relaxed) {
+        0 => Density::Compact,
+        2 => Density::Gallery,
+        3 => Density::Roomy,
+        _ => Density::Balanced,
+    }
+}
+
+/// Row height in physical pixels from injected logical measurements.
+fn row_px_for(dpi: u32, font_em: f32, measured_line: i32, density: crate::layout::Density) -> i32 {
+    let s = crate::layout::spacing(0, font_em, measured_line, density);
     (s.row_height * dpi as i32 + 48) / 96
 }
 
-pub(crate) fn row_px(dpi: u32) -> i32 {
-    let compact = COMPACT.load(std::sync::atomic::Ordering::Relaxed);
-    row_px_with(
+fn measured_row_px(dpi: u32, density: crate::layout::Density) -> i32 {
+    row_px_for(
         dpi,
         theme::font_em(),
         theme::line(dpi) * 96 / dpi.max(1) as i32,
-        compact,
+        density,
     )
 }
+
+pub(crate) fn row_px(dpi: u32) -> i32 {
+    measured_row_px(dpi, profile_density())
+}
+
 /// Small icon size in 96-DPI pixels.
 const SMALL: i32 = 16;
 /// What the list adds to its image height for a row, in pixels.
@@ -398,7 +472,8 @@ pub(crate) unsafe fn rebuild_tall_in(app: *mut App, p: &mut dual::PaneRef) {
     // size.
     let dpi = GetDpiForWindow((*app).hwnd);
     let w = SMALL * dpi as i32 / 96;
-    let tall = ImageList_Create(w, (row_px(dpi) - ROW_PAD).max(w), ILC_COLOR32, 64, 64);
+    let h = (measured_row_px(dpi, pane_density(app, p.tab)) - ROW_PAD).max(w);
+    let tall = ImageList_Create(w, h, ILC_COLOR32, 64, 64);
     let old = std::mem::replace(&mut p.views.tall, tall);
     p.views.tall_index.clear();
     SendMessageW(
@@ -409,6 +484,29 @@ pub(crate) unsafe fn rebuild_tall_in(app: *mut App, p: &mut dual::PaneRef) {
     );
     if !old.is_invalid() {
         let _ = ImageList_Destroy(Some(old));
+    }
+}
+
+/// Apply a changed folder/profile density only when the target pane's row
+/// height really changes; otherwise preserve its native icon cache.
+pub(crate) unsafe fn refresh_row_density(app: *mut App) {
+    let lists = [Some((*app).list), dual::other_list(app)];
+    let dpi = GetDpiForWindow((*app).hwnd);
+    let w = SMALL * dpi as i32 / 96;
+    for list in lists.into_iter().flatten() {
+        let Some(mut p) = dual::pane_of(app, list) else {
+            continue;
+        };
+        if p.views.small.is_invalid() {
+            continue;
+        }
+        let wanted = (measured_row_px(dpi, pane_density(app, p.tab)) - ROW_PAD).max(w);
+        let (mut old_w, mut old_h) = (0, 0);
+        let _ = ImageList_GetIconSize(p.views.tall, Some(&mut old_w), Some(&mut old_h));
+        if p.views.tall.is_invalid() || (old_w, old_h) != (w, wanted) {
+            rebuild_tall_in(app, &mut p);
+            let _ = InvalidateRect(Some(list), None, false);
+        }
     }
 }
 
@@ -697,8 +795,14 @@ pub(crate) unsafe fn init(app: *mut App) {
             set_small_source(app, list);
         }
     }
-    apply(app);
-    start_icon_export(a.hwnd, &a.theme);
+    if (*app).dual.as_ref().is_some_and(|d| !d.on) {
+        // F9 is creating a second, not-yet-visible control. Allocate only
+        // when show_other supplies the actual source and active-pair quota.
+        set_control_view(app);
+    } else {
+        apply(app);
+    }
+    start_icon_export((*app).hwnd, &(*app).theme);
 }
 
 /// While the theme uses `icon_theme=default`, exports Windows' own icon for every registered extension in the
@@ -784,7 +888,11 @@ pub(crate) unsafe fn theme_icon_for(v: &mut Views, name: &str, folder: bool) -> 
 /// Re-solves icon pitch for the list's current width (resize, pane split):
 /// geometry only, no image-list reset, so thumbnails and scroll survive.
 pub(crate) unsafe fn resize_grid(app: *mut App, list: HWND) {
-    let view = (*app).views.view;
+    let Some(p) = dual::pane_of(app, list) else {
+        return;
+    };
+    let view = p.views.view;
+    let density = pane_density(app, p.tab);
     if view.px() == 0 || matches!(view, View::Tiles | View::Content) {
         return;
     }
@@ -795,8 +903,6 @@ pub(crate) unsafe fn resize_grid(app: *mut App, list: HWND) {
     if rc.right <= 0 {
         return;
     }
-    let density =
-        crate::layout::Density::from_compact(COMPACT.load(std::sync::atomic::Ordering::Relaxed));
     let min_tile =
         view.px() + 2 * crate::layout::spacing(0, theme::font_em(), 0, density).card_pad_x;
     let grid = crate::layout::grid(
@@ -817,9 +923,138 @@ pub(crate) unsafe fn resize_grid(app: *mut App, list: HWND) {
 
 /// Switches the list to `view` without saving it (a folder opening in the view it remembers).
 pub(crate) unsafe fn show_view(app: *mut App, view: View) {
+    // Also re-apply the same icon view when its images were released while
+    // hidden (`release_images`): apply recreates the normal list then.
     if (*app).views.view != view {
         (*app).views.view = view;
         apply(app);
+    }
+}
+
+/// Invalidates the pane's pending work before detaching the native list.
+fn invalidate_images(v: &mut Views) {
+    let retired = v.token;
+    v.renew_token();
+    v.pending.clear();
+    v.failed.clear();
+    v.owners.clear();
+    v.visible = 0..v.slots.len();
+    v.retry_images = false;
+    v.member_bytes = 0;
+    if let Some(t) = &v.thumbs {
+        t.invalidate();
+    }
+    // An already-queued old result is no longer needed. Work racing between
+    // invalidate and its post is also rejected by the worker's generation.
+    if retired != 0 {
+        thumbs::DONE.forget_where(|d| d.id >> 32 == retired);
+    }
+    v.slots.fill(UNKNOWN);
+}
+
+/// Frees a pane's normal list/cache, keeps its logical view and row count.
+/// Invalidations leave active-render and mailbox reservations with their owner.
+pub(crate) unsafe fn release_images(v: &mut Views, list: HWND) {
+    invalidate_images(v);
+    let old = std::mem::take(&mut v.normal);
+    v.size = 0;
+    v.quota = 0;
+    v.cache.clear();
+    v.cache.set_capacity(0);
+    if !old.is_invalid() {
+        SendMessageW(
+            list,
+            LVM_SETIMAGELIST,
+            Some(WPARAM(LVSIL_NORMAL as usize)),
+            Some(LPARAM(0)),
+        );
+        let _ = ImageList_Destroy(Some(old));
+    }
+}
+
+/// Reserve one transparent placeholder before the ListView sees the native list.
+unsafe fn placeholder(list: HIMAGELIST, size: i32) -> bool {
+    let Some((bmp, bits)) = dib(size, size) else {
+        return false;
+    };
+    *bits.add(3) = 1;
+    let index = ImageList_Add(list, bmp, None);
+    let _ = DeleteObject(bmp.into());
+    index == 0
+}
+
+/// Reconcile the pair on source, view, visibility, or DPI transitions; not on
+/// every resize/paint. All old/oversized allocations go first; only then can
+/// either pane grow into its new share. Pending work has its separate budget.
+pub(crate) unsafe fn reconcile_images(app: *mut App) {
+    use rexplorer_core::images::{IMAGE_RETENTION_BYTES, cache_cap_bytes, pane_quota, slot_cap};
+    let a = &*app;
+    let dpi = GetDpiForWindow(a.hwnd) as i32;
+    let current = wants_images(app, a.active, a.views.view, !dual::lent(app));
+    let other = a
+        .dual
+        .as_ref()
+        .is_some_and(|d| d.on && wants_images(app, d.other, d.views.view, dual::lent(app)));
+    let quota = pane_quota(
+        IMAGE_RETENTION_BYTES,
+        usize::from(current) + usize::from(other),
+    );
+    let desired = [
+        if current {
+            (a.views.view.px() * dpi / 96, quota)
+        } else {
+            (0, 0)
+        },
+        if other {
+            (
+                a.dual.as_ref().map_or(0, |d| d.views.view.px()) * dpi / 96,
+                quota,
+            )
+        } else {
+            (0, 0)
+        },
+    ];
+    for ((list, v), (size, share)) in dual::all_views(app).into_iter().zip(desired) {
+        if (v.size, v.quota) != (size, share) {
+            release_images(v, list);
+        }
+    }
+    for ((list, v), (size, share)) in dual::all_views(app).into_iter().zip(desired) {
+        if size <= 0 || slot_cap(share, size) == 0 || !v.normal.is_invalid() {
+            continue;
+        }
+        // The list grows one item at a time up to the cap. At large DPI the
+        // former initial/grow=64 alone exceeded a whole pane's allowance.
+        let normal = ImageList_Create(size, size, ILC_COLOR32, 1, 1);
+        if normal.is_invalid() {
+            continue;
+        }
+        if !placeholder(normal, size) {
+            let _ = ImageList_Destroy(Some(normal));
+            continue;
+        }
+        v.normal = normal;
+        v.size = size;
+        v.quota = share;
+        v.cache.set_capacity(cache_cap_bytes(share));
+        SendMessageW(
+            list,
+            LVM_SETIMAGELIST,
+            Some(WPARAM(LVSIL_NORMAL as usize)),
+            Some(LPARAM(normal.0)),
+        );
+        let _ = InvalidateRect(Some(list), None, false);
+        let st = v.cache.stats();
+        rexplorer_core::diag::event(
+            "image-budget",
+            format!(
+                "quota={} slot_cap={} cache_cap={} cache_bytes={}",
+                share,
+                slot_cap(share, size),
+                cache_cap_bytes(share),
+                st.current_bytes
+            ),
+        );
     }
 }
 
@@ -853,15 +1088,73 @@ pub(crate) unsafe fn set_view(app: *mut App, view: View) {
         nav::session_changed(app);
     }
     nav::remember_folder(app);
+    // Even when the view itself did not change, the manual choice cleared
+    // view_auto: the Auto entry and the badge must follow at once.
+    ui::update_status(app);
+}
+
+/// The view toolbar's Auto entry: hand the folder back to composition
+/// classification. The suggestion applies as a proposal (`view_auto`), and
+/// remembering stores no view/density override, so the next open
+/// re-classifies instead of locking today's guess in — the same state a
+/// first open with no memory lands in. Returns false (nothing changed)
+/// where composition suggests nothing: no shell listing, Home, a place
+/// that is not a file-system folder, or a mixed/small folder. The listing
+/// owns the already measured composition, so the UI never enumerates here.
+pub(crate) unsafe fn apply_auto(app: *mut App) -> bool {
+    if nav::cur(app).loading.is_some() {
+        return false;
+    }
+    let Some(comp) = nav::listing(app).and_then(|l| l.composition()) else {
+        return false;
+    };
+    let Some(suggestion) = crate::auto_view::classify(comp) else {
+        return false;
+    };
+    if suggestion.view != View::Details && crate::compare_view::showing(app) {
+        crate::compare_view::clear(app);
+    }
+    nav::flush_columns(app);
+    if let Some(Source::Shell(l)) = &mut nav::cur(app).source {
+        l.view = Some(suggestion.view);
+        l.view_auto = true;
+        l.density = Some(suggestion.density);
+    }
+    show_view(app, suggestion.view);
+    refresh_row_density(app);
+    if suggestion.view == View::Details {
+        nav::apply_layout(app);
+    }
+    if !(*app).view.skeleton {
+        list::set_groups(app, true);
+    }
+    // Stores the empty view/density: any manual override this folder had
+    // is given up, by the user's explicit Auto choice.
+    nav::remember_folder(app);
+    // The density half of the suggestion moves rows even when the view
+    // itself was already the suggested one.
+    ui::layout(app);
+    ui::update_status(app);
+    true
 }
 
 /// Puts the current view into the ListView (also after a DPI change).
 pub(crate) unsafe fn apply(app: *mut App) {
-    let a = &mut *app;
+    reconcile_images(app);
+    set_control_view(app);
+    let count = nav::source(app).map_or(0, |s| s.len());
+    reset(app, count);
+    let _ = InvalidateRect(Some((*app).list), None, true);
+    ui::sync_view_buttons(app);
+}
+
+/// Only the Win32 view/spacing; called for a newly created hidden control
+/// without setting up its bitmap resources.
+unsafe fn set_control_view(app: *mut App) {
+    let a = &*app;
     let list = a.list;
     let view = a.views.view;
     if view.px() == 0 {
-        // shortcut: small icons use the 28 px row-high images; give Small its own 16 px list if rows look loose
         let lv = match view {
             View::Small => LV_VIEW_SMALLICON,
             View::List => LV_VIEW_LIST,
@@ -871,21 +1164,6 @@ pub(crate) unsafe fn apply(app: *mut App) {
     } else {
         let dpi = GetDpiForWindow(a.hwnd) as i32;
         let size = view.px() * dpi / 96;
-        if size != a.views.size || a.views.normal.is_invalid() {
-            let old = a.views.normal;
-            a.views.normal = ImageList_Create(size, size, ILC_COLOR32, 64, 64);
-            a.views.size = size;
-            a.views.cache = ImageCache::new((max_images(size) / 3).max(32) as usize);
-            SendMessageW(
-                list,
-                LVM_SETIMAGELIST,
-                Some(WPARAM(LVSIL_NORMAL as usize)),
-                Some(LPARAM(a.views.normal.0)),
-            );
-            if !old.is_invalid() {
-                let _ = ImageList_Destroy(Some(old));
-            }
-        }
         if matches!(view, View::Tiles | View::Content) {
             set_tile_info(app);
             SendMessageW(list, LVM_SETVIEW, Some(WPARAM(LV_VIEW_TILE as usize)), None);
@@ -897,9 +1175,7 @@ pub(crate) unsafe fn apply(app: *mut App) {
             let tdpi = theme::text_dpi(dpi as u32) as i32;
             let mut rc = RECT::default();
             let _ = GetClientRect(list, &mut rc);
-            let density = crate::layout::Density::from_compact(
-                COMPACT.load(std::sync::atomic::Ordering::Relaxed),
-            );
+            let density = pane_density(app, (*app).active);
             let min_tile =
                 view.px() + 2 * crate::layout::spacing(0, theme::font_em(), 0, density).card_pad_x;
             let grid = crate::layout::grid(
@@ -923,10 +1199,6 @@ pub(crate) unsafe fn apply(app: *mut App) {
             SendMessageW(list, LVM_SETVIEW, Some(WPARAM(LV_VIEW_ICON as usize)), None);
         }
     }
-    let count = nav::source(app).map_or(0, |s| s.len());
-    reset(app, count);
-    let _ = InvalidateRect(Some(list), None, true);
-    ui::sync_view_buttons(app);
 }
 
 /// A new listing (navigation, refresh, tab switch) or a new view: every item goes back to the placeholder.
@@ -947,22 +1219,15 @@ pub(crate) unsafe fn reset_in(app: *mut App, p: &mut dual::PaneRef, count: usize
     // The rows a drag marked are other items now; the next DragOver marks the one under the pointer.
     p.view.drop_row = None;
     let v = &mut *p.views;
-    v.renew_token();
-    v.member_bytes = 0;
-    if let Some(t) = &v.thumbs {
-        t.invalidate();
-    }
+    invalidate_images(v);
     if let Some(r) = &mut v.row_icons {
         r.reset();
     }
     v.slots = vec![UNKNOWN; count];
+    v.visible = 0..count;
     if !v.normal.is_invalid() {
-        let _ = ImageList_Remove(v.normal, -1);
-        if let Some((bmp, bits)) = dib(v.size, v.size) {
-            // An image whose alpha is all zero is drawn opaque (black); one barely-there pixel keeps it transparent.
-            *bits.add(3) = 1;
-            ImageList_Add(v.normal, bmp, None);
-            let _ = DeleteObject(bmp.into());
+        if !ImageList_Remove(v.normal, -1).as_bool() || !placeholder(v.normal, v.size) {
+            release_images(v, p.list);
         }
     }
 }
@@ -970,6 +1235,12 @@ pub(crate) unsafe fn reset_in(app: *mut App, p: &mut dual::PaneRef, count: usize
 /// LVN_GETDISPINFO in an icon view: the item's image, requesting it when unknown.
 #[allow(clippy::needless_borrow)] // the explicit borrow of a raw-pointer field silences rustc's dangerous_implicit_autorefs
 pub(crate) unsafe fn image(app: *mut App, p: &mut dual::PaneRef, i: usize) -> i32 {
+    if p.views.slots.get(i) == Some(&REQUESTED)
+        && p.views.pending.get(&i).is_some_and(|a| a.finished())
+    {
+        p.views.pending.remove(&i);
+        p.views.slots[i] = UNKNOWN;
+    }
     match p.views.slots.get(i) {
         Some(&UNKNOWN) => request(app, p, i),
         Some(&s) => s.max(0),
@@ -977,41 +1248,51 @@ pub(crate) unsafe fn image(app: *mut App, p: &mut dual::PaneRef, i: usize) -> i3
     }
 }
 
-/// LVN_ODCACHEHINT: request the rows about to be drawn plus a lookahead.
+/// LVN_ODCACHEHINT: request the visible rows first then pictures in the lookahead.
 pub(crate) unsafe fn on_cache_hint(app: *mut App, p: &mut dual::PaneRef, from: i32, to: i32) {
-    let v = &mut *p.views;
-    if v.view.px() == 0 || v.normal.is_invalid() {
+    if p.views.view.px() == 0 || p.views.normal.is_invalid() {
         return;
     }
-    if ImageList_GetImageCount(v.normal) >= max_images(v.size) {
-        let n = v.slots.len();
-        reset_in(app, p, n);
-        let _ = InvalidateRect(Some(p.list), None, false);
-    }
     let count = p.views.slots.len();
-    // What the worker may still render: the screen (and the hint, should the two disagree) plus a lookahead. Slots
-    // requested outside it are dropped there, so they ask again if scrolled back to.
     let screen = on_screen(p);
     let first = screen.start.min(from);
-    let win = thumbs::visible_range(first, screen.end.max(to + 1) - first, count, LOOKAHEAD);
+    let span = screen.end.max(to + 1) - first;
+    let win = thumbs::visible_range(first, span, count, LOOKAHEAD);
     let v = &mut *p.views;
+    v.visible = thumbs::visible_range(first, span, count, 0);
     if let Some(t) = &v.thumbs {
         t.set_window(win.clone());
     }
-    let (before, rest) = v.slots.split_at_mut(win.start);
-    for s in before.iter_mut().chain(&mut rest[win.end - win.start..]) {
-        if *s == REQUESTED {
-            *s = UNKNOWN;
+    // Only terminal failed rows are reset on scroll. In-flight identities
+    // remain pending until their own reservation finishes; O(pending/failed),
+    // not O(directory length), per scroll.
+    let slots = &mut v.slots;
+    v.failed.retain(|&i| {
+        if win.contains(&i) {
+            true
+        } else {
+            if let Some(slot) = slots.get_mut(i) {
+                *slot = slot_after_leaving_window(*slot);
+            }
+            false
         }
-    }
+    });
+    v.pending.retain(|&i, attempt| {
+        if attempt.finished() {
+            if let Some(slot) = slots.get_mut(i) {
+                *slot = UNKNOWN;
+            }
+            false
+        } else {
+            true
+        }
+    });
     for i in thumbs::visible_range(from, to - from + 1, count, 0) {
         if p.views.slots[i] == UNKNOWN {
             request(app, p, i);
         }
     }
-    // The lookahead preloads pictures only: no off-screen PDF, Office or video rendering.
     for i in thumbs::visible_range(from, to - from + 1, count, LOOKAHEAD) {
-        // shortcut: the extension comes from a parsing name asked per lookahead row; keep it per item if the hint gets hot
         if p.views.slots[i] == UNKNOWN && row_key(app, p.tab, i).is_some_and(|k| is_picture(&k)) {
             request(app, p, i);
         }
@@ -1124,34 +1405,113 @@ unsafe fn row_key(app: *mut App, t: usize, i: usize) -> Option<String> {
     }
 }
 
+/// Either grow below the byte/count cap, or reuse an index belonging to a
+/// row outside the visible window. Visible images are never wiped on a hint.
+#[derive(Debug, PartialEq, Eq)]
+enum ImagePlacement {
+    Append,
+    Reuse(usize),
+}
+
+fn placement_for(
+    capacity: usize,
+    owners: &[usize],
+    visible: &Range<usize>,
+    row: usize,
+) -> Option<ImagePlacement> {
+    if owners.len() < capacity {
+        return Some(ImagePlacement::Append);
+    }
+    if !visible.contains(&row) {
+        // Lookahead never churns filled retained slots; the on-screen row
+        // is the only reason to replace a landed off-screen image.
+        return None;
+    }
+    owners.iter().position(|row| !visible.contains(row)).map(ImagePlacement::Reuse)
+}
+
+fn placement(v: &Views, row: usize) -> Option<ImagePlacement> {
+    if v.normal.is_invalid() {
+        return None;
+    }
+    let capacity = rexplorer_core::images::slot_cap(v.quota, v.size).saturating_sub(1);
+    placement_for(capacity, &v.owners, &v.visible, row)
+}
+
+/// None means native insertion failed. A full list is handled by
+/// `placement` before this call, not by wiping the entire image list.
+unsafe fn place_image(
+    v: &mut Views,
+    row: usize,
+    bmp: HBITMAP,
+    place: ImagePlacement,
+) -> Option<i32> {
+    let index = match place {
+        ImagePlacement::Append => {
+            let index = ImageList_Add(v.normal, bmp, None);
+            if index as usize != v.owners.len() + 1 {
+                if index >= 0 {
+                    let _ = ImageList_Remove(v.normal, index);
+                }
+                return None;
+            }
+            v.owners.push(row);
+            index
+        }
+        ImagePlacement::Reuse(slot) => {
+            let index = slot as i32 + 1;
+            if !ImageList_Replace(v.normal, index, bmp, None).as_bool() {
+                return None;
+            }
+            let old = std::mem::replace(&mut v.owners[slot], row);
+            if let Some(s) = v.slots.get_mut(old) {
+                *s = UNKNOWN;
+            }
+            index
+        }
+    };
+    v.slots[row] = index;
+    Some(index)
+}
+
+fn fail_image(v: &mut Views, i: usize) {
+    if let Some(slot) = v.slots.get_mut(i) {
+        *slot = slot_after_failure(REQUESTED);
+        v.failed.insert(i);
+    }
+}
+
 /// From the cache when possible (image index), else queued on the worker (placeholder until it lands).
 unsafe fn request(app: *mut App, p: &mut dual::PaneRef, i: usize) -> i32 {
+    let v = &mut *p.views;
+    let Some(place) = placement(v, i) else {
+        return 0;
+    };
     let Some(parsing) = row_key(app, p.tab, i) else {
         return 0;
     };
     let never = (*app).profile.never_thumbnails;
-    let v = &mut *p.views;
     let key = cache_key(v.view, v.size, &parsing);
     if let Some(bmp) = v.cache.get(&key) {
-        let index = ImageList_Add(v.normal, bmp, None).max(0);
-        v.slots[i] = index;
-        return index;
+        if let Some(index) = place_image(v, i, bmp, place) {
+            return index;
+        }
+        fail_image(v, i);
+        return 0;
     }
     let Some(t) = &v.thumbs else { return 0 };
-    // Asked for off screen (LVM_GETITEM, accessibility): the worker would skip it, so it stays unknown until shown.
     if !t.in_window(i) {
         return 0;
     }
     let id = (v.token << 32) | i;
-    match nav::source_of(app, p.tab) {
+    let attempt = match nav::source_of(app, p.tab) {
         Some(Source::Shell(l)) => {
-            // These views show pictures as thumbnails and everything else as its icon.
             let icon_only = never
                 || (matches!(
                     v.view,
                     View::Icons | View::Medium | View::Tiles | View::Content
                 ) && !is_picture(&parsing));
-            t.request(id, l.folder.child_pidl(&l.items[i]), v.size, icon_only);
+            t.request(id, l.folder.child_pidl(&l.items[i]), v.size, icon_only)
         }
         Some(Source::Search(s)) => {
             let icon_only = never
@@ -1159,9 +1519,9 @@ unsafe fn request(app: *mut App, p: &mut dual::PaneRef, i: usize) -> i32 {
                     v.view,
                     View::Icons | View::Medium | View::Tiles | View::Content
                 ) && !is_picture(&parsing));
-            t.request(id, source::row_pidl(&s.rows[i]), v.size, icon_only);
+            t.request(id, source::row_pidl(&s.rows[i]), v.size, icon_only)
         }
-        // A member is extracted (on the worker) only when it is a picture worth a thumbnail; the rest get their type's icon.
+        // Archive extraction is charged only after request admission.
         Some(Source::Archive(a)) => {
             let e = &a.rows[i];
             let Some(abs) = archive_view::member_pidl(e) else {
@@ -1173,27 +1533,41 @@ unsafe fn request(app: *mut App, p: &mut dual::PaneRef, i: usize) -> i32 {
                 || (picture
                     && archive_view::thumbnail_fits(a.listing.solid, v.member_bytes, e.size))
             {
-                if !cached {
+                let attempt =
+                    t.request_member(id, abs, v.size, a.listing.archive.clone(), e.clone());
+                if attempt.is_some() && !cached {
                     v.member_bytes += e.size;
                 }
-                t.request_member(id, abs, v.size, a.listing.archive.clone(), e.clone());
+                attempt
             } else {
-                t.request(id, abs, v.size, true);
+                t.request(id, abs, v.size, true)
             }
         }
         _ => return 0,
+    };
+    if let Some(attempt) = attempt {
+        v.slots[i] = REQUESTED;
+        v.pending.insert(i, attempt);
+    } else {
+        // A bounded queue or byte reservation can reject an otherwise
+        // visible row. Repaint only after a result frees admission capacity.
+        v.retry_images = true;
     }
-    v.slots[i] = REQUESTED;
     0
 }
 
-/// WM_THUMB_DONE: copy the bitmap into the image list, or drop it when it belongs to an older listing.
-pub(crate) unsafe fn on_thumb_done(app: *mut App) {
-    let Some(d) = thumbs::DONE.take((*app).hwnd) else {
-        return;
-    };
+unsafe fn retry_deferred_images(app: *mut App) {
+    for (list, v) in dual::all_views(app) {
+        if std::mem::take(&mut v.retry_images) && !v.normal.is_invalid() {
+            let _ = InvalidateRect(Some(list), None, false);
+        }
+    }
+}
+
+/// A completion can settle only the exact attempt that asked. A stale
+/// bitmap is dropped even if the same row has since asked again.
+unsafe fn accept_thumb(app: *mut App, mut d: thumbs::Done) {
     let (token, i) = (d.id >> 32, d.id & 0xFFFF_FFFF);
-    // The pane whose listing asked: tokens come from one counter, so at most one matches.
     let pane = [
         Some(dual::focused(app)),
         dual::other_list(app).and_then(|l| dual::pane_of(app, l)),
@@ -1201,24 +1575,42 @@ pub(crate) unsafe fn on_thumb_done(app: *mut App) {
     .into_iter()
     .flatten()
     .find(|p| p.views.token == token);
-    let Some(p) = pane.filter(|p| p.views.thumbs.is_some() && p.views.view.px() > 0) else {
-        let _ = DeleteObject(d.bitmap.into());
+    let Some(p) = pane.filter(|p| !p.views.normal.is_invalid()) else {
         return;
     };
     let v = &mut *p.views;
-    let bmp = d.bitmap;
-    // One whose slot left the window while it rendered (a reload's jump to the end and back) is still cached.
-    let shown = v.slots.get(i) == Some(&REQUESTED);
-    if shown {
-        v.slots[i] = ImageList_Add(v.normal, bmp, None).max(0);
+    if v.slots.get(i) != Some(&REQUESTED) || v.pending.get(&i).is_none_or(|a| a.id != d.attempt) {
+        return;
     }
-    match row_key(app, p.tab, i) {
-        Some(k) => v.cache.insert(cache_key(v.view, v.size, &k), bmp),
-        None => {
-            let _ = DeleteObject(bmp.into());
+    v.pending.remove(&i);
+    if d.cancelled {
+        v.slots[i] = UNKNOWN;
+        // The row may already have been scrolled back into view.
+        if v.visible.contains(&i) {
+            v.retry_images = true;
+        }
+        return;
+    }
+    let Some(bmp) = d.bitmap else {
+        fail_image(v, i);
+        return;
+    };
+    // Keep a finished image cached when a scroll left no available slot.
+    // Do not trade a visible image for a prefetch that has since gone away.
+    if let Some(place) = placement(v, i) {
+        if place_image(v, i, bmp, place).is_none() {
+            fail_image(v, i);
+        }
+    } else {
+        v.slots[i] = UNKNOWN;
+    }
+    if let Some(k) = row_key(app, p.tab, i) {
+        let bytes = rexplorer_core::images::image_bytes(v.size);
+        if let Some(owned) = d.bitmap.take() {
+            v.cache.insert(cache_key(v.view, v.size, &k), owned, bytes);
         }
     }
-    if shown {
+    if v.visible.contains(&i) && v.slots.get(i).is_some_and(|s| *s > 0) {
         SendMessageW(
             p.list,
             LVM_REDRAWITEMS,
@@ -1228,17 +1620,31 @@ pub(crate) unsafe fn on_thumb_done(app: *mut App) {
     }
 }
 
+/// WM_THUMB_DONE: releasing even a stale result can make room for requests
+/// from the currently visible panes. Drop its reservation before retry.
+pub(crate) unsafe fn on_thumb_done(app: *mut App) {
+    if let Some(d) = thumbs::DONE.take((*app).hwnd) {
+        accept_thumb(app, d);
+    }
+    retry_deferred_images(app);
+}
+
 /// WM_DESTROY: stop the worker, delete bitmaps already queued for us, free the image lists.
 pub(crate) unsafe fn destroy(app: *mut App) {
-    let a = &mut *app;
-    destroy_views(&mut a.views);
-    thumbs::forget(a.hwnd);
-    crate::row_icons::FOUND.forget(a.hwnd);
+    let hwnd = (*app).hwnd;
+    // Stop both workers before draining their shared mailbox.
+    for (_, v) in dual::all_views(app) {
+        destroy_views(v);
+    }
+    thumbs::forget(hwnd);
+    crate::row_icons::FOUND.forget(hwnd);
 }
 
 /// Stops one `Views`' workers and frees its image lists.
 pub(crate) unsafe fn destroy_views(v: &mut Views) {
+    v.own.stop();
     v.thumbs = None;
+    v.cache.clear();
     v.row_icons = None;
     if !v.normal.is_invalid() {
         let _ = ImageList_Destroy(Some(v.normal));
@@ -1481,9 +1887,13 @@ pub(crate) unsafe fn save_profile_key(profile: &str, key: &str, value: &str) {
 pub(crate) fn try_save_profile_keys(
     profile: &str,
     pairs: &[(&str, String)],
-) -> std::io::Result<()> {
+) -> std::result::Result<(), settings::SettingsError> {
     let path = settings::dir().join("settings.ini");
-    let mut text = settings::text_to_change(&settings::dir())?;
+    let mut text = match settings::text_to_change(&settings::dir()) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(e),
+    };
     for (k, v) in pairs {
         text = set_ini_key(&text, &format!("profile {profile}"), k, v);
     }

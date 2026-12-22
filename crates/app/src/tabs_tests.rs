@@ -297,22 +297,46 @@ fn layout_three_tabs() {
 
 #[test]
 fn layout_many_tabs_min_width() {
+    // Design min-width 132 at this width; 90 in a window at most 850 wide.
     let l = layout(20, 1000, 96);
     let r = l.rect(0);
-    assert!(r.right - r.left >= 80);
+    assert!(r.right - r.left >= 132);
+    let narrow = layout(20, 800, 96);
+    let shown: Vec<i32> = (0..20)
+        .filter(|&i| narrow.is_shown(i))
+        .map(|i| narrow.rect(i).right - narrow.rect(i).left)
+        .collect();
+    assert!(shown.iter().all(|&w| w >= 90), "{shown:?}");
+}
+
+#[test]
+fn pill_gap_and_padding_follow_the_design() {
+    // 3 DIP between neighbouring pills, first shown tab flush left, full
+    // band height; close square one 12 DIP padding from the trailing edge.
+    let l = layout(3, 1000, 96);
+    let (a, b) = (l.pill_rect(0), l.pill_rect(1));
+    assert_eq!((a.left, b.left - a.right), (0, 3));
+    assert_eq!((a.top, a.bottom), (0, l.rect(0).bottom));
+    let c = l.close_rect(0);
+    assert_eq!(l.rect(0).right - c.right, 12);
+    assert_eq!(
+        l.pill_rect(9),
+        RECT::default(),
+        "off-strip tab paints nothing"
+    );
 }
 
 #[test]
 fn overflow_keeps_the_active_tab_and_both_buttons() {
-    // 20 tabs in 1000 px: + and All take 72, 11 whole tabs of 80+ fit; the active one is always among them.
+    // 20 tabs in 1000 px: + and All take 72, 7 whole tabs of 132+ fit; the active one is always among them.
     let l = layout_at(20, 1000, 96, 100, 15, 0);
     assert_eq!(
         (l.first(), (0..20).filter(|&i| l.is_shown(i)).count()),
-        (5, 11)
+        (9, 7)
     );
-    assert!(l.is_shown(15) && !l.is_shown(4) && !l.is_shown(16));
+    assert!(l.is_shown(9) && l.is_shown(15) && !l.is_shown(8) && !l.is_shown(16));
     assert_eq!(
-        l.rect(4),
+        l.rect(8),
         RECT::default(),
         "no click target for a tab off the strip"
     );
@@ -325,13 +349,13 @@ fn overflow_keeps_the_active_tab_and_both_buttons() {
     assert_eq!(l.hit(a.left + 2, 5), Hit::All);
     assert_eq!(l.hit(n.left + 2, 5), Hit::New);
     // Equal widths, the remainder to the first ones.
-    let w: Vec<i32> = (5..16).map(|i| l.rect(i).right - l.rect(i).left).collect();
+    let w: Vec<i32> = (9..16).map(|i| l.rect(i).right - l.rect(i).left).collect();
     assert_eq!(w.iter().sum::<i32>(), 1000 - 72);
-    assert!(w.iter().all(|&x| x == 84 || x == 85) && w[0] >= w[10]);
+    assert!(w.iter().all(|&x| x == 132 || x == 133) && w[0] >= w[6]);
     // Moving the active tab left shifts the window only as far as needed; the start keeps it.
     assert_eq!(layout_at(20, 1000, 96, 100, 7, 5).first(), 5);
     assert_eq!(layout_at(20, 1000, 96, 100, 2, 5).first(), 2);
-    assert_eq!(layout_at(20, 1000, 96, 100, 19, 0).first(), 9);
+    assert_eq!(layout_at(20, 1000, 96, 100, 19, 0).first(), 13);
     // Too narrow even for one: one tab still shows.
     assert_eq!(
         (0..20)
@@ -363,9 +387,9 @@ fn six_tabs_fit_at_large_text_and_display_scale() {
         ),
         (180, 220)
     );
-    // The close button is a 24 px square 6 px from the trailing edge, at any text size.
+    // The close button is a 24 px square 12 px (the design padding) from the trailing edge, at any text size.
     let c = layout_at(2, 2000, 96, 225, 0, 0).close_rect(0);
-    assert_eq!((c.right - c.left, 220 - c.right), (24, 6));
+    assert_eq!((c.right - c.left, 220 - c.right), (24, 12));
 }
 
 #[test]
@@ -473,8 +497,10 @@ fn contrast_active_tab_is_outlined() {
         draw(dc, &*state(tabs), &lay, 96, 400, h);
         let _ = GdiFlush();
         let px = std::slice::from_raw_parts(bits as *const u32, (400 * h) as usize);
-        let r = lay.rect(1);
-        let (left, y) = (r.left + scale(4, 96) / 2, (r.top + r.bottom) / 2);
+        // Sample from the painted pill's own edge (pill_rect is the
+        // geometry truth; the slot rect's inset is not fixed).
+        let r = lay.pill_rect(1);
+        let (left, y) = (r.left, (r.top + r.bottom) / 2);
         let at = |x: i32| px[(y * 400 + x) as usize] & 0xFF_FFFF;
         assert_eq!(
             (at(left), at(left + 1)),

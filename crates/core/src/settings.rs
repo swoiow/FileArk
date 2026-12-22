@@ -6,6 +6,39 @@
 
 use std::path::{Path, PathBuf};
 
+/// A settings file that could not be read or written: which file, and why. `kind` is the wrapped failure's own
+/// (`NotFound` for a file not there yet, `InvalidData` for a damaged settings.ini).
+#[derive(Debug)]
+pub struct SettingsError {
+    path: PathBuf,
+    source: std::io::Error,
+}
+
+impl SettingsError {
+    fn new(path: &Path, source: std::io::Error) -> SettingsError {
+        SettingsError {
+            path: path.to_path_buf(),
+            source,
+        }
+    }
+
+    pub fn kind(&self) -> std::io::ErrorKind {
+        self.source.kind()
+    }
+}
+
+impl std::fmt::Display for SettingsError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: {}", self.path.display(), self.source)
+    }
+}
+
+impl std::error::Error for SettingsError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.source)
+    }
+}
+
 type Section = (String, Vec<(String, String)>);
 
 /// The format this build writes: `format=` in settings.ini's `[general]`, in a theme's `[theme]`, and a line of
@@ -602,6 +635,23 @@ impl Profile {
         (format!("profile {}", self.name), k)
     }
 
+    /// The changed serialized profile keys, for the dialog's single atomic write.
+    /// Optional settings unset by the dialog are encoded empty; the parser treats
+    /// an empty expand_to_folder as no override. The dialog does not edit bookmarks.
+    pub fn changed_keys(&self, old: &Profile) -> Vec<(String, String)> {
+        let before = old.to_section().1;
+        let after = self.to_section().1;
+        let mut changes: Vec<_> = after
+            .iter()
+            .filter(|(key, value)| !before.iter().any(|(k, v)| k == key && v == value))
+            .cloned()
+            .collect();
+        if old.expand_to_folder.is_some() && self.expand_to_folder.is_none() {
+            changes.push(("expand_to_folder".into(), String::new()));
+        }
+        changes
+    }
+
     /// Missing keys take the default profile's values, except bookmarks (only those listed).
     fn from_section(name: &str, keys: &[(String, String)]) -> Profile {
         let mut p = Profile {
@@ -686,7 +736,7 @@ pub struct Settings {
     pub themes: Vec<Theme>,
     /// The `[keys]` section: `cmd.name=Ctrl+T` accelerator overrides, kept as written.
     pub keys: Vec<(String, String)>,
-    /// `[general] language=`: `system`, or a code with a table (`en`, `es`, a `lang\<code>.ini`). Applies at the next start.
+    /// `[general] language=`: `system`, or a code with a table (`en`, `es`, `ar`, `zh`, a `lang\<code>.ini`). Applies at the next start.
     pub language: String,
     /// settings.ini's; see [`loaded_format`].
     pub format: u32,
@@ -717,10 +767,10 @@ pub fn dir() -> PathBuf {
 
 /// Writes a profile file whole or not at all: a temp file beside it, then a rename over it. A crash or a full disk
 /// midway leaves the old file, where a plain write leaves it empty or cut short.
-pub fn write_atomic(path: &Path, text: impl AsRef<[u8]>) -> std::io::Result<()> {
+pub fn write_atomic(path: &Path, text: impl AsRef<[u8]>) -> Result<(), SettingsError> {
     // A link (a settings file kept in a dotfiles folder) is written through: a rename would replace the link.
     if path.is_symlink() {
-        return std::fs::write(path, text);
+        return std::fs::write(path, text).map_err(|e| SettingsError::new(path, e));
     }
     let mut tmp = path.as_os_str().to_owned();
     tmp.push(format!(".{}.tmp", std::process::id())); // per process: two windows never share a temp file
@@ -729,6 +779,7 @@ pub fn write_atomic(path: &Path, text: impl AsRef<[u8]>) -> std::io::Result<()> 
         .inspect_err(|_| {
             let _ = std::fs::remove_file(&tmp);
         })
+        .map_err(|e| SettingsError::new(path, e))
 }
 
 fn theme_path(dir: &Path, name: &str) -> PathBuf {
@@ -777,12 +828,15 @@ pub fn is_damaged(bytes: &[u8]) -> bool {
 }
 
 /// settings.ini's text (`decode`); InvalidData when it is damaged (`is_damaged`).
-pub fn read_settings(path: &Path) -> std::io::Result<String> {
-    let bytes = std::fs::read(path)?;
+pub fn read_settings(path: &Path) -> Result<String, SettingsError> {
+    let bytes = std::fs::read(path).map_err(|e| SettingsError::new(path, e))?;
     if is_damaged(&bytes) {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            "settings.ini cannot be read as settings",
+        return Err(SettingsError::new(
+            path,
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "settings.ini cannot be read as settings",
+            ),
         ));
     }
     Ok(decode(&bytes))
@@ -790,12 +844,15 @@ pub fn read_settings(path: &Path) -> std::io::Result<String> {
 
 /// settings.ini's text for a change the user makes: a damaged file counts as empty once its copy is kept
 /// (`Settings::keep_damaged`), so the change is saved; without that copy it is an error, and the file stays.
-pub fn text_to_change(dir: &Path) -> std::io::Result<String> {
+pub fn text_to_change(dir: &Path) -> Result<String, SettingsError> {
     let path = dir.join("settings.ini");
     match read_settings(&path) {
         Err(e) if e.kind() == std::io::ErrorKind::InvalidData => {
             Settings::keep_damaged(dir);
-            if std::fs::read(dir.join("settings.ini.bad"))? == std::fs::read(&path)? {
+            let bad = dir.join("settings.ini.bad");
+            let kept = std::fs::read(&bad).map_err(|e| SettingsError::new(&bad, e))?;
+            let now = std::fs::read(&path).map_err(|e| SettingsError::new(&path, e))?;
+            if kept == now {
                 Ok(String::new())
             } else {
                 Err(e)
@@ -903,8 +960,9 @@ impl Settings {
     }
 
     /// A file from a newer format is left as it is: this build cannot write back a value it could not read.
-    pub fn save_to(&self, dir: &Path) -> std::io::Result<()> {
-        std::fs::create_dir_all(dir.join("themes"))?;
+    pub fn save_to(&self, dir: &Path) -> Result<(), SettingsError> {
+        let themes = dir.join("themes");
+        std::fs::create_dir_all(&themes).map_err(|e| SettingsError::new(&themes, e))?;
         let p = dir.join("settings.ini");
         if self.format <= FORMAT {
             match text_to_change(dir) {
@@ -989,7 +1047,7 @@ impl Settings {
             let text = if section == "general" {
                 read_settings(&p)
             } else {
-                std::fs::read_to_string(&p)
+                std::fs::read_to_string(&p).map_err(|e| SettingsError::new(&p, e))
             };
             if let Some(text) = text.ok().and_then(|t| stamp_format(&t, section)) {
                 let _ = write_atomic(&p, text);

@@ -72,7 +72,6 @@ const ID_UPDATES: i32 = 132;
 const ID_APPLY_FOLDERS: i32 = 134;
 const ID_RESET_FOLDERS: i32 = 135;
 const ID_PROTECTED: i32 = 136;
-const ID_COMPACT: i32 = 137;
 const ID_NO_THUMBS: i32 = 138;
 const ID_FULL_PATH: i32 = 139;
 const ID_TIPS: i32 = 140;
@@ -576,7 +575,6 @@ fn list_rows() -> Vec<Row> {
         row(Kind::Check, 1, ID_PREVIEW, "fo.preview_handlers"),
         row(Kind::Check, 1, ID_CHECKS, "fo.check_boxes"),
         row(Kind::Check, 1, ID_NO_THUMBS, "fo.never_thumbs"),
-        row(Kind::Check, 1, ID_COMPACT, "fo.compact"),
         row(Kind::Check, 1, ID_FULL_PATH, "fo.full_path"),
         row(Kind::Check, 1, ID_TIPS, "fo.item_tips"),
         row(Kind::Check, 1, ID_VERIFY, "fo.verify_copies"),
@@ -1246,7 +1244,6 @@ unsafe fn load(st: &mut State, p: &Profile, page: Option<usize>) {
             (ID_CHECKS, p.item_checkboxes),
             (ID_PROTECTED, !p.show_protected),
             (ID_NO_THUMBS, p.never_thumbnails),
-            (ID_COMPACT, p.compact_view),
             (ID_FULL_PATH, p.full_path_title),
             (ID_TIPS, p.item_tips),
             (ID_VERIFY, p.verify_copies),
@@ -1331,7 +1328,7 @@ unsafe fn profile_of(st: &State, base: &Profile) -> Profile {
         item_checkboxes: get_on(st, ID_CHECKS),
         show_protected: !get_on(st, ID_PROTECTED),
         never_thumbnails: get_on(st, ID_NO_THUMBS),
-        compact_view: get_on(st, ID_COMPACT),
+        compact_view: get_on(st, ID_DENSITY_COMPACT),
         density: if get_on(st, ID_DENSITY_GALLERY) {
             "gallery".to_string()
         } else if get_on(st, ID_DENSITY_ROOMY) {
@@ -1399,9 +1396,11 @@ unsafe fn mark_dirty(st: &mut State) {
     }
 }
 
-unsafe fn apply(st: &mut State) {
+unsafe fn apply(st: &mut State, hwnd: HWND) {
     let new = profile_of(st, &(*st.app).profile);
-    apply_profile(st.app, new);
+    if !apply_profile(st.app, new, hwnd) {
+        return;
+    }
     st.dirty = false;
     let _ = EnableWindow(st.apply, false);
     let _ = InvalidateRect(Some(st.apply), None, false);
@@ -1902,12 +1901,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             match id {
                 x if x == IDOK.0 => {
                     if st.dirty {
-                        apply(st);
+                        apply(st, hwnd);
                     }
-                    st.done = true;
+                    st.done = !st.dirty;
                 }
                 x if x == IDCANCEL.0 => st.done = true,
-                ID_APPLY => apply(st),
+                ID_APPLY => apply(st, hwnd),
                 ID_LIST => {
                     sync_enabled(st);
                     mark_dirty(st);
@@ -1939,7 +1938,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                         return LRESULT(0);
                     }
                     let q = HSTRING::from(if apply { loc("dlg.folders_apply") } else { loc("dlg.folders_reset") });
-                    if MessageBoxW(Some(hwnd), &q, w!("rexplorer"), crate::rtl::message_box() | MB_YESNO | MB_ICONQUESTION) == IDYES {
+                    if MessageBoxW(Some(hwnd), &q, w!("FileArk"), crate::rtl::message_box() | MB_YESNO | MB_ICONQUESTION) == IDYES {
                         match view {
                             Some((kind, fv)) => apply_to_folders(app, kind, fv),
                             None => reset_folders(app),
@@ -2081,7 +2080,7 @@ unsafe fn pre_translate(hwnd: HWND, st: &mut State, msg: &MSG) -> bool {
 }
 
 /// Shows the dialog over the main window; edits and Apply act on the app as they happen.
-unsafe fn dialog(app: *mut App) {
+unsafe fn dialog(app: *mut App, page: usize) {
     register();
     let (parent, t, p) = ((*app).hwnd, &(*app).theme, (*app).profile.clone());
     let dpi = dpi_of(parent);
@@ -2102,7 +2101,7 @@ unsafe fn dialog(app: *mut App) {
         on: vec![false; CTLS.len()],
         list: std::ptr::null_mut(),
         start_other,
-        page: 0,
+        page,
         ok: HWND::default(),
         cancel: HWND::default(),
         apply: HWND::default(),
@@ -2160,7 +2159,7 @@ unsafe fn dialog(app: *mut App) {
         load(&mut st, &p, None);
         sync_enabled(&st);
         // The WM_SIZE of creation came before the controls: the scroll range and the first layout are set here.
-        show_page(&mut st, 0);
+        show_page(&mut st, page);
         st.ready = true;
         let _ = EnableWindow(parent, false);
         let _ = ShowWindow(hwnd, SW_SHOW);
@@ -2201,99 +2200,25 @@ pub(crate) fn sync(p: &Profile) {
     home::SHOW_FREQUENT.store(p.show_frequent, Ordering::Relaxed);
     home::SHOW_CLOUD.store(p.show_cloud_files, Ordering::Relaxed);
     preview_pane::HANDLERS.store(p.preview_handlers, Ordering::Relaxed);
-    views::COMPACT.store(p.compact_view, Ordering::Relaxed);
+    views::set_profile_density(crate::layout::Density::resolve(&p.density, p.compact_view));
     rexplorer_core::diag::set_enabled(p.diag_log);
 }
 
 /// Makes `new` the profile: saves the keys that changed to settings.ini and applies them live.
-unsafe fn apply_profile(app: *mut App, new: Profile) {
-    let old = std::mem::replace(&mut (*app).profile, new.clone());
-    let b = |v: bool| v.to_string();
-    let keys = [
-        ("start", old.start.clone(), new.start.clone()),
-        ("show_hidden", b(old.show_hidden), b(new.show_hidden)),
-        (
-            "show_extensions",
-            b(old.show_extensions),
-            b(new.show_extensions),
-        ),
-        ("single_click", b(old.single_click), b(new.single_click)),
-        (
-            "underline_titles",
-            old.underline_titles.clone(),
-            new.underline_titles.clone(),
-        ),
-        ("show_recent", b(old.show_recent), b(new.show_recent)),
-        ("show_frequent", b(old.show_frequent), b(new.show_frequent)),
-        (
-            "show_cloud_files",
-            b(old.show_cloud_files),
-            b(new.show_cloud_files),
-        ),
-        ("restore_tabs", b(old.restore_tabs), b(new.restore_tabs)),
-        ("win_e_window", b(old.win_e_window), b(new.win_e_window)),
-        ("check_updates", b(old.check_updates), b(new.check_updates)),
-        ("show_status", b(old.show_status), b(new.show_status)),
-        (
-            "preview_handlers",
-            b(old.preview_handlers),
-            b(new.preview_handlers),
-        ),
-        (
-            "item_checkboxes",
-            b(old.item_checkboxes),
-            b(new.item_checkboxes),
-        ),
-        (
-            "show_protected",
-            b(old.show_protected),
-            b(new.show_protected),
-        ),
-        ("compact_view", b(old.compact_view), b(new.compact_view)),
-        (
-            "never_thumbnails",
-            b(old.never_thumbnails),
-            b(new.never_thumbnails),
-        ),
-        (
-            "full_path_title",
-            b(old.full_path_title),
-            b(new.full_path_title),
-        ),
-        ("item_tips", b(old.item_tips), b(new.item_tips)),
-        ("verify_copies", b(old.verify_copies), b(new.verify_copies)),
-        (
-            "expand_to_folder",
-            old.expand_to_folder.map_or(String::new(), b),
-            new.expand_to_folder.map_or(String::new(), b),
-        ),
-        ("search_system", b(old.search_system), b(new.search_system)),
-        (
-            "search_archives",
-            b(old.search_archives),
-            b(new.search_archives),
-        ),
-        (
-            "search_contents",
-            b(old.search_contents),
-            b(new.search_contents),
-        ),
-        (
-            "search_delay_ms",
-            old.search_delay_ms.to_string(),
-            new.search_delay_ms.to_string(),
-        ),
-        (
-            "hover_preview_ms",
-            old.hover_preview_ms.to_string(),
-            new.hover_preview_ms.to_string(),
-        ),
-    ];
-    for (key, a, v) in keys {
-        if a != v {
-            views::save_profile_key(&new.name, key, &v);
-        }
+unsafe fn apply_profile(app: *mut App, new: Profile, owner: HWND) -> bool {
+    let old = (*app).profile.clone();
+    let changed = new.changed_keys(&old);
+    let pairs: Vec<_> = changed.iter().map(|(key, value)| (key.as_str(), value.clone())).collect();
+    if !pairs.is_empty()
+        && let Err(e) = views::try_save_profile_keys(&new.name, &pairs)
+    {
+        message(
+            owner,
+            &rexplorer_core::i18n::trf("err.profile_save", &[("error", &e)]),
+        );
+        return false;
     }
+    (*app).profile = new.clone();
     sync(&new);
     if new.check_updates && !old.check_updates {
         check_updates((*app).hwnd);
@@ -2309,8 +2234,8 @@ unsafe fn apply_profile(app: *mut App, new: Profile) {
         }
     }
     ui::sync_list_style(app);
-    if old.compact_view != new.compact_view {
-        views::rebuild_tall(app);
+    if old.compact_view != new.compact_view || old.density != new.density {
+        views::refresh_row_density(app);
         let _ = InvalidateRect(Some((*app).sidebar), None, false);
     }
     if old.never_thumbnails != new.never_thumbnails {
@@ -2320,13 +2245,14 @@ unsafe fn apply_profile(app: *mut App, new: Profile) {
     ui::layout(app);
     panes::schedule_preview(app);
     nav::refresh(app);
+    true
 }
 
 /// A View menu pick: `change` edits a copy of the profile, which is then saved and applied as the dialog's OK does.
 pub(crate) unsafe fn flip(app: *mut App, change: impl FnOnce(&mut Profile)) {
     let mut p = (*app).profile.clone();
     change(&mut p);
-    apply_profile(app, p);
+    let _ = apply_profile(app, p, (*app).hwnd);
 }
 
 /// The active folder's type and its view, sort, grouping and columns: what "Apply to Folders" makes the default of
@@ -2378,12 +2304,19 @@ pub(crate) unsafe fn toggle(app: *mut App, recent: bool) {
     } else {
         p.show_frequent = !p.show_frequent;
     }
-    apply_profile(app, p);
+    let _ = apply_profile(app, p, (*app).hwnd);
 }
 
-/// CMD_FOLDER_OPTIONS.
+/// CMD_FOLDER_OPTIONS: the General page, as Explorer opens it.
 pub(crate) unsafe fn run(app: *mut App) {
-    dialog(app);
+    dialog(app, 0);
+}
+
+/// CMD_VIEW_SETTINGS (the view toolbar): the same dialog on its View page,
+/// where density, tab reuse and the folder-view rules live. One settings
+/// surface; the toolbar entry only chooses the page.
+pub(crate) unsafe fn run_view(app: *mut App) {
+    dialog(app, 1);
 }
 
 #[cfg(test)]

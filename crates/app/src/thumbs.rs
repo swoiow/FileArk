@@ -1,11 +1,11 @@
 //! Asynchronous thumbnail/icon loading: a worker thread renders bitmaps and posts them to the window.
 #![allow(dead_code)]
 
+use std::collections::VecDeque;
 use std::ops::Range;
 use std::path::PathBuf;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
-use std::sync::mpsc::{Sender, TryRecvError, channel};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 
 use rexplorer_core::archive::Entry;
@@ -27,9 +27,71 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use crate::mailbox::Mailbox;
 use crate::{archive_view, views};
 
+/// The request and its result own a single reservation from admission to
+/// consumption. Canceled generations do not get their allowance back until
+/// their queued/active/result objects are actually dropped.
+struct Reservation {
+    bytes: u64,
+    finished: Arc<AtomicBool>,
+    pool: &'static Mutex<(u64, usize)>,
+}
+const MAX_REQUESTS: usize = 128;
+static WORK: Mutex<(u64, usize)> = Mutex::new((0, 0));
+
+impl Reservation {
+    fn acquire(size: i32) -> Option<Self> {
+        Self::acquire_from(&WORK, size)
+    }
+
+    fn acquire_from(pool: &'static Mutex<(u64, usize)>, size: i32) -> Option<Self> {
+        // Account the fitted bitmap and a second equally-sized transient copy.
+        // COM may allocate additional internal memory; that is not a promise.
+        let bytes = images::image_bytes(size).checked_mul(2)?;
+        if bytes == 0 || bytes > images::IMAGE_WORK_BYTES {
+            return None;
+        }
+        let mut used = pool.lock().unwrap_or_else(|e| e.into_inner());
+        if used.0 > images::IMAGE_WORK_BYTES - bytes || used.1 >= MAX_REQUESTS {
+            return None;
+        }
+        used.0 += bytes;
+        used.1 += 1;
+        Some(Self {
+            bytes,
+            finished: Arc::new(AtomicBool::new(false)),
+            pool,
+        })
+    }
+}
+
+impl Drop for Reservation {
+    fn drop(&mut self) {
+        let mut used = self.pool.lock().unwrap_or_else(|e| e.into_inner());
+        used.0 -= self.bytes;
+        used.1 -= 1;
+        self.finished.store(true, Ordering::Release);
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct Attempt {
+    pub id: u64,
+    finished: Arc<AtomicBool>,
+}
+
+impl Attempt {
+    /// A failed post or a canceled queue entry releases its reservation even
+    /// when there is no message to receive. A later paint may retry.
+    pub fn finished(&self) -> bool {
+        self.finished.load(Ordering::Acquire)
+    }
+}
+
 struct Request {
     gen_: u64,
     id: usize,
+    attempt: u64,
+    reservation: Reservation,
     abs: Pidl,
     size: i32,
     icon_only: bool,
@@ -41,7 +103,8 @@ struct Request {
 const ALL: u64 = u32::MAX as u64;
 
 pub struct Thumbs {
-    tx: Option<Sender<Request>>,
+    queue: Arc<Mutex<VecDeque<Request>>>,
+    stopped: Arc<AtomicBool>,
     gen_: Arc<AtomicU64>,
     /// Items worth rendering, `start << 32 | end`: the worker skips requests outside it.
     window: Arc<AtomicU64>,
@@ -50,25 +113,38 @@ pub struct Thumbs {
     worker: Option<JoinHandle<()>>,
 }
 
-/// A finished bitmap; the receiver owns `bitmap` (already fitted to the request's size) and must DeleteObject it.
+/// A terminal outcome that owns its reservation and any HBITMAP until
+/// consumed; a rejected post, old token or destroyed window all follow Drop.
 pub struct Done {
     pub id: usize,
-    pub bitmap: HBITMAP,
+    pub attempt: u64,
+    pub cancelled: bool,
+    pub bitmap: Option<HBITMAP>,
+    _reservation: Reservation,
+}
+
+impl Drop for Done {
+    fn drop(&mut self) {
+        if let Some(b) = self.bitmap.take() {
+            let _ = unsafe { DeleteObject(HGDIOBJ(b.0)) };
+        }
+    }
 }
 
 /// The finished bitmaps, one per `msg` the worker posts (the message carries no handle).
 pub(crate) static DONE: Mailbox<Done> = Mailbox::new();
 
-/// Deletes the bitmaps still queued for `hwnd`, which is being destroyed.
+/// Deletes bitmaps and releases reservations still queued for the destroyed HWND.
 pub(crate) fn forget(hwnd: HWND) {
-    while let Some(d) = DONE.take(hwnd) {
-        let _ = unsafe { DeleteObject(HGDIOBJ(d.bitmap.0)) };
-    }
+    DONE.forget(hwnd);
 }
 
 /// Spawns the worker; each finished bitmap is queued in `DONE` for `hwnd`, which gets `msg`.
 pub fn start(hwnd: HWND, msg: u32) -> Thumbs {
-    let (tx, rx) = channel::<Request>();
+    let queue = Arc::new(Mutex::new(VecDeque::<Request>::new()));
+    let requests = queue.clone();
+    let stopped = Arc::new(AtomicBool::new(false));
+    let stop = stopped.clone();
     let gen_ = Arc::new(AtomicU64::new(0));
     let latest = gen_.clone();
     let window = Arc::new(AtomicU64::new(ALL));
@@ -88,21 +164,35 @@ pub fn start(hwnd: HWND, msg: u32) -> Thumbs {
         let _own = tests::message_window();
         tid.store(unsafe { GetCurrentThreadId() }, Ordering::SeqCst);
         // An STA must pump between requests: COM calls into it and broadcasts sent to it wait on its messages. The
-        // sender posts a wake-up after each request and at shutdown; the requests themselves stay in the channel.
+        // sender posts a wake-up after each request and at shutdown; the requests themselves stay in the bounded queue.
         loop {
-            let r = match rx.try_recv() {
-                Ok(r) => r,
-                Err(TryRecvError::Disconnected) => break,
-                Err(TryRecvError::Empty) => {
-                    if unsafe { GetMessageW(&mut m, None, 0, 0) }.0 <= 0 {
-                        break;
-                    }
-                    unsafe { DispatchMessageW(&m) };
-                    continue;
+            if stop.load(Ordering::Acquire) {
+                break;
+            }
+            let r = requests.lock().unwrap_or_else(|e| e.into_inner()).pop_front();
+            let Some(r) = r else {
+                if unsafe { GetMessageW(&mut m, None, 0, 0) }.0 <= 0 {
+                    break;
                 }
+                unsafe { DispatchMessageW(&m) };
+                continue;
             };
-            // Stale, or scrolled out of the window while queued.
-            if r.gen_ < latest.load(Ordering::SeqCst) || !in_window(&win, r.id & 0xFFFF_FFFF) {
+            if r.gen_ != latest.load(Ordering::SeqCst) {
+                continue;
+            }
+            if !in_window(&win, r.id & 0xFFFF_FFFF) {
+                let _ = DONE.post_while(
+                    hwnd,
+                    msg,
+                    Done {
+                        id: r.id,
+                        attempt: r.attempt,
+                        cancelled: true,
+                        bitmap: None,
+                        _reservation: r.reservation,
+                    },
+                    || latest.load(Ordering::SeqCst) == r.gen_,
+                );
                 continue;
             }
             let extracted = r
@@ -119,11 +209,32 @@ pub fn start(hwnd: HWND, msg: u32) -> Thumbs {
                 None if r.icon_only => images::icon(&r.abs, r.size),
                 None => images::thumbnail(&r.abs, r.size),
             };
-            let Ok(bmp) = bmp else { continue };
-            // Scaled here: the UI thread only adds the image to its list.
-            let fitted = unsafe { views::fit(bmp, r.size) };
-            let _ = unsafe { DeleteObject(HGDIOBJ(bmp.0)) };
-            let Some(bmp) = fitted else { continue };
+            let fitted = match bmp {
+                Ok(bmp) => {
+                    // Scaled here: the UI thread only adds the image to its list.
+                    let fitted = unsafe { views::fit(bmp, r.size) };
+                    let _ = unsafe { DeleteObject(HGDIOBJ(bmp.0)) };
+                    fitted
+                }
+                Err(_) => None,
+            };
+            // A failure is a terminal outcome, not a silent drop: posted
+            // below as `bitmap: None` so the row can leave REQUESTED.
+            let Some(bmp) = fitted else {
+                let _ = DONE.post_while(
+                    hwnd,
+                    msg,
+                    Done {
+                        id: r.id,
+                        attempt: r.attempt,
+                        cancelled: false,
+                        bitmap: None,
+                        _reservation: r.reservation,
+                    },
+                    || latest.load(Ordering::SeqCst) == r.gen_,
+                );
+                continue;
+            };
             // The shell's overlay (shortcut arrow, sync state) goes on the tile as it does on the list's icons.
             if let Some(o) = rexplorer_core::icons::overlay_bitmap(&r.abs) {
                 unsafe {
@@ -135,22 +246,25 @@ pub fn start(hwnd: HWND, msg: u32) -> Thumbs {
                 unsafe { views::mark_cloud(bmp, rexplorer_core::item::cloud_state_at(&r.abs)) };
             }
             // Dropping `Thumbs` moves the generation on before the window's `forget`: a bitmap queued after it comes back.
-            if let Err(d) = DONE.post_while(
+            let _ = DONE.post_while(
                 hwnd,
                 msg,
                 Done {
                     id: r.id,
-                    bitmap: bmp,
+                    attempt: r.attempt,
+                    cancelled: false,
+                    bitmap: Some(bmp),
+                    _reservation: r.reservation,
                 },
                 || latest.load(Ordering::SeqCst) == r.gen_,
-            ) {
-                // Window is gone or the listing changed: nobody will own the bitmap.
-                let _ = unsafe { DeleteObject(HGDIOBJ(d.bitmap.0)) };
-            }
+            );
         }
+        stop.store(true, Ordering::Release);
+        requests.lock().unwrap_or_else(|e| e.into_inner()).clear();
     });
     Thumbs {
-        tx: Some(tx),
+        queue,
+        stopped,
         gen_,
         window,
         thread: thread_id,
@@ -159,13 +273,20 @@ pub fn start(hwnd: HWND, msg: u32) -> Thumbs {
 }
 
 impl Thumbs {
-    pub fn request(&self, id: usize, abs: Pidl, size: i32, icon_only: bool) {
-        self.send(self.generation(), id, abs, size, icon_only, None);
+    pub fn request(&self, id: usize, abs: Pidl, size: i32, icon_only: bool) -> Option<Attempt> {
+        self.send(self.generation(), id, abs, size, icon_only, None)
     }
 
     /// Archive member `e` of `archive`: extracted under `archive_view::show_dir` and thumbnailed, else `abs`'s icon.
-    pub fn request_member(&self, id: usize, abs: Pidl, size: i32, archive: PathBuf, e: Entry) {
-        self.send(self.generation(), id, abs, size, true, Some((archive, e)));
+    pub fn request_member(
+        &self,
+        id: usize,
+        abs: Pidl,
+        size: i32,
+        archive: PathBuf,
+        e: Entry,
+    ) -> Option<Attempt> {
+        self.send(self.generation(), id, abs, size, true, Some((archive, e)))
     }
 
     #[cfg(test)]
@@ -176,8 +297,8 @@ impl Thumbs {
         abs: Pidl,
         size: i32,
         icon_only: bool,
-    ) {
-        self.send(gen_, id, abs, size, icon_only, None);
+    ) -> Option<Attempt> {
+        self.send(gen_, id, abs, size, icon_only, None)
     }
 
     fn send(
@@ -188,18 +309,33 @@ impl Thumbs {
         size: i32,
         icon_only: bool,
         member: Option<(PathBuf, Entry)>,
-    ) {
-        if let Some(tx) = &self.tx {
-            let _ = tx.send(Request {
-                gen_,
-                id,
-                abs,
-                size,
-                icon_only,
-                member,
-            });
-            self.wake();
+    ) -> Option<Attempt> {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        if gen_ != self.generation() || !self.in_window(id & 0xFFFF_FFFF) {
+            return None;
         }
+        let reservation = Reservation::acquire(size)?;
+        let attempt = Attempt {
+            id: NEXT.fetch_add(1, Ordering::Relaxed),
+            finished: reservation.finished.clone(),
+        };
+        let mut requests = self.queue.lock().unwrap_or_else(|e| e.into_inner());
+        if self.stopped.load(Ordering::Acquire) {
+            return None;
+        }
+        requests.push_back(Request {
+            gen_,
+            id,
+            attempt: attempt.id,
+            reservation,
+            abs,
+            size,
+            icon_only,
+            member,
+        });
+        drop(requests);
+        self.wake();
+        Some(attempt)
     }
 
     /// A request before the worker published its id needs no wake-up: it reads the channel before it first waits.
@@ -213,6 +349,7 @@ impl Thumbs {
     /// Navigation happened: queued requests from older generations are skipped, and every item is in the window again.
     pub fn invalidate(&self) {
         self.gen_.fetch_add(1, Ordering::SeqCst);
+        self.queue.lock().unwrap_or_else(|e| e.into_inner()).clear();
         self.window.store(ALL, Ordering::SeqCst);
     }
 
@@ -222,6 +359,13 @@ impl Thumbs {
             (items.start as u64) << 32 | items.end as u64,
             Ordering::SeqCst,
         );
+        // Prune queued work immediately instead of making the STA walk each
+        // stale PIDL first. Its reservation/attempt is terminal on drop;
+        // in-flight work remains accounted until its actual completion.
+        self.queue
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|r| items.contains(&(r.id & 0xFFFF_FFFF)));
     }
 
     pub fn generation(&self) -> u64 {
@@ -241,9 +385,9 @@ fn in_window(window: &AtomicU64, i: usize) -> bool {
 
 impl Drop for Thumbs {
     fn drop(&mut self) {
-        self.gen_.fetch_add(1, Ordering::SeqCst);
-        self.tx = None;
-        // The worker sees the channel closed once it wakes.
+        self.stopped.store(true, Ordering::Release);
+        self.invalidate();
+        // The worker sees the stop flag once it wakes.
         self.wake();
         // Not joined: the worker may be inside a slow shell call and must not stall the UI thread.
         self.worker = None;

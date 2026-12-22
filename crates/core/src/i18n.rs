@@ -1,4 +1,4 @@
-//! Localization: one lookup (`tr` / `trf` / `trn`), English built in, Spanish and Arabic shipped, `lang\<code>.ini`
+//! Localization: one lookup (`tr` / `trf` / `trn`), English built in, Spanish, Arabic and Chinese shipped, `lang\<code>.ini`
 //! overrides.
 //! Pure Rust, no Win32.
 
@@ -10,11 +10,12 @@ use std::sync::OnceLock;
 pub const EN: &str = include_str!("lang/en.ini");
 pub const ES: &str = include_str!("lang/es.ini");
 pub const AR: &str = include_str!("lang/ar.ini");
-pub const BUILTIN: [(&str, &str); 3] = [("en", EN), ("es", ES), ("ar", AR)];
+pub const ZH: &str = include_str!("lang/zh.ini");
+pub const BUILTIN: [(&str, &str); 4] = [("en", EN), ("es", ES), ("ar", AR), ("zh", ZH)];
 /// First segment of every key.
-pub const AREAS: [&str; 23] = [
+pub const AREAS: [&str; 24] = [
     "menu", "tb", "status", "group", "col", "home", "side", "fo", "conn", "pal", "preview", "tabs",
-    "desk", "dlg", "err", "num", "cli", "inst", "reg", "usage", "dual", "sync", "compare",
+    "desk", "dlg", "err", "num", "cli", "inst", "reg", "usage", "dual", "sync", "compare", "title",
 ];
 
 pub struct Table {
@@ -159,7 +160,7 @@ fn lang_files(dir: &Path) -> impl Iterator<Item = (String, std::path::PathBuf)> 
         })
 }
 
-/// `en`, `es`, `ar` and the codes of `<dir>\lang\*.ini`.
+/// `en`, `es`, `ar`, `zh` and the codes of `<dir>\lang\*.ini`.
 pub fn available(dir: &Path) -> Vec<String> {
     let mut v: Vec<String> = BUILTIN.iter().map(|(c, _)| c.to_string()).collect();
     for (s, _) in lang_files(dir) {

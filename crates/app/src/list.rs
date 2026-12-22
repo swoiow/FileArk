@@ -987,7 +987,7 @@ pub(crate) unsafe fn begin_drag(app: *mut App) {
             let archive = a.listing.archive.clone();
             let extracted = source::with_password(app, &archive, || match source(app) {
                 Some(Source::Archive(a)) => a.listing.extract_for_drag(&picked),
-                _ => Err(windows::Win32::Foundation::E_ABORT.into()),
+                _ => Err(windows::core::Error::from(windows::Win32::Foundation::E_ABORT).into()),
             });
             let paths = match extracted {
                 Some(Ok(p)) => p,
@@ -1583,12 +1583,10 @@ unsafe fn menu_point(list: HWND, item: Option<usize>) -> POINT {
 /// On the Home page our own entry on folders is "Unpin from Home" (pinned) or "Pin to Home" (frequent); elsewhere
 /// "Pin to Home".
 pub(crate) unsafe fn show_menu(app: *mut App, on_item: bool, at: Option<POINT>) {
-    // A previous menu's command may still be running (InvokeCommand pumps): its menu object must outlive it.
     if (*app).active_menu.is_some() {
         return;
     }
     let _op = crate::watchdog::op("context menu");
-    let hwnd = (*app).hwnd;
     let pt = at.unwrap_or_else(|| {
         let mut pt = POINT::default();
         let _ = GetCursorPos(&mut pt);
@@ -1603,7 +1601,29 @@ pub(crate) unsafe fn show_menu(app: *mut App, on_item: bool, at: Option<POINT>) 
     if !on_item && listing(app).is_some_and(nav::is_home) {
         return home_menu(app, pt);
     }
-    let sel = selected_indices((*app).list);
+    let Some(snapshot) = crate::context_menu::Snapshot::capture(app, on_item) else {
+        return;
+    };
+    // Shift+F10 is the normal FileArk keyboard menu; only Shift + mouse selects the extended native provider.
+    if at.is_none() && GetKeyState(VK_SHIFT.0 as i32) < 0 {
+        return native_menu(app, on_item, pt, &snapshot, true);
+    }
+    crate::context_menu::list_provider::fileark_menu(app, on_item, pt, &snapshot);
+}
+
+/// Explicit native provider, with FileArk's existing overrides, undo and Shell message handling.
+pub(crate) unsafe fn native_menu(
+    app: *mut App,
+    on_item: bool,
+    pt: POINT,
+    snapshot: &crate::context_menu::Snapshot,
+    extended: bool,
+) {
+    if !snapshot.current(app) {
+        return;
+    }
+    let hwnd = (*app).hwnd;
+    let sel = snapshot.indices();
     let menu = if on_item {
         selection_menu(app, &sel)
     } else {
@@ -1663,7 +1683,7 @@ pub(crate) unsafe fn show_menu(app: *mut App, on_item: bool, at: Option<POINT>) 
     let mut own: Vec<Entry> = match (home, on_item) {
         (true, true) if folders => vec![pin],
         (true, _) => Vec::new(),
-        (false, _) if listing(app).is_some() && (!on_item || folders) => vec![pin],
+        (false, true) if listing(app).is_some() && folders => vec![pin],
         _ => Vec::new(),
     };
     if on_item && several_to_rename(app).is_some() {
@@ -1778,25 +1798,29 @@ pub(crate) unsafe fn show_menu(app: *mut App, on_item: bool, at: Option<POINT>) 
     } else {
         commands::names_now(app)
     };
-    let picked = track_menu(app, menu, &own, pt);
+    let picked = track_menu_checked(app, menu, &own, pt, extended, || {
+        snapshot.current(app) && snapshot.clipboard_current()
+    });
     match picked {
-        Ok(Picked::Rename) => begin_rename(app),
-        Ok(Picked::Own(OPEN_LOCATION)) => {
+        Ok(Picked::Rename) if snapshot.current(app) && snapshot.focused_selected() => {
+            begin_rename(app)
+        }
+        Ok(Picked::Own(OPEN_LOCATION)) if snapshot.current(app) => {
             if let Some(path) = location {
                 open_location(app, &path);
             }
         }
-        Ok(Picked::Own(OPEN_TAB)) => {
+        Ok(Picked::Own(OPEN_TAB)) if snapshot.current(app) => {
             for p in opens.into_iter().take(MAX_TABS) {
                 nav::new_tab(app, nav::Target::Name(p), false, None);
             }
         }
-        Ok(Picked::Own(OPEN_WINDOW)) => {
+        Ok(Picked::Own(OPEN_WINDOW)) if snapshot.current(app) => {
             if let [p] = &opens[..] {
                 instance::open_new_window(p);
             }
         }
-        Ok(Picked::Own(_)) if home => {
+        Ok(Picked::Own(_)) if home && snapshot.current(app) => {
             verb_on_selection(
                 app,
                 if pinned { "unpinfromhome" } else { "pintohome" },
@@ -1805,11 +1829,15 @@ pub(crate) unsafe fn show_menu(app: *mut App, on_item: bool, at: Option<POINT>) 
             panes::sidebar_changed(app);
             SetTimer(Some(hwnd), TIMER_REFRESH, 300, None);
         }
-        Ok(Picked::Own(id)) if id >= SORT_BASE => commands::pick_sort(app, id - SORT_BASE),
-        Ok(Picked::Own(id)) if id >= VIEW_BASE => commands::pick_view(app, id - VIEW_BASE),
-        Ok(Picked::Own(id)) => on_command(app, id as u16),
+        Ok(Picked::Own(id)) if snapshot.current(app) && id >= SORT_BASE => {
+            commands::pick_sort(app, id - SORT_BASE)
+        }
+        Ok(Picked::Own(id)) if snapshot.current(app) && id >= VIEW_BASE => {
+            commands::pick_view(app, id - VIEW_BASE)
+        }
+        Ok(Picked::Own(id)) if snapshot.current(app) => on_command(app, id as u16),
         // As the Delete key: to the bin and into the undo log; Shift held at the click deletes for good, as in Explorer.
-        Ok(Picked::Delete) => {
+        Ok(Picked::Delete) if snapshot.current(app) => {
             verb_on_selection(app, "delete", GetKeyState(VK_SHIFT.0 as i32) < 0);
             if home {
                 SetTimer(Some(hwnd), TIMER_REFRESH, 300, None);
@@ -1843,17 +1871,37 @@ pub(crate) unsafe fn track_menu(
     own: &[Entry],
     pt: POINT,
 ) -> Result<Picked> {
+    track_menu_checked(
+        app,
+        menu,
+        own,
+        pt,
+        GetKeyState(VK_SHIFT.0 as i32) < 0,
+        || true,
+    )
+}
+
+pub(crate) unsafe fn track_menu_checked(
+    app: *mut App,
+    menu: ContextMenu,
+    own: &[Entry],
+    pt: POINT,
+    extended: bool,
+    valid: impl Fn() -> bool,
+) -> Result<Picked> {
     let hwnd = (*app).hwnd;
     let mut bitmaps = Vec::new();
     let hmenu = ui::build_menu(hwnd, own, &mut bitmaps);
+    if hmenu.is_invalid() {
+        return Ok(Picked::Cancelled);
+    }
     let at = GetMenuItemCount(Some(hmenu)).max(0) as u32;
-    let extended = GetKeyState(VK_SHIFT.0 as i32) < 0;
     (*app).active_menu = Some(menu);
     let picked = (*app)
         .active_menu
         .as_ref()
         .map_or(Err(windows::Win32::Foundation::E_UNEXPECTED.into()), |m| {
-            m.show_in(hwnd, hmenu, at, pt.x, pt.y, extended)
+            m.show_in_checked(hwnd, hmenu, at, pt.x, pt.y, extended, valid)
         });
     (*app).active_menu = None;
     let _ = DestroyMenu(hmenu);
@@ -1866,7 +1914,7 @@ pub(crate) unsafe fn track_menu(
 const HOME_RECENT: usize = 0x3001;
 const HOME_FREQUENT: usize = 0x3002;
 /// "Open file location", our entry in the shell's menu (an id of `ContextMenu::add_after_open`).
-const OPEN_LOCATION: usize = 0x3003;
+pub(crate) const OPEN_LOCATION: usize = 0x3003;
 const HOME_CLOUD: usize = 0x3006;
 
 /// The Recycle Bin's own place.
@@ -1890,7 +1938,8 @@ fn restore_all_items<'a>(
 pub(crate) unsafe fn bin_has_items(app: *mut App) -> bool {
     cur(app).loading.is_none()
         && listing(app).is_some_and(|l| {
-            !restore_all_items(&l.folder.parsing_name, &l.items, &l.held).is_empty()
+            l.folder.parsing_name.eq_ignore_ascii_case(RECYCLE_BIN)
+                && !(l.items.is_empty() && l.held.is_empty())
         })
 }
 
@@ -1920,10 +1969,10 @@ pub(crate) unsafe fn restore_all(app: *mut App) {
 }
 
 /// "Open in new tab" and "Open in new window", our entries after the shell's Open on folders.
-const OPEN_TAB: usize = 0x3004;
-const OPEN_WINDOW: usize = 0x3005;
+pub(crate) const OPEN_TAB: usize = 0x3004;
+pub(crate) const OPEN_WINDOW: usize = 0x3005;
 /// Several folders open one tab each, at most this many, as Explorer does.
-const MAX_TABS: usize = 15;
+pub(crate) const MAX_TABS: usize = 15;
 
 /// Which of the two entries a menu over `folders` selected folders (all the selection) shows: both for one folder, the
 /// tab alone for several (a window per folder would be a flood), none for nothing.
@@ -1934,21 +1983,30 @@ fn folder_entries(folders: usize) -> (bool, bool) {
 /// The parsing names of the selected `rows` when every one of them is a folder (a real one, a drive, a search result
 /// that is one); empty when any is not. shortcut: past 64 rows nothing is offered (each row is asked for its attributes
 /// on the UI thread); raise if a bigger selection of folders ever matters.
-unsafe fn folder_targets(app: *mut App, rows: &[usize]) -> Vec<String> {
+pub(crate) unsafe fn folder_targets(app: *mut App, rows: &[usize]) -> Vec<String> {
     if rows.len() > 64 {
         return Vec::new();
     }
-    let names: Option<Vec<String>> = match source(app) {
-        Some(Source::Shell(l)) => rows
-            .iter()
-            .map(|&i| l.items.get(i).filter(|it| it.is_folder()).map(|it| it.parsing_name()))
-            .collect(),
+    // Own the selected ShellItem objects before calling a provider: GetAttributesOf and parsing_name can pump.
+    // The caller validates its menu snapshot after this returns.
+    let items: Option<Vec<(ShellItem, Option<bool>)>> = match source(app) {
+        Some(Source::Shell(l)) => {
+            rows.iter().map(|&i| l.items.get(i).cloned().map(|it| (it, None))).collect()
+        }
         Some(Source::Search(s)) => rows
             .iter()
-            .map(|&i| s.rows.get(i).filter(|r| r.is_folder).map(|r| r.item.parsing_name()))
+            .map(|&i| s.rows.get(i).map(|r| (r.item.clone(), Some(r.is_folder))))
             .collect(),
         _ => None,
     };
+    let names = items.and_then(|items| {
+        items
+            .into_iter()
+            .map(|(item, folder)| {
+                folder.unwrap_or_else(|| item.is_folder()).then(|| item.parsing_name())
+            })
+            .collect()
+    });
     openable_folders(names)
 }
 
@@ -1979,22 +2037,28 @@ fn offers_location(rows: usize, path: &str, folder: bool, home: bool) -> bool {
 }
 
 /// The path "Open file location" would show in the menu of the selected `rows`.
-unsafe fn location_target(app: *mut App, rows: &[usize], home: bool) -> Option<String> {
-    let (path, folder) = match source(app)? {
+pub(crate) unsafe fn location_target(app: *mut App, rows: &[usize], home: bool) -> Option<String> {
+    let (item, folder) = match source(app)? {
         Source::Search(s) => {
-            s.rows.get(*rows.first()?).map(|r| (r.item.parsing_name(), r.is_folder))?
+            let r = s.rows.get(*rows.first()?)?;
+            (r.item.clone(), Some(r.is_folder))
         }
-        Source::Shell(l) if home => {
-            l.items.get(*rows.first()?).map(|i| (i.parsing_name(), i.is_folder()))?
-        }
+        Source::Shell(l) if home => (l.items.get(*rows.first()?)?.clone(), None),
         _ => return None,
     };
-    offers_location(rows.len(), &path, folder, home).then_some(path)
+    let path = item.parsing_name();
+    offers_location(
+        rows.len(),
+        &path,
+        folder.unwrap_or_else(|| item.is_folder()),
+        home,
+    )
+    .then_some(path)
 }
 
 /// Opens the folder that holds `path` in the active tab with the item selected and in view (what `--select` does in a
 /// new tab); Back returns to where the menu was opened.
-unsafe fn open_location(app: *mut App, path: &str) {
+pub(crate) unsafe fn open_location(app: *mut App, path: &str) {
     let Some(parent) =
         std::path::Path::new(path).parent().map(|p| p.to_string_lossy().into_owned())
     else {
@@ -2006,34 +2070,57 @@ unsafe fn open_location(app: *mut App, path: &str) {
 
 /// Home's background menu: the shell offers none, so it is all ours.
 unsafe fn home_menu(app: *mut App, pt: POINT) {
+    let Some(snapshot) = crate::context_menu::Snapshot::capture(app, false) else {
+        return;
+    };
     let p = &(*app).profile;
-    let entries = [
-        Entry::new(
-            CMD_REFRESH as usize,
-            &ui::hinted("menu.list.refresh", "F5"),
-            0xE72C,
+    let entries = vec![
+        (
+            "cmd.refresh",
+            Entry::new(
+                CMD_REFRESH as usize,
+                &ui::hinted("menu.list.refresh", "F5"),
+                0xE72C,
+            ),
         ),
-        Entry::sep(),
-        Entry {
-            checked: p.show_recent,
-            ..Entry::new(HOME_RECENT, tr("menu.list.show_recent"), 0)
-        },
-        Entry {
-            checked: p.show_frequent,
-            ..Entry::new(HOME_FREQUENT, tr("menu.list.show_frequent"), 0)
-        },
-        Entry {
-            checked: p.show_cloud_files,
-            ..Entry::new(HOME_CLOUD, tr("menu.list.show_cloud"), 0)
-        },
-        Entry::sep(),
-        Entry::new(
-            CMD_FOLDER_OPTIONS as usize,
-            tr("menu.more.folder_options"),
-            0xE713,
+        ("-", Entry::sep()),
+        (
+            "cmd.home_recent",
+            Entry {
+                checked: p.show_recent,
+                ..Entry::new(HOME_RECENT, tr("menu.list.show_recent"), 0)
+            },
+        ),
+        (
+            "cmd.home_frequent",
+            Entry {
+                checked: p.show_frequent,
+                ..Entry::new(HOME_FREQUENT, tr("menu.list.show_frequent"), 0)
+            },
+        ),
+        (
+            "cmd.home_cloud",
+            Entry {
+                checked: p.show_cloud_files,
+                ..Entry::new(HOME_CLOUD, tr("menu.list.show_cloud"), 0)
+            },
+        ),
+        ("-", Entry::sep()),
+        (
+            "cmd.folder_options",
+            Entry::new(
+                CMD_FOLDER_OPTIONS as usize,
+                tr("menu.more.folder_options"),
+                0xE713,
+            ),
         ),
     ];
-    match ui::pick_entries(app, &entries, pt.x, pt.y) {
+    let entries = crate::context_menu::arrange("context.home.background", entries);
+    let picked = ui::pick_entries(app, &entries, pt.x, pt.y);
+    if !snapshot.current(app) {
+        return;
+    }
+    match picked {
         Some(HOME_RECENT) => folder_options::toggle(app, true),
         Some(HOME_FREQUENT) => folder_options::toggle(app, false),
         Some(HOME_CLOUD) => folder_options::flip(app, |p| p.show_cloud_files = !p.show_cloud_files),
@@ -2043,8 +2130,8 @@ unsafe fn home_menu(app: *mut App, pt: POINT) {
 }
 
 /// Context-menu ids of the View and Sort by submenu entries: the command bar's ids plus these.
-const VIEW_BASE: usize = 0x1000;
-const SORT_BASE: usize = 0x2000;
+pub(crate) const VIEW_BASE: usize = 0x1000;
+pub(crate) const SORT_BASE: usize = 0x2000;
 
 /// Ctrl+D and the menus' "Pin to Home": the shell's canonical "pintohome" verb on the selected folders, or on the
 /// current folder when nothing is selected. Beeps when there is nothing to pin or the shell refuses.
@@ -2174,7 +2261,7 @@ pub(crate) unsafe fn on_key(app: *mut App, key: VIRTUAL_KEY) {
 }
 
 /// File types Explorer offers "Run as administrator" on (their classes carry the runas verb).
-fn runs_elevated(name: &str) -> bool {
+pub(crate) fn runs_elevated(name: &str) -> bool {
     std::path::Path::new(name)
         .extension()
         .and_then(|e| e.to_str())
@@ -2549,7 +2636,7 @@ pub(crate) unsafe fn begin_rename(app: *mut App) {
         MessageBoxW(
             Some((*app).hwnd),
             PCWSTR(t.as_ptr()),
-            w!("rexplorer"),
+            w!("FileArk"),
             crate::rtl::message_box() | MB_OK | MB_ICONINFORMATION,
         );
         return;
@@ -2726,6 +2813,13 @@ unsafe fn write_back(app: *mut App, before: &str, index: usize, done: bool, targ
         }
         return;
     }
+    // Ask the renamed item's name before borrowing the live listing; its
+    // cached composition changes immediately, even while a refresh waits.
+    let renamed_name = if done {
+        target.file_name()
+    } else {
+        String::new()
+    };
     // The row asks the shell for its text again instead of showing the old name from the cache. The reload
     // waits while a Tab-chained edit is open, so the row takes the renamed item now (Shift+Tab edits it).
     if let Some(Source::Shell(l)) = &mut cur(app).source
@@ -2737,7 +2831,7 @@ unsafe fn write_back(app: *mut App, before: &str, index: usize, done: bool, targ
             row.take();
         }
         if done {
-            l.items[i] = target;
+            l.replace_item(i, target, &renamed_name);
         }
     }
     SetTimer(Some((*app).hwnd), TIMER_REFRESH, 150, None);

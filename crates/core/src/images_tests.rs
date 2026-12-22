@@ -112,11 +112,11 @@ fn shell_icons_come_straight_and_premultiply_to_valid_pixels() {
 fn cache_evicts_least_recently_used() {
     let _c = ComInit::sta();
     let mk = || unsafe { CreateBitmap(1, 1, 1, 32, None) };
-    let mut cache = ImageCache::new(2);
-    cache.insert("a".into(), mk());
-    cache.insert("b".into(), mk());
+    let mut cache = ImageCache::new(8);
+    cache.insert("a".into(), mk(), 4);
+    cache.insert("b".into(), mk(), 4);
     assert!(cache.get("a").is_some());
-    cache.insert("c".into(), mk());
+    cache.insert("c".into(), mk(), 4);
     assert_eq!(cache.len(), 2);
     assert!(cache.get("b").is_none());
     assert!(cache.get("a").is_some());
@@ -127,11 +127,83 @@ fn cache_evicts_least_recently_used() {
 fn cache_forgets_what_it_is_told() {
     let _c = ComInit::sta();
     let mk = || unsafe { CreateBitmap(1, 1, 1, 32, None) };
-    let mut cache = ImageCache::new(8);
+    let mut cache = ImageCache::new(1024);
     for k in ["x:1:a", "y:2:a", "x:1:b"] {
-        cache.insert(k.into(), mk());
+        cache.insert(k.into(), mk(), 4);
     }
     cache.forget(|k| k.ends_with(":a"));
     assert_eq!(cache.len(), 1);
     assert!(cache.get("x:1:b").is_some());
+}
+
+#[test]
+fn budget_caps_slots_by_bytes_at_every_size() {
+    // Pending render reservations have their own share of the process budget.
+    let q = pane_quota(IMAGE_RETENTION_BYTES, 1);
+    assert_eq!(q + IMAGE_WORK_BYTES, IMAGE_BUDGET_BYTES);
+    assert_eq!(cache_cap_bytes(q), 28 << 20);
+    // 128/256/512/640/768 px: slot bytes never exceed the list share, and
+    // the count falls as size grows — no 64-image floor breaking the cap.
+    let mut prev = usize::MAX;
+    for size in [128, 256, 512, 640, 768] {
+        let cap = slot_cap(q, size);
+        assert!(cap < prev, "cap falls with size at {size}");
+        assert!(
+            (cap as u64) * image_bytes(size) <= q * 3 / 4,
+            "list bytes within quota at {size}"
+        );
+        prev = cap;
+    }
+    assert_eq!(slot_cap(q, 256), 336);
+    assert_eq!(slot_cap(q, 768), 37, "not floored at 64 over budget");
+    // Two active panes halve the quota; the sum stays the process total.
+    let half = pane_quota(IMAGE_RETENTION_BYTES, 2);
+    assert_eq!(half * 2 + IMAGE_WORK_BYTES, IMAGE_BUDGET_BYTES);
+    assert_eq!(slot_cap(half, 256), 168);
+    // Admission is decided up front and a rejection reserves nothing:
+    // the same call keeps rejecting, the boundary slot still admits.
+    assert!(admit(q, 256, 334));
+    assert!(!admit(q, 256, 335));
+    assert!(!admit(q, 256, 335));
+    // An image larger than the whole quota admits no slots at all.
+    assert_eq!(slot_cap(1 << 20, 768), 0);
+    assert!(!admit(1 << 20, 768, 0));
+    // Saturating arithmetic: absurd sizes do not wrap into admission.
+    assert_eq!(image_bytes(i32::MAX), 18_446_744_056_529_682_436);
+    assert_eq!(slot_cap(q, i32::MAX), 0);
+}
+
+#[test]
+fn cache_rejects_oversized_without_residue_and_counts() {
+    let _c = ComInit::sta();
+    let mk = || unsafe { CreateBitmap(1, 1, 1, 32, None) };
+    let mut cache = ImageCache::new(8);
+    assert!(!cache.insert("big".into(), mk(), 16), "over capacity");
+    assert!(cache.is_empty());
+    assert_eq!(cache.stats().current_bytes, 0, "no residue");
+    assert!(cache.insert("a".into(), mk(), 4));
+    assert!(cache.insert("b".into(), mk(), 4));
+    assert!(cache.get("a").is_some());
+    assert!(cache.get("nope").is_none());
+    assert!(cache.insert("c".into(), mk(), 4), "evicts LRU b");
+    let st = cache.stats();
+    assert_eq!(st.current_bytes, 8);
+    assert_eq!(st.peak_bytes, 8);
+    assert_eq!((st.hits, st.misses, st.evictions), (1, 1, 1));
+    cache.set_capacity(4);
+    assert_eq!(cache.stats().current_bytes, 4);
+    assert_eq!(cache.len(), 1);
+}
+
+#[test]
+fn small_images_are_bounded_by_count_too() {
+    let _c = ComInit::sta();
+    let mut cache = ImageCache::new(IMAGE_RETENTION_BYTES);
+    for n in 0..513 {
+        let bmp = unsafe { CreateBitmap(1, 1, 1, 32, None) };
+        assert!(cache.insert(n.to_string(), bmp, 4));
+    }
+    assert_eq!(cache.len(), 512);
+    assert!(cache.get("0").is_none());
+    assert_eq!(slot_cap(IMAGE_RETENTION_BYTES, 48), 1500);
 }

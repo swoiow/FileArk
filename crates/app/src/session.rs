@@ -2,6 +2,7 @@
 //! crash recovery and the --recover flag. Plain `key=value` lines.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use rexplorer_core::settings::{FORMAT, loaded_format};
@@ -29,7 +30,11 @@ pub struct Session {
     /// A folder compare also reads files of equal size and time (`compare_rules=content=1`).
     pub compare_content: bool,
     /// What each folder remembers, most recent first; kept in folders.txt beside session.txt.
-    pub folders: Vec<(String, FolderView)>,
+    /// Shared as an immutable revision: a navigation hands the Arc to its load
+    /// worker instead of cloning up to 500 entries (with their column lists)
+    /// per navigation; mutation goes through `Arc::make_mut`, so a copy is
+    /// paid only while a worker still holds the previous revision.
+    pub folders: Arc<Vec<(String, FolderView)>>,
     /// session.txt's; see `rexplorer_core::settings::loaded_format`.
     pub format: u32,
     /// `key=value` lines this build does not read, written back as read.
@@ -63,6 +68,9 @@ pub const DEFAULT_GENERAL: &str = "*general";
 pub const DEFAULT_PICTURES: &str = "*pictures";
 
 const MAX_FOLDERS: usize = 500;
+/// Version 2 reserves the density field. Version 1 may have either the old
+/// six-field rows or the transitional seven-field rows; both migrate.
+const FOLDERS_FORMAT: u32 = 2;
 /// Every column the Choose Details dialog can check (core's `all_columns` asks up to 1000 indices). 1.0.0 kept 32 and
 /// skips a line longer than 2048 bytes: it still opens the file and forgets only that folder's view.
 const MAX_COLS: usize = 1000;
@@ -72,23 +80,25 @@ const MAX_LINE: usize = 16 * 1024;
 impl Session {
     /// Stores `fv` for the folder as the most recent, dropping the oldest past the cap.
     pub fn remember(&mut self, key: &str, fv: FolderView) {
-        self.folders.retain(|(k, _)| !k.eq_ignore_ascii_case(key));
-        self.folders.insert(0, (key.to_string(), fv));
+        let folders = Arc::make_mut(&mut self.folders);
+        folders.retain(|(k, _)| !k.eq_ignore_ascii_case(key));
+        folders.insert(0, (key.to_string(), fv));
         self.touched.push(key.to_string());
-        cap(&mut self.folders);
+        cap(folders);
     }
 
     /// Forgets the folders `drop` picks.
     pub fn forget(&mut self, drop: impl Fn(&str) -> bool) {
-        let (gone, kept) =
-            std::mem::take(&mut self.folders).into_iter().partition(|(k, _)| drop(k));
-        self.folders = kept;
+        let (gone, kept) = std::mem::take(Arc::make_mut(&mut self.folders))
+            .into_iter()
+            .partition(|(k, _)| drop(k));
+        self.folders = Arc::new(kept);
         self.touched.extend(gone.into_iter().map(|(k, _): (String, FolderView)| k));
     }
 
     /// Reset Folders: every folder and both defaults, here and, at the next write, in folders.txt.
     pub fn reset_folders(&mut self) {
-        (self.folders, self.touched, self.cleared) = (Vec::new(), Vec::new(), true);
+        (self.folders, self.touched, self.cleared) = (Arc::new(Vec::new()), Vec::new(), true);
     }
 }
 
@@ -122,11 +132,11 @@ pub fn merge_folders(
 }
 
 /// A `format=` line, then one folder per line, tab-separated, the name last (paths may hold anything but a tab or
-/// newline): `view sort-col desc(0|1) group-col(or -) idx:width,idx:width,... name`. An FTP password never goes in.
+/// newline): `view sort-col desc(0|1) group-col(or -) idx:width,idx:width,... density name`. An FTP password never goes in.
 /// `extra` (from [`parse_folders`]) goes last, and its own `format=` line replaces this build's.
 pub fn format_folders(f: &[(String, FolderView)], extra: &[String]) -> String {
     let mut out = if extra.is_empty() {
-        format!("format={FORMAT}\n")
+        format!("format={FOLDERS_FORMAT}\n")
     } else {
         String::new()
     };
@@ -222,12 +232,12 @@ pub fn parse_folders(text: &str) -> (Vec<(String, FolderView)>, Vec<String>) {
             },
         ));
     }
-    let format = loaded_format(version);
+    let format = loaded_format(version).max(FOLDERS_FORMAT);
     let keep = std::iter::once(format!("format={format}"))
         .chain(unread.into_iter().take(MAX_FOLDERS).map(str::to_string));
     (
         out,
-        if format > FORMAT {
+        if format > FOLDERS_FORMAT {
             keep.collect()
         } else {
             Vec::new()
@@ -255,7 +265,7 @@ impl Default for Session {
             split_focus_second: false,
             split_ratio: 500,
             compare_content: false,
-            folders: Vec::new(),
+            folders: Arc::new(Vec::new()),
             format: FORMAT,
             extra: Vec::new(),
             folders_extra: Vec::new(),
@@ -409,9 +419,10 @@ pub fn path() -> PathBuf {
 
 pub fn load() -> Session {
     let mut s = load_from(&path());
-    (s.folders, s.folders_extra) = std::fs::read_to_string(folders_path())
+    let (folders, extra) = std::fs::read_to_string(folders_path())
         .map(|t| parse_folders(&t))
         .unwrap_or_default();
+    (s.folders, s.folders_extra) = (Arc::new(folders), extra);
     s
 }
 
@@ -435,7 +446,22 @@ fn save_folders_to(p: &Path, s: &mut Session) {
         return;
     }
     let (disk, extra) = match std::fs::read_to_string(p) {
-        Ok(t) => parse_folders(&t),
+        Ok(t) => {
+            let (disk, extra) = parse_folders(&t);
+            // Do not downgrade a future file. Before the first v2 write keep
+            // the exact v1 bytes for explicit rollback to older binaries.
+            if !extra.is_empty() {
+                return;
+            }
+            if !t.lines().any(|l| {
+                l.strip_prefix("format=").and_then(|v| v.parse::<u32>().ok())
+                    == Some(FOLDERS_FORMAT)
+            }) && !keep_folders_v1(p, t.as_bytes())
+            {
+                return;
+            }
+            (disk, extra)
+        }
         // Damaged (not UTF-8): written over, as a start that cannot read it starts without it.
         Err(e)
             if matches!(
@@ -454,7 +480,29 @@ fn save_folders_to(p: &Path, s: &mut Session) {
     if rexplorer_core::settings::write_atomic(p, format_folders(&merged, &extra)).is_ok() {
         // A folder the file cannot hold stays this window's for the session, as before it was written.
         s.touched.retain(|k| !writable(k));
-        (s.folders, s.folders_extra, s.cleared) = (merged, extra, false);
+        (s.folders, s.folders_extra, s.cleared) = (Arc::new(merged), extra, false);
+    }
+}
+
+/// The previous user-data format is kept once before any v2 write. Never
+/// truncate a prior backup; if we cannot create one, don't migrate.
+fn keep_folders_v1(path: &Path, bytes: &[u8]) -> bool {
+    use std::io::Write;
+    let backup = path.with_extension("txt.v1.bak");
+    match std::fs::OpenOptions::new().write(true).create_new(true).open(&backup) {
+        Ok(mut file) => {
+            let ok = file.write_all(bytes).and_then(|_| file.sync_all()).is_ok();
+            drop(file);
+            if !ok {
+                let _ = std::fs::remove_file(&backup);
+            }
+            ok
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            // A previous completed migration already made the rollback copy.
+            std::fs::symlink_metadata(&backup).is_ok_and(|m| m.is_file() && !m.is_symlink())
+        }
+        Err(_) => false,
     }
 }
 
@@ -462,7 +510,10 @@ pub fn load_from(p: &Path) -> Session {
     std::fs::read_to_string(p).map(|t| parse(&t)).unwrap_or_default()
 }
 
-pub fn save_to(p: &Path, s: &Session) -> std::io::Result<()> {
+pub fn save_to(
+    p: &Path,
+    s: &Session,
+) -> std::result::Result<(), rexplorer_core::settings::SettingsError> {
     rexplorer_core::settings::write_atomic(p, format(s))
 }
 

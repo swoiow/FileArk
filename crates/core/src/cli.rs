@@ -11,6 +11,18 @@
 
 use crate::i18n::trf;
 
+/// Why the command line is refused; the text is the message shown, already in the user's language.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CliError(String);
+
+impl std::fmt::Display for CliError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for CliError {}
+
 #[derive(Debug, Default, PartialEq, Clone)]
 pub struct Args {
     pub paths: Vec<String>,
@@ -208,15 +220,18 @@ fn long_value(
     a: &str,
     name: &str,
     it: &mut impl Iterator<Item = String>,
-) -> Option<std::result::Result<String, String>> {
+) -> Option<std::result::Result<String, CliError>> {
     if a == name {
-        return Some(it.next().ok_or_else(|| trf("cli.err.needs_value", &[("option", &name)])));
+        return Some(
+            it.next()
+                .ok_or_else(|| CliError(trf("cli.err.needs_value", &[("option", &name)]))),
+        );
     }
     a.strip_prefix(name)?.strip_prefix('=').map(|v| Ok(v.to_string()))
 }
 
 /// Parse arguments (without argv[0]).
-pub fn parse<I: IntoIterator<Item = String>>(args: I) -> std::result::Result<Args, String> {
+pub fn parse<I: IntoIterator<Item = String>>(args: I) -> std::result::Result<Args, CliError> {
     let mut out = Args::default();
     let args: Vec<String> = args.into_iter().collect();
     // A link is opened only when it is the only argument; beside anything else it is a path, which the navigation
@@ -272,7 +287,7 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> std::result::Result<Arg
             "--restart" => out.restart = true,
             "-h" | "--help" => out.help = true,
             _ if a.starts_with('-') => {
-                return Err(trf("cli.err.unknown_option", &[("option", &a)]));
+                return Err(CliError(trf("cli.err.unknown_option", &[("option", &a)])));
             }
             _ if a.starts_with('/') && !explorer_switches(&a, &mut it, &mut out) => {
                 return Ok(Args {

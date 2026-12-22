@@ -317,9 +317,7 @@ pub(crate) unsafe fn toggle_sidebar(app: *mut App) {
     // session's docked preference is not touched.
     if (*app).panes.left_overlay {
         (*app).panes.overlay_open = !(*app).panes.overlay_open;
-        if (*app).panes.overlay_open {
-            let _ = ShowWindow((*app).sidebar, SW_SHOW);
-        }
+        // layout alone owns the native visibility of sidebar/tree (including tree-only mode).
         ui::layout(app);
         return;
     }
@@ -341,11 +339,7 @@ pub(crate) unsafe fn close_overlay(app: *mut App) -> bool {
 /// Shows the left panes the session asks for (the sidebar, the tree, both or none) and lays out.
 pub(crate) unsafe fn show_left(app: *mut App) {
     let s = &(*app).session;
-    let (tree, side) = (s.show_tree, s.show_sidebar);
-    if let Some(t) = &(*app).panes.tree {
-        let _ = ShowWindow(t.hwnd(), if tree { SW_SHOW } else { SW_HIDE });
-    }
-    let _ = ShowWindow((*app).sidebar, if side { SW_SHOW } else { SW_HIDE });
+    let side = s.show_sidebar;
     // While hidden it is not polled, so it may have gone stale.
     if side && sidebar_stale(app) {
         refresh_sidebar(app);
@@ -554,14 +548,23 @@ pub(crate) unsafe fn layout(app: *mut App, top: i32, bottom: i32, w: i32) {
         }
     }
     a.panes.left_overlay = sol.left.mode == crate::layout::RegionMode::Overlay;
-    if a.panes.left_overlay && !a.panes.overlay_open {
-        let _ = ShowWindow(a.sidebar, SW_HIDE);
-        if let Some(t) = a.panes.tree.as_ref() {
-            let _ = ShowWindow(t.hwnd(), SW_HIDE);
+    if !a.panes.left_overlay || n == 0 {
+        a.panes.overlay_open = false;
+    }
+    let show_left = n > 0 && (!a.panes.left_overlay || a.panes.overlay_open);
+    let side_visible = show_left && show_sidebar;
+    let tree_visible = show_left && show_tree;
+    let visible = |hwnd: HWND, show: bool| {
+        if (GetWindowLongW(hwnd, GWL_STYLE) as u32 & WS_VISIBLE.0 != 0) != show {
+            let _ = ShowWindow(hwnd, if show { SW_SHOWNOACTIVATE } else { SW_HIDE });
         }
+    };
+    visible(a.sidebar, side_visible);
+    if let Some(t) = a.panes.tree.as_ref() {
+        visible(t.hwnd(), tree_visible);
     }
     // The sidebar, then the tree right of it; both take the one solved width, and the splitter after the last sizes both.
-    if n > 0 && !(a.panes.left_overlay && !a.panes.overlay_open) {
+    if show_left {
         let tw = px(if sol.left.mode == crate::layout::RegionMode::Dock {
             sol.left.width
         } else if show_sidebar && show_tree {
@@ -581,7 +584,7 @@ pub(crate) unsafe fn layout(app: *mut App, top: i32, bottom: i32, w: i32) {
                     0,
                     0,
                     0,
-                    SWP_NOMOVE | SWP_NOSIZE,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
                 );
             }
             x += tw + gap;
@@ -594,6 +597,17 @@ pub(crate) unsafe fn layout(app: *mut App, top: i32, bottom: i32, w: i32) {
                     right: x + tw,
                     bottom,
                 });
+                if a.panes.left_overlay {
+                    let _ = SetWindowPos(
+                        t.hwnd(),
+                        Some(HWND_TOP),
+                        0,
+                        0,
+                        0,
+                        0,
+                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                    );
+                }
             }
             x += tw + gap;
         }
@@ -986,40 +1000,92 @@ pub(crate) unsafe fn sidebar_menu(app: *mut App, index: usize, at: Option<POINT>
         let _ = GetCursorPos(&mut pt);
         pt
     });
-    let (mut own, hide) = side_menu(&kind);
-    let alive = answers(&target);
-    // Read before the shell runs a Paste into this folder: only the names free now.
-    let paste_pairs = if alive && ui::is_fs_path(&target) && commands::clipboard_has_files() {
-        list::plan_transfer(&rexplorer_core::dragdrop::clipboard_paths(), &target)
-    } else {
-        Vec::new()
+    const WINDOWS: usize = 6;
+    let list = (*app).list;
+    let tab = nav::cur(app).latest.clone();
+    let generation = tab.load(Ordering::Relaxed);
+    let valid = || {
+        (*app).list == list
+            && std::sync::Arc::ptr_eq(&nav::cur(app).latest, &tab)
+            && tab.load(Ordering::Relaxed) == generation
+            && (&(*app).panes.sidebar_places)
+                .get(index)
+                .is_some_and(|p| p.kind == kind && crate::source::same_pidl(&p.pidl, &pidl))
+            && sidebar::target((*app).sidebar, index) == target
     };
-    // A mapped drive that does not answer still gets its menu (Disconnect): its parent is This PC, not the share.
-    let shell = (alive || target.len() == 3)
-        .then(|| ShellFolder::split_pidl(&pidl))
-        .flatten()
-        .and_then(|(parent, item)| ContextMenu::for_items(&parent, &[&item], hwnd).ok());
-    let picked = match shell {
-        Some(mut menu) => {
+    let (own, _) = side_menu(&kind);
+    let mut items: Vec<(&'static str, Entry)> = own
+        .into_iter()
+        .map(|e| {
+            let id = match e.id {
+                SIDE_OPEN => "cmd.enter",
+                SIDE_TAB => "cmd.open_tab",
+                SIDE_WINDOW => "cmd.new_window",
+                SIDE_PIN if matches!(kind, Kind::Frequent) => "cmd.pin",
+                SIDE_PIN => "cmd.unpin",
+                SIDE_REMOVE => "cmd.side_remove",
+                _ => "-",
+            };
+            (id, e)
+        })
+        .collect();
+    // Bookmark/frequent rows are navigation shortcuts, not files. Only Place entries may use a full
+    // native provider (e.g. drive Eject/Disconnect); the existing native hidden-verb policy still applies.
+    if matches!(kind, Kind::Place) {
+        items.push(("-", Entry::sep()));
+        items.push((
+            "cmd.windows_menu",
+            Entry::new(WINDOWS, tr("menu.list.windows_menu"), 0),
+        ));
+    }
+    let own = crate::context_menu::arrange("context.sidebar", items);
+    let extended =
+        at.is_none() && GetKeyState(VK_SHIFT.0 as i32) < 0 && matches!(kind, Kind::Place);
+    let picked = if extended {
+        Some(WINDOWS)
+    } else {
+        ui::pick_entries(app, &own, pt.x, pt.y)
+    };
+    if !valid() {
+        return;
+    }
+    let picked = if picked == Some(WINDOWS) && matches!(kind, Kind::Place) {
+        let (_, hide) = side_menu(&kind);
+        let alive = answers(&target);
+        if !valid() {
+            return;
+        }
+        // The expensive remote probe and undo preparation are only for the explicitly requested provider.
+        let paste_pairs = if alive && ui::is_fs_path(&target) && commands::clipboard_has_files() {
+            list::plan_transfer(&rexplorer_core::dragdrop::clipboard_paths(), &target)
+        } else {
+            Vec::new()
+        };
+        let shell = (alive || target.len() == 3)
+            .then(|| ShellFolder::split_pidl(&pidl))
+            .flatten()
+            .and_then(|(parent, item)| ContextMenu::for_items(&parent, &[&item], hwnd).ok());
+        if let Some(mut menu) = shell {
             for verb in hide {
                 menu.hide_verb(verb);
             }
-            own.push(Entry::sep());
-            match list::track_menu(app, menu, &own, pt) {
-                Ok(Picked::Own(id)) => Some(id),
+            match list::track_menu_checked(app, menu, &[], pt, extended, &valid) {
                 Ok(Picked::Invoked(verb)) => {
                     if verb.eq_ignore_ascii_case("paste") {
                         (*app).undo.record(rexplorer_core::undo::Op::Transfer(paste_pairs));
                     }
                     sidebar_changed(app);
-                    None
                 }
-                _ => None,
+                _ => {}
             }
         }
-        // The shell gave no menu for the item: ours still show.
-        None => ui::pick_entries(app, &own, pt.x, pt.y),
+        None
+    } else {
+        picked
     };
+    if !valid() {
+        return;
+    }
     match (picked, kind) {
         (Some(SIDE_OPEN), _) if !target.is_empty() => open_row(app, &target),
         (Some(SIDE_TAB), _) if !target.is_empty() => {
@@ -1730,14 +1796,13 @@ unsafe fn member_subject(
     if !archive_view::showable(e, true) {
         return None;
     }
-    let ready = |p: &std::path::Path| std::fs::metadata(p).is_ok_and(|m| m.len() == e.size);
-    let path = archive_view::show_dir(&a.listing.archive).join(&e.parent).join(&e.name);
-    if !ready(&path) {
+    let root = archive_view::show_dir(&a.listing.archive);
+    let Some(path) = archive_view::cached_member(&root, e) else {
         let (archive, e, hwnd) = (a.listing.archive.clone(), e.clone(), (*app).hwnd.0 as isize);
         std::thread::spawn(move || {
             // Only a file of the listed size: anything else would ask again forever.
-            let done = archive_view::extract_into(&archive, &e, &archive_view::show_dir(&archive))
-                .is_ok_and(|p| std::fs::metadata(p).is_ok_and(|m| m.len() == e.size));
+            let done =
+                archive_view::extract_into(&archive, &e, &archive_view::show_dir(&archive)).is_ok();
             if done {
                 // As the preview timer firing: the UI thread shows the selection again.
                 let _ = PostMessageW(
@@ -1749,7 +1814,7 @@ unsafe fn member_subject(
             }
         });
         return None;
-    }
+    };
     Some(preview_pane::Subject {
         abs_pidl: archive_view::path_pidl(&path)?,
         path: Some(path),

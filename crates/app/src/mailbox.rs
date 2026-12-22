@@ -71,6 +71,12 @@ impl<T> Mailbox<T> {
         Some(q.1.remove(i).2)
     }
 
+    /// Drops retired payloads. The caller first retires the matching producer generation
+    /// so a racing `post_while` removes anything posted after this drain.
+    pub(crate) fn forget_where(&self, retired: impl Fn(&T) -> bool) {
+        self.lock().1.retain(|e| !retired(&e.2));
+    }
+
     /// Drops what is still queued for `hwnd`, which is being destroyed.
     pub(crate) fn forget(&self, hwnd: HWND) {
         self.lock().1.retain(|e| e.0 != hwnd.0 as isize);

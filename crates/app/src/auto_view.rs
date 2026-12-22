@@ -7,7 +7,7 @@ use crate::layout::Density;
 use crate::views::View;
 
 /// What composition suggests: the view, and the density the layout solver should use
-/// for it. Density is not wired per folder yet (see `classify`).
+/// for it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Suggestion {
     pub view: View,
@@ -46,32 +46,68 @@ pub(crate) struct Composition {
 
 impl Composition {
     /// Measure from item names: extension decides the family, case does not matter,
-    /// and a name with no extension is an unclassified file.
+    /// and a name with no extension is an unclassified file. Test-only:
+    /// live callers cache each file's family rather than collecting names.
+    #[cfg(test)]
     pub(crate) fn of<'a>(names: impl IntoIterator<Item = &'a str>) -> Composition {
         let mut c = Composition::default();
         for name in names {
-            c.files += 1;
-            let ext = name
-                .rsplit(['\\', '/'])
-                .next()
-                .and_then(|f| f.rsplit_once('.'))
-                .map(|(_, e)| e.to_lowercase());
-            match ext.as_deref() {
-                Some(e) if MEDIA.contains(&e) => c.media += 1,
-                Some(e) if DOC_CODE.contains(&e) => c.doc_code += 1,
-                _ => {}
-            }
+            c.add(name);
         }
         c
+    }
+
+    /// One file from the cached classification (no Shell or name lookups).
+    pub(crate) fn add_family(&mut self, family: FileFamily) {
+        self.files += 1;
+        match family {
+            FileFamily::Media => self.media += 1,
+            FileFamily::DocCode => self.doc_code += 1,
+            FileFamily::Other => {}
+        }
+    }
+
+    pub(crate) fn remove_family(&mut self, family: FileFamily) {
+        self.files -= 1;
+        match family {
+            FileFamily::Media => self.media -= 1,
+            FileFamily::DocCode => self.doc_code -= 1,
+            FileFamily::Other => {}
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn add(&mut self, name: &str) {
+        self.add_family(FileFamily::of_name(name));
+    }
+}
+
+/// A file's name-derived family is measured once at enumeration and retained
+/// as a small value, rather than retaining all the file names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FileFamily {
+    Media,
+    DocCode,
+    Other,
+}
+
+impl FileFamily {
+    pub(crate) fn of_name(name: &str) -> Self {
+        let file = name.rsplit(['\\', '/']).next().unwrap_or(name);
+        let Some((_, ext)) = file.rsplit_once('.') else {
+            return Self::Other;
+        };
+        if MEDIA.iter().any(|e| e.eq_ignore_ascii_case(ext)) {
+            Self::Media
+        } else if DOC_CODE.iter().any(|e| e.eq_ignore_ascii_case(ext)) {
+            Self::DocCode
+        } else {
+            Self::Other
+        }
     }
 }
 
 /// The suggestion for a composition, or `None` to leave the view alone.
-///
-/// shortcut: only `view` is wired today. `density` is ready as a layout-solver input,
-/// but `compact_view` is a global profile setting and there is no per-folder density
-/// mechanism; applying a folder's suggestion globally would change every other tab.
-/// Wire density when per-folder density exists, not before.
 pub(crate) fn classify(c: Composition) -> Option<Suggestion> {
     if c.files < MIN_FILES {
         return None;

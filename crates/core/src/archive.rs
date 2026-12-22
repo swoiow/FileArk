@@ -1,21 +1,41 @@
 //! RAR listing and extraction on top of the bundled unrar library (zip is handled by the shell).
 
 use std::collections::HashSet;
-use std::os::windows::fs::MetadataExt;
-use std::path::{Path, PathBuf};
+use std::fs::{File, OpenOptions};
+use std::io::ErrorKind;
+use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+use std::path::{Component, Path, PathBuf, Prefix};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use unrar_ng::error::{Code, UnrarError, When};
 use unrar_ng::{Archive, VolumeInfo};
-use windows::Win32::Foundation::{E_FAIL, ERROR_INVALID_PASSWORD, ERROR_NOT_AUTHENTICATED};
 use windows::Win32::Globalization::{CP_ACP, WideCharToMultiByte};
-use windows::core::{Error, HRESULT, Result};
 
-/// The archive needs a password and none is known for it.
-pub const E_PASSWORD_MISSING: HRESULT = ERROR_NOT_AUTHENTICATED.to_hresult();
-/// The password known for the archive is not its password.
-pub const E_PASSWORD_WRONG: HRESULT = ERROR_INVALID_PASSWORD.to_hresult();
+/// Why an archive could not be listed or extracted. The password cases are their own variants, so the caller asks
+/// for the password (again, when `PasswordWrong`) instead of showing the text; the text itself is the same either way.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ArchiveError {
+    /// The archive needs a password and none is known for it.
+    PasswordMissing,
+    /// The password known for the archive is not its password (forgotten, so the next try asks again).
+    PasswordWrong,
+    /// Anything else, as the message to show.
+    Failed(String),
+}
+
+impl std::fmt::Display for ArchiveError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ArchiveError::PasswordMissing => f.write_str(crate::i18n::tr("err.password_missing")),
+            ArchiveError::PasswordWrong => f.write_str(crate::i18n::tr("err.password_wrong")),
+            ArchiveError::Failed(text) => f.write_str(text),
+        }
+    }
+}
+
+impl std::error::Error for ArchiveError {}
 
 /// A password typed for an archive. It lives only in memory and is overwritten with zeros when dropped.
 pub struct Password(Vec<u16>);
@@ -82,15 +102,6 @@ pub fn forget_passwords() {
     PASSWORDS.lock().unwrap_or_else(|e| e.into_inner()).clear();
 }
 
-/// Some(wrong) when `e` means `archive` needs a password: none was known, or (`wrong`) the known one was refused.
-pub fn password_needed(e: &Error) -> Option<bool> {
-    match e.code() {
-        c if c == E_PASSWORD_MISSING => Some(false),
-        c if c == E_PASSWORD_WRONG => Some(true),
-        _ => None,
-    }
-}
-
 /// `f` gets the archive, opened with the password known for it if any. unrar takes the password in the ANSI code
 /// page (its RARSetPassword) and copies it; the bytes made here are zeroed when `f` returns.
 /// shortcut: a character outside the ANSI code page cannot be passed this way (it becomes '?'); unrar's
@@ -111,14 +122,12 @@ fn with_archive<T>(archive: &Path, f: impl FnOnce(Archive) -> T) -> T {
 }
 
 /// unrar's error, with its password codes kept apart. A refused password is forgotten, so the next try asks again.
-fn rar_err(archive: &Path, e: UnrarError) -> Error {
+fn rar_err(archive: &Path, e: UnrarError) -> ArchiveError {
     match e.code {
-        Code::MissingPassword => {
-            Error::new(E_PASSWORD_MISSING, crate::i18n::tr("err.password_missing"))
-        }
+        Code::MissingPassword => ArchiveError::PasswordMissing,
         Code::BadPassword => {
             forget_password(archive);
-            Error::new(E_PASSWORD_WRONG, crate::i18n::tr("err.password_wrong"))
+            ArchiveError::PasswordWrong
         }
         Code::EOpen if !matches!(e.when, When::Open) => {
             err(crate::i18n::tr("err.rar_volume_missing"))
@@ -128,7 +137,7 @@ fn rar_err(archive: &Path, e: UnrarError) -> Error {
 }
 
 /// A set is read from its first volume: a middle one would list and extract a partial run of members.
-fn first_volume(v: VolumeInfo) -> Result<()> {
+fn first_volume(v: VolumeInfo) -> Result<(), ArchiveError> {
     if matches!(v, VolumeInfo::Subsequent) {
         Err(err(crate::i18n::tr("err.rar_middle_volume")))
     } else {
@@ -140,15 +149,6 @@ fn first_volume(v: VolumeInfo) -> Result<()> {
 /// it. False when it cannot be opened.
 pub fn is_solid(archive: &Path) -> bool {
     with_archive(archive, |a| a.open_for_listing()).is_ok_and(|o| o.is_solid())
-}
-
-/// A member whose data stops at a missing volume is left half written by unrar: it must not stay.
-fn drop_partial(dest_dir: &Path, path: &str) {
-    for p in [dest_dir.join(path), dest_dir.join(usable(path))] {
-        if p.symlink_metadata().is_ok_and(|m| m.is_file()) {
-            let _ = std::fs::remove_file(p);
-        }
-    }
 }
 
 /// One archive member. `path` uses backslashes, without leading or trailing separator.
@@ -165,8 +165,8 @@ pub struct Entry {
     pub dos_time: u32,
 }
 
-fn err(e: impl std::fmt::Display) -> Error {
-    Error::new(E_FAIL, format!("{e}"))
+fn err(e: impl std::fmt::Display) -> ArchiveError {
+    ArchiveError::Failed(format!("{e}"))
 }
 
 /// What any member name keeps through `norm`, `split` and `escapes` (the seeded test and fuzz/'s target): no
@@ -235,12 +235,107 @@ pub(crate) fn is_device_name(c: &str) -> bool {
 }
 
 /// Whether `p` is a link (symbolic link, junction, any reparse point), without following it.
+#[cfg(test)]
 fn is_link(p: &Path) -> bool {
     std::fs::symlink_metadata(p).is_ok_and(|m| m.file_attributes() & 0x400 != 0)
 }
 
+/// Opens an existing object itself, not the target of its final reparse point. Does not ask for DELETE sharing:
+/// open directory handles retained during extraction prevent ordinary rename/delete swaps of those ancestors.
+/// Calls still use paths, not relative object handles, so this is defense in depth against a concurrent writer,
+/// not a sandbox for another process with the same access rights.
+fn open_named(p: &Path, directory: bool) -> std::io::Result<File> {
+    use windows::Win32::Storage::FileSystem::{
+        FILE_FLAG_BACKUP_SEMANTICS,
+        FILE_FLAG_OPEN_NO_RECALL,
+        FILE_FLAG_OPEN_REPARSE_POINT,
+        FILE_READ_ATTRIBUTES,
+        FILE_SHARE_READ,
+        FILE_SHARE_WRITE,
+    };
+    OpenOptions::new()
+        .access_mode(FILE_READ_ATTRIBUTES.0)
+        .share_mode(FILE_SHARE_READ.0 | FILE_SHARE_WRITE.0)
+        .custom_flags(
+            FILE_FLAG_OPEN_REPARSE_POINT.0
+                | FILE_FLAG_OPEN_NO_RECALL.0
+                | if directory {
+                    FILE_FLAG_BACKUP_SEMANTICS.0
+                } else {
+                    0
+                },
+        )
+        .open(p)
+}
+
+/// Walk the absolute directory path from its root. Check each component before moving to the next; a missing
+/// component may be created, but a link, non-directory, device namespace, parent step, or uninspectable object
+/// is never accepted. In particular create_dir_all cannot be used here: it can walk through a preexisting junction.
+/// Keep every inspected directory pinned until the caller completes its path-based operation.
+fn directory_chain(path: &Path, create: bool) -> Result<Vec<File>, ArchiveError> {
+    let absolute = std::path::absolute(path).map_err(err)?;
+    let mut at = PathBuf::new();
+    let mut guards = Vec::new();
+    for component in absolute.components() {
+        match component {
+            Component::Prefix(p) => {
+                if !matches!(
+                    p.kind(),
+                    Prefix::Disk(_)
+                        | Prefix::VerbatimDisk(_)
+                        | Prefix::UNC(_, _)
+                        | Prefix::VerbatimUNC(_, _)
+                ) {
+                    return Err(err(crate::i18n::tr("err.archive_destination")));
+                }
+                at.push(component.as_os_str());
+                continue;
+            }
+            Component::RootDir | Component::Normal(_) => at.push(component.as_os_str()),
+            Component::CurDir | Component::ParentDir => {
+                return Err(err(crate::i18n::tr("err.archive_destination")));
+            }
+        }
+        let normal = matches!(component, Component::Normal(_));
+        if normal
+            && component
+                .as_os_str()
+                .to_str()
+                .is_none_or(|s| escapes(s) || !crate::item::is_file_name(s))
+        {
+            return Err(err(crate::i18n::tr("err.archive_destination")));
+        }
+        let file = match open_named(&at, true) {
+            Err(e) if create && normal && e.kind() == ErrorKind::NotFound => {
+                match std::fs::create_dir(&at) {
+                    Ok(()) => {}
+                    Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
+                    Err(e) => return Err(err(e)),
+                }
+                open_named(&at, true).map_err(err)?
+            }
+            opened => opened.map_err(err)?,
+        };
+        let m = file.metadata().map_err(err)?;
+        if !m.is_dir() || m.file_attributes() & 0x400 != 0 {
+            return Err(err(crate::i18n::tr("err.archive_destination")));
+        }
+        guards.push(file);
+    }
+    if guards.is_empty() {
+        return Err(err(crate::i18n::tr("err.archive_destination")));
+    }
+    Ok(guards)
+}
+
+/// Creates a directory without following any existing reparse point in its path.
+pub fn ensure_directory(path: &Path) -> Result<(), ArchiveError> {
+    directory_chain(path, true).map(|_| ())
+}
+
 /// Whether `p` is a plain file and its only name: not a link, and not a hard link sharing a file with another name.
-fn single_file(p: &Path) -> bool {
+/// The attribute and link checks both refer to the same non-following file handle.
+fn single_file_size(p: &Path) -> Option<u64> {
     use std::os::windows::io::AsRawHandle;
 
     use windows::Win32::Foundation::HANDLE;
@@ -248,22 +343,137 @@ fn single_file(p: &Path) -> bool {
         BY_HANDLE_FILE_INFORMATION,
         GetFileInformationByHandle,
     };
-    if is_link(p) || !p.is_file() {
-        return false;
-    }
-    let Ok(f) = std::fs::File::open(p) else {
-        return false;
-    };
+    let f = open_named(p, false).ok()?;
     let mut info = BY_HANDLE_FILE_INFORMATION::default();
-    unsafe { GetFileInformationByHandle(HANDLE(f.as_raw_handle()), &mut info) }.is_ok()
-        && info.nNumberOfLinks == 1
+    unsafe { GetFileInformationByHandle(HANDLE(f.as_raw_handle()), &mut info) }.ok()?;
+    (info.dwFileAttributes & (0x400 | 0x10) == 0 && info.nNumberOfLinks == 1)
+        .then_some((u64::from(info.nFileSizeHigh) << 32) | u64::from(info.nFileSizeLow))
 }
 
-/// Removes the link at `p` itself, never what it points to.
-fn remove_link(p: &Path) {
-    if std::fs::remove_dir(p).is_err() {
-        let _ = std::fs::remove_file(p);
+#[cfg(test)]
+fn single_file(p: &Path) -> bool {
+    single_file_size(p).is_some()
+}
+
+/// A cached file is usable only when every parent directory and the file itself are safe, and the expected
+/// length matches. This check is also used by callers that skip extraction on a cache hit.
+pub fn cached_file(path: &Path, size: u64) -> bool {
+    let Some(parent) = path.parent() else {
+        return false;
+    };
+    let Ok(_guards) = directory_chain(parent, false) else {
+        return false;
+    };
+    single_file_size(path) == Some(size)
+}
+
+/// Removes only a plain directory whose complete path is inspectable. The standard Windows recursive remover
+/// does not follow links inside it. Never use an unchecked cache path for recursive cleanup.
+pub fn cleanup_directory(path: &Path) {
+    if path.file_name().is_none() {
+        return;
     }
+    if let Ok(mut guards) = directory_chain(path, false) {
+        // The directory itself must be released to remove it; retain its ancestor guards.
+        drop(guards.pop());
+        let _ = std::fs::remove_dir_all(path);
+    }
+}
+
+/// A freshly created, exclusive scratch name. Never deletes a name left by another process.
+struct Stage(PathBuf, Vec<File>);
+
+impl Stage {
+    fn new(root: &Path) -> Result<Self, ArchiveError> {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        for _ in 0..32 {
+            let p = root.join(format!(
+                ".fileark-extract-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            match std::fs::create_dir(&p) {
+                Ok(()) => {
+                    let guards = directory_chain(&p, false)?;
+                    return Ok(Self(p, guards));
+                }
+                Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
+                Err(e) => return Err(err(e)),
+            }
+        }
+        Err(err(crate::i18n::tr("err.archive_destination")))
+    }
+}
+
+impl Drop for Stage {
+    fn drop(&mut self) {
+        self.1.clear();
+        cleanup_directory(&self.0);
+    }
+}
+
+/// The safe destination spelling of a validated member name (also the cache identity).
+pub fn member_target(root: &Path, path: &str) -> Option<PathBuf> {
+    let path = path.replace('/', "\\");
+    (!escapes(&path) && !rewritten(Path::new(&path))).then(|| root.join(usable(&path)))
+}
+
+/// A cache name must be injective: never let a member whose name Windows rewrites share a cache key with
+/// the archive's ordinary member having the rewritten spelling. Such names can be extracted explicitly only.
+pub fn cache_target(root: &Path, path: &str) -> Option<PathBuf> {
+    let normal = path.replace('/', "\\");
+    (usable(&normal) == normal).then(|| member_target(root, path)).flatten()
+}
+
+/// A safe destination whose leaf does not yet exist. A metadata failure other than NotFound is a refusal, not
+/// license to overwrite. The normalised usable name is the only fallback we accept from unrar.
+fn destination(root: &Path, path: &str) -> Result<(PathBuf, Vec<File>), ArchiveError> {
+    let target =
+        member_target(root, path).ok_or_else(|| err(crate::i18n::tr("err.archive_destination")))?;
+    let parent = target.parent().ok_or_else(|| err(crate::i18n::tr("err.archive_destination")))?;
+    let guards = directory_chain(parent, true)?;
+    match std::fs::symlink_metadata(&target) {
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok((target, guards)),
+        _ => Err(err(crate::i18n::tr("err.archive_destination"))),
+    }
+}
+
+/// Publish only a verified regular single-link file; MoveFileExW with zero flags never replaces a target that
+/// appeared between the check and the rename, and refuses cross-volume copying. Stage is on the target volume.
+fn publish(
+    archive: &Path,
+    stage: &Stage,
+    path: &str,
+    size: u64,
+    target: &Path,
+) -> Result<(), ArchiveError> {
+    use windows::Win32::Storage::FileSystem::{MOVE_FILE_FLAGS, MoveFileExW};
+    use windows::core::HSTRING;
+    let made = stage.0.join(usable(path));
+    let parent = made.parent().ok_or_else(|| err(crate::i18n::tr("err.archive_link")))?;
+    let _guards = directory_chain(parent, false)?;
+    if !cached_file(&made, size) {
+        return Err(err(crate::i18n::tr("err.archive_link")));
+    }
+    inherit_motw(archive, &made);
+    // Canonicalize the two verified parents separately to obtain long-path-compatible Win32 spelling; never
+    // canonicalize a final leaf (which could resolve a reparse target). Parents remain pinned during the rename.
+    let from = std::fs::canonicalize(parent)
+        .map_err(err)?
+        .join(made.file_name().ok_or_else(|| err(crate::i18n::tr("err.archive_link")))?);
+    let to = std::fs::canonicalize(
+        target.parent().ok_or_else(|| err(crate::i18n::tr("err.archive_link")))?,
+    )
+    .map_err(err)?
+    .join(target.file_name().ok_or_else(|| err(crate::i18n::tr("err.archive_link")))?);
+    unsafe {
+        MoveFileExW(
+            &HSTRING::from(from.as_os_str()),
+            &HSTRING::from(to.as_os_str()),
+            MOVE_FILE_FLAGS(0),
+        )
+    }
+    .map_err(err)
 }
 
 /// The name unrar falls back to when Windows refuses the entry's own (its MakeNameUsable): without this check
@@ -305,7 +515,7 @@ pub fn is_rar(path: &Path) -> bool {
     path.extension().is_some_and(|e| e.eq_ignore_ascii_case("rar"))
 }
 
-pub fn list(archive: &Path) -> Result<Vec<Entry>> {
+pub fn list(archive: &Path) -> Result<Vec<Entry>, ArchiveError> {
     let mut out: Vec<Entry> = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
     let opened =
@@ -360,21 +570,39 @@ pub fn children<'a>(entries: &'a [Entry], parent: &str) -> Vec<&'a Entry> {
     entries.iter().filter(|e| e.parent.eq_ignore_ascii_case(parent)).collect()
 }
 
-/// Extracts member `entry_path` (a file) under `dest_dir`, which must be new or empty, at the member's own path, and
-/// returns where it landed. A member whose name `escapes`, or that unrar makes into a link (symbolic link, junction,
-/// hard link), is refused: nothing of it stays.
-pub fn extract(archive: &Path, entry_path: &str, dest_dir: &Path) -> Result<PathBuf> {
+/// Extracts member `entry_path` (a file) under a new or empty directory, never publishing links or overwriting.
+pub fn extract(archive: &Path, entry_path: &str, dest_dir: &Path) -> Result<PathBuf, ArchiveError> {
+    extract_member(archive, entry_path, dest_dir, true)
+}
+
+/// Cache use: ordinary members may be published beside earlier members, but never replace any existing leaf.
+pub fn extract_to_cache(
+    archive: &Path,
+    entry_path: &str,
+    dest_dir: &Path,
+) -> Result<PathBuf, ArchiveError> {
+    if cache_target(dest_dir, entry_path).is_none() {
+        return Err(err(crate::i18n::tr("err.archive_destination")));
+    }
+    extract_member(archive, entry_path, dest_dir, false)
+}
+
+fn extract_member(
+    archive: &Path,
+    entry_path: &str,
+    dest_dir: &Path,
+    empty: bool,
+) -> Result<PathBuf, ArchiveError> {
     let want = entry_path.replace('/', "\\");
     let want = want.trim_matches('\\');
-    if escapes(want) {
+    if escapes(want) || rewritten(Path::new(entry_path)) {
         return Err(err(crate::i18n::trf(
             "err.archive_entry_missing",
             &[("name", &entry_path)],
         )));
     }
-    std::fs::create_dir_all(dest_dir).map_err(err)?;
-    // unrar resolves a hard-link or file-copy member's target inside dest_dir: empty, it holds nothing of the user's.
-    if std::fs::read_dir(dest_dir).map_err(err)?.next().is_some() {
+    let _root = directory_chain(dest_dir, true)?;
+    if empty && std::fs::read_dir(dest_dir).map_err(err)?.next().is_some() {
         return Err(err(crate::i18n::trf(
             "err.extract_not_empty",
             &[("path", &dest_dir.display())],
@@ -390,23 +618,19 @@ pub fn extract(archive: &Path, entry_path: &str, dest_dir: &Path) -> Result<Path
             && path.eq_ignore_ascii_case(want)
             && !h.entry().is_directory()
         {
-            // The base-path form: with a whole destination name unrar has no base to keep a link's target inside
-            // (dll.cpp DllDestName) and resolves it against the working directory.
-            h.extract_with_base(dest_dir).map_err(|e| {
-                drop_partial(dest_dir, &path);
-                fail(e)
-            })?;
-            let at = [dest_dir.join(&path), dest_dir.join(usable(&path))];
-            return match at.into_iter().find(|p| p.symlink_metadata().is_ok()) {
-                Some(target) if single_file(&target) => {
-                    inherit_motw(archive, &target);
-                    Ok(target)
-                }
-                made => {
-                    made.iter().for_each(|p| remove_link(p));
-                    Err(err(crate::i18n::tr("err.archive_link")))
-                }
-            };
+            if h.entry().redir_type != 0 {
+                return Err(err(crate::i18n::tr("err.archive_link")));
+            }
+            if !empty && cache_target(dest_dir, &path).is_none() {
+                return Err(err(crate::i18n::tr("err.archive_destination")));
+            }
+            let size = h.entry().unpacked_size;
+            let (target, _parents) = destination(dest_dir, &path)?;
+            let stage = Stage::new(dest_dir)?;
+            // Only a newly created directory is handed to unrar, never the user's extraction tree.
+            h.extract_with_base(&stage.0).map_err(fail)?;
+            publish(archive, &stage, &path, size, &target)?;
+            return Ok(target);
         }
         cur = h.skip().map_err(fail)?;
     }
@@ -418,7 +642,7 @@ pub fn extract(archive: &Path, entry_path: &str, dest_dir: &Path) -> Result<Path
 
 /// The password error, if any, before anything is written: the first encrypted member is test-decrypted (nothing
 /// lands on disk), so a missing or wrong password stops "Extract all" before the plain members before it are out.
-fn check_password(archive: &Path) -> Result<()> {
+fn check_password(archive: &Path) -> Result<(), ArchiveError> {
     let fail = |e| rar_err(archive, e);
     let mut cur = with_archive(archive, |a| a.open_for_processing()).map_err(fail)?;
     first_volume(cur.volume_info())?;
@@ -432,53 +656,42 @@ fn check_password(archive: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Extracts every member under `dest_dir`, at its own path. Never replaces a file already there, never writes a
-/// member whose name `escapes`, and removes any link (symbolic link, junction, hard link) unrar creates as soon as it
-/// is made, so no later member goes through it. Each one left out is counted in the error.
-pub fn extract_all(archive: &Path, dest_dir: &Path) -> Result<()> {
+/// Extracts every ordinary member under `dest_dir`, one fresh stage per member. No user file or reusable
+/// extraction directory is handed to unrar. Refuse redirection records before extraction and publish only
+/// verified regular files with a no-replace rename. Each refused/conflicting member is counted.
+pub fn extract_all(archive: &Path, dest_dir: &Path) -> Result<(), ArchiveError> {
     check_password(archive)?;
-    std::fs::create_dir_all(dest_dir).map_err(err)?;
+    let _root = directory_chain(dest_dir, true)?;
     let fail = |e| rar_err(archive, e);
     let mut cur = with_archive(archive, |a| a.open_for_processing()).map_err(fail)?;
     let mut kept = 0usize;
     while let Some(h) = cur.read_header().map_err(fail)? {
         let path = norm(&h.entry().filename);
-        let refused = escapes(&path) || rewritten(&h.entry().filename);
+        let refused = escapes(&path) || rewritten(&h.entry().filename) || h.entry().redir_type != 0;
         if refused {
             // Member names are attacker-controlled text: count the refusal, never log the name.
-            crate::diag::event(
-                "archive-refused",
-                "member name escapes or is rewritten".into(),
-            );
+            crate::diag::event("archive-refused", "unsafe or redirected member".into());
+            kept += 1;
+            cur = h.skip().map_err(fail)?;
+            continue;
         }
-        let file = h.entry().is_file() && !refused;
-        // unrar overwrites without asking; Explorer asks, and leaving the file there is the answer that loses nothing.
-        let taken = file
-            && (dest_dir.join(&path).symlink_metadata().is_ok()
-                || dest_dir.join(usable(&path)).symlink_metadata().is_ok());
-        kept += usize::from(taken || refused);
-        cur = if file && !taken {
-            let next = h.extract_with_base(dest_dir).map_err(|e| {
-                drop_partial(dest_dir, &path);
-                fail(e)
-            })?;
-            let at = [dest_dir.join(&path), dest_dir.join(usable(&path))];
-            let made: Vec<&PathBuf> = at.iter().filter(|p| p.symlink_metadata().is_ok()).collect();
-            if made.is_empty() {
-                kept += 1; // unrar skipped it without an error (a link it judged unsafe)
-            } else if !made.iter().all(|p| single_file(p)) {
-                // A hard link can be a second name for a file that was already in dest_dir.
-                made.iter().for_each(|p| remove_link(p));
-                kept += 1;
-            } else {
-                // Only what this call wrote ("Extract here" lands next to files that were already there), and at
-                // once: a later member that fails must not leave the earlier ones without the mark.
-                made.iter().for_each(|p| inherit_motw(archive, p));
-            }
-            next
-        } else {
-            h.skip().map_err(fail)?
+        if !h.entry().is_file() {
+            cur = h.skip().map_err(fail)?;
+            continue;
+        }
+        let Ok((target, _parents)) = destination(dest_dir, &path) else {
+            kept += 1;
+            cur = h.skip().map_err(fail)?;
+            continue;
         };
+        let size = h.entry().unpacked_size;
+        let stage = Stage::new(dest_dir)?;
+        // RAII removes partial data too, including when a missing volume or password returns an error. Earlier
+        // successfully published files already carry their zone mark.
+        cur = h.extract_with_base(&stage.0).map_err(fail)?;
+        if publish(archive, &stage, &path, size, &target).is_err() {
+            kept += 1;
+        }
     }
     if kept > 0 {
         return Err(err(crate::i18n::trf(

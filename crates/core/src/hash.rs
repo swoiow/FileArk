@@ -43,6 +43,36 @@ use windows::Win32::Storage::FileSystem::{
 
 pub type Digest = [u8; 32];
 
+/// Why a file could not be hashed: the open/read failure, a refusal (`Unsupported` for a cloud file not on this
+/// device, `InvalidInput` for a link or folder), or the caller's cancel (`Interrupted`). `kind` and the text are
+/// the wrapped `io::Error`'s own.
+#[derive(Debug)]
+pub struct HashError(io::Error);
+
+impl HashError {
+    pub fn kind(&self) -> io::ErrorKind {
+        self.0.kind()
+    }
+}
+
+impl std::fmt::Display for HashError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl std::error::Error for HashError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.0)
+    }
+}
+
+impl From<io::Error> for HashError {
+    fn from(e: io::Error) -> HashError {
+        HashError(e)
+    }
+}
+
 /// What one read takes; also under BCryptHashData's u32 length.
 const BLOCK: usize = 1 << 20;
 
@@ -81,7 +111,7 @@ fn check(m: &std::fs::Metadata) -> io::Result<()> {
 }
 
 /// The digest of the first `limit` bytes of the file at `path`; see the module's comment.
-pub fn file(path: &Path, limit: u64, cancel: &AtomicBool) -> io::Result<Digest> {
+pub fn file(path: &Path, limit: u64, cancel: &AtomicBool) -> Result<Digest, HashError> {
     let share = FILE_SHARE_READ.0 | FILE_SHARE_WRITE.0 | FILE_SHARE_DELETE.0;
     // The name itself first, for its attributes only: opening a cloud file for its data can already fetch it. A
     // link (`is_file` is false for one) is not followed.
@@ -95,17 +125,18 @@ pub fn file(path: &Path, limit: u64, cancel: &AtomicBool) -> io::Result<Digest> 
 }
 
 /// `path` opened for shared reading, never recalled from the cloud (`read`'s callers open it so).
-pub fn open(path: &Path) -> io::Result<File> {
+pub fn open(path: &Path) -> Result<File, HashError> {
     let share = FILE_SHARE_READ.0 | FILE_SHARE_WRITE.0 | FILE_SHARE_DELETE.0;
     std::fs::OpenOptions::new()
         .read(true)
         .share_mode(share)
         .custom_flags(FILE_FLAG_OPEN_NO_RECALL.0 | FILE_FLAG_SEQUENTIAL_SCAN.0)
         .open(path)
+        .map_err(HashError::from)
 }
 
 /// The digest of the first `limit` bytes of `f`, an open file; see the module's comment.
-pub fn read(f: &File, limit: u64, cancel: &AtomicBool) -> io::Result<Digest> {
+pub fn read(f: &File, limit: u64, cancel: &AtomicBool) -> Result<Digest, HashError> {
     let m = f.metadata()?;
     check(&m)?;
     let h = Hash::new()?;
@@ -113,7 +144,7 @@ pub fn read(f: &File, limit: u64, cancel: &AtomicBool) -> io::Result<Digest> {
     // it. One byte over the length sees the end in the same read; a file that grew meanwhile is read on, block by block.
     thread_local!(static BUF: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) });
     let want = (m.len().min(limit).saturating_add(1)).min(BLOCK as u64) as usize;
-    BUF.with_borrow_mut(|buf| {
+    BUF.with_borrow_mut(|buf| -> io::Result<()> {
         if buf.len() < want {
             buf.resize(want, 0);
         }

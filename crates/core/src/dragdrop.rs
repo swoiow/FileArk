@@ -15,6 +15,7 @@ use windows::Win32::System::Com::{
 use windows::Win32::System::DataExchange::{
     CloseClipboard,
     EmptyClipboard,
+    GetClipboardSequenceNumber,
     OpenClipboard,
     RegisterClipboardFormatW,
     SetClipboardData,
@@ -343,6 +344,16 @@ fn open_clipboard(owner: HWND) -> bool {
 
 /// Replaces the clipboard's content with `text` (CF_UNICODETEXT).
 pub fn set_clipboard_text(owner: HWND, text: &str) -> Result<()> {
+    write_clipboard_text(owner, text, None).map(|_| ())
+}
+
+/// For delayed copy jobs: never overwrite clipboard data supplied after the job began.
+/// Compare the sequence number while holding the clipboard open, immediately before writing.
+pub fn set_clipboard_text_if_unchanged(owner: HWND, text: &str, sequence: u32) -> Result<bool> {
+    write_clipboard_text(owner, text, Some(sequence))
+}
+
+fn write_clipboard_text(owner: HWND, text: &str, sequence: Option<u32>) -> Result<bool> {
     unsafe {
         let wide: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
         let block = GlobalAlloc(GMEM_MOVEABLE, wide.len() * 2)?;
@@ -357,6 +368,13 @@ pub fn set_clipboard_text(owner: HWND, text: &str) -> Result<()> {
             let _ = GlobalFree(Some(block));
             return Err(windows::core::Error::from_thread());
         }
+        if sequence
+            .is_some_and(|expected| expected == 0 || GetClipboardSequenceNumber() != expected)
+        {
+            let _ = CloseClipboard();
+            let _ = GlobalFree(Some(block));
+            return Ok(false);
+        }
         let set = EmptyClipboard().and_then(|()| {
             SetClipboardData(CF_UNICODETEXT.0 as u32, Some(HANDLE(block.0))).map(|_| ())
         });
@@ -365,7 +383,7 @@ pub fn set_clipboard_text(owner: HWND, text: &str) -> Result<()> {
             let _ = GlobalFree(Some(block));
         }
         let _ = CloseClipboard();
-        set
+        set.map(|()| true)
     }
 }
 
