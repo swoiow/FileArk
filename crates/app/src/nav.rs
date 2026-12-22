@@ -2981,12 +2981,12 @@ pub(crate) unsafe fn save_view_state(app: *mut App) {
 /// The window's title: the folder's name, or with "full path in the title bar" its path when it is a file system
 /// folder (other places keep their name).
 fn window_title(full_path: bool, name: &str, parsing: &str) -> String {
-    let shown = if full_path && ui::is_fs_path(parsing) {
+    // The folder alone: no " - rexplorer" suffix (the taskbar icon already says it).
+    if full_path && ui::is_fs_path(parsing) {
         crate::connect::redact(parsing)
     } else {
         name.to_string()
-    };
-    format!("{shown} - rexplorer")
+    }
 }
 
 /// What to call the place `name` on screen: a `shell:` or `::{GUID}` name by its folder's display name, anything
@@ -4212,23 +4212,20 @@ mod tests {
 
     #[test]
     fn the_title_shows_the_full_path_only_for_file_system_folders_when_asked() {
-        assert_eq!(
-            window_title(false, "Docs", r"C:\Users\x\Docs"),
-            "Docs - rexplorer"
-        );
+        assert_eq!(window_title(false, "Docs", r"C:\Users\x\Docs"), "Docs");
         assert_eq!(
             window_title(true, "Docs", r"C:\Users\x\Docs"),
-            r"C:\Users\x\Docs - rexplorer"
+            r"C:\Users\x\Docs"
         );
         assert_eq!(
             window_title(true, "Share", r"\\srv\share\a"),
-            r"\\srv\share\a - rexplorer"
+            r"\\srv\share\a"
         );
         assert_eq!(
             window_title(true, "This PC", "::{20D04FE0-3AEA-1069-A2D8-08002B30309D}"),
-            "This PC - rexplorer"
+            "This PC"
         );
-        assert_eq!(window_title(true, "Search: x", ""), "Search: x - rexplorer");
+        assert_eq!(window_title(true, "Search: x", ""), "Search: x");
     }
 
     #[test]

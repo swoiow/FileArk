@@ -2294,7 +2294,7 @@ unsafe fn paint(hwnd: HWND, s: &mut State) {
             theme::hot_outline(dc, r, t, radius, dpi);
         }
         // The keyboard entry: the shared focus ring on its own fill, selected or not (a rectangle in a contrast theme).
-        if focused && s.pill.is_none() && s.focus == Some(e) {
+        if focused && s.pill.is_none() && s.focus == Some(e) && !picked(e) {
             if t.contrast.is_some() {
                 SetTextColor(dc, COLORREF(t.text));
                 SetBkColor(dc, COLORREF(t.surface));
@@ -2406,7 +2406,7 @@ unsafe fn paint(hwnd: HWND, s: &mut State) {
             }),
         );
         text(dc, tr(label), p, one | DT_CENTER);
-        if focused && s.pill == Some(i) {
+        if focused && s.pill == Some(i) && !on {
             if t.contrast.is_some() {
                 SetTextColor(dc, COLORREF(t.text));
                 SetBkColor(dc, COLORREF(t.surface));

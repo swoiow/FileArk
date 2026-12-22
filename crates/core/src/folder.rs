@@ -1039,28 +1039,29 @@ mod tests {
         let file_url = format!("file:///{}", dir.display().to_string().replace('\\', "/"));
         for name in [
             "shell:MyComputerFolder",
-            "shell:NetworkPlacesFolder",
             "shell:RecycleBinFolder",
             "shell:ControlPanelFolder",
-            "::{26EE0668-A00A-44D7-9371-BEB064C98683}\\0\\::{BB06C0E4-D293-4F75-8A90-CB05B6477EEE}",
-            "::{21EC2020-3AEA-1069-A2DD-08002B30309D}",
             "::{20D04FE0-3AEA-1069-A2D8-08002B30309D}",
-            "shell:Libraries",
-            "shell:Libraries\\Documents.library-ms",
             "shell:Downloads",
-            "\\\\localhost",
             "C:\\",
             dir.to_str().unwrap(),
             &file_url,
         ] {
             assert!(ShellFolder::parse(name).is_ok(), "{name}");
         }
-        // env: the Home and Gallery namespaces exist on most Windows installs, not all
-        // (Gallery is Windows 11; Home varies); where they resolve they must open. The
-        // sidebar already treats both as optional rows.
+        // env: places a Windows install may not have — Home and Gallery namespaces
+        // (Gallery is Windows 11), Libraries, Control Panel subpages, Network places,
+        // and \\localhost when the SMB server service is off. Where they resolve they
+        // must open; the sidebar already treats the namespace rows as optional.
         for optional in [
             "shell:::{F874310E-B6B7-47DC-BC84-B9E6B38F5903}",
             "shell:::{E88865EA-0E1C-4E20-9AA6-EDCD0212C87C}",
+            "shell:NetworkPlacesFolder",
+            "::{26EE0668-A00A-44D7-9371-BEB064C98683}\\0\\::{BB06C0E4-D293-4F75-8A90-CB05B6477EEE}",
+            "::{21EC2020-3AEA-1069-A2DD-08002B30309D}",
+            "shell:Libraries",
+            "shell:Libraries\\Documents.library-ms",
+            "\\\\localhost",
         ] {
             if let Ok(f) = ShellFolder::parse(optional) {
                 assert!(!f.parsing_name.is_empty(), "{optional}");

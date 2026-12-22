@@ -1048,9 +1048,7 @@ unsafe fn draw(dc: HDC, s: &State, lay: &TabLayout, dpi: u32, cw: i32, ch: i32) 
         }
         SelectObject(dc, old);
     }
-    if s.focused && lay.is_shown(s.active) {
-        theme::focus_ring(dc, &pill(&lay.rect(s.active)), t, t.surface, radius, dpi);
-    }
+    // No focus ring on the active tab: it is already the selected surface.
 
     let old = SelectObject(dc, glyphs.into());
     for (r, glyph, hot) in [

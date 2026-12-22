@@ -2928,8 +2928,11 @@ unsafe fn draw_item(app: *mut App, p: &mut dual::PaneRef, cd: &mut NMLVCUSTOMDRA
             // (the system's focus-cue state, as for every other control).
             let focused = state & LVIS_FOCUSED.0 != 0 && GetFocus() == list;
             let focus = t.contrast.is_some() && focused;
+            // No ring around a selected row in any view: the fill already says it,
+            // and a full accent frame reads as a second selection box.
             let ring = t.contrast.is_none()
                 && focused
+                && !selected
                 && SendMessageW(list, WM_QUERYUISTATE, None, None).0 as u32 & UISF_HIDEFOCUS == 0;
             // A folder compare's mark (none in contrast themes, where the Compare column's text says it).
             let tint = if selected || hot {
@@ -2969,16 +2972,6 @@ unsafe fn draw_item(app: *mut App, p: &mut dual::PaneRef, cd: &mut NMLVCUSTOMDRA
                 }
                 if hot && !selected {
                     theme::hot_outline(cd.nmcd.hdc, &pill, t, 6 * dpi / 96, dpi as u32);
-                }
-                // The selection's own mark, apart from its fill: an accent stripe in the leading gutter of a details
-                // row, inside the leading edge of an icon.
-                if selected {
-                    let x = if details {
-                        left + (m - 3 * dpi / 96).max(0) / 2
-                    } else {
-                        pill.left + 2 * dpi / 96
-                    };
-                    theme::selection_mark(cd.nmcd.hdc, x, pill.top, pill.bottom, t, dpi as u32);
                 }
                 if focus {
                     let _ = windows::Win32::Graphics::Gdi::DrawFocusRect(cd.nmcd.hdc, &pill);
@@ -3937,6 +3930,12 @@ pub(crate) unsafe extern "system" fn subclass(
         return LRESULT(
             draw_header(data as *mut App, hwnd, &*(lparam.0 as *const NMCUSTOMDRAW)) as isize,
         );
+    }
+    // The custom-draw prepaint fills the whole client with the surface color, so
+    // the default background erase only flashes white first (visible when a menu
+    // uncovers the list). Suppress it.
+    if msg == WM_ERASEBKGND {
+        return LRESULT(1);
     }
     // Gate 1: a press or the focus in the other pane's list moves the focus to that pane before the list acts on it.
     if hwnd != (*(data as *mut App)).list {

@@ -458,11 +458,14 @@ pub(crate) unsafe fn layout(app: *mut App, top: i32, bottom: i32, w: i32) {
     let px = |dip: i32| dip * dpi as i32 / 96;
     let gap = px(sol.gap);
     a.panes.gap = gap;
+    // A small solved pad around the folder content: the card never sits flush
+    // against the sidebar, the chrome, or the window edge.
+    let pad = px(sol.spacing.content_pad);
     let main = RECT {
-        left: px(sol.main.x),
-        top,
-        right: px(sol.main.right()),
-        bottom: top + h,
+        left: px(sol.main.x) + pad,
+        top: top + pad,
+        right: px(sol.main.right()) - pad,
+        bottom: top + h - pad,
     };
     // The card first: overlay regions float over it and must end up above it.
     let card = crate::dual::place(app, main);

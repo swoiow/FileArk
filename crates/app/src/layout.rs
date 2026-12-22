@@ -28,8 +28,8 @@ impl Density {
     /// (row padding Y, row gap, icon, card min width, card gap) at font 13, scaled by F/13.
     fn preset(self) -> (f32, f32, f32, f32, f32) {
         match self {
-            Density::Compact => (2.0, 0.0, 16.0, 140.0, 8.0),
-            Density::Balanced => (5.0, 0.0, 18.0, 160.0, 12.0),
+            Density::Compact => (4.0, 0.0, 16.0, 140.0, 8.0),
+            Density::Balanced => (7.0, 0.0, 18.0, 160.0, 12.0),
         }
     }
 }
@@ -76,6 +76,9 @@ pub(crate) struct Spacing {
     pub nav_indent: i32,
     pub card_pad_x: i32,
     pub card_pad_y: i32,
+    /// Small breathing room between the main card and the frame around it (one unit):
+    /// the folder content never sits flush against the chrome or the window edge.
+    pub content_pad: i32,
 }
 
 /// The design tokens are calibrated for font 11..18. Past that (Windows text size up
@@ -119,6 +122,7 @@ pub(crate) fn spacing(width: i32, font_em: f32, measured_line: i32, density: Den
         nav_indent: 4 * unit,
         card_pad_x: 2 * unit,
         card_pad_y: 2 * unit,
+        content_pad: unit,
     }
 }
 
@@ -182,8 +186,8 @@ pub(crate) fn column_specs(font_em: f32, s: &Spacing, m: &Measurements) -> [Colu
     };
     [
         name,
-        meta(ColumnId::Type, 5.0, 12.0, m.kind, 1),
-        meta(ColumnId::Date, 8.0, 15.0, m.date, 2),
+        meta(ColumnId::Type, 5.0, 20.0, m.kind, 1),
+        meta(ColumnId::Date, 8.0, 22.0, m.date, 2),
         meta(ColumnId::Size, 5.0, 10.0, m.size, 3),
     ]
 }
@@ -193,7 +197,19 @@ pub(crate) fn column_specs(font_em: f32, s: &Spacing, m: &Measurements) -> [Colu
 fn distribute(specs: &[ColumnSpec], budget: i32) -> Vec<i32> {
     let mut widths: Vec<i32> = specs.iter().map(|c| c.min).collect();
     let mut rest = (budget - widths.iter().sum::<i32>()).max(0);
-    for target in [|c: &ColumnSpec| c.preferred, |c: &ColumnSpec| c.max] {
+    // Preferred first for all; then only Name grows to max. A metadata column's
+    // preferred is its measured best width — growing it past that just moves the
+    // neutral space, it does not show more.
+    for target in [
+        |c: &ColumnSpec| c.preferred,
+        |c: &ColumnSpec| {
+            if c.id == ColumnId::Name {
+                c.max
+            } else {
+                c.preferred
+            }
+        },
+    ] {
         while rest > 0 {
             let eligible: Vec<usize> =
                 (0..specs.len()).filter(|&i| widths[i] < target(&specs[i])).collect();
@@ -585,7 +601,7 @@ mod tests {
     #[test]
     fn spacing_follows_the_contract() {
         let s = spacing(1024, 13.0, 0, Density::Compact);
-        assert_eq!((s.unit, s.outer_x, s.outer_y), (3, 12, 6));
+        assert_eq!((s.unit, s.outer_x, s.outer_y, s.content_pad), (3, 12, 6, 3));
         assert_eq!(
             (
                 s.row_pad_x,
@@ -594,11 +610,11 @@ mod tests {
                 s.row_icon_gap,
                 s.column_gap
             ),
-            (6, 2, 0, 6, 9)
+            (6, 4, 0, 6, 9)
         );
-        assert_eq!((s.line, s.row_height), (18, 24));
+        assert_eq!((s.line, s.row_height), (18, 28));
         let b = spacing(1024, 13.0, 0, Density::Balanced);
-        assert_eq!((b.row_pad_y, b.icon, b.row_height), (5, 18, 30));
+        assert_eq!((b.row_pad_y, b.icon, b.row_height), (7, 18, 34));
         // A measured line bound taller than 1.35F wins; outer X clamps at both ends.
         assert_eq!(spacing(1024, 13.0, 22, Density::Compact).line, 22);
         assert_eq!(spacing(240, 13.0, 0, Density::Compact).outer_x, 6);
@@ -676,7 +692,17 @@ mod tests {
         let wide = columns(4000, 13.0, &s, &m);
         assert_eq!(wide.visible.len(), 4);
         for (id, w) in wide.visible.iter().zip(&wide.widths) {
-            assert_eq!(*w, wide.specs.iter().find(|c| c.id == *id).unwrap().max);
+            // Name grows to max; metadata stops at its measured best width.
+            let spec = wide.specs.iter().find(|c| c.id == *id).unwrap();
+            assert_eq!(
+                *w,
+                if *id == ColumnId::Name {
+                    spec.max
+                } else {
+                    spec.preferred
+                },
+                "{id:?}"
+            );
         }
         assert!(wide.row_width < 4000, "remaining area is neutral");
         // Narrowing hides Type, then Date, then Size; Name always remains.

@@ -656,7 +656,6 @@ unsafe fn paint(app: *mut App, hwnd: HWND) {
         };
         if selected {
             theme::fill_round(mem, &inner, t.selection, sc(6, s.dpi));
-            theme::selection_mark(mem, inner.left + 1, inner.top, inner.bottom, t, s.dpi);
         } else if s.hot == Some(i) {
             if t.contrast.is_none() {
                 theme::fill_round(

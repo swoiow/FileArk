@@ -339,7 +339,7 @@ impl Views {
 
 /// Details row height in 96-DPI pixels, by density (Explorer's "Decrease space between items").
 pub(crate) const fn row_height(compact: bool) -> i32 {
-    if compact { 22 } else { 28 }
+    if compact { 26 } else { 32 }
 }
 
 /// The profile's `compact_view`, for the list's row images and the sidebar's rows (see `folder_options::sync`).
@@ -1566,8 +1566,8 @@ mod tests {
     }
 
     #[test]
-    fn rows_are_22_px_compact_and_28_px_otherwise() {
-        assert_eq!((row_height(false), row_height(true)), (28, 22));
+    fn rows_are_26_px_compact_and_32_px_otherwise() {
+        assert_eq!((row_height(false), row_height(true)), (32, 26));
         assert!(row_height(true) > SMALL, "the icon still fits its row");
     }
 

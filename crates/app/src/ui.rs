@@ -328,70 +328,105 @@ pub(crate) unsafe fn sync_list_style_of(app: *mut App, list: HWND) {
 /// The list's check box state images (1 unchecked, 2 checked) in the theme's colors: the system's stay light
 /// on the dark list, and keep their size at a larger text size. Pass the text DPI (`theme::text_dpi`).
 pub(crate) unsafe fn check_images(t: &Theme, dpi: i32) -> HIMAGELIST {
-    const KEY: u32 = 0x00FF_00FF;
     let g = 16 * dpi / 96;
     let il = ImageList_Create(g, g, ILC_COLOR32, 2, 0);
-    let glyphs = theme::icon_font(dpi as u32, 12);
     let dc = CreateCompatibleDC(None);
-    let radius = 4 * dpi / 96;
-    let r = RECT {
-        left: 0,
-        top: 0,
-        right: g,
-        bottom: g,
-    };
+    // COLORREF is 0x00BBGGRR, DIB pixels 0x00RRGGBB.
+    let rgb = |c: u32| (c & 0x00FF00) | (c & 0xFF) << 16 | (c >> 16) & 0xFF;
     for on in [false, true] {
         let Some((bmp, bits)) = views::dib(g, g) else {
             continue;
         };
         let old = SelectObject(dc, bmp.into());
-        let key = windows::Win32::Graphics::Gdi::CreateSolidBrush(COLORREF(KEY));
-        FillRect(dc, &r, key);
-        let _ = DeleteObject(key.into());
-        if on {
-            theme::fill_round(dc, &r, t.accent, radius);
-            let old_font = SelectObject(dc, glyphs.into());
-            SetBkMode(dc, TRANSPARENT);
-            SetTextColor(dc, COLORREF(theme::on_selection(t, 0x00FF_FFFF)));
-            let mut gr = r;
-            DrawTextW(
-                dc,
-                &mut "\u{E73E}".encode_utf16().collect::<Vec<u16>>(),
-                &mut gr,
-                DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
-            );
-            SelectObject(dc, old_font);
-        } else {
-            theme::fill_round(dc, &r, t.secondary_text, radius);
-            theme::fill_round(
-                dc,
-                &RECT {
-                    left: 1,
-                    top: 1,
-                    right: g - 1,
-                    bottom: g - 1,
-                },
-                KEY,
-                (radius - 1).max(0),
-            );
-        }
         let _ = GdiFlush();
-        // The key color becomes transparent, the rest opaque.
+        // Per-pixel antialiased (4x4 supersampled coverage, premultiplied alpha):
+        // RoundRect plus a binary key color gave visibly jagged corners.
         let px = std::slice::from_raw_parts_mut(bits as *mut u32, (g * g) as usize);
-        for p in px.iter_mut() {
-            *p = if *p & 0x00FF_FFFF == KEY {
-                0
-            } else {
-                *p | 0xFF00_0000
-            };
+        for y in 0..g {
+            for x in 0..g {
+                px[(y * g + x) as usize] =
+                    check_pixel(x, y, g, on, rgb(t.accent), rgb(t.secondary_text));
+            }
         }
         SelectObject(dc, old);
         ImageList_Add(il, bmp, None);
         let _ = DeleteObject(bmp.into());
     }
     let _ = DeleteDC(dc);
-    let _ = DeleteObject(glyphs.into());
     il
+}
+
+/// One check-box pixel, premultiplied ARGB: a rounded square (accent fill and a
+/// white tick when on, a secondary ring when off), 4x4 supersampled. Pure.
+fn check_pixel(x: i32, y: i32, g: i32, on: bool, accent: u32, ring: u32) -> u32 {
+    let (mut covered, mut tick_n, mut inner_n) = (0u32, 0u32, 0u32);
+    let radius = g as f32 / 4.0;
+    let inset = (g as f32 / 16.0).max(1.0);
+    let tick = [(0.30, 0.54), (0.45, 0.69), (0.72, 0.34)];
+    let seg = |px: f32, py: f32, a: (f32, f32), b: (f32, f32)| {
+        let (ax, ay, bx, by) = (
+            a.0 * g as f32,
+            a.1 * g as f32,
+            b.0 * g as f32,
+            b.1 * g as f32,
+        );
+        let (dx, dy) = (bx - ax, by - ay);
+        let s = ((px - ax) * dx + (py - ay) * dy) / (dx * dx + dy * dy);
+        let s = s.clamp(0.0, 1.0);
+        ((px - ax - s * dx).powi(2) + (py - ay - s * dy).powi(2)).sqrt()
+    };
+    // Signed distance to a rounded rect spanning [lo, hi] with corner radius r.
+    let rr = |px: f32, py: f32, lo: f32, hi: f32, r: f32| {
+        let (cx, cy) = ((lo + hi) / 2.0, (lo + hi) / 2.0);
+        let (qx, qy) = (
+            (px - cx).abs() - ((hi - lo) / 2.0 - r),
+            (py - cy).abs() - ((hi - lo) / 2.0 - r),
+        );
+        (qx.max(0.0).powi(2) + qy.max(0.0).powi(2)).sqrt() + qx.max(qy).min(0.0) - r
+    };
+    for j in 0..4 {
+        for i in 0..4 {
+            let (sx, sy) = (
+                x as f32 + (i as f32 + 0.5) / 4.0,
+                y as f32 + (j as f32 + 0.5) / 4.0,
+            );
+            if rr(sx, sy, 0.5, g as f32 - 0.5, radius) <= 0.0 {
+                covered += 1;
+                if rr(
+                    sx,
+                    sy,
+                    0.5 + inset,
+                    g as f32 - 0.5 - inset,
+                    (radius - inset).max(0.0),
+                ) <= 0.0
+                {
+                    inner_n += 1;
+                }
+                if on
+                    && seg(sx, sy, tick[0], tick[1]).min(seg(sx, sy, tick[1], tick[2]))
+                        <= g as f32 / 11.0
+                {
+                    tick_n += 1;
+                }
+            }
+        }
+    }
+    if covered == 0 {
+        return 0;
+    }
+    let color = if tick_n * 2 >= covered {
+        0xFF_FFFF
+    } else if on || inner_n * 2 < covered {
+        if on { accent } else { ring }
+    } else {
+        // Off and inside the ring: transparent, only the ring's coverage counts.
+        let a = ((covered - inner_n) as f32 / 16.0 * 255.0).round() as u32;
+        let pm = |c: u32| c * a / 255;
+        return a << 24 | pm(ring >> 16 & 0xFF) << 16 | pm(ring >> 8 & 0xFF) << 8 | pm(ring & 0xFF);
+    };
+    let a = (covered as f32 / 16.0 * 255.0).round() as u32;
+    let pm = |c: u32| c * a / 255;
+    a << 24 | pm(color >> 16 & 0xFF) << 16 | pm(color >> 8 & 0xFF) << 8 | pm(color & 0xFF)
 }
 
 pub(crate) unsafe fn apply_theme(app: *mut App) {
@@ -2276,6 +2311,20 @@ pub(crate) unsafe fn update_status(app: *mut App) {
 #[cfg(test)]
 mod tests {
     use windows::Win32::UI::WindowsAndMessaging::{SC_CLOSE, SC_KEYMENU};
+
+    use super::check_pixel;
+
+    #[test]
+    fn check_pixels_are_antialiased() {
+        let corner = check_pixel(0, 0, 16, true, 0x245B9C, 0x526075);
+        assert!(
+            corner >> 24 > 0 && corner >> 24 < 255,
+            "corner blends: {corner:#x}"
+        );
+        assert_eq!(check_pixel(8, 8, 16, true, 0x245B9C, 0x526075) >> 24, 255);
+        assert_eq!(check_pixel(8, 8, 16, false, 0x245B9C, 0x526075), 0);
+        assert!(check_pixel(0, 8, 16, false, 0x245B9C, 0x526075) >> 24 > 0);
+    }
 
     use super::{crumb_folders, is_bare_menu_key, is_fs_path, next_pane, panes_in_order};
 

@@ -798,7 +798,6 @@ unsafe fn paint(hwnd: HWND, s: &mut State) {
         if s.selected == Some(i) {
             fill = t.selection;
             theme::fill_round(dc, &pill, fill, sc(6));
-            theme::selection_mark(dc, pill.left + (inset - sc(3)) / 2, top, bottom, t, dpi);
         } else if s.hover == Some(i) {
             fill = theme::hover(t);
             theme::fill_round(dc, &pill, fill, sc(6));
@@ -860,7 +859,10 @@ unsafe fn paint(hwnd: HWND, s: &mut State) {
             &mut lr,
             DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS,
         );
-        if focused && s.focus == Some(i) {
+        // Selected already shows the fill; a focus frame on top of it is a second
+        // border saying the same thing. The ring marks focus only when the row
+        // is not the selected one.
+        if focused && s.focus == Some(i) && s.selected != Some(i) {
             theme::focus_ring(dc, &pill, t, fill, sc(6), dpi);
         }
     }

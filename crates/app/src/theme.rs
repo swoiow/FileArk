@@ -71,8 +71,9 @@ pub fn set_menu_theme(dark: bool) {
 }
 
 /// How often a menu that just opened is painted again, and how many times: past the end of its fade-in (200 ms).
-const REPAINT_MS: u32 = 20;
-const REPAINTS: u8 = 15;
+/// Few and gentle: an erase-every-20-ms repaint is itself visible flicker on builds without the white-menu bug.
+const REPAINT_MS: u32 = 70;
+const REPAINTS: u8 = 3;
 
 thread_local! {
     /// Menu windows still to be painted again, with the times left, and the timer that does it (0: none).
@@ -123,14 +124,7 @@ unsafe extern "system" fn repaint_menus(_: HWND, _: u32, id: usize, _: u32) {
     let open = OPENED.take();
     for (hwnd, _) in &open {
         // A menu closed meanwhile is no window any more, and this does nothing.
-        let _ = unsafe {
-            RedrawWindow(
-                Some(*hwnd),
-                None,
-                None,
-                RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_UPDATENOW,
-            )
-        };
+        let _ = unsafe { RedrawWindow(Some(*hwnd), None, None, RDW_INVALIDATE | RDW_UPDATENOW) };
     }
     OPENED.with(|o| {
         o.borrow_mut()
@@ -893,27 +887,6 @@ pub unsafe fn focus_ring(dc: HDC, r: &RECT, t: &Theme, fill: u32, radius: i32, d
     unsafe { outline_round(dc, &inner, focus_color(t, fill), (radius - inset).max(0), w) };
 }
 
-/// The selected-row marker: an accent stripe 3 px wide from `left`, centred between `top` and `bottom`, at least 12
-/// px tall and 10 px shorter than the row; HIGHLIGHTTEXT on the selection in a contrast theme.
-pub unsafe fn selection_mark(dc: HDC, left: i32, top: i32, bottom: i32, t: &Theme, dpi: u32) {
-    let s = |v: i32| muldiv(v, dpi as i32, 96);
-    let h = s(12).max(bottom - top - s(10)).min(bottom - top);
-    let y = top + (bottom - top - h) / 2;
-    unsafe {
-        fill_round(
-            dc,
-            &RECT {
-                left,
-                top: y,
-                right: left + s(3).max(2),
-                bottom: y + h,
-            },
-            on_selection(t, t.accent),
-            s(3) / 2,
-        )
-    };
-}
-
 /// A dialog's text field: a 1 px field edge around `field`, 2 px in the focus colour while the keyboard focus is in a
 /// window inside it (its Edit). `fill` is the field's own colour.
 pub unsafe fn field_outline(
@@ -1382,7 +1355,7 @@ mod tests {
         );
         assert_eq!(
             (hover(&l), pressed(&l), hover(&d), pressed(&d)),
-            (rgb(0xE4E6E9), rgb(0xD7D9DD), rgb(0x2B313B), rgb(0x383E47))
+            (rgb(0xE0E2E6), rgb(0xD3D6DB), rgb(0x313439), rgb(0x3D4045))
         );
         // The spec's checked pairs, rounded down to two places.
         let at_least = |a: u32, b: u32, min: f32| {
@@ -1640,7 +1613,7 @@ mod tests {
             dpis.map(|d| font_height(9, d, 100)),
             [-12, -15, -18, -21, -24, -30]
         );
-        assert_eq!(dpis.map(card_radius), [3, 3, 4, 5, 6, 7]);
+        assert_eq!(dpis.map(card_radius), [10, 12, 15, 17, 20, 25]);
     }
 
     #[test]
