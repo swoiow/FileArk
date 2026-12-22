@@ -2950,10 +2950,14 @@ unsafe fn draw_item(app: *mut App, p: &mut dual::PaneRef, cd: &mut NMLVCUSTOMDRA
             let focus = t.contrast.is_some() && focused;
             // No ring around a selected row in any view: the fill already says it,
             // and a full accent frame reads as a second selection box.
-            let ring = t.contrast.is_none()
-                && focused
-                && !selected
-                && SendMessageW(list, WM_QUERYUISTATE, None, None).0 as u32 & UISF_HIDEFOCUS == 0;
+            // Mouse-origin focus shows no ring; keyboard navigation does.
+            let ring =
+                crate::presentation::state::ring_visible(
+                    focused,
+                    selected,
+                    KEYBOARD_FOCUS.load(std::sync::atomic::Ordering::Relaxed),
+                    t.contrast.is_some(),
+                ) && SendMessageW(list, WM_QUERYUISTATE, None, None).0 as u32 & UISF_HIDEFOCUS == 0;
             // A folder compare's mark (none in contrast themes, where the Compare column's text says it).
             let tint = if selected || hot {
                 None
@@ -2983,7 +2987,9 @@ unsafe fn draw_item(app: *mut App, p: &mut dual::PaneRef, cd: &mut NMLVCUSTOMDRA
                     (dpi / 96, dpi / 96)
                 };
                 let (left, right) = if details {
-                    (client.left, client.right)
+                    // Fill stops at the columns' edge, not the client edge:
+                    // empty space right of the last column stays unfilled.
+                    (client.left, r.right.min(client.right))
                 } else {
                     (r.left, r.right)
                 };
@@ -3584,6 +3590,10 @@ fn chevron_zone(r: &RECT, dpi: i32) -> RECT {
     }
 }
 
+/// Last list input was keyboard navigation (focus ring visible).
+pub(crate) static KEYBOARD_FOCUS: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
 /// A click on a chevron is in progress: its button release is swallowed too.
 static FOLD_CLICK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
@@ -3977,6 +3987,11 @@ pub(crate) unsafe extern "system" fn subclass(
     // uncovers the list). Suppress it.
     if msg == WM_ERASEBKGND {
         return LRESULT(1);
+    }
+    if msg == WM_KEYDOWN {
+        KEYBOARD_FOCUS.store(true, std::sync::atomic::Ordering::Relaxed);
+    } else if matches!(msg, WM_LBUTTONDOWN | WM_RBUTTONDOWN) {
+        KEYBOARD_FOCUS.store(false, std::sync::atomic::Ordering::Relaxed);
     }
     // Gate 1: a press or the focus in the other pane's list moves the focus to that pane before the list acts on it.
     if hwnd != (*(data as *mut App)).list {

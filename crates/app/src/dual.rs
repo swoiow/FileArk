@@ -588,9 +588,7 @@ pub(crate) unsafe fn name_lists(app: *mut App) {
         } else {
             "dual.second_pane"
         });
-        let folder = (*app)
-            .tabs
-            .as_slice()
+        let folder = (&(*app).tabs)
             .get(t)
             .and_then(|t| t.source.as_ref())
             .map_or_else(String::new, |s| crate::connect::redact(&s.title()));
@@ -966,7 +964,7 @@ pub(crate) unsafe fn paint(app: *mut App, dc: windows::Win32::Graphics::Gdi::HDC
         } else {
             other
         };
-        let name = (*app).tabs.as_slice().get(tab).map_or_else(String::new, |t| {
+        let name = (&(*app).tabs).get(tab).map_or_else(String::new, |t| {
             t.source.as_ref().map_or_else(
                 || nav::shown_name(&t.name),
                 |s| crate::connect::redact(&s.title()),

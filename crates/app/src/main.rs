@@ -36,6 +36,7 @@ mod own_cols;
 mod palette;
 mod panes;
 mod places;
+mod presentation;
 mod preview_pane;
 mod rename_dialog;
 mod row_icons;
@@ -406,6 +407,7 @@ pub(crate) struct App {
     fullscreen: Option<(WINDOWPLACEMENT, isize)>,
     /// The rounded field the window paints behind the search Edit.
     search_field: RECT,
+    title_rect: RECT,
     /// The pointer is over the search box (its field's edge shows it).
     search_hot: bool,
     /// Owned copy of the current folder's icon shown in the breadcrumb.
@@ -712,6 +714,7 @@ fn main() -> Result<()> {
             edit_many: false,
             fullscreen: None,
             search_field: RECT::default(),
+            title_rect: RECT::default(),
             search_hot: false,
             crumb_icon: HICON::default(),
             font: HFONT::default(),
@@ -1999,7 +2002,38 @@ unsafe fn message(hwnd: HWND, text: &str) {
 }
 
 /// The Windows UI language as a locale name (`es-ES`); `en` when the system gives none.
+/// Registry PreferredUILanguages first entry, if set.
+fn registry_language() -> Option<String> {
+    use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_SZ, RegGetValueW};
+    use windows::core::w;
+    let mut buf = [0u16; 85];
+    let mut size = (buf.len() * 2) as u32;
+    let ok = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            w!("Control Panel\\International"),
+            w!("LocaleName"),
+            RRF_RT_REG_SZ,
+            None,
+            Some(buf.as_mut_ptr() as *mut _),
+            Some(&mut size),
+        )
+    };
+    if ok.is_ok() && size > 2 {
+        let n = (size / 2) as usize;
+        let s = String::from_utf16_lossy(&buf[..n.saturating_sub(1)]);
+        if !s.is_empty() {
+            return Some(s);
+        }
+    }
+    None
+}
+
 fn system_language() -> String {
+    // Priority: config setting (resolve) > registry LocaleName > system UI > en.
+    if let Some(l) = registry_language() {
+        return l;
+    }
     use windows::Win32::Globalization::{
         GetUserDefaultLocaleName,
         GetUserDefaultUILanguage,

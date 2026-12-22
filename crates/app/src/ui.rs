@@ -389,13 +389,13 @@ fn check_pixel(x: i32, y: i32, g: i32, on: bool, accent: u32, ring: u32) -> u32 
                 x as f32 + (i as f32 + 0.5) / 4.0,
                 y as f32 + (j as f32 + 0.5) / 4.0,
             );
-            if rr(sx, sy, 0.5, g as f32 - 0.5, radius) <= 0.0 {
+            if rr(sx, sy, 2.0, g as f32 - 2.0, radius) <= 0.0 {
                 covered += 1;
                 if rr(
                     sx,
                     sy,
-                    0.5 + inset,
-                    g as f32 - 0.5 - inset,
+                    2.0 + inset,
+                    g as f32 - 2.0 - inset,
                     (radius - inset).max(0.0),
                 ) <= 0.0
                 {
@@ -666,7 +666,13 @@ pub(crate) unsafe fn layout(app: *mut App) {
     let lists = [Some((*app).list), crate::dual::other_list(app)]
         .map(|l| l.filter(|&l| IsWindowVisible(l).as_bool()));
     let shown = lists.map(|l| l.and_then(|l| shown_focus_row(l)));
-    panes::layout(app, th + 2 * hh, rc.bottom - sh, w);
+    (*app).title_rect = RECT {
+        left: pad,
+        top: th + 2 * hh,
+        right: w - pad,
+        bottom: th + 3 * hh,
+    };
+    panes::layout(app, th + 3 * hh, rc.bottom - sh, w);
     nav::resize_defaults(app, (*app).list, (*app).active);
     if let (Some(list), Some(tab)) = (crate::dual::other_list(app), crate::dual::other_tab(app)) {
         nav::resize_defaults(app, list, tab);
@@ -846,6 +852,7 @@ pub(crate) unsafe fn paint(app: *mut App) {
     let t = &(*app).theme;
     FillRect(dc, &ps.rcPaint, (*app).brushes.background);
     crate::dual::paint(app, dc);
+    paint_title(app, dc);
     let f = (*app).search_field;
     if f.right > f.left {
         let dpi = GetDpiForWindow(hwnd);
@@ -2312,3 +2319,51 @@ pub(crate) unsafe fn update_status(app: *mut App) {
 #[cfg(test)]
 #[path = "ui_tests.rs"]
 mod tests;
+
+/// Folder title row: name + counts left, Auto badge right (design v0.4).
+unsafe fn paint_title(app: *mut App, dc: windows::Win32::Graphics::Gdi::HDC) {
+    use windows::Win32::Graphics::Gdi::{DT_LEFT, DT_RIGHT, DT_SINGLELINE, DT_VCENTER, DrawTextW};
+    let r = (*app).title_rect;
+    if r.right <= r.left {
+        return;
+    }
+    let dpi = GetDpiForWindow((*app).hwnd);
+    let tab = &(&(*app).tabs)[(*app).active];
+    let name = tab.crumbs.last().map(|c| c.name.clone()).unwrap_or_default();
+    let count = SendMessageW(
+        (*app).list,
+        windows::Win32::UI::Controls::LVM_GETITEMCOUNT,
+        None,
+        None,
+    )
+    .0;
+    let text = format!("{name}   {count} items");
+    let mut wide: Vec<u16> = text.encode_utf16().collect();
+    let font = theme::ui_font(&(*app).theme, dpi);
+    let old = SelectObject(dc, font.into());
+    SetBkMode(dc, TRANSPARENT);
+    SetTextColor(dc, COLORREF((*app).theme.text));
+    let mut rect = r;
+    DrawTextW(
+        dc,
+        &mut wide,
+        &mut rect,
+        DT_LEFT | DT_VCENTER | DT_SINGLELINE,
+    );
+    if let Some(badge) = crate::presentation::viewbar::badge(
+        false,
+        crate::layout::Density::resolve(&(*app).profile.density, (*app).profile.compact_view)
+            .name(),
+    ) {
+        let mut wide: Vec<u16> = badge.encode_utf16().collect();
+        SetTextColor(dc, COLORREF((*app).theme.secondary_text));
+        let mut rect = r;
+        DrawTextW(
+            dc,
+            &mut wide,
+            &mut rect,
+            DT_RIGHT | DT_VCENTER | DT_SINGLELINE,
+        );
+    }
+    SelectObject(dc, old);
+}

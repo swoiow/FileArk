@@ -1,0 +1,23 @@
+//! One geometric authority (design v0.4): margin/padding, row width/height/gap, column
+//! adaptive/min/max widths and sidebar minimum width are solved together here, never as
+//! separate per-widget dimensions. Pure functions in logical pixels (DIP): no HWND, no
+//! shell calls, so the invariants are testable off Windows. Renderers consume the
+//! solution and add no padding or gap of their own; a user-dragged width is a
+//! *preferred* input to the solver, not an authoritative output.
+//!
+//! Inputs are measured by the caller (font em and line bound, nav label width, column
+//! content widths from bounded sampling); this module only does arithmetic.
+
+mod columns;
+mod density;
+mod regions;
+mod spacing;
+
+pub(crate) use columns::*;
+pub(crate) use density::*;
+pub(crate) use regions::*;
+pub(crate) use spacing::*;
+
+#[cfg(test)]
+#[path = "../layout_tests.rs"]
+mod tests;

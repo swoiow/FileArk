@@ -4,14 +4,14 @@ use super::check_pixel;
 
 #[test]
 fn check_pixels_are_antialiased() {
-    let corner = check_pixel(1, 1, 16, true, 0x245B9C, 0x526075);
+    let corner = check_pixel(2, 2, 16, true, 0x245B9C, 0x526075);
     assert!(
         corner >> 24 > 0 && corner >> 24 < 255,
         "corner blends: {corner:#x}"
     );
     assert_eq!(check_pixel(8, 8, 16, true, 0x245B9C, 0x526075) >> 24, 255);
     assert_eq!(check_pixel(8, 8, 16, false, 0x245B9C, 0x526075), 0);
-    assert!(check_pixel(0, 8, 16, false, 0x245B9C, 0x526075) >> 24 > 0);
+    assert!(check_pixel(2, 8, 16, false, 0x245B9C, 0x526075) >> 24 > 0);
 }
 
 use super::{crumb_folders, is_bare_menu_key, is_fs_path, next_pane, panes_in_order};
