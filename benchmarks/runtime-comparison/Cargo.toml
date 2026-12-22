@@ -1,0 +1,19 @@
+[package]
+name = "fileark-runtime-bench"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+tokio = { version = "=1.55.0", features = ["rt", "rt-multi-thread", "net", "fs", "io-util", "sync", "time"] }
+compio = { version = "=0.19.2", default-features = false, features = ["runtime", "fs", "net", "io"] }
+futures = "=0.3.34"
+windows = { version = "=0.101.0", features = ["Win32_Foundation", "Win32_Security_Cryptography", "Win32_Storage_FileSystem"] }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+panic = "abort"
