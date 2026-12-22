@@ -797,11 +797,23 @@ unsafe fn paint(hwnd: HWND, s: &mut State) {
                 .collect()
         };
         let mut g = glyph(b.glyph);
+        let line = |c: u32, bounds: &RECT, size: i32| {
+            t.contrast.is_none()
+                && crate::line_icons::draw(
+                    dc,
+                    char::from_u32(c).map_or(c, |v| crate::rtl::glyph(v) as u32),
+                    bounds,
+                    scale(size, dpi),
+                    text,
+                )
+        };
         let flags = DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX;
         let label = !b.label.is_empty() && widths[i] > labelled_width(0, b.dropdown, dpi); // else `geometry` dropped it
         if !label && !b.dropdown {
             let mut tr = r;
-            DrawTextW(dc, &mut g, &mut tr, DT_CENTER | flags);
+            if !line(b.glyph, &tr, gpx) {
+                DrawTextW(dc, &mut g, &mut tr, DT_CENTER | flags);
+            }
             continue;
         }
         // Glyph, label, chevron, left to right.
@@ -811,7 +823,9 @@ unsafe fn paint(hwnd: HWND, s: &mut State) {
             right: x + scale(gpx, dpi),
             ..r
         };
-        DrawTextW(dc, &mut g, &mut tr, DT_CENTER | flags);
+        if !line(b.glyph, &tr, gpx) {
+            DrawTextW(dc, &mut g, &mut tr, DT_CENTER | flags);
+        }
         x = tr.right;
         if label {
             SelectObject(dc, ui_font.into());
@@ -835,7 +849,9 @@ unsafe fn paint(hwnd: HWND, s: &mut State) {
                 right: x + scale(6 + theme::chevron_px(gpx), dpi),
                 ..r
             };
-            DrawTextW(dc, &mut c, &mut tr, DT_CENTER | flags);
+            if !line(0xE70D, &tr, theme::chevron_px(gpx)) {
+                DrawTextW(dc, &mut c, &mut tr, DT_CENTER | flags);
+            }
         }
         SelectObject(dc, s.font.into());
     }

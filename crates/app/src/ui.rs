@@ -434,6 +434,7 @@ pub(crate) unsafe fn apply_theme(app: *mut App) {
     let t = &(*app).theme;
     theme::set_line_font(t);
     theme::set_menu_theme(t.dark);
+    theme::set_menu_line_icons(t.contrast.is_none());
     theme::apply_window((*app).hwnd, t);
     theme::apply_list((*app).list, t);
     if let Some(l) = crate::dual::other_list(app) {
@@ -1172,6 +1173,7 @@ pub(crate) unsafe fn insert_entries(
     entries: &[Entry],
     bitmaps: &mut Vec<HBITMAP>,
 ) {
+    let line_icons = theme::menu_line_icons();
     for (pos, e) in entries.iter().enumerate() {
         let at = pos as u32;
         if e.id == 0 && e.sub.is_empty() {
@@ -1190,7 +1192,7 @@ pub(crate) unsafe fn insert_entries(
         };
         let _ = InsertMenuW(menu, at, MF_BYPOSITION | flags, id, PCWSTR(text.as_ptr()));
         if e.glyph != 0
-            && let Some(b) = glyph_bitmap(owner, e.glyph)
+            && let Some(b) = glyph_bitmap(owner, e.id, e.glyph, line_icons)
         {
             bitmaps.push(b);
             let mii = MENUITEMINFOW {
@@ -1222,15 +1224,35 @@ pub(crate) unsafe fn pick_entries(
     picked.checked_sub(rexplorer_core::menu::OWN_FIRST as usize)
 }
 
-unsafe fn glyph_bitmap(owner: HWND, glyph: u16) -> Option<HBITMAP> {
-    glyph_at(glyph, GetDpiForWindow(owner))
+unsafe fn glyph_bitmap(owner: HWND, id: usize, glyph: u16, line_icons: bool) -> Option<HBITMAP> {
+    glyph_at(
+        glyph,
+        crate::line_icons::menu_glyph(id, glyph),
+        GetDpiForWindow(owner),
+        line_icons,
+    )
 }
 
 /// A 16 px (at 96 DPI) premultiplied ARGB bitmap of `glyph` in the menu text color, for a menu item. The glyph
 /// is drawn white on black and that gray becomes the alpha, since GDI text leaves a DIB's alpha untouched.
-unsafe fn glyph_at(glyph: u16, dpi: u32) -> Option<HBITMAP> {
-    let size = (16 * dpi / 96) as i32;
+unsafe fn glyph_at(glyph: u16, line: u32, dpi: u32, line_icons: bool) -> Option<HBITMAP> {
+    let size = (16 * dpi.clamp(48, 768) / 96) as i32;
     let (bmp, bits) = views::dib(size, size)?;
+    let color = if theme::menus_dark() {
+        0x00FF_FFFF
+    } else {
+        GetSysColor(COLOR_MENUTEXT)
+    };
+    if line_icons
+        && crate::line_icons::raster_menu(
+            line,
+            size,
+            std::slice::from_raw_parts_mut(bits, (size * size * 4) as usize),
+            color,
+        )
+    {
+        return Some(bmp);
+    }
     let dc = CreateCompatibleDC(None);
     let old = SelectObject(dc, bmp.into());
     let font = theme::icon_font(dpi, 14);
@@ -1255,12 +1277,7 @@ unsafe fn glyph_at(glyph: u16, dpi: u32) -> Option<HBITMAP> {
     let _ = DeleteObject(font.into());
     SelectObject(dc, old);
     let _ = DeleteDC(dc);
-    // The glyph takes the menu's text color: white on dark menus, the system's menu text otherwise.
-    let color = if theme::menus_dark() {
-        0x00FF_FFFF
-    } else {
-        GetSysColor(COLOR_MENUTEXT)
-    };
+    // Font fallback uses the same menu text color as the outline renderer.
     let (cr, cg, cb) = (color & 0xFF, (color >> 8) & 0xFF, (color >> 16) & 0xFF);
     let px = std::slice::from_raw_parts_mut(bits, (size * size * 4) as usize);
     for p in px.as_chunks_mut::<4>().0 {

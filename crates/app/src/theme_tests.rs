@@ -247,11 +247,11 @@ fn roles_follow_the_design_table() {
     let (l, d) = (Theme::light(), Theme::dark());
     assert_eq!(
         [field_edge(&l), disabled_ink(&l), on_accent(&l)],
-        [rgb(0x687789), rgb(0x939EAC), 0xFF_FFFF]
+        [rgb(0x6A6E74), rgb(0x808389), 0xFF_FFFF]
     );
     assert_eq!(
         [field_edge(&d), disabled_ink(&d), on_accent(&d)],
-        [rgb(0x8996A6), rgb(0x777F89), rgb(0x0F2338)]
+        [rgb(0xA1A3AA), rgb(0x8C8E94), rgb(0x0F2338)]
     );
     assert_eq!(
         [
@@ -259,7 +259,7 @@ fn roles_follow_the_design_table() {
             primary_fill(&l, true, false),
             primary_fill(&l, true, true)
         ],
-        [l.accent, rgb(0x00539F), rgb(0x004889)]
+        [l.accent, rgb(0x155AA9), rgb(0x13529B)]
     );
     assert_eq!(
         [
@@ -267,11 +267,11 @@ fn roles_follow_the_design_table() {
             primary_fill(&d, true, false),
             primary_fill(&d, false, true)
         ],
-        [d.accent, rgb(0x7EC7FF), rgb(0x48A6EB)]
+        [d.accent, rgb(0x93C3FF), rgb(0x9DC8FF)]
     );
     assert_eq!(
         (hover(&l), pressed(&l), hover(&d), pressed(&d)),
-        (rgb(0xE4E6E9), rgb(0xD7D9DD), rgb(0x2B313B), rgb(0x383E47))
+        (rgb(0xDFE0E2), rgb(0xD3D4D6), rgb(0x353638), rgb(0x414245))
     );
     // The spec's checked pairs, rounded down to two places.
     let at_least = |a: u32, b: u32, min: f32| {
@@ -281,6 +281,14 @@ fn roles_follow_the_design_table() {
             contrast_ratio(a, b)
         )
     };
+    // Light secondary on selection meets 6.1 (6.28 measured); dark meets its 5.0 (5.13).
+    at_least(l.secondary_text, l.selection, 6.1);
+    // Neither stock accent clears 5.1 on its selection raw (light 4.99, dark 5.12), so the focus stroke takes
+    // one 4% step away from the fill: light darkens to 5.30, dark lightens to 5.28.
+    assert_eq!(
+        [focus_color(&l, l.selection), focus_color(&d, d.selection)],
+        [rgb(0x165EB1), rgb(0x8FC1FF)]
+    );
     for t in [&l, &d] {
         at_least(t.secondary_text, t.surface, 6.1);
         at_least(t.secondary_text, t.selection, 5.0);
@@ -709,4 +717,35 @@ fn apply_does_not_panic() {
         );
         DestroyWindow(parent).unwrap();
     }
+}
+
+#[test]
+fn mac_palette_contrast_and_caption_fallback() {
+    // The defaults are the Mac-inspired palettes; the mac-* names are aliases of them.
+    assert_eq!(Theme::mac_light().background, Theme::light().background);
+    assert_eq!(Theme::mac_dark().background, Theme::dark().background);
+    for mut t in [Theme::light(), Theme::dark(), Theme::mac_light(), Theme::mac_dark()] {
+        assert!(t.mac_inspired());
+        for bg in [t.background, t.surface, t.selection] {
+            assert!(contrast_ratio(t.text, bg) >= 4.5);
+            assert!(contrast_ratio(t.secondary_text, bg) >= 4.5);
+        }
+        assert!(contrast_ratio(on_accent(&t), t.accent) >= 4.5);
+        assert_eq!(backdrop_type(&t), DWMSBT_TABBEDWINDOW);
+        assert_eq!(caption_color(&t, true), COLORREF(DWMWA_COLOR_DEFAULT));
+        assert_eq!(caption_color(&t, false), COLORREF(t.background));
+        t.mica = false;
+        assert_eq!(backdrop_type(&t), DWMSBT_NONE);
+        assert_eq!(caption_color(&t, true), COLORREF(t.background));
+        let hc = contrast_theme(t);
+        assert!(!hc.mac_inspired());
+        assert_eq!(backdrop_type(&hc), DWMSBT_NONE);
+    }
+    // A custom theme keeps the main-window backdrop.
+    let custom = Theme {
+        name: "ricky".into(),
+        ..Theme::light()
+    };
+    assert!(!custom.mac_inspired());
+    assert_eq!(backdrop_type(&custom), DWMSBT_MAINWINDOW);
 }

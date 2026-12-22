@@ -43,6 +43,19 @@ impl Drop for Brushes {
 
 static MENUS_DARK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+thread_local! {
+    // Applied with the active UI theme. Desktop-only helpers use line icons unless system high contrast is on.
+    static MENU_LINE_ICONS: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+}
+
+pub fn set_menu_line_icons(on: bool) {
+    MENU_LINE_ICONS.set(on);
+}
+
+pub fn menu_line_icons() -> bool {
+    MENU_LINE_ICONS.get() && !high_contrast_on()
+}
+
 /// Dark or light popup menus for the whole process, through uxtheme's unnamed SetPreferredAppMode (ordinal 135;
 /// 2 forces dark, 3 forces light) and FlushMenuThemes (ordinal 136), as Explorer and Notepad do. Windows 11 also
 /// rounds their corners. Builds without the ordinals keep the classic menus.
@@ -143,18 +156,37 @@ pub fn menus_dark() -> bool {
     MENUS_DARK.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-fn dwm_set<T>(hwnd: HWND, attr: DWMWINDOWATTRIBUTE, v: &T) {
-    // Older builds reject some attributes; ignored on purpose.
-    let _ = unsafe {
-        DwmSetWindowAttribute(hwnd, attr, v as *const T as *const _, size_of::<T>() as u32)
-    };
+fn dwm_set<T>(hwnd: HWND, attr: DWMWINDOWATTRIBUTE, v: &T) -> bool {
+    // Older builds reject some attributes. Only a successful backdrop
+    // request may replace the solid caption with the system material.
+    unsafe { DwmSetWindowAttribute(hwnd, attr, v as *const T as *const _, size_of::<T>() as u32) }
+        .is_ok()
+}
+
+/// System material selection, separated from the window mutation.
+fn backdrop_type(t: &Theme) -> DWM_SYSTEMBACKDROP_TYPE {
+    if !t.mica || t.contrast.is_some() {
+        DWMSBT_NONE
+    } else if t.mac_inspired() {
+        DWMSBT_TABBEDWINDOW
+    } else {
+        DWMSBT_MAINWINDOW
+    }
+}
+
+fn caption_color(t: &Theme, backdrop_applied: bool) -> COLORREF {
+    if t.mac_inspired() && t.mica && backdrop_applied {
+        COLORREF(DWMWA_COLOR_DEFAULT)
+    } else {
+        COLORREF(t.background)
+    }
 }
 
 pub fn apply_window(hwnd: HWND, t: &Theme) {
     if t.contrast.is_some() {
         // Plain system frame; also resets what a normal theme set before a live switch.
         dwm_set(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &BOOL::from(false));
-        dwm_set(hwnd, DWMWA_SYSTEMBACKDROP_TYPE, &DWMSBT_AUTO);
+        dwm_set(hwnd, DWMWA_SYSTEMBACKDROP_TYPE, &DWMSBT_NONE);
         dwm_set(hwnd, DWMWA_CAPTION_COLOR, &COLORREF(DWMWA_COLOR_DEFAULT));
         dwm_set(hwnd, DWMWA_BORDER_COLOR, &COLORREF(DWMWA_COLOR_DEFAULT));
         let _ = unsafe {
@@ -171,15 +203,16 @@ pub fn apply_window(hwnd: HWND, t: &Theme) {
         return;
     }
     dwm_set(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &BOOL::from(t.dark));
-    let backdrop = if t.mica {
-        DWMSBT_MAINWINDOW
+    let applied = dwm_set(hwnd, DWMWA_SYSTEMBACKDROP_TYPE, &backdrop_type(t));
+    // Only the native non-client caption exposes the system backdrop.
+    // GDI children deliberately keep their opaque, readable work surfaces.
+    dwm_set(hwnd, DWMWA_CAPTION_COLOR, &caption_color(t, applied));
+    let border = if t.mac_inspired() && t.mica && applied {
+        COLORREF(DWMWA_COLOR_DEFAULT)
     } else {
-        DWMSBT_AUTO
+        COLORREF(t.background)
     };
-    dwm_set(hwnd, DWMWA_SYSTEMBACKDROP_TYPE, &backdrop);
-    // The system title bar and frame take the header's color, so they read as one bar.
-    dwm_set(hwnd, DWMWA_CAPTION_COLOR, &COLORREF(t.background));
-    dwm_set(hwnd, DWMWA_BORDER_COLOR, &COLORREF(t.background));
+    dwm_set(hwnd, DWMWA_BORDER_COLOR, &border);
     let _ = unsafe {
         SetWindowPos(
             hwnd,
@@ -820,8 +853,8 @@ fn black_or_white(fill: u32) -> u32 {
 /// Outline of text fields and secondary buttons: WINDOWTEXT in a contrast theme, the secondary text in a custom one.
 pub fn field_edge(t: &Theme) -> u32 {
     match stock(t) {
-        Some(false) => rgb(0x687789),
-        Some(true) => rgb(0x8996A6),
+        // The stock edge steps the secondary ink 15% toward the surface it outlines.
+        Some(_) => blend(t.secondary_text, t.surface, 0.15),
         None => t.secondary_text,
     }
 }
@@ -829,11 +862,9 @@ pub fn field_edge(t: &Theme) -> u32 {
 /// Ink of controls that cannot be used now (inactive toolbar commands and their labels); GRAYTEXT in a contrast
 /// theme. Never for descriptive text.
 pub fn disabled_ink(t: &Theme) -> u32 {
-    match (t.contrast, stock(t)) {
-        (Some(c), _) => c.gray,
-        (None, Some(false)) => rgb(0x939EAC),
-        (None, Some(true)) => rgb(0x777F89),
-        (None, None) => blend(t.background, t.secondary_text, 0.70),
+    match t.contrast {
+        Some(c) => c.gray,
+        None => blend(t.background, t.secondary_text, 0.70),
     }
 }
 
@@ -852,21 +883,22 @@ pub fn primary_fill(t: &Theme, hot: bool, pressed: bool) -> u32 {
     if t.contrast.is_some() {
         return if pressed { t.selection } else { t.accent };
     }
-    match (stock(t), hot || pressed, pressed) {
-        (_, false, _) => t.accent,
-        (Some(false), _, true) => rgb(0x004889),
-        (Some(false), _, false) => rgb(0x00539F),
-        (Some(true), _, true) => rgb(0x48A6EB),
-        (Some(true), _, false) => rgb(0x7EC7FF),
-        (None, _, p) => blend(
-            t.accent,
-            0xFF_FFFF - on_accent(t),
-            if p { 0.16 } else { 0.08 },
-        ),
+    if !(hot || pressed) {
+        return t.accent;
     }
+    // Away from the label: a white label darkens the fill, a dark label lightens it.
+    let away = if on_accent(t) == 0xFF_FFFF {
+        0
+    } else {
+        0xFF_FFFF
+    };
+    blend(t.accent, away, if pressed { 0.16 } else { 0.08 })
 }
 
-/// The keyboard focus stroke on `fill`: the accent where it shows (3:1), else the text, else black or white. In a
+/// The keyboard focus stroke on `fill`: the accent where it shows, else the text, else black or white. An accent
+/// that shows (3:1) but misses the design table's 5.1 on a selection steps away from the fill in 4% blends until
+/// it clears 5.2, keeping its hue: the stock light accent reads 4.99 on its selection and the dark 5.12, so both
+/// take one step. An accent under 3:1 is not rescued by stepping (a yellow accent keeps the text fallback). In a
 /// contrast theme WINDOWTEXT, or HIGHLIGHTTEXT on a selection.
 pub fn focus_color(t: &Theme, fill: u32) -> u32 {
     if let Some(c) = t.contrast {
@@ -876,10 +908,29 @@ pub fn focus_color(t: &Theme, fill: u32) -> u32 {
             t.text
         };
     }
-    [t.accent, t.text]
-        .into_iter()
-        .find(|&c| contrast_ratio(c, fill) >= 3.0)
-        .unwrap_or_else(|| black_or_white(fill))
+    let accent = contrast_ratio(t.accent, fill);
+    if accent >= 5.2 {
+        return t.accent;
+    }
+    if accent >= 3.0 {
+        // Away from the fill: a darker accent darkens, a lighter one lightens, so each step raises the ratio.
+        let away = if luminance(t.accent) < luminance(fill) {
+            0
+        } else {
+            0xFF_FFFF
+        };
+        for step in 1..=16 {
+            let stepped = blend(t.accent, away, step as f32 * 0.04);
+            if contrast_ratio(stepped, fill) >= 5.2 {
+                return stepped;
+            }
+        }
+    }
+    if contrast_ratio(t.text, fill) >= 3.0 {
+        t.text
+    } else {
+        black_or_white(fill)
+    }
 }
 
 /// The shared keyboard focus ring: a 2 px stroke inside `r`, 2 px in from its edge, corners `radius` - 2, in

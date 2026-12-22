@@ -191,6 +191,9 @@ pub struct Contrast {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Theme {
     pub name: String,
+    /// The built-in palette this theme file inherits (`base=light|dark|mac-light|mac-dark`), if it named one.
+    /// One level only: a base naming a custom theme (or itself) is ignored, never read from another file.
+    pub base: Option<String>,
     pub dark: bool,
     pub mica: bool,
     pub background: u32,
@@ -212,8 +215,9 @@ pub struct Theme {
     pub extra: Vec<Section>,
 }
 
-const THEME_KEYS: [&str; 13] = [
+const THEME_KEYS: [&str; 14] = [
     "format",
+    "base",
     "dark",
     "mica",
     "background",
@@ -249,6 +253,7 @@ impl Theme {
             colors.map(|s| parse_color(s).unwrap());
         Theme {
             name: name.into(),
+            base: None,
             dark,
             mica: true,
             background,
@@ -267,14 +272,15 @@ impl Theme {
         }
     }
 
-    // Design v0.4 tokens, except secondary_text: the prototype muted (#657285 / #9AA8BA) reads
-    // 4.88:1 on the light surface and 4.22:1 on selection, under the design table's 6.1/5.0
-    // contrast spec, so it steps darker (light) / lighter (dark) until the spec holds.
+    // 2026-12-23 decision (Ricky): the Mac-inspired neutral palettes are the default light/dark.
+    // secondary_text in light steps two shades darker than the original mac value (#52565D reads
+    // 6.09:1 on selection, under the design table's 6.1 spec; #50545B reads 6.28:1). Dark
+    // secondary on selection reads 5.13:1 against its 5.0 spec.
     pub fn light() -> Theme {
         Theme::palette(
             "light",
             false,
-            ["#F5F6F8", "#FFFFFF", "#202A39", "#526075", "#245B9C", "#E8EFF8", "#DFE4EB"],
+            ["#F0F1F3", "#FFFFFF", "#202124", "#50545B", "#1762B8", "#DDEBFA", "#D7D9DD"],
         )
     }
 
@@ -282,8 +288,35 @@ impl Theme {
         Theme::palette(
             "dark",
             true,
-            ["#1B212B", "#232B36", "#E8EDF4", "#A2B2C4", "#8AB8E8", "#2A3D55", "#333E4D"],
+            ["#252628", "#1C1D1F", "#ECEFF4", "#B8BBC2", "#8ABEFF", "#2D455F", "#41434A"],
         )
+    }
+
+    /// Alias of `light` under its pre-1.5.6-3 name: one palette, one source of truth. A user's own
+    /// edited `mac-light.ini` still loads under this name and wins over the alias.
+    pub fn mac_light() -> Theme {
+        Theme {
+            name: "mac-light".into(),
+            ..Theme::light()
+        }
+    }
+
+    /// Alias of `dark`; see `mac_light`.
+    pub fn mac_dark() -> Theme {
+        Theme {
+            name: "mac-dark".into(),
+            ..Theme::dark()
+        }
+    }
+
+    /// The default palettes are Mac-inspired (2026-12-23), aliases included: they take the
+    /// Mica Alt backdrop. A custom theme keeps the main-window backdrop unless it is one of these.
+    pub fn mac_inspired(&self) -> bool {
+        self.contrast.is_none()
+            && matches!(
+                self.name.as_str(),
+                "light" | "dark" | "mac-light" | "mac-dark"
+            )
     }
 
     /// The built-in theme files 1.2.1 wrote (light, dark): selection the accent at 18% over the surface, border the
@@ -345,6 +378,58 @@ impl Theme {
         Theme::stock_1_4().contains(&text)
     }
 
+    /// The built-in theme files 1.5.x wrote before the Mac-inspired defaults (light, dark), exactly as written.
+    fn stock_1_5() -> [String; 2] {
+        [
+            Theme::palette(
+                "light",
+                false,
+                ["#F5F6F8", "#FFFFFF", "#202A39", "#526075", "#245B9C", "#E8EFF8", "#DFE4EB"],
+            )
+            .to_ini(),
+            Theme::palette(
+                "dark",
+                true,
+                ["#1B212B", "#232B36", "#E8EDF4", "#A2B2C4", "#8AB8E8", "#2A3D55", "#333E4D"],
+            )
+            .to_ini(),
+        ]
+    }
+
+    /// A built-in theme file exactly as 1.5.x wrote it (line endings aside): unedited files
+    /// take the Mac-inspired defaults; anything edited, added or removed is the user's and stays.
+    fn is_1_5_default(text: &str) -> bool {
+        let text = text.replace("\r\n", "\n");
+        Theme::stock_1_5().contains(&text)
+    }
+
+    /// The mac-light/mac-dark files 1.5.6-2 wrote before the palettes became the light/dark
+    /// defaults, exactly as written. The light one differs from today's default only in
+    /// secondary_text (#52565D, before the contrast step to #50545B).
+    fn stock_mac() -> [String; 2] {
+        [
+            Theme::palette(
+                "mac-light",
+                false,
+                ["#F0F1F3", "#FFFFFF", "#202124", "#52565D", "#1762B8", "#DDEBFA", "#D7D9DD"],
+            )
+            .to_ini(),
+            Theme::palette(
+                "mac-dark",
+                true,
+                ["#252628", "#1C1D1F", "#ECEFF4", "#B8BBC2", "#8ABEFF", "#2D455F", "#41434A"],
+            )
+            .to_ini(),
+        ]
+    }
+
+    /// A mac-*.ini file exactly as 1.5.6-2 wrote it (line endings aside): unedited, it is
+    /// removed so the alias resolves to the default palette; edited, it is the user's and stays.
+    fn is_stock_mac(text: &str) -> bool {
+        let text = text.replace("\r\n", "\n");
+        Theme::stock_mac().contains(&text)
+    }
+
     /// A theme file written by an earlier version with its built-in values unchanged (no `surface` key).
     fn is_legacy_default(text: &str) -> bool {
         let t = Theme::from_ini("", text);
@@ -360,19 +445,34 @@ impl Theme {
             && old.iter().any(|o| colors == *o)
     }
 
-    /// Starts from the dark or light builtin per the `dark` key, then applies present keys.
+    /// Starts from the `base=` built-in (or the dark/light builtin per the `dark` key), then applies present keys.
     /// Unparseable values are ignored.
     pub fn from_ini(name: &str, text: &str) -> Theme {
         let sections = parse_ini(text);
         let keys: &[(String, String)] =
             sections.iter().find(|(n, _)| n == "theme").map_or(&[], |(_, k)| k.as_slice());
         let get = |key: &str| keys.iter().rev().find(|(k, _)| k == key).map(|(_, v)| v.as_str());
-        let mut t = if get("dark").and_then(parse_bool).unwrap_or(true) {
-            Theme::dark()
-        } else {
-            Theme::light()
+        // `base=` names a built-in palette to inherit, one level only: a base naming a custom
+        // theme or this theme itself is ignored (no file is read for it), falling back to the
+        // `dark` key's palette as before. Present keys then override the inherited values.
+        let base = get("base").map(|v| v.trim().to_ascii_lowercase()).filter(|b| {
+            matches!(b.as_str(), "light" | "dark" | "mac-light" | "mac-dark")
+                && !b.eq_ignore_ascii_case(name)
+        });
+        let mut t = match base.as_deref() {
+            Some("light" | "mac-light") => Theme::light(),
+            Some("dark" | "mac-dark") => Theme::dark(),
+            _ if name == "mac-light" => Theme::light(),
+            _ => {
+                let dark = get("dark").and_then(parse_bool).unwrap_or(name != "mac-light");
+                if dark { Theme::dark() } else { Theme::light() }
+            }
         };
         t.name = name.to_string();
+        t.base = base;
+        if let Some(d) = get("dark").and_then(parse_bool) {
+            t.dark = d;
+        }
         let color = |key: &str, slot: &mut u32| {
             if let Some(c) = get(key).and_then(parse_color) {
                 *slot = c;
@@ -420,8 +520,11 @@ impl Theme {
     }
 
     pub fn to_ini(&self) -> String {
-        let mut k = vec![
-            ("format".to_string(), self.format.to_string()),
+        let mut k = vec![("format".to_string(), self.format.to_string())];
+        if let Some(b) = &self.base {
+            k.push(("base".to_string(), b.clone()));
+        }
+        k.extend([
             ("dark".to_string(), self.dark.to_string()),
             ("mica".to_string(), self.mica.to_string()),
             ("background".to_string(), format_color(self.background)),
@@ -434,7 +537,7 @@ impl Theme {
             ("accent".to_string(), format_color(self.accent)),
             ("selection".to_string(), format_color(self.selection)),
             ("border".to_string(), format_color(self.border)),
-        ];
+        ]);
         if let Some(i) = &self.icon_theme {
             k.push(("icon_theme".into(), i.clone()));
         }
@@ -805,6 +908,8 @@ pub const SYSTEM_THEME: &str = "system";
 pub fn resolve_theme_name(name: &str, apps_dark: bool) -> &str {
     if name.eq_ignore_ascii_case(SYSTEM_THEME) {
         if apps_dark { "dark" } else { "light" }
+    } else if name.eq_ignore_ascii_case("mac-system") {
+        if apps_dark { "mac-dark" } else { "mac-light" }
     } else {
         name
     }
@@ -1016,7 +1121,17 @@ impl Settings {
     /// Falls back to "dark", then to the first theme.
     pub fn theme(&self, name: &str) -> &Theme {
         let find = |n: &str| self.themes.iter().find(|t| t.name == n);
-        find(name).or_else(|| find("dark")).unwrap_or(&self.themes[0])
+        // mac-light/mac-dark are aliases of the defaults now; a user's own file under either
+        // name is loaded into `themes` and wins over the alias.
+        let alias = match name {
+            "mac-light" => Some("light"),
+            "mac-dark" => Some("dark"),
+            _ => None,
+        };
+        find(name)
+            .or_else(|| alias.and_then(find))
+            .or_else(|| find("dark"))
+            .unwrap_or(&self.themes[0])
     }
 
     /// Writes the default files only where missing, so the user can edit them. A built-in theme file still
@@ -1037,14 +1152,26 @@ impl Settings {
         let _ = std::fs::create_dir_all(dir.join("lang"));
         for t in &d.themes {
             let p = theme_path(dir, &t.name);
-            if std::fs::read_to_string(&p).is_ok_and(|text| {
-                Theme::is_legacy_default(&text)
-                    || Theme::is_1_2_1_default(&text)
-                    || Theme::is_1_4_default(&text)
-            }) {
+            if matches!(t.name.as_str(), "light" | "dark")
+                && std::fs::read_to_string(&p).is_ok_and(|text| {
+                    Theme::is_legacy_default(&text)
+                        || Theme::is_1_2_1_default(&text)
+                        || Theme::is_1_4_default(&text)
+                        || Theme::is_1_5_default(&text)
+                })
+            {
                 let _ = write_atomic(&p, t.to_ini());
             }
             write_new(p, t.to_ini());
+        }
+        // The mac palettes are the light/dark defaults now and the mac-* names are aliases
+        // that write no file: an unedited mac-*.ini left by 1.5.6-2 would shadow the alias
+        // with its older values, so it goes. An edited one is the user's and stays.
+        for name in ["mac-light", "mac-dark"] {
+            let p = theme_path(dir, name);
+            if std::fs::read_to_string(&p).is_ok_and(|text| Theme::is_stock_mac(&text)) {
+                let _ = std::fs::remove_file(&p);
+            }
         }
         let themes = std::fs::read_dir(dir.join("themes"))
             .into_iter()

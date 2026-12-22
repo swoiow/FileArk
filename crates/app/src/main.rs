@@ -30,6 +30,7 @@ mod home;
 mod instance;
 mod keys;
 mod layout;
+mod line_icons;
 mod list;
 mod mailbox;
 mod nav;

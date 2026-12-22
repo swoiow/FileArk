@@ -116,7 +116,7 @@ pub(crate) fn arrange(context: &str, items: Vec<Contribution>) -> Vec<Entry> {
                 }
             }
             if !sub.is_empty() {
-                let mut e = Entry::new(0, rexplorer_core::i18n::tr("menu.list.tools"), 0);
+                let mut e = Entry::new(0, rexplorer_core::i18n::tr("menu.list.tools"), 0xE713);
                 e.sub = sub;
                 out.insert(at.unwrap_or(0), e);
             }

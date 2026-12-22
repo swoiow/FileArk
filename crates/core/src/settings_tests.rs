@@ -336,11 +336,11 @@ fn palettes() {
     };
     assert_eq!(
         all(&l),
-        ["#F5F6F8", "#FFFFFF", "#202A39", "#526075", "#245B9C", "#E8EFF8", "#DFE4EB"]
+        ["#F0F1F3", "#FFFFFF", "#202124", "#50545B", "#1762B8", "#DDEBFA", "#D7D9DD"]
     );
     assert_eq!(
         all(&d),
-        ["#1B212B", "#232B36", "#E8EDF4", "#A2B2C4", "#8AB8E8", "#2A3D55", "#333E4D"]
+        ["#252628", "#1C1D1F", "#ECEFF4", "#B8BBC2", "#8ABEFF", "#2D455F", "#41434A"]
     );
     assert_eq!(l.font_size, 10);
     // A partial file keeps the built-in surface; one that sets only a background uses it for the surface.
@@ -776,4 +776,146 @@ fn folder_options_persists_all_serialized_changes_once() {
     assert_eq!(changes["diag_log"], "true");
     assert_eq!(changes["expand_to_folder"], "");
     assert!(new.changed_keys(&new).is_empty());
+}
+
+#[test]
+fn mac_palettes_are_the_defaults_and_aliases_resolve() {
+    let s = Settings::default();
+    assert_eq!(s.active_profile().theme, "dark");
+    assert_eq!(resolve_theme_name("mac-system", false), "mac-light");
+    assert_eq!(resolve_theme_name("MAC-SYSTEM", true), "mac-dark");
+    // One palette, one source of truth: the mac-* names alias the defaults.
+    assert_eq!(s.theme("mac-light").background, Theme::light().background);
+    assert_eq!(s.theme("mac-dark").background, Theme::dark().background);
+    for t in [Theme::light(), Theme::dark(), Theme::mac_light(), Theme::mac_dark()] {
+        assert!(t.mac_inspired() && t.mica);
+        assert_eq!(Theme::from_ini(&t.name, &t.to_ini()), t);
+        assert_eq!(
+            Theme::from_ini(&t.name, "[theme]\nmica=false\n").background,
+            t.background
+        );
+    }
+    // ensure_files writes light/dark only; no new mac-*.ini files are generated.
+    let d = tmp("mac-palettes");
+    Settings::ensure_files(&d);
+    assert!(d.join("themes/light.ini").exists() && d.join("themes/dark.ini").exists());
+    assert!(!d.join("themes/mac-light.ini").exists());
+    assert!(!d.join("themes/mac-dark.ini").exists());
+    // A user's own edited mac-light.ini is kept and wins over the alias.
+    let edited = "[theme]\ndark=false\nmica=false\naccent=#123456\n";
+    std::fs::write(d.join("themes/mac-light.ini"), edited).unwrap();
+    Settings::ensure_files(&d);
+    let t = Settings::load_from(&d).theme("mac-light").clone();
+    assert!(!t.mica);
+    assert_eq!(t.accent, 0x563412);
+    cleanup("mac-palettes");
+}
+
+#[test]
+fn base_inherits_a_builtin_and_present_keys_override() {
+    // Ricky's shape: a few overrides on the Mac-inspired light base, the rest inherited.
+    let t = Theme::from_ini(
+        "ricky",
+        "[theme]\nformat=1\nbase=mac-light\nmica=false\nfont=Geist MiSans UI\nfont_size=10\nbackground=#F5F5F5\naccent=#2563EB\nselection=#DBEAFE\n",
+    );
+    assert_eq!(t.base.as_deref(), Some("mac-light"));
+    assert!(!t.dark && !t.mica);
+    assert_eq!(t.font, "Geist MiSans UI");
+    assert_eq!(format_color(t.background), "#F5F5F5");
+    assert_eq!(format_color(t.accent), "#2563EB");
+    // Inherited untouched: surface, text, secondary_text, border.
+    assert_eq!(t.surface, Theme::light().surface);
+    assert_eq!(t.text, Theme::light().text);
+    assert_eq!(t.secondary_text, Theme::light().secondary_text);
+    assert_eq!(t.border, Theme::light().border);
+    // Round-trips, base included.
+    assert_eq!(Theme::from_ini("ricky", &t.to_ini()), t);
+    // base=dark inherits the dark palette even without a dark key.
+    let d = Theme::from_ini("x", "[theme]\nbase=dark\n");
+    assert!(d.dark && d.background == Theme::dark().background);
+    // No base: the dark key picks the palette, as before.
+    assert_eq!(
+        Theme::from_ini("x", "[theme]\ndark=false\n").background,
+        Theme::light().background
+    );
+    // Unknown, custom and self bases are ignored, never read from another file.
+    for text in [
+        "[theme]\nbase=ricky\ndark=false\n",
+        "[theme]\nbase=nope\ndark=false\n",
+        "[theme]\nbase=x\ndark=false\n",
+    ] {
+        let t = Theme::from_ini("x", text);
+        assert_eq!(t.base, None, "{text}");
+        assert_eq!(t.background, Theme::light().background, "{text}");
+    }
+    // A theme naming itself as base is a cycle of one: ignored.
+    let t = Theme::from_ini("light", "[theme]\nbase=light\ndark=false\n");
+    assert_eq!(t.base, None);
+}
+
+#[test]
+fn stock_1_5_files_get_the_mac_defaults_and_edited_ones_stay() {
+    let d = tmp("stock15");
+    std::fs::create_dir_all(d.join("themes")).unwrap();
+    let [light, dark] = Theme::stock_1_5();
+    std::fs::write(d.join("themes/light.ini"), light.replace('\n', "\r\n")).unwrap();
+    std::fs::write(d.join("themes/dark.ini"), &dark).unwrap();
+    let edited = light.replace("#245B9C", "#FF0000");
+    std::fs::write(d.join("themes/mine.ini"), &edited).unwrap();
+    Settings::ensure_files(&d);
+    let s = Settings::load_from(&d);
+    assert_eq!(
+        (s.theme("light"), s.theme("dark")),
+        (&Theme::light(), &Theme::dark())
+    );
+    assert_eq!(
+        std::fs::read_to_string(d.join("themes/mine.ini")).unwrap(),
+        edited,
+        "edited untouched"
+    );
+    cleanup("stock15");
+}
+
+#[test]
+fn stock_mac_files_are_removed_and_edited_ones_stay() {
+    let d = tmp("stockmac");
+    std::fs::create_dir_all(d.join("themes")).unwrap();
+    let [mac_light, mac_dark] = Theme::stock_mac();
+    // Unedited 1.5.6-2 files (CRLF tolerated) go; the alias then resolves to the defaults,
+    // whose light secondary is the contrast-stepped #50545B, not the stock #52565D.
+    std::fs::write(
+        d.join("themes/mac-light.ini"),
+        mac_light.replace('\n', "\r\n"),
+    )
+    .unwrap();
+    std::fs::write(d.join("themes/mac-dark.ini"), &mac_dark).unwrap();
+    Settings::ensure_files(&d);
+    assert!(!d.join("themes/mac-light.ini").exists());
+    assert!(!d.join("themes/mac-dark.ini").exists());
+    let s = Settings::load_from(&d);
+    assert_eq!(s.theme("mac-light"), &Theme::light());
+    assert_eq!(format_color(s.theme("mac-light").secondary_text), "#50545B");
+    assert_eq!(s.theme("mac-dark"), &Theme::dark());
+    // The light/dark files on disk hold the full Mac-inspired defaults, ready to edit.
+    assert_eq!(
+        std::fs::read_to_string(d.join("themes/light.ini")).unwrap(),
+        Theme::light().to_ini()
+    );
+    assert_eq!(
+        std::fs::read_to_string(d.join("themes/dark.ini")).unwrap(),
+        Theme::dark().to_ini()
+    );
+    // An edited mac file is the user's asset: kept byte for byte, still wins over the alias.
+    let edited = mac_light.replace("#1762B8", "#FF0000");
+    std::fs::write(d.join("themes/mac-light.ini"), &edited).unwrap();
+    Settings::ensure_files(&d);
+    assert_eq!(
+        std::fs::read_to_string(d.join("themes/mac-light.ini")).unwrap(),
+        edited
+    );
+    assert_eq!(
+        format_color(Settings::load_from(&d).theme("mac-light").accent),
+        "#FF0000"
+    );
+    cleanup("stockmac");
 }

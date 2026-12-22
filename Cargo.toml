@@ -5,7 +5,7 @@ members = ["crates/core", "crates/app"]
 # Centralized package metadata: member crates inherit, never repeat. One version for the
 # whole workspace, bumped here only.
 [workspace.package]
-version = "1.5.6"
+version = "1.5.7"
 edition = "2024"
 # 1.100: workspace toolchain floor (see rust-toolchain.toml).
 rust-version = "1.100"

@@ -89,7 +89,10 @@ pub(crate) unsafe fn fileark_menu(
             entries.push(("cmd.enter", entry(CMD_ENTER, "tb.action_open", 0xE8E5)));
         }
         if all_folders {
-            entries.push(("cmd.open_tab", Entry::new(OPEN_TAB, tr("side.open_tab"), 0)));
+            entries.push((
+                "cmd.open_tab",
+                Entry::new(OPEN_TAB, tr("side.open_tab"), 0xE8A7),
+            ));
             if rows.len() == 1 {
                 entries.push((
                     "cmd.new_window",
@@ -102,7 +105,7 @@ pub(crate) unsafe fn fileark_menu(
             if rows.len() == 1 && (search || !all_folders) {
                 entries.push((
                     "cmd.open_location",
-                    Entry::new(OPEN_LOCATION, tr("menu.list.open_location"), 0),
+                    Entry::new(OPEN_LOCATION, tr("menu.list.open_location"), 0xE7B7),
                 ));
             }
         }
@@ -217,7 +220,7 @@ pub(crate) unsafe fn fileark_menu(
             ));
             entries.push((
                 "cmd.paste_shortcut",
-                entry(CMD_PASTE_SHORTCUT, "menu.list.paste_shortcut", 0).enabled(clipboard),
+                entry(CMD_PASTE_SHORTCUT, "menu.list.paste_shortcut", 0xE77F).enabled(clipboard),
             ));
             entries.push(("cmd.pin", entry(CMD_PIN, "menu.more.pin_home", 0xE718)));
             entries.push(("cmd.terminal", entry(CMD_TERMINAL, "tb.terminal", 0xE756)));
@@ -237,7 +240,7 @@ pub(crate) unsafe fn fileark_menu(
         entries.push(("-", Entry::sep()));
         entries.push((
             "cmd.windows_menu",
-            Entry::new(WINDOWS, tr("menu.list.windows_menu"), 0),
+            Entry::new(WINDOWS, tr("menu.list.windows_menu"), 0xE712),
         ));
     }
     let own = crate::context_menu::arrange(context, entries);
