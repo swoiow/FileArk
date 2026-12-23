@@ -955,7 +955,7 @@ unsafe fn paste(app: *mut App) {
             match MessageBoxW(
                 Some((*app).hwnd),
                 PCWSTR(t.as_ptr()),
-                w!("FileArk"),
+                rexplorer_core::PRODUCT_NAME_W,
                 MB_YESNOCANCEL | MB_ICONQUESTION | rtl::message_box(),
             ) {
                 IDYES => {}
@@ -1075,7 +1075,7 @@ unsafe fn delete(app: *mut App) {
     if MessageBoxW(
         Some((*app).hwnd),
         PCWSTR(t.as_ptr()),
-        w!("FileArk"),
+        rexplorer_core::PRODUCT_NAME_W,
         MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2 | rtl::message_box(),
     ) != IDYES
     {
@@ -1151,7 +1151,14 @@ pub(crate) fn askpass() -> i32 {
             | MB_TOPMOST
             | MB_SETFOREGROUND
             | rtl::message_box();
-        let yes = unsafe { MessageBoxW(None, PCWSTR(t.as_ptr()), w!("FileArk"), flags) } == IDYES;
+        let yes = unsafe {
+            MessageBoxW(
+                None,
+                PCWSTR(t.as_ptr()),
+                rexplorer_core::PRODUCT_NAME_W,
+                flags,
+            )
+        } == IDYES;
         sftp::answer(if yes { b"yes".to_vec() } else { b"no".to_vec() });
         0
     };

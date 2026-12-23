@@ -141,7 +141,7 @@ fn seh_record_round_trips_into_a_report() {
     assert_eq!(
         text,
         format!(
-            "FileArk {}\nexception 0xC0000005 (access violation) at 0x00007FF000001234\nmodule: C:\\x\\bad.dll+0x1234\nthread 42\ntime 1970-01-01 00:00:00 UTC\n",
+            "Filebox {}\nexception 0xC0000005 (access violation) at 0x00007FF000001234\nmodule: C:\\x\\bad.dll+0x1234\nthread 42\ntime 1970-01-01 00:00:00 UTC\n",
             env!("CARGO_PKG_VERSION")
         )
     );

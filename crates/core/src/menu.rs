@@ -1,8 +1,10 @@
+use std::cell::RefCell;
 use std::path::Path;
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::Graphics::Gdi::DeleteObject;
 use windows::Win32::System::Com::{IDataObject, IPersist};
+use windows::Win32::UI::Controls::{DRAWITEMSTRUCT, MEASUREITEMSTRUCT, ODT_MENU};
 use windows::Win32::UI::Shell::{
     BHID_DataObject,
     CMF_CANRENAME,
@@ -61,7 +63,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
     TPM_RETURNCMD,
     TPM_RIGHTBUTTON,
     TrackPopupMenuEx,
+    WM_DRAWITEM,
     WM_INITMENUPOPUP,
+    WM_MEASUREITEM,
+    WM_MENUCHAR,
 };
 use windows::core::{HSTRING, Interface, PCSTR, PCWSTR, PSTR, PWSTR, Result};
 
@@ -104,6 +109,7 @@ pub struct ContextMenu {
     hmenu: HMENU,
     menu2: Option<IContextMenu2>,
     menu3: Option<IContextMenu3>,
+    routing: RefCell<Option<MenuRouting>>,
     built: Built,
     /// Absolute PIDLs of items from several folders (`for_scattered`), else empty: the desktop's menu over them
     /// does nothing for Properties, so that verb goes to SHMultiFileProperties.
@@ -112,6 +118,109 @@ pub struct ContextMenu {
     hidden: Vec<&'static str>,
     /// The caller's entries (id, text) placed right after the shell's Open, in this order, else first among the shell's.
     after_open: Vec<(usize, String)>,
+}
+
+/// Only the Shell's own popup handles receive its submenu protocol.
+/// The top-level menu is shared, so remember the Shell roots before the
+/// app inserts packaged/compress commands or desktop-specific entries.
+struct MenuRouting {
+    root: HMENU,
+    shell_roots: Vec<HMENU>,
+}
+
+fn popup_children(menu: HMENU) -> Vec<HMENU> {
+    unsafe {
+        (0..GetMenuItemCount(Some(menu)))
+            .map(|i| GetSubMenu(menu, i))
+            .filter(|m| !m.is_invalid())
+            .collect()
+    }
+}
+
+impl MenuRouting {
+    fn capture(root: HMENU, caller_popups: &[HMENU]) -> Self {
+        Self {
+            root,
+            shell_roots: popup_children(root)
+                .into_iter()
+                .filter(|m| !caller_popups.contains(m))
+                .collect(),
+        }
+    }
+
+    fn observe_root_changes(&mut self, before: &[HMENU]) {
+        let current = popup_children(self.root);
+        self.shell_roots.retain(|m| current.contains(m));
+        for m in current {
+            // Only children introduced during the actual Shell callback
+            // qualify. Filebox submenus added earlier are still excluded.
+            if !before.contains(&m) && !self.shell_roots.contains(&m) {
+                self.shell_roots.push(m);
+            }
+        }
+    }
+
+    fn owns_popup(&self, menu: HMENU) -> bool {
+        if menu.is_invalid() {
+            return false;
+        }
+        if menu == self.root {
+            return true;
+        }
+        // Traverse actual descendants at dispatch time: Shell extensions
+        // may lazily add nested submenus in WM_INITMENUPOPUP.
+        let mut pending: Vec<_> = popup_children(self.root)
+            .into_iter()
+            .filter(|m| self.shell_roots.contains(m))
+            .collect();
+        let mut seen = Vec::new();
+        while let Some(popup) = pending.pop() {
+            if popup == menu {
+                return true;
+            }
+            if !seen.contains(&popup) {
+                seen.push(popup);
+                pending.extend(popup_children(popup));
+            }
+        }
+        false
+    }
+
+    unsafe fn forwards(&self, msg: u32, wparam: WPARAM, lparam: LPARAM) -> bool {
+        match msg {
+            WM_INITMENUPOPUP => {
+                // HIWORD(lParam) is nonzero for the window's system menu.
+                (lparam.0 as usize >> 16) & 0xffff == 0
+                    && self.owns_popup(HMENU(wparam.0 as *mut _))
+            }
+            WM_MENUCHAR => self.owns_popup(HMENU(lparam.0 as *mut _)),
+            // A control can have id 0. Verify CtlType too; DRAWITEMSTRUCT's
+            // hwndItem is the containing menu handle when CtlType is ODT_MENU.
+            WM_DRAWITEM if wparam.0 == 0 && lparam.0 != 0 => {
+                // SAFETY: the caller forwards the live WndProc notification synchronously.
+                let item = unsafe { &*(lparam.0 as *const DRAWITEMSTRUCT) };
+                item.CtlType == ODT_MENU && self.owns_popup(HMENU(item.hwndItem.0))
+            }
+            WM_MEASUREITEM if wparam.0 == 0 && lparam.0 != 0 => {
+                // SAFETY: as above; MEASUREITEMSTRUCT has no menu handle.
+                // Filebox's own entries use only native strings/bitmaps,
+                // never MFT_OWNERDRAW, so only the Shell needs menu measurement.
+                let item = unsafe { &*(lparam.0 as *const MEASUREITEMSTRUCT) };
+                item.CtlType == ODT_MENU
+            }
+            _ => false,
+        }
+    }
+}
+
+// WM_DRAWITEM and WM_MEASUREITEM report TRUE when processed. Unlike
+// these notifications, WM_MENUCHAR must preserve the handler's packed LRESULT.
+fn handled_menu_result(msg: u32, result: LRESULT) -> LRESULT {
+    if matches!(msg, WM_DRAWITEM | WM_MEASUREITEM) {
+        LRESULT(1)
+    } else {
+        result
+    }
 }
 
 /// What the menu was built for, so `show_in` can ask the packaged commands about the same selection.
@@ -215,6 +324,7 @@ impl ContextMenu {
         Ok(ContextMenu {
             menu2: menu.cast().ok(),
             menu3: menu.cast().ok(),
+            routing: RefCell::new(None),
             menu,
             hmenu,
             built,
@@ -273,8 +383,12 @@ impl ContextMenu {
             flags |= CMF_EXTENDEDVERBS;
         }
         unsafe {
+            // Reset before querying: handlers can pump messages while building.
+            self.routing.replace(None);
+            let caller_popups = popup_children(menu);
             self.menu.QueryContextMenu(menu, at, ID_FIRST, ID_LAST, flags).ok()?;
             self.drop_hidden(menu, at);
+            self.routing.replace(Some(MenuRouting::capture(menu, &caller_popups)));
             self.insert_after_open(menu, at);
             let (selection, cmds) = self.add_packaged(menu, at);
             let compress = self.add_compress(menu, at);
@@ -751,7 +865,7 @@ impl ContextMenu {
                     continue;
                 }
                 // The shell fills some submenus, New among them, only when they open.
-                self.handle_message(
+                self.handle_shell_message(
                     WM_INITMENUPOPUP,
                     WPARAM(sub.0 as usize),
                     LPARAM(pos as isize),
@@ -854,17 +968,66 @@ impl ContextMenu {
         String::from_utf16_lossy(&buf[..len])
     }
 
-    /// Lets the shell fill submenus (Send to, Open with) and draw owner-drawn items.
-    pub fn handle_message(&self, msg: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LRESULT> {
+    /// Lets the shell fill its own submenus and draw its owner-drawn items.
+    /// Mixed native menus may also contain Filebox-owned submenus; forwarding
+    /// those to an unrelated extension can corrupt or suppress their popup.
+    ///
+    /// # Safety
+    /// Must be called synchronously from the owner window procedure. A non-null
+    /// lParam for WM_DRAWITEM/WM_MEASUREITEM must point to the corresponding
+    /// live Windows notification structure.
+    pub unsafe fn handle_message(
+        &self,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> Option<LRESULT> {
+        let (forwards, before) = {
+            let routing = self.routing.borrow();
+            let r = routing.as_ref()?;
+            // SAFETY: forwarded directly from the caller's live WndProc notification.
+            let forwards = unsafe { r.forwards(msg, wparam, lparam) };
+            let before = (forwards && msg == WM_INITMENUPOPUP && wparam.0 == r.root.0 as usize)
+                .then(|| (r.root, popup_children(r.root)));
+            (forwards, before)
+        };
+        if !forwards {
+            return None;
+        }
+        // Do not hold a RefCell borrow across a COM call that can pump messages.
+        let result = self.handle_shell_message(msg, wparam, lparam);
+        if let Some((root, before)) = before
+            && let Some(routing) = self.routing.borrow_mut().as_mut()
+            && routing.root == root
+        {
+            // Some providers insert another top-level submenu on root init.
+            routing.observe_root_changes(&before);
+        }
+        result
+    }
+
+    fn handle_shell_message(&self, msg: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LRESULT> {
         unsafe {
             if let Some(m3) = &self.menu3 {
                 let mut result = LRESULT(0);
-                m3.HandleMenuMsg2(msg, wparam, lparam, Some(&mut result)).ok()?;
-                return Some(result);
+                match m3.HandleMenuMsg2(msg, wparam, lparam, Some(&mut result)) {
+                    Ok(()) => {
+                        // A menu owner reporting a successfully processed
+                        // WM_DRAWITEM/WM_MEASUREITEM must return TRUE. Some
+                        // implementations leave the out-param zero.
+                        return Some(handled_menu_result(msg, result));
+                    }
+                    Err(e) if e.code() == windows::Win32::Foundation::E_NOTIMPL => {}
+                    Err(_) => return None,
+                }
             }
-            if let Some(m2) = &self.menu2 {
+            // IContextMenu2 has no LRESULT out parameter and cannot service
+            // WM_MENUCHAR. Return TRUE for processed owner-draw notifications.
+            if msg != WM_MENUCHAR
+                && let Some(m2) = &self.menu2
+            {
                 m2.HandleMenuMsg(msg, wparam, lparam).ok()?;
-                return Some(LRESULT(0));
+                return Some(handled_menu_result(msg, LRESULT(0)));
             }
         }
         None

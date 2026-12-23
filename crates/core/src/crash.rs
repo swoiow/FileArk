@@ -286,7 +286,8 @@ fn seh_report(r: &SehRecord) -> String {
         )
     };
     format!(
-        "FileArk {}\nexception {:#010X}{name} at {:#018X}\n{place}\nthread {}\ntime {}\n",
+        "{} {}\nexception {:#010X}{name} at {:#018X}\n{place}\nthread {}\ntime {}\n",
+        crate::PRODUCT_NAME,
         version.trim_end_matches('\0'),
         r.code,
         r.address,
@@ -457,7 +458,8 @@ pub fn install(relaunch_args: &[String]) {
         // The dump of a panic carries no exception record: the message and stack go in a text report beside it.
         if let Some(dump) = DUMP.get() {
             let report = format!(
-                "FileArk {}\n{info}\n\n{}",
+                "{} {}\n{info}\n\n{}",
+                crate::PRODUCT_NAME,
                 env!("CARGO_PKG_VERSION"),
                 std::backtrace::Backtrace::force_capture()
             );

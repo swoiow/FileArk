@@ -52,3 +52,7 @@ pub mod wsearch;
 
 pub use folder::{Column, ShellFolder};
 pub use item::ShellItem;
+
+/// Product display identity; persisted installation IDs and the executable name are independent.
+pub const PRODUCT_NAME: &str = "Filebox";
+pub const PRODUCT_NAME_W: windows::core::PCWSTR = windows::core::w!("Filebox");

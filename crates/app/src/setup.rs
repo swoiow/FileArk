@@ -118,7 +118,7 @@ fn error_box(owner: HWND, text: &str) {
         MessageBoxW(
             Some(owner),
             PCWSTR(t.as_ptr()),
-            w!("FileArk"),
+            rexplorer_core::PRODUCT_NAME_W,
             crate::rtl::message_box() | MB_OK | MB_ICONERROR,
         )
     };
@@ -174,7 +174,7 @@ unsafe fn apply(hwnd: HWND, on: [bool; 4]) -> bool {
         MessageBoxW(
             Some(hwnd),
             PCWSTR(t.as_ptr()),
-            w!("FileArk"),
+            rexplorer_core::PRODUCT_NAME_W,
             crate::rtl::message_box() | MB_OK | MB_ICONINFORMATION,
         );
     }

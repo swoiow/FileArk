@@ -152,7 +152,7 @@ fn view_buttons_stay_clear_of_the_texts_run_their_view_and_are_accessible() {
             set_text(
                 sb,
                 "12 items, 3 selected, 4.5 MB",
-                "default  \u{b7}  FileArk 1.0.0 is out",
+                "default  \u{b7}  Filebox 1.0.0 is out",
             );
             set_view_buttons(sb, true, Some(0));
             let st = &*state(sb);
@@ -210,6 +210,57 @@ fn view_buttons_stay_clear_of_the_texts_run_their_view_and_are_accessible() {
             crate::CMD_VIEW1 as usize,
             "a screen reader presses Details"
         );
+        // Column/split mode uses exactly the same two hit targets, but
+        // opens the actual Sort/View menus and keeps their screen anchors.
+        set_menu_buttons(sb, true);
+        let k = kids(&acc);
+        assert_eq!(k.len(), 4);
+        assert_eq!(
+            (k[2].name.as_str(), k[3].name.as_str()),
+            (tr("tb.sort"), tr("tb.view"))
+        );
+        assert!(k[2..].iter().all(|b| b.role == ROLE_SYSTEM_BUTTONMENU));
+        assert_eq!(k[2].state & STATE_SYSTEM_PRESSED.0, 0);
+        assert_eq!(k[3].state & STATE_SYSTEM_PRESSED.0, 0);
+        let [b0, b1] = button_rects(400, height(dpi), dpi);
+        let (cx, cy) = ((b1.left + b1.right) / 2, (b1.top + b1.bottom) / 2);
+        let screen_b1 = screen(sb, b1);
+        assert_eq!(
+            menu_anchor(sb, crate::CMD_VIEW_MENU),
+            Some((crate::rtl::menu_x(&screen_b1), screen_b1.top))
+        );
+        SendMessageW(
+            sb,
+            WM_LBUTTONUP,
+            None,
+            Some(LPARAM(((cy << 16) | cx) as isize)),
+        );
+        assert_eq!(
+            LAST_COMMAND.swap(0, Ordering::SeqCst),
+            crate::CMD_VIEW_MENU as usize
+        );
+        press_details(&acc);
+        pump();
+        assert_eq!(
+            LAST_COMMAND.swap(0, Ordering::SeqCst),
+            crate::CMD_SORT as usize
+        );
+
+        set_menu_buttons(sb, false);
+        let k = kids(&acc);
+        assert_ne!(k[2].state & STATE_SYSTEM_UNAVAILABLE.0, 0);
+        assert!(menu_anchor(sb, crate::CMD_SORT).is_none());
+        assert_eq!(
+            button_at(sb, &*state(sb), (b0.left + b0.right) / 2, cy),
+            None
+        );
+        press_details(&acc);
+        pump();
+        assert_eq!(LAST_COMMAND.swap(0, Ordering::SeqCst), 0);
+
+        set_view_buttons(sb, true, Some(0));
+        assert_eq!(kids(&acc)[2].name, tr("menu.view.details"));
+        assert_eq!(menu_anchor(sb, crate::CMD_VIEW_MENU), None);
         set_view_buttons(sb, false, None);
         assert_eq!(kids(&acc).len(), 2, "no buttons on Home");
         assert_eq!(button_at(sb, &*state(sb), cx, cy), None);

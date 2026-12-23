@@ -2051,7 +2051,7 @@ pub(crate) unsafe fn show_chrome(app: *mut App) {
     let Some(src) = &tab.source else {
         panes::schedule_preview(app);
         set_address(app, &crate::connect::redact(&tab.name));
-        set_text(hwnd, "FileArk");
+        set_text(hwnd, rexplorer_core::PRODUCT_NAME);
         ui::set_crumbs(app);
         sync_home(app);
         crate::usage::sync(app);
@@ -2785,7 +2785,7 @@ pub(crate) unsafe fn flush_columns(app: *mut App) {
 }
 
 // Header order is independent from a column's automatic/manual width mode.
-const WIDTH_EDIT: PCWSTR = w!("FileArk.WidthEdit");
+const WIDTH_EDIT: PCWSTR = w!("Filebox.WidthEdit");
 
 fn merge_width_modes(
     measured: Vec<(u32, i32)>,

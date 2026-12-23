@@ -248,11 +248,11 @@ fn rollback_restores_a_previous_registration_instead_of_deleting_it() {
 fn plan_and_summaries_keep_paths_and_commands_verbatim() {
     let dir = Path::new(r"C:\x\app");
     let real = plan(dir, REAL_REG_BASE);
-    // The product name is FileArk; the binary and registered paths deliberately
+    // The product name is Filebox; the binary and registered paths deliberately
     // retain their existing rexplorer identity until a separate migration.
     assert_eq!(
         real.lines().next(),
-        Some(r"Copy FileArk to C:\x\app\rexplorer.exe"),
+        Some(r"Copy Filebox to C:\x\app\rexplorer.exe"),
         "{real}"
     );
     for want in [
@@ -294,7 +294,7 @@ fn plan_and_summaries_keep_paths_and_commands_verbatim() {
     );
     let sum = take_over(&s.dir, &s.base, &s.exe()).unwrap();
     assert!(
-        sum.contains("Programs that start explorer.exe by name get FileArk"),
+        sum.contains("Programs that start explorer.exe by name get Filebox"),
         "{sum}"
     );
     let un = uninstall(&s.dir, &s.base).unwrap();
@@ -617,7 +617,7 @@ fn standalone_install_writes_only_the_program_and_take_over_is_separate() {
     );
     assert_eq!(
         register::read_sz(&ap, w!("DisplayName")).as_deref(),
-        Some("rexplorer")
+        Some("Filebox")
     );
     take_over(&s.dir, &s.base, &s.exe()).unwrap();
     for (k, _) in register::command_keys(&classes(&s.base)) {

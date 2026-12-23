@@ -148,7 +148,7 @@ mod tests {
                 .unwrap()
                 .as_nanos();
             let path =
-                std::env::temp_dir().join(format!("fileark-writer-{}-{nonce}", std::process::id()));
+                std::env::temp_dir().join(format!("filebox-writer-{}-{nonce}", std::process::id()));
             fs::create_dir(&path).unwrap();
             Self(path)
         }
@@ -163,7 +163,7 @@ mod tests {
     #[test]
     #[ignore = "subprocess entry; driven by configuration_writer_serializes_processes"]
     fn writer_child() {
-        let Some(root) = std::env::var_os("FILEARK_TEST_WRITER_ROOT") else {
+        let Some(root) = std::env::var_os("FILEBOX_TEST_WRITER_ROOT") else {
             return;
         };
         let root = PathBuf::from(root);
@@ -188,7 +188,7 @@ mod tests {
         .unwrap();
         let mut child = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "settings::writer::tests::writer_child", "--ignored"])
-            .env("FILEARK_TEST_WRITER_ROOT", root)
+            .env("FILEBOX_TEST_WRITER_ROOT", root)
             .spawn()
             .unwrap();
         let expire = std::time::Instant::now() + std::time::Duration::from_secs(10);

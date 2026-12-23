@@ -209,6 +209,8 @@ fn save_then_load() {
         restore_tabs: true,
         win_e_window: true,
         collapse_windows_menu: true,
+        context_menu_view: true,
+        context_menu_sort: false,
         terminal: TerminalKind::Bash,
         tab_reuse: "focus".into(),
         diag_log: true,
@@ -1285,4 +1287,40 @@ fn mac_alias_font_edit_lands_in_the_aliased_file() {
         light
     );
     cleanup("font-mac-alias");
+}
+
+#[test]
+fn context_menu_presentation_preferences_are_independent_and_default_off() {
+    let default = Profile::default_profile();
+    for fields in [
+        Vec::new(),
+        vec![
+            ("context_menu_view".into(), "bad".into()),
+            ("context_menu_sort".into(), "bad".into()),
+        ],
+    ] {
+        let p = Profile::from_section("default", &fields);
+        assert!(!p.context_menu_view);
+        assert!(!p.context_menu_sort);
+    }
+    for show_view in [false, true] {
+        for show_sort in [false, true] {
+            let mut p = default.clone();
+            p.context_menu_view = show_view;
+            p.context_menu_sort = show_sort;
+            assert_eq!(Profile::from_section("default", &p.to_section().1), p);
+            let changes: std::collections::BTreeMap<_, _> =
+                p.changed_keys(&default).into_iter().collect();
+            assert_eq!(
+                changes.get("context_menu_view").map(String::as_str),
+                show_view.then_some("true")
+            );
+            assert_eq!(
+                changes.get("context_menu_sort").map(String::as_str),
+                show_sort.then_some("true")
+            );
+            assert!(!default.context_menu_view);
+            assert!(!default.context_menu_sort);
+        }
+    }
 }

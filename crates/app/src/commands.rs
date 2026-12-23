@@ -91,6 +91,11 @@ unsafe fn shell_ready(app: *mut App) -> bool {
     tab.loading.is_none() && matches!(tab.source, Some(Source::Shell(_)))
 }
 
+pub(crate) unsafe fn sort_available(app: *mut App) -> bool {
+    let tab = cur(app);
+    tab.loading.is_none() && matches!(tab.source, Some(Source::Shell(_) | Source::Search(_)))
+}
+
 unsafe fn sftp_ready(app: *mut App) -> bool {
     let tab = cur(app);
     tab.loading.is_none() && matches!(tab.source, Some(Source::Sftp(_)))
@@ -140,7 +145,7 @@ pub(crate) unsafe fn update(app: *mut App) {
                     && sel > 0
                     && list::delete_acts(app, &list::selected_indices(a.list)),
         ),
-        (CMD_SORT, shell || search),
+        (CMD_SORT, sort_available(app)),
     ] {
         toolbar::set_enabled(bar, cmd, on);
     }
@@ -779,6 +784,10 @@ fn home_pick(id: usize, ncols: usize, sort: Option<(usize, bool)>) -> Option<(us
 
 /// Applies a pick from `sort_entries`.
 pub(crate) unsafe fn pick_sort(app: *mut App, id: usize) {
+    pick_sort_at(app, id, None);
+}
+
+unsafe fn pick_sort_at(app: *mut App, id: usize, fallback: Option<(i32, i32)>) {
     let h = (*app).home;
     if IsWindowVisible(h).as_bool() {
         let (cols, sort) = home::sort(h);
@@ -810,7 +819,11 @@ pub(crate) unsafe fn pick_sort(app: *mut App, id: usize) {
         SORT_ASC => list::sort_by(app, col, false),
         SORT_DESC => list::sort_by(app, col, true),
         FOLD_ALL | UNFOLD_ALL => list::fold_all(app, id == FOLD_ALL),
-        id if id >= FILTER_BASE => list::filter_by(app, id - FILTER_BASE, anchor(app, CMD_SORT)),
+        id if id >= FILTER_BASE => list::filter_by(
+            app,
+            id - FILTER_BASE,
+            fallback.unwrap_or_else(|| anchor(app, CMD_SORT)),
+        ),
         id if id == GROUP_NONE || id >= GROUP_BASE => {
             let Some(group) = (if id == GROUP_NONE {
                 Some(None)
@@ -833,13 +846,17 @@ pub(crate) unsafe fn pick_sort(app: *mut App, id: usize) {
 }
 
 /// Sort v on the command bar.
-pub(crate) unsafe fn sort_menu(app: *mut App) {
+pub(crate) unsafe fn sort_menu(app: *mut App, point: Option<(i32, i32)>) {
     let (entries, checked) = sort_entries(app);
     if entries.is_empty() {
         return;
     }
-    let (x, y) = anchor(app, CMD_SORT);
-    pick_sort(app, ui::popup(app, &entries, &checked, x, y));
+    let (x, y) = point.unwrap_or_else(|| anchor(app, CMD_SORT));
+    pick_sort_at(
+        app,
+        ui::popup_aligned(app, &entries, &checked, x, y, point.is_some()),
+        point,
+    );
 }
 
 const SEARCH_HERE: usize = 1;
@@ -1143,10 +1160,13 @@ pub(crate) unsafe fn pick_view(app: *mut App, id: usize) {
 }
 
 /// View v on the command bar.
-pub(crate) unsafe fn view_menu(app: *mut App) {
+pub(crate) unsafe fn view_menu(app: *mut App, point: Option<(i32, i32)>) {
     let (entries, checked) = view_entries(app);
-    let (x, y) = anchor(app, CMD_VIEW_MENU);
-    pick_view(app, ui::popup(app, &entries, &checked, x, y));
+    let (x, y) = point.unwrap_or_else(|| anchor(app, CMD_VIEW_MENU));
+    pick_view(
+        app,
+        ui::popup_aligned(app, &entries, &checked, x, y, point.is_some()),
+    );
 }
 
 #[cfg(test)]

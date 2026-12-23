@@ -388,7 +388,7 @@ pub(crate) unsafe fn edit(owner: HWND, t: &Theme) {
     REGISTER.call_once(|| {
         RegisterClassW(&WNDCLASSW {
             hInstance: module,
-            lpszClassName: w!("FileArkShortcutSettings"),
+            lpszClassName: w!("FileboxShortcutSettings"),
             lpfnWndProc: Some(proc),
             hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
             ..Default::default()
@@ -421,7 +421,7 @@ pub(crate) unsafe fn edit(owner: HWND, t: &Theme) {
     );
     let window = CreateWindowExW(
         crate::rtl::layout(),
-        w!("FileArkShortcutSettings"),
+        w!("FileboxShortcutSettings"),
         &HSTRING::from(tr("dlg.keys.title")),
         STYLE,
         r.left,

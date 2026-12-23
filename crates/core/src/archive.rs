@@ -425,7 +425,7 @@ impl Stage {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         for _ in 0..32 {
             let p = dest_dir.join(format!(
-                ".fileark-extract-{}-{}",
+                ".filebox-extract-{}-{}",
                 std::process::id(),
                 NEXT.fetch_add(1, Ordering::Relaxed)
             ));

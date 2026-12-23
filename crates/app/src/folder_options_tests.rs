@@ -249,3 +249,20 @@ fn footer_and_form_buttons_keep_distinct_surfaces() {
         assert_eq!(button_outside(&t, ID_RESTORE), t.surface);
     }
 }
+
+#[test]
+fn right_click_view_and_sort_have_independent_context_menu_controls() {
+    assert_ne!(ID_CONTEXT_VIEW, ID_CONTEXT_SORT);
+    for (id, key) in [
+        (ID_CONTEXT_VIEW, "fo.context_menu_view"),
+        (ID_CONTEXT_SORT, "fo.context_menu_sort"),
+    ] {
+        let control = &CTLS[at(id)];
+        assert_eq!(control.id, id);
+        assert_eq!(control.page, CONTEXT_MENU);
+        assert!(control.kind == Kind::Check);
+        assert_eq!(control.text, key);
+    }
+    let p = Profile::default_profile();
+    assert!(!p.context_menu_view && !p.context_menu_sort);
+}

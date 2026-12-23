@@ -7,16 +7,19 @@ use std::sync::Once;
 use rexplorer_core::access;
 use rexplorer_core::i18n::{tr, trf, trn};
 use rexplorer_core::settings::Theme;
-use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Accessibility::{
+    ROLE_SYSTEM_BUTTONMENU,
     ROLE_SYSTEM_PUSHBUTTON,
     ROLE_SYSTEM_STATICTEXT,
     ROLE_SYSTEM_STATUSBAR,
+    STATE_SYSTEM_HASPOPUP,
 };
 use windows::Win32::UI::Controls::{
     STATE_SYSTEM_PRESSED,
+    STATE_SYSTEM_UNAVAILABLE,
     TOOLTIPS_CLASSW,
     TTF_SUBCLASS,
     TTM_ADDTOOLW,
@@ -49,6 +52,13 @@ const BUTTONS: [(&str, u16, &str, u16); 2] = [
     ),
 ];
 
+/// In a split/column workspace the same two squares open the complete
+/// Sort and View menus instead of offering two narrow view shortcuts.
+const MENUS: [(&str, u16, &str, u16); 2] = [
+    ("tb.sort", crate::CMD_SORT, "", 0xE8CB),
+    ("tb.view", crate::CMD_VIEW_MENU, "", 0xE8A9),
+];
+
 struct State {
     theme: Theme,
     font: HFONT,
@@ -57,12 +67,24 @@ struct State {
     acc: Option<access::Server>,
     /// The two view buttons are shown (not on Home), and which of them is the view in force.
     buttons: bool,
+    menus: bool,
+    sort_enabled: bool,
     active: Option<usize>,
     hot: Option<usize>,
     tracking: bool,
     tip: HWND,
     /// The tooltips' texts; the tooltip control reads them where they are.
     tips: [Vec<u16>; 2],
+}
+
+impl State {
+    fn definitions(&self) -> &[(&'static str, u16, &'static str, u16); 2] {
+        if self.menus { &MENUS } else { &BUTTONS }
+    }
+
+    fn enabled(&self, i: usize) -> bool {
+        self.buttons && (!self.menus || i != 0 || self.sort_enabled)
+    }
 }
 
 fn scale(v: i32, dpi: u32) -> i32 {
@@ -207,19 +229,61 @@ unsafe fn button_at(hwnd: HWND, st: &State, x: i32, y: i32) -> Option<usize> {
     let _ = GetClientRect(hwnd, &mut rc);
     button_rects(rc.right, rc.bottom, GetDpiForWindow(hwnd).max(96))
         .iter()
-        .position(|r| x >= r.left && x < r.right && y >= r.top && y < r.bottom)
+        .enumerate()
+        .find(|(i, r)| st.enabled(*i) && x >= r.left && x < r.right && y >= r.top && y < r.bottom)
+        .map(|(i, _)| i)
 }
 
 /// Runs button `i`'s command in the window above.
 unsafe fn press(hwnd: HWND, i: usize) {
+    let st = state(hwnd);
+    if st.is_null() || i >= BUTTONS.len() || !(*st).enabled(i) {
+        return;
+    }
+    let cmd = (*st).definitions()[i].1;
+    let origin = if (*st).menus { hwnd.0 as isize } else { 0 };
     if let Ok(parent) = GetParent(hwnd) {
         SendMessageW(
             parent,
             WM_COMMAND,
-            Some(WPARAM(BUTTONS[i].1 as usize)),
-            Some(LPARAM(0)),
+            Some(WPARAM(cmd as usize)),
+            Some(LPARAM(origin)),
         );
     }
+}
+
+/// Screen anchor at the upper edge of a displayed menu square; the popup
+/// opens upwards so the status bar itself remains visible.
+pub(crate) unsafe fn menu_anchor(hwnd: HWND, cmd: u16) -> Option<(i32, i32)> {
+    let st = state(hwnd);
+    if st.is_null() || !(*st).menus {
+        return None;
+    }
+    let i = MENUS.iter().position(|(_, id, _, _)| *id == cmd)?;
+    if !(*st).enabled(i) {
+        return None;
+    }
+    let mut rc = RECT::default();
+    GetClientRect(hwnd, &mut rc).ok()?;
+    let r = button_rects(rc.right, rc.bottom, GetDpiForWindow(hwnd).max(96))[i];
+    let mut pts = [
+        POINT {
+            x: r.left,
+            y: r.top,
+        },
+        POINT {
+            x: r.right,
+            y: r.bottom,
+        },
+    ];
+    MapWindowPoints(Some(hwnd), None, &mut pts);
+    let r = RECT {
+        left: pts[0].x,
+        top: pts[0].y,
+        right: pts[1].x,
+        bottom: pts[1].y,
+    };
+    Some((crate::rtl::menu_x(&r), r.top))
 }
 
 unsafe fn set_hot(hwnd: HWND, st: &mut State, hot: Option<usize>) {
@@ -257,14 +321,36 @@ unsafe fn sync_tips(hwnd: HWND, st: &State) {
 /// Shows or hides the two view buttons (hidden on Home) and marks the one for the view in force (0 Details, 1 Large
 /// icons; None for any other view).
 pub fn set_view_buttons(hwnd: HWND, shown: bool, active: Option<usize>) {
+    set_buttons(hwnd, shown, false, active, false);
+}
+
+pub(crate) fn set_menu_buttons(hwnd: HWND, sort_enabled: bool) {
+    set_buttons(hwnd, true, true, None, sort_enabled);
+}
+
+fn set_buttons(hwnd: HWND, shown: bool, menus: bool, active: Option<usize>, sort_enabled: bool) {
     unsafe {
         let st = state(hwnd);
-        if st.is_null() || ((*st).buttons == shown && (*st).active == active) {
+        if st.is_null()
+            || ((*st).buttons == shown
+                && (*st).active == active
+                && (*st).menus == menus
+                && (*st).sort_enabled == sort_enabled)
+        {
             return;
         }
         let st = &mut *st;
+        // The tooltip stores pointers into the label buffers; retire the old
+        // control before replacing strings when the button meaning changes.
+        if st.menus != menus && !st.tip.is_invalid() {
+            let _ = DestroyWindow(st.tip);
+            st.tip = HWND::default();
+        }
         st.buttons = shown;
+        st.menus = menus;
+        st.sort_enabled = sort_enabled;
         st.active = active;
+        st.hot = None;
         if shown && st.tip.is_invalid() {
             let style = WS_POPUP | WINDOW_STYLE(TTS_ALWAYSTIP | TTS_NOPREFIX);
             if let Ok(tip) = CreateWindowExW(
@@ -290,8 +376,15 @@ pub fn set_view_buttons(hwnd: HWND, shown: bool, active: Option<usize>) {
                         Some(LPARAM(1)),
                     );
                 }
-                for (i, &(name, _, chord, _)) in BUTTONS.iter().enumerate() {
-                    st.tips[i] = format!("{} ({chord})\0", tr(name)).encode_utf16().collect();
+                for (i, &(name, _, chord, _)) in
+                    (if menus { &MENUS } else { &BUTTONS }).iter().enumerate()
+                {
+                    let label = if chord.is_empty() {
+                        tr(name).to_string()
+                    } else {
+                        format!("{} ({chord})", tr(name))
+                    };
+                    st.tips[i] = label.encode_utf16().chain([0]).collect();
                     let ti = TTTOOLINFOW {
                         cbSize: size_of::<TTTOOLINFOW>() as u32,
                         uFlags: TTF_SUBCLASS,
@@ -416,11 +509,20 @@ unsafe fn acc_tree(hwnd: HWND, st: &State, t: &mut access::Tree) {
         let mut rc = RECT::default();
         let _ = GetClientRect(hwnd, &mut rc);
         let rects = button_rects(rc.right, rc.bottom, GetDpiForWindow(hwnd).max(96));
-        for (i, (&(name, _, chord, _), rect)) in BUTTONS.iter().zip(rects).enumerate() {
+        for (i, (&(name, _, chord, _), rect)) in st.definitions().iter().zip(rects).enumerate() {
             t.items.push(access::Item {
                 name: tr(name).to_string(),
-                role: ROLE_SYSTEM_PUSHBUTTON,
-                state: STATE_SYSTEM_FOCUSABLE.0
+                role: if st.menus {
+                    ROLE_SYSTEM_BUTTONMENU
+                } else {
+                    ROLE_SYSTEM_PUSHBUTTON
+                },
+                state: (if st.menus { STATE_SYSTEM_HASPOPUP } else { 0 })
+                    | (if st.enabled(i) {
+                        STATE_SYSTEM_FOCUSABLE.0
+                    } else {
+                        STATE_SYSTEM_UNAVAILABLE.0
+                    })
                     | if st.active == Some(i) {
                         STATE_SYSTEM_PRESSED.0
                     } else {
@@ -468,7 +570,8 @@ unsafe fn paint(hwnd: HWND, st: &State) {
         // The command glyph size less 2 (theme::glyph_px): they grow a little with the text, never past it.
         let glyphs = crate::theme::icon_font(dpi, crate::theme::glyph_px() - 2);
         SelectObject(mem, glyphs.into());
-        for (i, (r, &(_, _, _, glyph))) in button_rects(w, h, dpi).iter().zip(&BUTTONS).enumerate()
+        for (i, (r, &(_, _, _, glyph))) in
+            button_rects(w, h, dpi).iter().zip(st.definitions()).enumerate()
         {
             let on = st.active == Some(i);
             if on || st.hot == Some(i) {
@@ -499,7 +602,9 @@ unsafe fn paint(hwnd: HWND, st: &State) {
                     0,
                 );
             }
-            let ink = if on {
+            let ink = if !st.enabled(i) {
+                crate::theme::disabled_ink(&st.theme)
+            } else if on {
                 crate::theme::checked_ink(&st.theme)
             } else {
                 st.theme.secondary_text
@@ -547,6 +652,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 right: String::new(),
                 acc: None,
                 buttons: false,
+                menus: false,
+                sort_enabled: false,
                 active: None,
                 hot: None,
                 tracking: false,

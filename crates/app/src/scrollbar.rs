@@ -1,4 +1,4 @@
-//! Single cosmetic adapter for FileArk-owned native non-client scrollbars.
+//! Single cosmetic adapter for Filebox-owned native non-client scrollbars.
 //! Never replace WS_VSCROLL/WS_HSCROLL, range, position, drag capture, wheel,
 //! keyboard, accessibility or hit testing. DefSubclassProc remains the
 //! business/input authority, including the native modal thumb tracking loop.
@@ -61,7 +61,7 @@ unsafe fn state(hwnd: HWND) -> Option<*mut Palette> {
         .then_some(data as *mut Palette)
 }
 
-/// Attach only to known FileArk controls. Re-theming updates one small palette;
+/// Attach only to known Filebox controls. Re-theming updates one small palette;
 /// NCDESTROY releases it. High contrast uses the system's original drawing.
 pub(crate) fn apply(hwnd: HWND, t: &Theme, surface: u32, card: bool) {
     unsafe {

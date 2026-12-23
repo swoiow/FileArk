@@ -1272,6 +1272,18 @@ pub(crate) unsafe fn popup(
     x: i32,
     y: i32,
 ) -> usize {
+    popup_aligned(app, entries, checked, x, y, false)
+}
+
+/// The status-bar menu opens above its anchor rather than over the lower edge.
+pub(crate) unsafe fn popup_aligned(
+    app: *mut App,
+    entries: &[(usize, String)],
+    checked: &[usize],
+    x: i32,
+    y: i32,
+    above: bool,
+) -> usize {
     let Ok(menu) = CreatePopupMenu() else {
         return 0;
     };
@@ -1291,7 +1303,7 @@ pub(crate) unsafe fn popup(
             let _ = AppendMenuW(menu, MF_STRING | mark, *id, PCWSTR(h.as_ptr()));
         }
     }
-    let picked = track(menu, (*app).hwnd, x, y);
+    let picked = track_aligned(menu, (*app).hwnd, x, y, above);
     let _ = DestroyMenu(menu);
     picked
 }
@@ -1299,6 +1311,10 @@ pub(crate) unsafe fn popup(
 /// Shows our own popup `menu` and returns the picked id, 0 when dismissed. Opened by a key on a toolbar button
 /// (`toolbar::by_key`), its first entry is selected at once: the menu's own loop reads the Down posted here as a press.
 unsafe fn track(menu: HMENU, owner: HWND, x: i32, y: i32) -> usize {
+    track_aligned(menu, owner, x, y, false)
+}
+
+unsafe fn track_aligned(menu: HMENU, owner: HWND, x: i32, y: i32, above: bool) -> usize {
     let key = toolbar::take_by_key();
     if key {
         let _ = PostMessageW(
@@ -1311,7 +1327,11 @@ unsafe fn track(menu: HMENU, owner: HWND, x: i32, y: i32) -> usize {
     // Without the fade-in: Windows now and then never paints a menu it fades in, which stays white until hovered.
     let picked = TrackPopupMenu(
         menu,
-        TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_NOANIMATION | crate::rtl::menu(),
+        TPM_RETURNCMD
+            | TPM_RIGHTBUTTON
+            | TPM_NOANIMATION
+            | crate::rtl::menu()
+            | if above { TPM_BOTTOMALIGN } else { TPM_TOPALIGN },
         x,
         y,
         None,
@@ -1953,7 +1973,7 @@ pub(crate) unsafe fn register_flow(
                 MessageBoxW(
                     owner,
                     PCWSTR(t.as_ptr()),
-                    w!("FileArk"),
+                    rexplorer_core::PRODUCT_NAME_W,
                     crate::rtl::message_box() | MB_OK | MB_ICONERROR,
                 );
             }
@@ -1973,7 +1993,7 @@ pub(crate) unsafe fn register_flow(
         if MessageBoxW(
             owner,
             PCWSTR(q.as_ptr()),
-            w!("FileArk"),
+            rexplorer_core::PRODUCT_NAME_W,
             crate::rtl::message_box() | MB_YESNO | MB_ICONQUESTION,
         ) != IDYES
         {
@@ -2038,7 +2058,7 @@ pub(crate) unsafe fn register_flow(
         MessageBoxW(
             owner,
             PCWSTR(t.as_ptr()),
-            w!("FileArk"),
+            rexplorer_core::PRODUCT_NAME_W,
             crate::rtl::message_box() | MB_OK | icon,
         );
     }
@@ -2095,7 +2115,7 @@ pub(crate) unsafe fn install_flow(
             MessageBoxW(
                 owner,
                 PCWSTR(q.as_ptr()),
-                w!("FileArk"),
+                rexplorer_core::PRODUCT_NAME_W,
                 crate::rtl::message_box() | MB_YESNO | MB_ICONQUESTION,
             ) == IDYES
         } else {
@@ -2162,7 +2182,7 @@ pub(crate) unsafe fn install_flow(
         MessageBoxW(
             owner,
             PCWSTR(t.as_ptr()),
-            w!("FileArk"),
+            rexplorer_core::PRODUCT_NAME_W,
             crate::rtl::message_box() | MB_OK | icon,
         );
     }
@@ -2181,7 +2201,7 @@ unsafe fn install_question(owner: Option<HWND>, text: &str, check_box: bool) -> 
         hwndParent: owner.unwrap_or_default(),
         dwFlags: TDF_ALLOW_DIALOG_CANCELLATION | crate::rtl::task_dialog(),
         dwCommonButtons: TDCBF_YES_BUTTON | TDCBF_NO_BUTTON,
-        pszWindowTitle: w!("FileArk"),
+        pszWindowTitle: rexplorer_core::PRODUCT_NAME_W,
         pszContent: PCWSTR(content.as_ptr()),
         nDefaultButton: IDYES.0,
         pszVerificationText: if check_box {
@@ -2199,7 +2219,7 @@ unsafe fn install_question(owner: Option<HWND>, text: &str, check_box: bool) -> 
     (MessageBoxW(
         owner,
         PCWSTR(content.as_ptr()),
-        w!("FileArk"),
+        rexplorer_core::PRODUCT_NAME_W,
         crate::rtl::message_box() | MB_YESNO | MB_ICONQUESTION,
     ) == IDYES)
         .then_some(false)
@@ -2245,7 +2265,7 @@ unsafe fn offer_rollback(
         cbSize: size_of::<TASKDIALOGCONFIG>() as u32,
         hwndParent: owner.unwrap_or_default(),
         dwFlags: TDF_USE_COMMAND_LINKS | crate::rtl::task_dialog(),
-        pszWindowTitle: w!("FileArk"),
+        pszWindowTitle: rexplorer_core::PRODUCT_NAME_W,
         Anonymous1: TASKDIALOGCONFIG_0 {
             pszMainIcon: TD_WARNING_ICON,
         },
@@ -2264,7 +2284,7 @@ unsafe fn offer_rollback(
         MessageBoxW(
             owner,
             PCWSTR(q.as_ptr()),
-            w!("FileArk"),
+            rexplorer_core::PRODUCT_NAME_W,
             crate::rtl::message_box() | MB_YESNO | MB_ICONWARNING,
         ) == IDYES
     };
@@ -2277,7 +2297,7 @@ unsafe fn offer_rollback(
         MessageBoxW(
             owner,
             PCWSTR(t.as_ptr()),
-            w!("FileArk"),
+            rexplorer_core::PRODUCT_NAME_W,
             crate::rtl::message_box() | MB_OK | icon,
         );
     } else {
@@ -2359,7 +2379,7 @@ pub(crate) unsafe fn import_explorer_flow(
         MessageBoxW(
             None,
             PCWSTR(h.as_ptr()),
-            w!("FileArk"),
+            rexplorer_core::PRODUCT_NAME_W,
             crate::rtl::message_box() | MB_OK | if ok { MB_ICONINFORMATION } else { MB_ICONERROR },
         );
     }
@@ -2386,7 +2406,7 @@ pub(crate) unsafe fn about(app: *mut App) {
     MessageBoxW(
         Some((*app).hwnd),
         PCWSTR(h.as_ptr()),
-        w!("FileArk"),
+        rexplorer_core::PRODUCT_NAME_W,
         crate::rtl::message_box() | MB_OK | MB_ICONINFORMATION,
     );
 }
@@ -2626,12 +2646,16 @@ pub(crate) unsafe fn sync_view_buttons(app: *mut App) {
         _ => None,
     };
     // In Disk usage they switch between its list (Details) and its map (Large icons).
-    let active = crate::usage::view_button(app).unwrap_or(active);
-    statusbar::set_view_buttons(
-        (*app).status,
-        !IsWindowVisible((*app).home).as_bool(),
-        active,
-    );
+    let usage = crate::usage::view_button(app);
+    let home = IsWindowVisible((*app).home).as_bool();
+    if !home
+        && usage.is_none()
+        && (crate::column_browser::requested(app) || crate::dual::on(app).is_some())
+    {
+        statusbar::set_menu_buttons((*app).status, commands::sort_available(app));
+    } else {
+        statusbar::set_view_buttons((*app).status, !home, usage.unwrap_or(active));
+    }
 }
 
 /// The status bar and the command bar's enabled states.

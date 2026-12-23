@@ -1,4 +1,4 @@
-//! FileArk Settings: one transactional profile draft, six semantic categories.
+//! Filebox Settings: one transactional profile draft, six semantic categories.
 //! A native, resizable owned window; categories dock when measured text and form
 //! minimums fit, otherwise a selector chooses the same form. The workspace stays
 //! intact while this modal edit session is open.
@@ -100,6 +100,8 @@ const ID_RADIUS_3: i32 = 171;
 const ID_RADIUS_6: i32 = 172;
 const ID_COLLAPSE_WINDOWS_MENU: i32 = 173;
 const ID_TERMINAL: i32 = 174;
+const ID_CONTEXT_VIEW: i32 = 175;
+const ID_CONTEXT_SORT: i32 = 176;
 const GENERAL: usize = 0;
 const APPEARANCE: usize = 1;
 const VIEWS: usize = 2;
@@ -181,6 +183,7 @@ const fn c(page: usize, kind: Kind, id: i32, text: &'static str, indent: i32) ->
 // All controls exist once and keep their draft when the category or responsive
 // mode changes. Section Restore resets just that section's profile fields.
 const CTLS: &[Ctl] = &[
+    c(GENERAL, Kind::Hint, -1, "fo.settings_scope", 0),
     c(GENERAL, Kind::Header, -1, "fo.startup", 0),
     c(GENERAL, Kind::Label, -1, "fo.open_to", 0),
     c(GENERAL, Kind::Combo, ID_START, "", 0),
@@ -306,6 +309,7 @@ const CTLS: &[Ctl] = &[
     c(VIEWS, Kind::Check, ID_TIPS, "fo.item_tips", 0),
     c(VIEWS, Kind::Header, -1, "fo.nav_pane", 0),
     c(VIEWS, Kind::Check, ID_EXPAND, "fo.expand_to_folder", 0),
+    c(VIEWS, Kind::Hint, -1, "fo.expand_system_hint", 0),
     c(VIEWS, Kind::Header, -1, "fo.folder_views", 0),
     c(VIEWS, Kind::Hint, -1, "fo.folder_views_hint", 0),
     c(VIEWS, Kind::Push, ID_APPLY_FOLDERS, "fo.apply_folders", 0),
@@ -324,6 +328,20 @@ const CTLS: &[Ctl] = &[
         Kind::Hint,
         -1,
         "fo.collapse_windows_menu_hint",
+        0,
+    ),
+    c(
+        CONTEXT_MENU,
+        Kind::Check,
+        ID_CONTEXT_VIEW,
+        "fo.context_menu_view",
+        0,
+    ),
+    c(
+        CONTEXT_MENU,
+        Kind::Check,
+        ID_CONTEXT_SORT,
+        "fo.context_menu_sort",
         0,
     ),
     c(CONTEXT_MENU, Kind::Hint, -1, "fo.editor_scope", 0),
@@ -1206,6 +1224,8 @@ unsafe fn load(st: &mut State, p: &Profile, page: Option<usize>) {
         (ID_RESTORE_TABS, p.restore_tabs),
         (ID_WIN_E_WINDOW, p.win_e_window),
         (ID_COLLAPSE_WINDOWS_MENU, p.collapse_windows_menu),
+        (ID_CONTEXT_VIEW, p.context_menu_view),
+        (ID_CONTEXT_SORT, p.context_menu_sort),
         (ID_UPDATES, p.check_updates),
         (ID_HIDDEN_SHOW, p.show_hidden),
         (ID_HIDDEN_HIDE, !p.show_hidden),
@@ -1310,6 +1330,8 @@ unsafe fn profile_of(st: &State, base: &Profile) -> Profile {
         restore_tabs: get_on(st, ID_RESTORE_TABS),
         win_e_window: get_on(st, ID_WIN_E_WINDOW),
         collapse_windows_menu: get_on(st, ID_COLLAPSE_WINDOWS_MENU),
+        context_menu_view: get_on(st, ID_CONTEXT_VIEW),
+        context_menu_sort: get_on(st, ID_CONTEXT_SORT),
         terminal: {
             let sel = SendMessageW(st.hw[at(ID_TERMINAL)], CB_GETCURSEL, None, None).0;
             TERMINALS.get(sel as usize).map_or(base.terminal, |(kind, _)| *kind)
@@ -1979,7 +2001,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                         return LRESULT(0);
                     }
                     let q = HSTRING::from(if apply { loc("dlg.folders_apply") } else { loc("dlg.folders_reset") });
-                    if MessageBoxW(Some(hwnd), &q, w!("FileArk"), crate::rtl::message_box() | MB_YESNO | MB_ICONQUESTION) == IDYES {
+                    if MessageBoxW(Some(hwnd), &q, rexplorer_core::PRODUCT_NAME_W, crate::rtl::message_box() | MB_YESNO | MB_ICONQUESTION) == IDYES {
                         match view {
                             Some((key, kind, fv)) => {
                                 if folder_view(app).is_some_and(|(active, ..)| active == key) {
@@ -2469,7 +2491,7 @@ pub(crate) unsafe fn toggle(app: *mut App, recent: bool) {
     let _ = apply_profile(app, p, (*app).hwnd);
 }
 
-/// CMD_SETTINGS opens the General section of the FileArk settings window.
+/// CMD_SETTINGS opens the General section of the Filebox settings window.
 pub(crate) unsafe fn run(app: *mut App) {
     dialog(app, GENERAL);
 }

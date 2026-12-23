@@ -610,7 +610,7 @@ fn apply_program(
         }
         let exe = target.display().to_string();
         let values: [(&'static str, (u32, Vec<u8>)); 8] = [
-            ("DisplayName", sz("rexplorer")),
+            ("DisplayName", sz(crate::PRODUCT_NAME)),
             ("DisplayVersion", sz(env!("CARGO_PKG_VERSION"))),
             ("Publisher", sz(PUBLISHER)),
             ("InstallLocation", sz(&dir.display().to_string())),

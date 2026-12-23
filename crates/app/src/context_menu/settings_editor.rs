@@ -1070,7 +1070,7 @@ pub(crate) unsafe fn edit_settings(owner: HWND, t: &Theme) {
             hInstance: hinst,
             hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
             lpfnWndProc: Some(wndproc),
-            lpszClassName: w!("FileArkMenuSettings"),
+            lpszClassName: w!("FileboxMenuSettings"),
             ..Default::default()
         });
     });
@@ -1085,7 +1085,7 @@ pub(crate) unsafe fn edit_settings(owner: HWND, t: &Theme) {
     );
     if let Ok(hwnd) = CreateWindowExW(
         crate::rtl::layout(),
-        w!("FileArkMenuSettings"),
+        w!("FileboxMenuSettings"),
         &HSTRING::from(tr("dlg.menu.title")),
         STYLE,
         r.left,

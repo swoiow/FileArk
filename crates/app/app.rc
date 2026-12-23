@@ -11,8 +11,8 @@ BEGIN
   BEGIN
     BLOCK "040904B0"
     BEGIN
-      VALUE "ProductName", "rexplorer"
-      VALUE "FileDescription", "rexplorer file manager"
+      VALUE "ProductName", "Filebox"
+      VALUE "FileDescription", "Filebox file manager"
       VALUE "FileVersion", REX_VERSION_STR
       VALUE "ProductVersion", REX_VERSION_STR
       VALUE "InternalName", "rexplorer"

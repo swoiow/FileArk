@@ -1,4 +1,4 @@
-//! FileArk menus: stable semantic IDs, validated layout, and an owned invocation snapshot.
+//! Filebox menus: stable semantic IDs, validated layout, and an owned invocation snapshot.
 //! Native shell menus remain a separate provider; menu arrangement never grants capabilities.
 pub(crate) mod list_provider;
 mod preset;

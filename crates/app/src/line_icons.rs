@@ -1,4 +1,4 @@
-//! FileArk's original 16-unit command outlines, shared by every app-owned
+//! Filebox's original 16-unit command outlines, shared by every app-owned
 //! glyph surface. The Segoe codepoint remains the native/high-contrast
 //! fallback; Shell/file/provider bitmaps, UAC shield, cloud marks and
 //! system check/radio-state glyphs never enter this registry.
@@ -11,7 +11,7 @@ use geometry::{Segment, segments};
 use windows::Win32::Foundation::RECT;
 use windows::Win32::Graphics::Gdi::*;
 
-/// Disambiguate FileArk commands that previously shared the same copy glyph. IDs
+/// Disambiguate Filebox commands that previously shared the same copy glyph. IDs
 /// are meaningful only alongside their expected original glyph (other providers reuse numbers).
 pub(crate) fn menu_glyph(id: usize, glyph: u16) -> u32 {
     match (id, glyph) {

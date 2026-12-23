@@ -1,4 +1,4 @@
-//! FileArk command outlines in normalized 16-unit coordinates.
+//! Filebox command outlines in normalized 16-unit coordinates.
 //! Circle/arc chords are flattened to <=0.02 units; no SVG parser or assets at runtime.
 //! Keys are legacy native glyphs or the five semantic disambiguations in line_icons.
 

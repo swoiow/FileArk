@@ -1,5 +1,5 @@
 //! Non-Details rows: native geometry and interaction, one
-//! FileArk painter for the entire item. A failed geometry probe leaves the
+//! Filebox painter for the entire item. A failed geometry probe leaves the
 //! native painter untouched.
 use windows::Win32::Graphics::Gdi::{
     DT_EDITCONTROL,

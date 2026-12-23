@@ -765,7 +765,7 @@ fn main() -> Result<()> {
         let hwnd = CreateWindowExW(
             rtl::layout(),
             class,
-            w!("FileArk"),
+            rexplorer_core::PRODUCT_NAME_W,
             WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
             CW_USEDEFAULT,
             CW_USEDEFAULT,
@@ -797,7 +797,7 @@ fn main() -> Result<()> {
             if MessageBoxW(
                 Some(hwnd),
                 PCWSTR(q.as_ptr()),
-                w!("FileArk"),
+                rexplorer_core::PRODUCT_NAME_W,
                 MB_YESNO | MB_ICONINFORMATION | rtl::message_box(),
             ) == IDYES
             {
@@ -929,7 +929,7 @@ fn main() -> Result<()> {
 
 /// The opt-in update check, on a worker: it posts WM_UPDATE_FOUND only when a newer release is out.
 fn check_updates(hwnd: HWND) {
-    if !rexplorer_core::update::FILEARK_UPDATES_ENABLED {
+    if !rexplorer_core::update::FILEBOX_UPDATES_ENABLED {
         return;
     }
     let hwnd = hwnd.0 as isize;
@@ -946,7 +946,7 @@ fn check_updates(hwnd: HWND) {
 
 /// "Update now", on a worker: downloads, checks and installs the release found; WM_UPDATE_DONE brings the result.
 unsafe fn update_now(app: *mut App) {
-    if !rexplorer_core::update::FILEARK_UPDATES_ENABLED {
+    if !rexplorer_core::update::FILEBOX_UPDATES_ENABLED {
         return;
     }
     use rexplorer_core::{install, update};
@@ -966,7 +966,13 @@ unsafe fn update_now(app: *mut App) {
         &[("version", &v)],
     ));
     let style = MB_YESNO | MB_DEFBUTTON2 | MB_ICONQUESTION | rtl::message_box();
-    if MessageBoxW(Some((*app).hwnd), PCWSTR(q.as_ptr()), w!("FileArk"), style) != IDYES {
+    if MessageBoxW(
+        Some((*app).hwnd),
+        PCWSTR(q.as_ptr()),
+        rexplorer_core::PRODUCT_NAME_W,
+        style,
+    ) != IDYES
+    {
         return;
     }
     set_notice(Notice::Installing);
@@ -979,9 +985,9 @@ unsafe fn update_now(app: *mut App) {
 }
 
 unsafe fn open_release_page(hwnd: HWND) {
-    // Defense in depth: while FileArk updates are paused, no path opens the upstream release page,
+    // Defense in depth: while Filebox updates are paused, no path opens the upstream release page,
     // whatever notice state or message brought the caller here.
-    if !rexplorer_core::update::FILEARK_UPDATES_ENABLED {
+    if !rexplorer_core::update::FILEBOX_UPDATES_ENABLED {
         return;
     }
     let page = HSTRING::from(rexplorer_core::update::RELEASE_PAGE);
@@ -1301,6 +1307,14 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 if UPDATE.get().is_some() {
                     on_command(app, CMD_UPDATE);
                 }
+            } else if code == 0
+                && lparam.0 != 0
+                && lparam.0 == (*app).status.0 as isize
+                && matches!(id as u16, CMD_SORT | CMD_VIEW_MENU)
+            {
+                if let Some(point) = statusbar::menu_anchor((*app).status, id as u16) {
+                    on_command_at(app, id as u16, Some(point));
+                }
             } else if is_command(
                 code,
                 (lparam.0 != 0).then(|| GetDlgCtrlID(HWND(lparam.0 as *mut c_void)) as usize),
@@ -1419,7 +1433,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         WM_UPDATE_FOUND => {
             // Drained either way; while updates are paused a found notice is never acted on.
             if let Some((v, installed)) = UPDATE_FOUND.take(hwnd)
-                && rexplorer_core::update::FILEARK_UPDATES_ENABLED
+                && rexplorer_core::update::FILEBOX_UPDATES_ENABLED
             {
                 // Elevated (--elevated), the installer would run elevated from a folder this user can write unelevated.
                 if UPDATE.set(v).is_ok() && installed && !rexplorer_core::elevation::is_elevated() {
@@ -1854,6 +1868,10 @@ pub(crate) unsafe fn enter_address(app: *mut App, text: &str, exact: bool) {
 }
 
 unsafe fn on_command(app: *mut App, cmd: u16) {
+    on_command_at(app, cmd, None);
+}
+
+unsafe fn on_command_at(app: *mut App, cmd: u16, point: Option<(i32, i32)>) {
     column_browser::cancel_pending_menu(app);
     // A passive column promotion first changes the destination chrome and
     // only later commits its selection. Never send a file action to the old
@@ -2054,8 +2072,8 @@ unsafe fn on_command(app: *mut App, cmd: u16) {
         CMD_RENAME => list::begin_rename(app),
         CMD_SHARE => commands::share(app),
         CMD_DELETE => list::verb_on_selection(app, "delete", GetKeyState(VK_SHIFT.0 as i32) < 0),
-        CMD_SORT => commands::sort_menu(app),
-        CMD_VIEW_MENU => commands::view_menu(app),
+        CMD_SORT => commands::sort_menu(app, point),
+        CMD_VIEW_MENU => commands::view_menu(app, point),
         CMD_COLUMN_BROWSER => column_browser::toggle(app),
         CMD_AUTO_VIEW => {
             if !views::apply_auto(app) {
@@ -2085,7 +2103,7 @@ unsafe fn on_command(app: *mut App, cmd: u16) {
         }
         CMD_INSTALL | CMD_UNINSTALL => {
             ui::install_flow(Some((*app).hwnd), cmd == CMD_UNINSTALL, true, false, None);
-            // The install question may have saved check_updates: FileArk Settings shows what is saved.
+            // The install question may have saved check_updates: Filebox Settings shows what is saved.
             let saved = Settings::load();
             if let Some(p) = saved.profiles.iter().find(|p| p.name == (*app).profile.name) {
                 (*app).profile.check_updates = p.check_updates;
@@ -2136,7 +2154,7 @@ unsafe fn message(hwnd: HWND, text: &str) {
     MessageBoxW(
         Some(hwnd),
         PCWSTR(h.as_ptr()),
-        w!("FileArk"),
+        rexplorer_core::PRODUCT_NAME_W,
         MB_OK | MB_ICONERROR | rtl::message_box(),
     );
 }
@@ -2200,7 +2218,7 @@ fn info_box(text: &str, icon: MESSAGEBOX_STYLE) {
         MessageBoxW(
             None,
             PCWSTR(h.as_ptr()),
-            w!("FileArk"),
+            rexplorer_core::PRODUCT_NAME_W,
             MB_OK | icon | rtl::message_box(),
         )
     };

@@ -1697,11 +1697,11 @@ pub(crate) unsafe fn show_menu(app: *mut App, on_item: bool, at: Option<POINT>) 
         crate::context_menu::MenuRoute::Expanded => {
             if !native_menu_inner(app, on_item, pt, &snapshot, false, true) && snapshot.current(app)
             {
-                crate::context_menu::list_provider::fileark_menu(app, on_item, pt, &snapshot);
+                crate::context_menu::list_provider::filebox_menu(app, on_item, pt, &snapshot);
             }
         }
         crate::context_menu::MenuRoute::Own => {
-            crate::context_menu::list_provider::fileark_menu(app, on_item, pt, &snapshot)
+            crate::context_menu::list_provider::filebox_menu(app, on_item, pt, &snapshot)
         }
     }
 }
@@ -1919,21 +1919,7 @@ unsafe fn native_menu_inner(
     // overrides. Search uses its native destination for Paste/New, not an
     // accidental selection in the results. Terminal uses Filebox's chosen app.
     if !on_item && !home && (listing(app).is_some() || expanded && search) {
-        let (ve, vc) = commands::view_entries(app);
-        let (se, sc) = commands::sort_entries(app);
-        let mut background = Vec::new();
-        if !ve.is_empty() {
-            background.push((
-                "dynamic.view",
-                Entry::submenu(tr("menu.list.view"), 0xE8A9, &ve, &vc, VIEW_BASE),
-            ));
-        }
-        if !se.is_empty() {
-            background.push((
-                "dynamic.sort",
-                Entry::submenu(tr("menu.list.sort_by"), 0xE8CB, &se, &sc, SORT_BASE),
-            ));
-        }
+        let mut background = crate::context_menu::list_provider::presentation_entries(app);
         background.extend([
             ("-", Entry::sep()),
             (
@@ -2940,7 +2926,7 @@ pub(crate) unsafe fn begin_rename(app: *mut App) {
         MessageBoxW(
             Some((*app).hwnd),
             PCWSTR(t.as_ptr()),
-            w!("FileArk"),
+            rexplorer_core::PRODUCT_NAME_W,
             crate::rtl::message_box() | MB_OK | MB_ICONINFORMATION,
         );
         return;
@@ -3612,7 +3598,7 @@ unsafe fn draw_row_check(list: HWND, dc: HDC, slot_rect: RECT, checked: bool) {
 }
 
 /// File names preserve the single-click underline policy when painted by
-/// FileArk. Cache one derived font, not an allocation per visible row.
+/// Filebox. Cache one derived font, not an allocation per visible row.
 unsafe fn row_name_font(app: *mut App, base: HFONT, hot: bool) -> HFONT {
     if !(*app).profile.single_click || (!hot && (*app).profile.underline_titles != "always") {
         return base;
@@ -4811,7 +4797,7 @@ impl Drop for UserInput {
 
 /// A checkbox press is consumed before the native list handles it; the
 /// matching up is eaten too (including the second press of a double click).
-const CHECK_PRESS: PCWSTR = w!("FileArk.CheckPress");
+const CHECK_PRESS: PCWSTR = w!("Filebox.CheckPress");
 
 unsafe fn check_input(app: *mut App, list: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> bool {
     match msg {

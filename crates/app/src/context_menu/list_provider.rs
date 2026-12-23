@@ -27,7 +27,7 @@ use crate::*;
 /// extension (which may also offer its own Open in Terminal command).
 pub(crate) fn terminal_entry(kind: TerminalKind) -> Entry {
     let name = if kind == TerminalKind::Auto {
-        "Filebox"
+        rexplorer_core::PRODUCT_NAME
     } else {
         crate::terminal::name(kind)
     };
@@ -35,6 +35,50 @@ pub(crate) fn terminal_entry(kind: TerminalKind) -> Entry {
         CMD_TERMINAL as usize,
         &format!("{} ({name})", tr("tb.terminal")),
         0xE756,
+    )
+}
+
+type PresentationMenu = (Vec<(usize, String)>, Vec<usize>);
+
+/// The two independently gated contributions belong to the Filebox menu,
+/// never to the toolbar. Providers must not even compute a hidden submenu.
+fn presentation_items(
+    view_enabled: bool,
+    sort_enabled: bool,
+    view: impl FnOnce() -> PresentationMenu,
+    sort: impl FnOnce() -> PresentationMenu,
+) -> Vec<(&'static str, Entry)> {
+    let mut entries = Vec::new();
+    if view_enabled {
+        let (items, checked) = view();
+        if !items.is_empty() {
+            entries.push((
+                "dynamic.view",
+                Entry::submenu(tr("menu.list.view"), 0xE8A9, &items, &checked, VIEW_BASE),
+            ));
+        }
+    }
+    if sort_enabled {
+        let (items, checked) = sort();
+        if !items.is_empty() {
+            entries.push((
+                "dynamic.sort",
+                Entry::submenu(tr("menu.list.sort_by"), 0xE8CB, &items, &checked, SORT_BASE),
+            ));
+        }
+    }
+    entries
+}
+
+/// Shared by the Filebox-first and combined/native list background routes.
+pub(crate) unsafe fn presentation_entries(app: *mut App) -> Vec<(&'static str, Entry)> {
+    let view = (*app).profile.context_menu_view;
+    let sort = (*app).profile.context_menu_sort;
+    presentation_items(
+        view,
+        sort,
+        || commands::view_entries(app),
+        || commands::sort_entries(app),
     )
 }
 
@@ -105,9 +149,9 @@ pub(crate) unsafe fn pin_background(app: *mut App, snapshot: &crate::context_men
     }
 }
 
-/// FileArk-first: the popup is drawn from eligible actions, not from a shell handler's HMENU.
+/// Filebox-first: the popup is drawn from eligible actions, not from a shell handler's HMENU.
 /// Shell COM context menu creation is deferred to an explicit Windows menu action.
-pub(crate) unsafe fn fileark_menu(
+pub(crate) unsafe fn filebox_menu(
     app: *mut App,
     on_item: bool,
     pt: POINT,
@@ -248,20 +292,7 @@ pub(crate) unsafe fn fileark_menu(
             entry(CMD_PROPERTIES, "menu.more.properties", 0xE946),
         ));
     } else {
-        let (ve, vc) = commands::view_entries(app);
-        let (se, sc) = commands::sort_entries(app);
-        if !ve.is_empty() {
-            entries.push((
-                "dynamic.view",
-                Entry::submenu(tr("menu.list.view"), 0xE8A9, &ve, &vc, VIEW_BASE),
-            ));
-        }
-        if !se.is_empty() {
-            entries.push((
-                "dynamic.sort",
-                Entry::submenu(tr("menu.list.sort_by"), 0xE8CB, &se, &sc, SORT_BASE),
-            ));
-        }
+        entries.extend(presentation_entries(app));
         entries.push(("-", Entry::sep()));
         if local {
             entries.push((
@@ -367,5 +398,45 @@ pub(crate) unsafe fn fileark_menu(
         }
         id if id == CMD_PIN as usize && !on_item => pin_background(app, snapshot),
         id => on_command(app, id as u16),
+    }
+}
+
+#[cfg(test)]
+mod presentation_tests {
+    use super::*;
+
+    #[test]
+    fn toggles_independently_gate_real_background_menu_contributions() {
+        for view in [false, true] {
+            for sort in [false, true] {
+                let produce = || (vec![(1, "sample".into())], vec![1]);
+                let entries = presentation_items(
+                    view,
+                    sort,
+                    || {
+                        assert!(view, "hidden View must not be computed");
+                        produce()
+                    },
+                    || {
+                        assert!(sort, "hidden Sort must not be computed");
+                        produce()
+                    },
+                );
+                assert_eq!(entries.iter().any(|(id, _)| *id == "dynamic.view"), view);
+                assert_eq!(entries.iter().any(|(id, _)| *id == "dynamic.sort"), sort);
+                for (id, entry) in &entries {
+                    assert_eq!(
+                        entry.sub[0].id,
+                        if *id == "dynamic.view" {
+                            VIEW_BASE + 1
+                        } else {
+                            SORT_BASE + 1
+                        }
+                    );
+                    assert!(entry.sub[0].checked);
+                }
+            }
+        }
+        assert!(presentation_items(true, true, Default::default, Default::default).is_empty());
     }
 }

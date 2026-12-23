@@ -17,10 +17,10 @@ use std::ffi::c_void;
 use std::path::Path;
 use std::time::{Duration, Instant, SystemTime};
 
-/// Distribution gate: FileArk is a downstream product. Until its own
+/// Distribution gate: Filebox is a downstream product. Until its own
 /// release/signing authority is established, never offer to install the
-/// upstream binary over FileArk. Keep tested upstream mechanics dormant.
-pub const FILEARK_UPDATES_ENABLED: bool = false;
+/// upstream binary over Filebox. Keep tested upstream mechanics dormant.
+pub const FILEBOX_UPDATES_ENABLED: bool = false;
 
 /// What the notice opens: a fixed page, never a URL taken from the response.
 pub const RELEASE_PAGE: &str = "https://github.com/CodingDiego/rexplorer/releases/latest";

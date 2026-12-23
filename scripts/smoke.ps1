@@ -2009,10 +2009,10 @@ Run-Check 'install-scratch' {
     $files = (Test-Path (Join-Path $dir 'rexplorer.exe')) -and (Test-Path (Join-Path $dir 'install.txt')) -and (Test-Path $startLnk)
     $desk0 = Test-Path $deskLnk
     # Then the take-over, run by the installed copy as master-install.ps1 does.
-    $g = Run-WithBox '--register' 'Make rexplorer the default file manager' (Join-Path $dir 'rexplorer.exe')
+    $g = Run-WithBox '--register' 'Make Filebox the default file manager' (Join-Path $dir 'rexplorer.exe')
     $missing = @($keys | Where-Object { -not ((Get-ItemProperty -LiteralPath "$hk\$_" -ErrorAction SilentlyContinue).'(default)' -like "*$dir*") })
     $desk = Test-Path $deskLnk
-    $u = Run-WithBox '--uninstall' 'Uninstall rexplorer'
+    $u = Run-WithBox '--uninstall' 'Uninstall Filebox'
     $left = @(@($hk, $dir, $startLnk, $deskLnk) | Where-Object { Test-Path -LiteralPath $_ })
     if (-not $TestRootExisted -and (Test-Path 'HKCU:\Software\rexplorer-test')) { $left += 'HKCU:\Software\rexplorer-test' }
     $d = "install exit=$($r[0]) question: [$script:question] exe+install.txt+Start shortcut=$files check_updates turned on by its question=$asked desktop shortcut=$desk0 association keys after install=[$($early -join ', ')] UninstallString=$u0; register exit=$($g[0]) missing keys=[$($missing -join ', ')] desktop shortcut=$desk; uninstall exit=$($u[0]) left=[$($left -join ', ')]"
@@ -4670,7 +4670,7 @@ Run-Check 'tags-note' {
     $d += "dialog closed on Save=$closed; tags.txt [$($lines -join ' / ')] holds them=$stored; unnamed: $($unnamed -join '; ')"
     # The two columns, off by default, picked from the header menu.
     $hdr = [W]::FindWindowEx($list, [IntPtr]::Zero, 'SysHeader32', $null)
-    $off = -not (@([Msaa]::Rows($list)) -match 'Tags \(rexplorer\): ')
+    $off = -not (@([Msaa]::Rows($list)) -match 'Tags \(Filebox\): ')
     Right-Click-Header $list $hdr 1; $null = Wait-Menu 2000; $p1 = Menu-Pick 'Tags (rexplorer)'
     Start-Sleep -Milliseconds 300
     $hdr = [W]::FindWindowEx($list, [IntPtr]::Zero, 'SysHeader32', $null)
@@ -4680,11 +4680,11 @@ Run-Check 'tags-note' {
     $cells = { param($name, $tags, $note)
       $r = @([Msaa]::Rows($list) | Where-Object { $_ -like "$name |*" })[0]
       if (-not $r) { return $false }
-      $t = if ($tags) { $r -match ('Tags \(rexplorer\): ' + [regex]::Escape($tags) + '([;,] | \|)') } else { $r -notmatch 'Tags \(rexplorer\): ' }
+      $t = if ($tags) { $r -match ('Tags \(Filebox\): ' + [regex]::Escape($tags) + '([;,] | \|)') } else { $r -notmatch 'Tags \(Filebox\): ' }
       $n = if ($note) { $r -match ('Note: ' + [regex]::Escape($note) + '([;,] | \||$)') } else { $r -notmatch 'Note: ' }
       $t -and $n }
     $shown = Wait-Until { & $cells 'a.txt' 'work, two words' 'line 1' } 5000
-    $others = @([Msaa]::Rows($list) | Where-Object { $_ -match 'Tags \(rexplorer\): \S' }).Count
+    $others = @([Msaa]::Rows($list) | Where-Object { $_ -match 'Tags \(Filebox\): \S' }).Count
     $d += "columns off by default=$off, picked=$p1,$p2; a.txt cells over MSAA=$shown ($(@([Msaa]::Rows($list)) -match '^a\.txt' -join ' / ')); tagged cells=$others"
     # Undo and Redo.
     $null = Send-Command 63
@@ -4790,7 +4790,7 @@ Run-Check 'tags-follow-outside' {
     try { $env:APPDATA = $script:fake; $up = Launch $dir } finally { $env:APPDATA = $appdata }
     if (-not $up) { return @('FAIL', 'no main window') }
     $list = Get-List $script:main
-    $cell = { param($name) $r = @([Msaa]::Rows($list) | Where-Object { $_ -like "$name |*" })[0]; if ($r -match 'Tags \(rexplorer\): ([^;,|]*)') { $Matches[1].Trim() } else { '' } }
+    $cell = { param($name) $r = @([Msaa]::Rows($list) | Where-Object { $_ -like "$name |*" })[0]; if ($r -match 'Tags \(Filebox\): ([^;,|]*)') { $Matches[1].Trim() } else { '' } }
     $before = Wait-Until { (& $cell 'a.txt') -eq 'kept' } 5000
     # Waited on: with 500 ms here 5 of 14 runs missed the rename (twice the list never changed, as in live-update;
     # three times the list changed but no rename reached the window); with 2 s, 7 of 7 passed. Cause not traced.
@@ -5523,11 +5523,11 @@ Run-Check 'dual-tools' {
     Select-Rows $l[0] @('a1.txt') 'a1.txt'
     $topen = (Open-Tags) -ne [IntPtr]::Zero
     $tsaved = $topen -and (Save-Tags 'dualtag' $null)
-    $tcell = Wait-Until { @([Msaa]::Rows($l[1]) | Where-Object { $_ -like 'a1.txt |*' -and $_ -match 'Tags \(rexplorer\): dualtag' }).Count -eq 1 } 3000
+    $tcell = Wait-Until { @([Msaa]::Rows($l[1]) | Where-Object { $_ -like 'a1.txt |*' -and $_ -match 'Tags \(Filebox\): dualtag' }).Count -eq 1 } 3000
     # F2 in the first pane: the tag follows the new name, in the second list too.
     Select-Rows $l[0] @('a1.txt') 'a1.txt'
     $null = Rename-Focused $l[0] 'a9.txt' 0x0D
-    $tren = Wait-Until { @([Msaa]::Rows($l[1]) | Where-Object { $_ -like 'a9.txt |*' -and $_ -match 'Tags \(rexplorer\): dualtag' }).Count -eq 1 } 5000
+    $tren = Wait-Until { @([Msaa]::Rows($l[1]) | Where-Object { $_ -like 'a9.txt |*' -and $_ -match 'Tags \(Filebox\): dualtag' }).Count -eq 1 } 5000
     $d += "Tags: second pane on a=$both, its Tags column picked=$tp; tag set in the first pane (dialog $topen, saved $tsaved) shows in the second list's cell=$tcell; renamed to a9.txt in the first pane -> the second list's cell follows=$tren"
     $ok = $ok -and $both -and $tp -and $tsaved -and $tcell -and $tren
     if ($ok) { @('PASS', ($d -join '; ')) } else { @('FAIL', ($d -join '; ')) }

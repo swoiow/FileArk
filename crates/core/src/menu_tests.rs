@@ -280,3 +280,119 @@ fn items_of_two_folders_get_one_menu() {
         );
     }
 }
+
+#[test]
+fn mixed_popup_forwards_only_shell_subtree_and_menu_owner_draw() {
+    // Exercise the native HMENU graph, including a descendant that appears
+    // only when its Shell parent is opened.
+    let _l = crate::com::SHELL_UI.lock();
+    unsafe {
+        let root = CreatePopupMenu().unwrap();
+        let own = CreatePopupMenu().unwrap();
+        let shell = CreatePopupMenu().unwrap();
+        let late = CreatePopupMenu().unwrap();
+        let packaged = CreatePopupMenu().unwrap();
+        let external = CreatePopupMenu().unwrap();
+        let add = |parent, pos, child: HMENU| {
+            InsertMenuW(
+                parent,
+                pos,
+                MF_BYPOSITION | MF_POPUP | MF_STRING,
+                child.0 as usize,
+                windows::core::w!("submenu"),
+            )
+            .unwrap()
+        };
+        add(root, 0, own);
+        let before = popup_children(root);
+        add(root, 1, shell);
+        let mut route = MenuRouting::capture(root, &before);
+        // Filebox appends its additional providers; these are not Shell-owned.
+        add(root, 2, packaged);
+        add(shell, 0, late);
+        let before_init = popup_children(root);
+        let dynamic_root = CreatePopupMenu().unwrap();
+        add(root, 3, dynamic_root);
+        route.observe_root_changes(&before_init);
+        InsertMenuW(
+            own,
+            0,
+            MF_BYPOSITION | MF_STRING | windows::Win32::UI::WindowsAndMessaging::MF_CHECKED,
+            OWN_FIRST as usize + 7,
+            windows::core::w!("checked"),
+        )
+        .unwrap();
+
+        let init = |m: HMENU| route.forwards(WM_INITMENUPOPUP, WPARAM(m.0 as usize), LPARAM(0));
+        let character = |m: HMENU| route.forwards(WM_MENUCHAR, WPARAM(0), LPARAM(m.0 as isize));
+        assert!(init(root) && init(shell) && init(late) && init(dynamic_root));
+        assert!(character(root) && character(shell) && character(late) && character(dynamic_root));
+        for m in [own, packaged, external, HMENU::default()] {
+            assert!(
+                !init(m) && !character(m),
+                "native defaults for non-Shell popup"
+            );
+        }
+        assert!(!route.forwards(WM_INITMENUPOPUP, WPARAM(shell.0 as usize), LPARAM(1 << 16)));
+        let measure = MEASUREITEMSTRUCT {
+            CtlType: ODT_MENU,
+            itemID: ID_FIRST,
+            ..Default::default()
+        };
+        let control_measure = MEASUREITEMSTRUCT {
+            CtlType: windows::Win32::UI::Controls::ODT_BUTTON,
+            ..Default::default()
+        };
+        let draw = DRAWITEMSTRUCT {
+            CtlType: ODT_MENU,
+            itemID: ID_FIRST,
+            hwndItem: HWND(shell.0),
+            ..Default::default()
+        };
+        let own_draw = DRAWITEMSTRUCT {
+            hwndItem: HWND(own.0),
+            ..draw
+        };
+        let control_draw = DRAWITEMSTRUCT {
+            CtlType: windows::Win32::UI::Controls::ODT_BUTTON,
+            ..draw
+        };
+        let measure_param = |p: &MEASUREITEMSTRUCT| LPARAM(p as *const _ as isize);
+        let draw_param = |p: &DRAWITEMSTRUCT| LPARAM(p as *const _ as isize);
+        assert!(!route.forwards(WM_MEASUREITEM, WPARAM(17), measure_param(&control_measure)));
+        assert!(!route.forwards(WM_MEASUREITEM, WPARAM(0), measure_param(&control_measure)));
+        assert!(!route.forwards(WM_DRAWITEM, WPARAM(17), draw_param(&control_draw)));
+        assert!(!route.forwards(WM_DRAWITEM, WPARAM(0), draw_param(&control_draw)));
+        assert!(!route.forwards(WM_DRAWITEM, WPARAM(0), draw_param(&own_draw)));
+        assert!(route.forwards(WM_MEASUREITEM, WPARAM(0), measure_param(&measure)));
+        assert!(route.forwards(WM_DRAWITEM, WPARAM(0), draw_param(&draw)));
+        assert!(!route.forwards(WM_DRAWITEM, WPARAM(0), LPARAM(0)));
+        assert_eq!(GetMenuItemID(own, 0), OWN_FIRST + 7);
+        let mut info = MENUITEMINFOW {
+            cbSize: std::mem::size_of::<MENUITEMINFOW>() as u32,
+            fMask: windows::Win32::UI::WindowsAndMessaging::MIIM_STATE,
+            ..Default::default()
+        };
+        GetMenuItemInfoW(own, 0, true, &mut info).unwrap();
+        assert!(info.fState.contains(windows::Win32::UI::WindowsAndMessaging::MFS_CHECKED));
+
+        // If the native provider removes a submenu, its old handle must not
+        // be mistaken for a popup of the current tree.
+        DeleteMenu(root, 1, MF_BYPOSITION).unwrap();
+        assert!(!init(shell) && !init(late));
+        let _ = DestroyMenu(root);
+        let _ = DestroyMenu(external);
+    }
+}
+
+#[test]
+fn handled_owner_draw_returns_true_but_menu_char_preserves_native_result() {
+    assert_eq!(handled_menu_result(WM_DRAWITEM, LRESULT(0)).0, 1);
+    assert_eq!(handled_menu_result(WM_MEASUREITEM, LRESULT(0)).0, 1);
+    assert_eq!(handled_menu_result(WM_INITMENUPOPUP, LRESULT(0)).0, 0);
+    // MNC_EXECUTE (2) in the high word, the selected item (3) in the low.
+    assert_eq!(
+        handled_menu_result(WM_MENUCHAR, LRESULT((2 << 16) | 3)).0,
+        (2 << 16) | 3
+    );
+}

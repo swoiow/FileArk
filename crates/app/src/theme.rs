@@ -247,7 +247,7 @@ pub fn apply_scroll_control(hwnd: HWND, t: &Theme, surface: u32, card: bool) {
 
 pub fn apply_list(list: HWND, t: &Theme, card: bool) {
     // Native ListView selection, input and scrolling remain authoritative.
-    // FileArk owns highlighted item drawing via CDRF_SKIPDEFAULT, not HWND theming.
+    // Filebox owns highlighted item drawing via CDRF_SKIPDEFAULT, not HWND theming.
     if t.contrast.is_some() {
         let _ = unsafe { SetWindowTheme(list, PCWSTR::null(), PCWSTR::null()) };
     } else {

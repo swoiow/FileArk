@@ -674,6 +674,8 @@ pub struct Profile {
     /// When true, open Filebox's compact/preset menu first, with Windows
     /// commands behind its explicit Windows menu entry.
     pub collapse_windows_menu: bool,
+    pub context_menu_view: bool,
+    pub context_menu_sort: bool,
     /// Terminal used for every Filebox Open terminal command.
     pub terminal: TerminalKind,
     /// "off" or "focus": opening a folder that already has a tab focuses that tab instead of opening a
@@ -744,6 +746,8 @@ impl Profile {
             restore_tabs: false,
             win_e_window: false,
             collapse_windows_menu: false,
+            context_menu_view: false,
+            context_menu_sort: false,
             terminal: TerminalKind::Auto,
             tab_reuse: "off".into(),
             diag_log: false,
@@ -796,6 +800,14 @@ impl Profile {
             (
                 "collapse_windows_menu".to_string(),
                 self.collapse_windows_menu.to_string(),
+            ),
+            (
+                "context_menu_view".to_string(),
+                self.context_menu_view.to_string(),
+            ),
+            (
+                "context_menu_sort".to_string(),
+                self.context_menu_sort.to_string(),
             ),
             ("terminal".to_string(), self.terminal.key().to_string()),
             ("tab_reuse".to_string(), self.tab_reuse.clone()),
@@ -916,6 +928,12 @@ impl Profile {
                 "win_e_window" => p.win_e_window = parse_bool(v).unwrap_or(p.win_e_window),
                 "collapse_windows_menu" => {
                     p.collapse_windows_menu = parse_bool(v).unwrap_or(p.collapse_windows_menu)
+                }
+                "context_menu_view" => {
+                    p.context_menu_view = parse_bool(v).unwrap_or(p.context_menu_view)
+                }
+                "context_menu_sort" => {
+                    p.context_menu_sort = parse_bool(v).unwrap_or(p.context_menu_sort)
                 }
                 "terminal" => p.terminal = TerminalKind::parse(v),
                 "tab_reuse" => {

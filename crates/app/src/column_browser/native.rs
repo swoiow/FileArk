@@ -1,5 +1,5 @@
 //! Passive column controls. Their only output is a coalesced promotion intent;
-//! the active FileArk ListView remains the sole command/selection authority.
+//! the active Filebox ListView remains the sole command/selection authority.
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
