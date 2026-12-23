@@ -11,7 +11,6 @@ mod acc_test;
 mod address_run;
 mod archive_view;
 mod auto_view;
-#[allow(dead_code)] // parts of the API are for later steps
 mod breadcrumb;
 mod choose_details;
 mod column_browser;
@@ -28,7 +27,6 @@ mod edit;
 mod fit;
 mod folder_options;
 mod home;
-#[allow(dead_code)] // parts of the API are for later steps
 mod instance;
 mod jobs;
 mod keys;
@@ -58,7 +56,6 @@ mod source;
 mod statusbar;
 mod suggest_list;
 mod sync_dialog;
-#[allow(dead_code)] // parts of the API are for later steps
 mod tab_reuse;
 mod tabs;
 mod tags;

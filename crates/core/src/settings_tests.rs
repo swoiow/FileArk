@@ -22,6 +22,33 @@ fn cleanup(tag: &str) {
 }
 
 #[test]
+fn bounded_read_distinguishes_missing_encoding_and_size() {
+    let d = tmp("bounded-read");
+    let p = d.join("data.txt");
+    assert_eq!(
+        read_bytes_limited(&p, 4).unwrap_err().kind(),
+        std::io::ErrorKind::NotFound
+    );
+    std::fs::write(&p, [b'a', 0xff, b'b', b'c']).unwrap();
+    assert_eq!(read_bytes_limited(&p, 4).unwrap(), [b'a', 0xff, b'b', b'c']);
+    assert_eq!(
+        read_limited(&p, 4).unwrap_err().kind(),
+        std::io::ErrorKind::InvalidData
+    );
+    assert_eq!(
+        read_bytes_limited(&p, 3).unwrap_err().kind(),
+        std::io::ErrorKind::FileTooLarge
+    );
+    assert_eq!(
+        read_limited(&p, 3).unwrap_err().kind(),
+        std::io::ErrorKind::FileTooLarge
+    );
+    std::fs::write(&p, "").unwrap();
+    assert!(read_limited(&p, 0).unwrap().is_empty());
+    cleanup("bounded-read");
+}
+
+#[test]
 fn a_damaged_settings_file_is_kept_and_copied_once() {
     assert!(is_damaged(&[0xff, 0xfe, 0x00, 0x41, 0x80]), "no UTF-8 text");
     assert!(

@@ -1,5 +1,4 @@
 //! Themed status bar: centered text (item counts, Finder style), right text (view/profile hints), no border.
-#![allow(dead_code)]
 
 use std::ffi::c_void;
 use std::sync::Once;

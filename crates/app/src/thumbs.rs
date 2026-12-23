@@ -1,5 +1,4 @@
 //! Asynchronous thumbnail/icon loading: a worker thread renders bitmaps and posts them to the window.
-#![allow(dead_code)]
 
 use std::collections::VecDeque;
 use std::ops::Range;

@@ -26,7 +26,7 @@ fn two_windows_keep_each_others_changes() {
     assert_eq!(b.commit_at(&p, vec![set("C:\\b.txt", "from-b")]), Ok(true));
     let disk = match Tags::parse(&std::fs::read(&p).unwrap()) {
         Parsed::Items(t) => t,
-        Parsed::Newer(_) => panic!(),
+        Parsed::Newer(_) | Parsed::TooLarge => panic!(),
     };
     assert!(disk.get("C:\\a.txt").is_some() && disk.get("C:\\b.txt").is_some());
     // A sees B's at its next look, not before.
@@ -143,4 +143,35 @@ fn color_and_text_from_different_windows_merge_without_losing_other_fields() {
     assert_eq!(b.get(path).unwrap().tags, ["later"]);
     assert_eq!(b.get(path).unwrap().color, Some(tags::ColorLabel::Green));
     let _ = std::fs::remove_dir_all(p.parent().unwrap());
+}
+
+#[test]
+fn oversized_store_is_not_replaced_or_added_to_pending() {
+    let p = temp("oversized");
+    let file = std::fs::File::create(&p).unwrap();
+    file.set_len(tags::MAX_STORE_BYTES as u64 + 1).unwrap();
+    drop(file);
+    let mut s = Store::default();
+    assert!(!s.fresh_at(&p));
+    assert_eq!(
+        s.commit_at(&p, vec![set(r"C:\a", "x")]),
+        Err(Refused::Limit)
+    );
+    assert!(s.tags.is_empty() && s.pending.is_empty());
+    assert_eq!(
+        std::fs::metadata(&p).unwrap().len(),
+        tags::MAX_STORE_BYTES as u64 + 1
+    );
+    let _ = std::fs::remove_dir_all(p.parent().unwrap());
+}
+
+#[test]
+fn a_full_unsaved_queue_refuses_new_changes_without_mutating_the_store() {
+    let mut s = Store {
+        pending: (0..tags::MAX_ITEMS).map(|i| set(&format!(r"C:\f{i}"), "x")).collect(),
+        ..Store::default()
+    };
+    assert_eq!(s.defer(vec![set(r"C:\new", "x")], 1), Err(Refused::Limit));
+    assert_eq!(s.pending.len(), tags::MAX_ITEMS);
+    assert!(s.tags.is_empty());
 }

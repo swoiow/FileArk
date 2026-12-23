@@ -117,12 +117,6 @@ fn hit_regions() {
     assert_eq!(l.hit(-1), Hit::Empty);
 }
 
-#[test]
-fn blend_ends() {
-    assert_eq!(blend(0, 0xFFFFFF, 0.0), 0);
-    assert_eq!(blend(0, 0xFFFFFF, 1.0), 0xFFFFFF);
-}
-
 fn pump() {
     unsafe {
         let mut msg = MSG::default();
@@ -152,7 +146,7 @@ fn create_and_set_crumbs() {
         )
         .unwrap();
         let bc = create(parent, 7).unwrap();
-        let _ = MoveWindow(bc, 0, 0, 600, height(96), true);
+        let _ = MoveWindow(bc, 0, 0, 600, 32, true);
         set_theme(bc, &Theme::light());
         set_crumbs(
             bc,

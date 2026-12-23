@@ -1,5 +1,4 @@
 //! Ctrl+P fuzzy folder palette: a borderless rounded popup with an Edit on top and up to 10 self-drawn result rows.
-#![allow(dead_code)] // until main.rs wires it in
 
 use std::ffi::c_void;
 use std::mem::size_of;

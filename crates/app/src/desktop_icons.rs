@@ -357,12 +357,9 @@ fn save() {
 
 fn load_saved() -> HashMap<String, Pos> {
     let path = positions_path();
-    match std::fs::metadata(&path) {
-        Ok(m) if m.len() <= 1_000_000 => {
-            std::fs::read_to_string(&path).map(|t| parse_positions(&t)).unwrap_or_default()
-        }
-        _ => HashMap::new(),
-    }
+    rexplorer_core::settings::read_limited(&path, 1_000_000)
+        .map(|t| parse_positions(&t))
+        .unwrap_or_default()
 }
 
 // ---- window -------------------------------------------------------------------------------------------------------

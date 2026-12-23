@@ -1,6 +1,5 @@
 //! The preview pane (class "RexPreview"): text in a read-only Edit, preview handlers hosted in place,
 //! everything else as a shell thumbnail with a name/size caption.
-#![allow(dead_code)]
 use std::ffi::c_void;
 use std::io::Read;
 use std::mem::size_of;
@@ -32,8 +31,6 @@ use windows::Win32::UI::Shell::{IShellItem2, SHCreateItemFromParsingName};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{GUID, HSTRING, PCWSTR, Result, w};
 
-/// Reserved for the parent's notifications; the pane currently sends none.
-pub const PVN_FIRST: u32 = 0x9000;
 /// Posted to the pane by a worker that filled the cache for a file (its path waits in READY); the pane shows the
 /// subject again from the cache if it is still that file.
 const PV_READY: u32 = WM_APP + 0x51;
@@ -53,14 +50,18 @@ const NOTE_MS: u32 = 3000;
 const MAX_TEXT: u64 = 64 * 1024;
 
 /// An owned GDI bitmap, shared between the cache and the pane; the last holder deletes it.
-struct Bmp(HBITMAP, Reservation);
+struct Bmp {
+    handle: HBITMAP,
+    // Retain budget ownership until the last bitmap holder is dropped.
+    _reservation: Reservation,
+}
 // SAFETY: only the final Arc deletes the handle; drawing occurs on the UI
 // thread, and no worker mutates bitmap pixels after publication.
 unsafe impl Send for Bmp {}
 unsafe impl Sync for Bmp {}
 impl Drop for Bmp {
     fn drop(&mut self) {
-        let _ = unsafe { DeleteObject(self.0.into()) };
+        let _ = unsafe { DeleteObject(self.handle.into()) };
     }
 }
 
@@ -236,7 +237,14 @@ fn cached_thumb(key: Option<&Path>, abs: &Pidl, size: i32, wanted: &AtomicBool) 
     };
     // Straight alpha from the shell; AlphaBlend expects premultiplied.
     images::premultiply(b);
-    let t = (Arc::new(Bmp(b, reservation)), bm.bmWidth, bm.bmHeight.abs());
+    let t = (
+        Arc::new(Bmp {
+            handle: b,
+            _reservation: reservation,
+        }),
+        bm.bmWidth,
+        bm.bmHeight.abs(),
+    );
     if let Some((p, st)) =
         key.filter(|(p, st)| wanted.load(Ordering::Acquire) && stamp(p) == Some(*st))
     {
@@ -822,7 +830,7 @@ unsafe fn blend(
     (bw, bh): (i32, i32),
 ) {
     let src = CreateCompatibleDC(Some(hdc));
-    let prev = SelectObject(src, hb.0.into());
+    let prev = SelectObject(src, hb.handle.into());
     crate::rtl::match_dc(src, mem);
     let bf = BLENDFUNCTION {
         BlendOp: AC_SRC_OVER as u8,
@@ -1208,20 +1216,6 @@ pub fn note(hwnd: HWND, text: &str) {
         SetTimer(Some(hwnd), NOTE_TIMER, NOTE_MS, None);
     }
     access::say(hwnd, None);
-}
-
-pub fn set_rect(hwnd: HWND, rect: RECT) {
-    unsafe {
-        let _ = MoveWindow(
-            hwnd,
-            rect.left,
-            rect.top,
-            rect.right - rect.left,
-            rect.bottom - rect.top,
-            true,
-        );
-        relayout(hwnd);
-    }
 }
 
 #[cfg(test)]

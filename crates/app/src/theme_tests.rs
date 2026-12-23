@@ -231,10 +231,13 @@ fn effective_theme_ignores_base_palette() {
 #[test]
 fn hover_pressed_in_contrast() {
     let c = contrast_theme(Theme::dark());
-    assert_eq!((hover(&c), pressed(&c)), (c.background, c.selection));
+    assert_eq!(
+        (hover(&c), pressed_on(&c, c.background)),
+        (c.background, c.selection)
+    );
     let l = Theme::light();
     assert_eq!(
-        (hover(&l), pressed(&l)),
+        (hover(&l), pressed_on(&l, l.background)),
         (
             blend(l.background, l.text, 0.05),
             blend(l.background, l.text, 0.14)
@@ -270,7 +273,12 @@ fn roles_follow_the_design_table() {
         [d.accent, rgb(0x93C3FF), rgb(0x9DC8FF)]
     );
     assert_eq!(
-        (hover(&l), pressed(&l), hover(&d), pressed(&d)),
+        (
+            hover(&l),
+            pressed_on(&l, l.background),
+            hover(&d),
+            pressed_on(&d, d.background)
+        ),
         (rgb(0xE6E7E9), rgb(0xD3D4D6), rgb(0x2F3032), rgb(0x414245))
     );
     // The spec's checked pairs, rounded down to two places.

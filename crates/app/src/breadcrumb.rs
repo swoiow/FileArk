@@ -60,10 +60,6 @@ pub struct NmCrumb {
     pub index: usize,
 }
 
-pub fn height(dpi: u32) -> i32 {
-    32 * dpi as i32 / 96
-}
-
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Hit {
     Crumb(usize),
@@ -144,13 +140,6 @@ pub fn layout(widths: &[i32], chevron: i32, pad: i32, avail: i32, max_text: i32)
         first_visible: first,
         items,
     }
-}
-
-fn blend(a: u32, b: u32, t: f32) -> u32 {
-    let mix = |s: u32| {
-        ((((a >> s) & 0xFF) as f32) * (1.0 - t) + (((b >> s) & 0xFF) as f32) * t).round() as u32
-    };
-    mix(0) | (mix(8) << 8) | (mix(16) << 16)
 }
 
 struct State {

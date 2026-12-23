@@ -1,5 +1,4 @@
 //! "Connect to server": an FTP or SFTP URL builder + modal dialog, and discovery of cloud-sync roots.
-#![allow(dead_code)] // wired into main.rs by a later integration step
 
 use std::ffi::c_void;
 use std::path::Path;

@@ -336,7 +336,7 @@ fn draft_text(
         }
         _ => edited.to_ini(),
     };
-    if text.len() as u64 > MAX_CONFIG_BYTES {
+    if text.len() > MAX_CONFIG_BYTES {
         return Err("file too large");
     }
     Preset::parse(&text)?;

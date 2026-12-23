@@ -3,7 +3,6 @@
 pub(crate) mod list_provider;
 mod preset;
 mod settings_editor;
-use std::io::Read;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -39,7 +38,7 @@ pub(crate) fn menu_route(
 }
 
 type Contribution = (&'static str, Entry);
-const MAX_CONFIG_BYTES: u64 = 64 * 1024;
+const MAX_CONFIG_BYTES: usize = 64 * 1024;
 const TOOLS: &[&str] = &[
     "cmd.copy_path",
     "cmd.copy_sha256",
@@ -52,19 +51,12 @@ const TOOLS: &[&str] = &[
 
 fn read_file() -> Result<Option<Vec<u8>>, &'static str> {
     let p = rexplorer_core::settings::dir().join("context-menu.ini");
-    let f = match std::fs::File::open(p) {
-        Ok(f) => f,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(_) => return Err("cannot read file"),
-    };
-    let mut bytes = Vec::new();
-    f.take(MAX_CONFIG_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|_| "cannot read file")?;
-    if bytes.len() as u64 > MAX_CONFIG_BYTES {
-        return Err("file too large");
+    match rexplorer_core::settings::read_bytes_limited(&p, MAX_CONFIG_BYTES) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) if e.kind() == std::io::ErrorKind::FileTooLarge => Err("file too large"),
+        Err(_) => Err("cannot read file"),
     }
-    Ok(Some(bytes))
 }
 
 fn load() -> Result<preset::Preset, &'static str> {

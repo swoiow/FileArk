@@ -15,6 +15,8 @@ pub const MAX_TAG_CHARS: usize = 32;
 pub const MAX_TAGS: usize = 16;
 pub const MAX_NOTE_CHARS: usize = 2_000;
 pub const MAX_ITEMS: usize = 20_000;
+/// Shared read/write budget for this optional UI metadata store.
+pub const MAX_STORE_BYTES: usize = 32 * 1024 * 1024;
 /// Windows' longest path, in UTF-16 units (a char is never fewer).
 const MAX_PATH_CHARS: usize = 32_767;
 /// A line longer than every valid one can be (a 2,000-char note of 4-byte chars, all escaped: 16,000 bytes; a long path
@@ -174,6 +176,7 @@ impl fmt::Debug for Tagged {
 pub enum Parsed {
     Items(Tags),
     Newer(u32),
+    TooLarge,
 }
 
 /// Why the tags typed are refused.
@@ -214,14 +217,13 @@ pub fn split_tags(text: &str) -> Result<Vec<String>, TagError> {
     for t in text.split(',') {
         let t = tag(t)?;
         if !t.is_empty() && !out.iter().any(|o| o.to_lowercase() == t.to_lowercase()) {
+            if out.len() == MAX_TAGS {
+                return Err(TagError::TooMany);
+            }
             out.push(t);
         }
     }
-    if out.len() > MAX_TAGS {
-        Err(TagError::TooMany)
-    } else {
-        Ok(out)
-    }
+    Ok(out)
 }
 
 /// A note as typed: Windows' line breaks as `\n`, the other control characters but a tab gone, spaces at its ends trimmed.
@@ -467,10 +469,13 @@ impl Tags {
         }
         let moving: Vec<String> =
             self.map.keys().filter(|k| at_or_below(k, &kf)).cloned().collect();
-        let mut moved = Vec::new();
-        for k in moving {
-            let Some(e) = self.map.remove(&k) else {
-                continue;
+        // Validate every resulting path before changing the map. A move
+        // that would exceed a path limit must not silently drop descendants.
+        let mut destinations = Vec::with_capacity(moving.len());
+        let mut path_bytes = 0usize;
+        for k in &moving {
+            let Some(e) = self.map.get(k) else {
+                return false;
             };
             // What follows the folder's name in the entry's own spelling (the same length as `from`'s, unless the case
             // of a letter changes its length: then the key's).
@@ -481,17 +486,28 @@ impl Tags {
                 .unwrap_or(&k[kf.len()..])
                 .to_string();
             let path = format!("{to}{rest}");
-            if path_ok(&path) {
-                moved.push((
-                    key(&path),
-                    Entry {
-                        path,
-                        stamp: now,
-                        ..e
-                    },
-                ));
+            path_bytes = path_bytes.saturating_add(path.len());
+            if path_bytes > MAX_STORE_BYTES || !path_ok(&path) {
+                return false;
             }
+            destinations.push(path);
         }
+        let moved: Vec<_> = moving
+            .into_iter()
+            .zip(destinations)
+            .filter_map(|(k, path)| {
+                self.map.remove(&k).map(|e| {
+                    (
+                        key(&path),
+                        Entry {
+                            path,
+                            stamp: now,
+                            ..e
+                        },
+                    )
+                })
+            })
+            .collect();
         let any = !moved.is_empty();
         self.map.extend(moved);
         any
@@ -511,26 +527,40 @@ impl Tags {
     }
 
     /// The file's text, newest first (then by path, so the same store always writes the same text).
-    pub fn format(&self) -> String {
-        let mut entries: Vec<&Entry> = self.map.values().collect();
-        entries.sort_by(|a, b| b.stamp.cmp(&a.stamp).then_with(|| key(&a.path).cmp(&key(&b.path))));
+    pub fn format(&self) -> Option<String> {
+        self.format_with_limit(MAX_STORE_BYTES)
+    }
+
+    fn format_with_limit(&self, limit: usize) -> Option<String> {
+        let mut entries: Vec<_> = self.map.iter().collect();
+        entries.sort_by(|(ka, a), (kb, b)| b.stamp.cmp(&a.stamp).then_with(|| ka.cmp(kb)));
         let mut out = format!("format={FORMAT}\n");
-        for e in entries {
-            out.push_str(&format!(
+        if out.len() > limit {
+            return None;
+        }
+        for (_, e) in entries {
+            let line = format!(
                 "{}\t{}\t{}\t{}\t{}\n",
                 e.stamp,
                 e.tags.join(","),
                 escape(&e.note),
                 e.color.map_or("", ColorLabel::key),
                 e.path
-            ));
+            );
+            if line.len() > limit - out.len() {
+                return None;
+            }
+            out.push_str(&line);
         }
-        out
+        Some(out)
     }
 
     /// Reads a store file's bytes. A line that breaks a rule is skipped; bytes that are not UTF-8 cost only their line.
     /// Of two lines for one item the newer stays.
     pub fn parse(bytes: &[u8]) -> Parsed {
+        if bytes.len() > MAX_STORE_BYTES {
+            return Parsed::TooLarge;
+        }
         let mut t = Tags::default();
         let mut format = 1; // legacy headerless files
         for raw in bytes.split(|&b| b == b'\n') {
@@ -584,7 +614,7 @@ impl Tags {
             let tags: Vec<String> = if tags.is_empty() {
                 Vec::new()
             } else {
-                tags.split(',').map(str::to_string).collect()
+                tags.split(',').take(MAX_TAGS + 1).map(str::to_string).collect()
             };
             if !path_ok(path)
                 || !tags_ok(&tags)
@@ -603,6 +633,9 @@ impl Tags {
             let k = key(path);
             if t.map.get(&k).is_none_or(|o| o.stamp < e.stamp) {
                 t.map.insert(k, e);
+                if t.map.len() >= MAX_ITEMS * 2 {
+                    t.cap();
+                }
             }
         }
         t.cap();

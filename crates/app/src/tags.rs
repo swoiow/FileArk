@@ -40,6 +40,8 @@ pub(crate) enum Refused {
     Newer,
     /// The file could not be read or written: the change stays in this window and goes with the next write.
     Unsaved,
+    /// No new change was accepted; existing disk and pending edits remain intact.
+    Limit,
 }
 
 pub(crate) fn file() -> PathBuf {
@@ -57,17 +59,20 @@ fn now() -> u64 {
 enum Disk {
     Read(Tags),
     Newer,
+    TooLarge,
     /// Refused or locked: left alone.
     Unreadable,
 }
 
 fn read(p: &Path) -> Disk {
-    match std::fs::read(p) {
+    match rexplorer_core::settings::read_bytes_limited(p, tags::MAX_STORE_BYTES) {
         Ok(b) => match Tags::parse(&b) {
             Parsed::Items(t) => Disk::Read(t),
             Parsed::Newer(_) => Disk::Newer,
+            Parsed::TooLarge => Disk::TooLarge,
         },
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Disk::Read(Tags::default()),
+        Err(e) if e.kind() == std::io::ErrorKind::FileTooLarge => Disk::TooLarge,
         Err(_) => Disk::Unreadable,
     }
 }
@@ -156,7 +161,7 @@ impl Store {
                 (self.tags, self.newer, self.seen) = (Tags::default(), true, Some(m));
                 true
             }
-            Disk::Unreadable => false,
+            Disk::TooLarge | Disk::Unreadable => false,
         }
     }
 
@@ -172,42 +177,69 @@ impl Store {
         result
     }
 
+    /// Keep failed writes replayable, but never accumulate an unlimited
+    /// optimistic queue if the backing file remains locked or damaged.
+    fn fits(pending: &[Change], changes: &[Change]) -> bool {
+        let count = pending.len().saturating_add(changes.len());
+        if count > tags::MAX_ITEMS {
+            return false;
+        }
+        let size = pending.iter().chain(changes).fold(0usize, |total, c| {
+            let bytes = match c {
+                Change::Set { path, tags, note } => path
+                    .len()
+                    .saturating_add(note.len())
+                    .saturating_add(tags.len().saturating_mul(size_of::<String>()))
+                    .saturating_add(tags.iter().fold(0usize, |n, tag| n.saturating_add(tag.len()))),
+                Change::SetColor { path, .. } => path.len(),
+                Change::Move { from, to } => from.len().saturating_add(to.len()),
+            };
+            total.saturating_add(bytes).saturating_add(size_of::<Change>())
+        });
+        size <= tags::MAX_STORE_BYTES
+    }
+
+    fn defer(&mut self, changes: Vec<Change>, at: u64) -> std::result::Result<bool, Refused> {
+        if !Self::fits(&self.pending, &changes) {
+            return Err(Refused::Limit);
+        }
+        let mut next = self.tags.clone();
+        let mut changed = false;
+        for c in &changes {
+            changed |= next.apply(c, at);
+        }
+        if !changed {
+            return Ok(false);
+        }
+        if next.format().is_none() {
+            return Err(Refused::Limit);
+        }
+        self.tags = next;
+        self.pending.extend(changes);
+        Err(Refused::Unsaved)
+    }
+
     fn commit_inner(
         &mut self,
         p: &Path,
         changes: Vec<Change>,
     ) -> std::result::Result<bool, Refused> {
+        let at = now();
+        if !Self::fits(&[], &changes) {
+            return Err(Refused::Limit);
+        }
         let _lock = match lock_store(p) {
             Ok(lock) => lock,
-            Err(_) => {
-                for c in &changes {
-                    self.tags.apply(c, now());
-                }
-                self.pending.extend(changes);
-                return Err(Refused::Unsaved);
-            }
+            Err(_) => return self.defer(changes, at),
         };
-        let at = now();
         let mut base = match read(p) {
             Disk::Read(t) => t,
             Disk::Newer => {
                 (self.tags, self.newer, self.seen) = (Tags::default(), true, Some(modified(p)));
                 return Err(Refused::Newer);
             }
-            Disk::Unreadable => {
-                let mut changed = false;
-                for c in &changes {
-                    changed |= self.tags.apply(c, at);
-                }
-                if changed {
-                    self.pending.extend(changes);
-                }
-                return if changed {
-                    Err(Refused::Unsaved)
-                } else {
-                    Ok(false)
-                };
-            }
+            Disk::TooLarge => return Err(Refused::Limit),
+            Disk::Unreadable => return self.defer(changes, at),
         };
         self.newer = false;
         let mut changed = false;
@@ -220,18 +252,24 @@ impl Store {
             self.pending.clear();
             return Ok(false);
         }
-        self.pending.extend(changes);
+        let Some(text) = base.format() else {
+            return Err(Refused::Limit);
+        };
         if let Some(dir) = p.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
-        let written = rexplorer_core::settings::write_atomic(p, base.format()).is_ok();
-        self.tags = base;
+        let written = rexplorer_core::settings::write_atomic(p, text).is_ok();
         if written {
+            self.tags = base;
             self.pending.clear();
             self.seen = Some(modified(p));
             Ok(true)
-        } else {
+        } else if Self::fits(&self.pending, &changes) {
+            self.tags = base;
+            self.pending.extend(changes);
             Err(Refused::Unsaved)
+        } else {
+            Err(Refused::Limit)
         }
     }
 }
@@ -363,6 +401,7 @@ unsafe fn change(app: *mut App, changes: Vec<Change>) {
             message((*app).hwnd, tr("err.tags_unsaved"));
         }
         Err(Refused::Newer) => message((*app).hwnd, tr("dlg.tags.status.newer")),
+        Err(Refused::Limit) => message((*app).hwnd, tr("err.tags_limit")),
     }
     repaint(app);
 }
@@ -424,6 +463,10 @@ pub(crate) unsafe fn put_back(app: *mut App, saved: &Saved) -> Vec<Op> {
         }
         Err(Refused::Newer) => {
             message((*app).hwnd, tr("dlg.tags.status.newer"));
+            Vec::new()
+        }
+        Err(Refused::Limit) => {
+            message((*app).hwnd, tr("err.tags_limit"));
             Vec::new()
         }
     };

@@ -1,5 +1,4 @@
 //! Applies a `rexplorer_core::settings::Theme` to the main window and the common controls.
-#![allow(dead_code)]
 
 use rexplorer_core::settings::{CORNER_RADIUS_DEFAULT, Contrast, Theme, valid_corner_radius};
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, POINT, RECT, WPARAM};
@@ -1089,10 +1088,6 @@ pub fn pressed_on(t: &Theme, surface: u32) -> u32 {
     } else {
         blend(surface, t.text, 0.14)
     }
-}
-
-pub fn pressed(t: &Theme) -> u32 {
-    pressed_on(t, t.background)
 }
 
 /// Which built-in palette `t` shows unchanged (Some(dark)), or None for a person's own colors.

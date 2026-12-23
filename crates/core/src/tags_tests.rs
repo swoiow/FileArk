@@ -19,11 +19,12 @@ fn items(p: Parsed) -> Tags {
     match p {
         Parsed::Items(t) => t,
         Parsed::Newer(f) => panic!("newer {f}"),
+        Parsed::TooLarge => panic!("too large"),
     }
 }
 
 fn round(t: &Tags) -> Tags {
-    items(Tags::parse(t.format().as_bytes()))
+    items(Tags::parse(t.format().unwrap().as_bytes()))
 }
 
 #[test]
@@ -114,9 +115,35 @@ fn the_file_round_trips_the_largest_entry() {
     );
     assert!(
         t.format()
+            .unwrap()
             .starts_with("format=2\n9\ttwo words\tline 1\\nline 2\t\t\\\\server\\share\\b.txt\n"),
         "newest first"
     );
+}
+
+#[test]
+fn store_budget_is_symmetric_and_never_returns_a_partial_file() {
+    let mut t = Tags::default();
+    assert!(t.apply(&set(r"C:\a", &["work"], "note"), 1));
+    let complete = t.format().unwrap();
+    assert_eq!(t.format_with_limit(complete.len()), Some(complete.clone()));
+    assert_eq!(t.format_with_limit(complete.len() - 1), None);
+    assert_eq!(t.format_with_limit(0), None);
+    assert_eq!(
+        Tags::parse(&vec![b'x'; MAX_STORE_BYTES + 1]),
+        Parsed::TooLarge
+    );
+}
+
+#[test]
+fn a_move_cannot_silently_drop_an_overlong_descendant() {
+    let mut t = Tags::default();
+    let child = format!(r"C:\a\{}", "x".repeat(MAX_PATH_CHARS - 5));
+    assert!(t.apply(&set(r"C:\a", &["parent"], ""), 1));
+    assert!(t.apply(&set(&child, &["child"], ""), 2));
+    let before = t.clone();
+    assert!(!t.apply(&mv(r"C:\a", r"C:\longer"), 3));
+    assert_eq!(t, before);
 }
 
 #[test]
@@ -242,6 +269,22 @@ fn the_oldest_change_goes_past_the_cap() {
             && t.get("C:\\newest").is_some()
     );
     assert_eq!(round(&t).len(), MAX_ITEMS);
+}
+
+#[test]
+fn capped_parser_keeps_newest_entries_even_across_pruning_batches() {
+    use std::fmt::Write;
+    let mut input = String::from("format=2\n");
+    for i in 0..MAX_ITEMS * 2 + 2 {
+        writeln!(input, "{i}\tt\t\t\tC:\\f{i}").unwrap();
+    }
+    writeln!(input, "999999\tnew\t\t\tC:\\f0").unwrap();
+    let t = items(Tags::parse(input.as_bytes()));
+    assert_eq!(t.len(), MAX_ITEMS);
+    assert_eq!(t.get(r"C:\f0").unwrap().tags, ["new"]);
+    assert!(t.get(r"C:\f1").is_none());
+    assert!(t.get(&format!(r"C:\f{}", MAX_ITEMS * 2 + 1)).is_some());
+    assert_eq!(round(&t), t);
 }
 
 #[test]

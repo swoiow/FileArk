@@ -1,6 +1,5 @@
 //! Browsing inside a .rar file as if it were a folder: a listing model the main window renders
 //! in its ListView (columns Name, Date modified, Type, Size), plus extraction helpers.
-#![allow(dead_code)]
 
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
@@ -130,29 +129,6 @@ impl ArchiveListing {
         v
     }
 
-    pub fn enter(&mut self, name: &str) -> bool {
-        let next = self
-            .rows()
-            .into_iter()
-            .find(|e| e.is_dir && e.name.eq_ignore_ascii_case(name))
-            .map(|e| e.path.clone());
-        match next {
-            Some(p) => {
-                self.dir = p;
-                true
-            }
-            None => false,
-        }
-    }
-
-    pub fn up(&mut self) -> bool {
-        if self.dir.is_empty() {
-            return false;
-        }
-        self.dir = self.dir.rfind('\\').map_or(String::new(), |i| self.dir[..i].to_string());
-        true
-    }
-
     pub fn editing_name(&self) -> String {
         let a = self.archive.to_string_lossy();
         if self.dir.is_empty() {
@@ -199,10 +175,6 @@ impl ArchiveListing {
             e,
             &extract_dir().join(cache_key(&self.archive)),
         )
-    }
-
-    pub fn extract_all_to(&self, dest: &Path) -> Result<(), ArchiveError> {
-        archive::extract_all(&self.archive, dest, &|| false)
     }
 
     /// `picked` rows extracted under `show_dir` for a drag out: a file as itself, a directory with every file below

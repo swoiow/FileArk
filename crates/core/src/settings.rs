@@ -1048,26 +1048,38 @@ pub fn write_atomic(path: &Path, text: impl AsRef<[u8]>) -> Result<(), SettingsE
     writer::publish(path, text.as_ref()).map_err(|e| SettingsError::new(path, e))
 }
 
-/// Bounded UTF-8 read for persisted configuration formats. A file over
-/// budget is distinct from a damaged encoding, so callers cannot replace it
-/// by treating it as an ordinary blank/corrupt record.
-pub fn read_limited(path: &Path, limit: usize) -> Result<String, SettingsError> {
+/// Bounded byte read for persisted configuration formats. A file over
+/// budget is distinct from damaged data; callers must not replace it as
+/// though it were empty. Check the open handle, then cap the actual read
+/// as well, because the file can grow after the metadata check.
+pub fn read_bytes_limited(path: &Path, limit: usize) -> Result<Vec<u8>, SettingsError> {
     use std::io::Read;
-    let file = std::fs::File::open(path).map_err(|e| SettingsError::new(path, e))?;
-    let mut bytes = Vec::new();
-    file.take(limit.saturating_add(1) as u64)
-        .read_to_end(&mut bytes)
-        .map_err(|e| SettingsError::new(path, e))?;
-    if bytes.len() > limit {
-        return Err(SettingsError::new(
+    let too_large = || {
+        SettingsError::new(
             path,
             std::io::Error::new(
                 std::io::ErrorKind::FileTooLarge,
                 "configuration exceeds read budget",
             ),
-        ));
+        )
+    };
+    let file = std::fs::File::open(path).map_err(|e| SettingsError::new(path, e))?;
+    if file.metadata().map_err(|e| SettingsError::new(path, e))?.len() > limit as u64 {
+        return Err(too_large());
     }
-    String::from_utf8(bytes).map_err(|e| {
+    let mut bytes = Vec::new();
+    file.take(limit.saturating_add(1) as u64)
+        .read_to_end(&mut bytes)
+        .map_err(|e| SettingsError::new(path, e))?;
+    if bytes.len() > limit {
+        return Err(too_large());
+    }
+    Ok(bytes)
+}
+
+/// Strict UTF-8 adapter for formats that cannot recover individual records.
+pub fn read_limited(path: &Path, limit: usize) -> Result<String, SettingsError> {
+    String::from_utf8(read_bytes_limited(path, limit)?).map_err(|e| {
         SettingsError::new(
             path,
             std::io::Error::new(std::io::ErrorKind::InvalidData, e),

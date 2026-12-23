@@ -99,8 +99,7 @@ impl Table {
         let code = code.to_ascii_lowercase().replace('_', "-");
         let mut t = Table::new(BUILTIN.iter().find(|(c, _)| *c == code).map(|(_, s)| *s));
         if let Some(p) = lang_files(dir).find_map(|(c, p)| (c == code).then_some(p))
-            && std::fs::metadata(&p).is_ok_and(|m| m.len() <= 1 << 20)
-            && let Ok(text) = std::fs::read_to_string(&p)
+            && let Ok(text) = crate::settings::read_limited(&p, 1 << 20)
         {
             t.map.extend(Table::parse(&text).into_iter().filter(|(_, v)| !v.is_empty()));
             t.rtl = direction(&text).unwrap_or(t.rtl);

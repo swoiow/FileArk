@@ -199,11 +199,14 @@ fn drag_out_extracts_files_and_folders_under_the_show_dir() {
 fn browse_and_extract() {
     let dir = std::env::temp_dir().join(format!("rexplorer-archive_view-{}", std::process::id()));
     let rar = fixture(&dir);
-    let mut l = open(&rar, "").unwrap();
-    assert_eq!(l.title(), "t.rar");
-    assert_eq!(l.rows().len(), 1);
-    assert!(!l.enter("nope"));
-    assert!(l.enter("DOCS"));
+    let root = open(&rar, "").unwrap();
+    assert_eq!(root.title(), "t.rar");
+    assert_eq!(root.rows().len(), 1);
+    assert!(open(&rar, "nope").unwrap().rows().is_empty());
+    assert_eq!(open(&rar, "DOCS").unwrap().rows().len(), 1);
+    // The actual navigation route opens the directory selected from the
+    // root listing, not a second in-place enter/up state machine.
+    let l = open(&rar, &root.rows()[0].path).unwrap();
     assert_eq!(l.title(), "docs");
     assert!(l.editing_name().ends_with("t.rar\\docs"));
     let e = l.rows()[0].clone();
@@ -212,9 +215,9 @@ fn browse_and_extract() {
     let text = std::fs::read_to_string(&p1).unwrap();
     let p2 = l.extract_for_open(&e).unwrap();
     let all = dir.join("all");
-    let all_ok = l.extract_all_to(&all).is_ok() && all.join("docs").join("a.txt").exists();
-    assert!(l.up());
-    assert!(!l.up());
+    let all_ok = archive::extract_all(&rar, &all, &|| false).is_ok()
+        && all.join("docs").join("a.txt").exists();
+    assert_eq!(open(&rar, "").unwrap().title(), "t.rar");
     let _ = std::fs::remove_dir_all(&dir);
     if let Some(p) = p1.parent().and_then(|p| p.parent()) {
         let _ = std::fs::remove_dir_all(p);

@@ -11,6 +11,21 @@ fn details_values_start_past_the_widest_label() {
     assert_eq!(label_split(100, 600, 230, 8), 338);
 }
 
+// Exercise the WM_SIZE path the live layout uses, not a second relayout call.
+fn set_rect(hwnd: HWND, rect: RECT) {
+    unsafe {
+        MoveWindow(
+            hwnd,
+            rect.left,
+            rect.top,
+            rect.right - rect.left,
+            rect.bottom - rect.top,
+            true,
+        )
+        .unwrap();
+    }
+}
+
 fn pump() {
     let mut m = MSG::default();
     unsafe {
