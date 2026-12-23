@@ -65,6 +65,10 @@ public static class W {
   [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr h, int attr, out RECT r, int size);
   [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr h, IntPtr dc, uint flags);
   [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr h, out RECT r);
+  [DllImport("user32.dll")] public static extern bool MoveWindow(IntPtr h, int x, int y, int w, int hh, bool repaint);
+  [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr h);
+  [StructLayout(LayoutKind.Sequential)] public struct SCROLLINFO { public uint cbSize, fMask; public int nMin, nMax; public uint nPage; public int nPos, nTrackPos; }
+  [DllImport("user32.dll")] public static extern bool GetScrollInfo(IntPtr h, int nBar, ref SCROLLINFO info);
   [DllImport("user32.dll")] public static extern bool IsWindowEnabled(IntPtr h);
   [DllImport("user32.dll")] public static extern int GetWindowLong(IntPtr h, int i);
   // Which of `dlg`'s push buttons is styled BS_DEFPUSHBUTTON, Enter's button: "1 of 2 (&Yes)"; "none of 2" when none
@@ -204,7 +208,7 @@ public static class W {
   [DllImport("kernel32.dll")] static extern bool WriteProcessMemory(IntPtr p, IntPtr a, int[] buf, UIntPtr n, out UIntPtr done);
   [DllImport("kernel32.dll")] static extern bool ReadProcessMemory(IntPtr p, IntPtr a, int[] buf, UIntPtr n, out UIntPtr done);
   [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
-  [DllImport("user32.dll")] static extern bool ClientToScreen(IntPtr h, ref POINT p);
+  [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr h, ref POINT p);
   // Row i's bounds in screen pixels: LVM_GETITEMRECT (LVIR_BOUNDS) with the RECT in the list's own process.
   public static RECT ItemRect(IntPtr list, int i) {
     uint pid; GetWindowThreadProcessId(list, out pid);
@@ -339,6 +343,7 @@ $SavedEnv = @{}
 foreach ($n in 'APPDATA', 'LOCALAPPDATA', 'REXPLORER_INSTALL_DIR', 'REXPLORER_REG_BASE', 'REXPLORER_PROGRAMS_DIR', 'REXPLORER_STARTUP_DIR', 'REXPLORER_CRASH_AFTER_MS', 'REXPLORER_TEXT_SCALE', 'REXPLORER_FOLDER_HANDLER') { $SavedEnv[$n] = [Environment]::GetEnvironmentVariable($n) }
 $RealLocalAppData = $env:LOCALAPPDATA
 # A settings folder for a run: `rexplorer\settings.ini` with language=en, since the checks match English text.
+# Main window captions contain only the folder/display name; dialogs retain their own titles.
 function New-Profile($path) {
   Remove-Item $path -Recurse -Force -ErrorAction SilentlyContinue
   New-Item -ItemType Directory -Path (Join-Path $path 'rexplorer') -Force | Out-Null
@@ -550,7 +555,7 @@ Run-Check 'startup' {
   Start-Sleep -Seconds 3; $null = Wait-Until { (Get-Count $script:main) -ge 1 } 12000; $script:cur.Refresh()
   $t = Get-Title $script:main; $c = Get-Count $script:main
   if ($script:cur.HasExited) { return @('FAIL', 'process exited') }
-  if ($t.EndsWith(' - rexplorer') -and $c -ge 1) { @('PASS', "title='$t' count=$c") } else { @('FAIL', "title='$t' count=$c") }
+  if ($t -eq $StartName -and $c -ge 1) { @('PASS', "title='$t' count=$c") } else { @('FAIL', "title='$t' count=$c") }
 }
 
 Run-Check 'perf' {
@@ -658,10 +663,10 @@ Run-Check 'tabs' {
   $want = $StartName
   $null = Send-Command 10
   Start-Sleep -Milliseconds 300
-  $ok = Wait-Until { (Get-Title $script:main) -eq "$want - rexplorer" -and (Get-Count $script:main) -gt 0 } 2000
+  $ok = Wait-Until { (Get-Title $script:main) -eq "$want" -and (Get-Count $script:main) -gt 0 } 2000
   $t = Get-Title $script:main; $c = Get-Count $script:main
   $alive = -not $script:cur.HasExited
-  if ($alive -and $ok) { @('PASS', "RexTabs present; after Ctrl+T title '$orig' -> '$t' (want '$want - rexplorer') count=$c") }
+  if ($alive -and $ok) { @('PASS', "RexTabs present; after Ctrl+T title '$orig' -> '$t' (want '$want') count=$c") }
   else { @('FAIL', "alive=$alive title '$orig' -> '$t' count $c0 -> $c") }
 }
 
@@ -700,7 +705,8 @@ Run-Check 'single-instance' {
     $exited = $second.WaitForExit(3000)
     $script:cur.Refresh(); $alive = -not $script:cur.HasExited
     # While the new tab loads its title is the typed path; once loaded, the shell's name for it.
-    $changed = Wait-Until { $n = Get-Title $script:main; $n -ne $orig -and $n -ne 'C:\Users - rexplorer' -and $n -ne 'rexplorer' } 3000
+    $want = (New-Object -ComObject Shell.Application).NameSpace('C:\Users').Self.Name
+    $changed = Wait-Until { (Get-Title $script:main) -eq $want -and (Get-Count $script:main) -ge 1 } 3000
     $t = Get-Title $script:main
     if ($exited -and $alive -and $changed) { @('PASS', "second exited, first alive, title '$orig' -> '$t' (new tab)") }
     else { @('FAIL', "second exited=$exited first alive=$alive title '$orig' -> '$t'") }
@@ -760,24 +766,35 @@ Run-Check 'tree' {
   try {
     if (-not (Launch-Fresh 'C:\Windows')) { return @('FAIL', 'no main window within 5 s') }
     Wait-Until { (Get-Count $script:main) -ge 1 } 3000 | Out-Null
+    # Use a roomy client so the two navigation regions dock and have space
+    # to grow rather than hitting the adaptive minimum or maximum.
+    $dpi = [W]::GetDpiForWindow($script:main)
+    $dip = { param($v) [int][Math]::Floor(($v * $dpi + 48) / 96) }
+    $null = [W]::MoveWindow($script:main, 20, 10, (& $dip 1350), (& $dip 720), $true)
     # More > Folder tree (command 30) shows the tree right of the sidebar.
     $null = [W]::PostMessage($script:main, 0x111, [IntPtr]30, [IntPtr]::Zero)
     # The control creates its inner SysTreeView32 a moment after itself.
     $found = Wait-Until { $script:nstc = [W]::FindDescendant($script:main, 'NamespaceTreeControl'); $script:nstc -ne [IntPtr]::Zero -and [W]::FindDescendant($script:main, 'SysTreeView32') -ne [IntPtr]::Zero } 3000
     $tv = [W]::FindDescendant($script:main, 'SysTreeView32')
     if (-not $found -or $tv -eq [IntPtr]::Zero) { return @('FAIL', "NamespaceTreeControl found=$found SysTreeView32=$($tv -ne [IntPtr]::Zero)") }
-    # Drag the splitter right of the tree 100 px with posted mouse messages. The sidebar starts at the client's left
-    # edge, so client x = screen x - sidebar's left.
+    # The splitter starts at the tree's right edge, not the list's left
+    # (the list is inset inside its card). Translate the screen rectangle
+    # into the MAIN CLIENT coordinates expected by WM_LBUTTONDOWN.
     $list = Get-List $script:main; $side = Get-Sidebar
-    # The tree is created once the first listing is on screen, then laid out right of the sidebar.
-    Wait-Until { ([W]::Left($script:nstc) - [W]::Left($side)) -gt 100 -and ([W]::Left($list) - [W]::Left($script:nstc)) -gt 100 } 2000 | Out-Null
-    $x0 = [W]::Left($list) - [W]::Left($side); $y = 200
-    $lp = { param($x) [IntPtr](($y -shl 16) -bor ($x -band 0xFFFF)) }
-    $null = [W]::PostMessage($script:main, 0x201, [IntPtr]1, (& $lp ($x0 - 2)))
-    $null = [W]::PostMessage($script:main, 0x200, [IntPtr]1, (& $lp ($x0 + 98)))
-    $null = [W]::PostMessage($script:main, 0x202, [IntPtr]0, (& $lp ($x0 + 98)))
-    Start-Sleep -Milliseconds 300
-    $moved = ([W]::Left($list) - [W]::Left($side)) - $x0
+    $docked = Wait-Until { [W]::IsWindowVisible($script:nstc) -and ([W]::Left($script:nstc) - [W]::Left($side)) -gt 100 -and ([W]::Left($list) - [W]::Left($script:nstc)) -gt 100 } 3000
+    if (-not $docked) { return @('FAIL', 'tree and sidebar did not dock beside the list in the roomy client') }
+    $origin = New-Object W+POINT; $null = [W]::ClientToScreen($script:main, [ref]$origin)
+    $tr = New-Object W+RECT; $null = [W]::GetWindowRect($script:nstc, [ref]$tr)
+    $x0 = [W]::Left($list)
+    $x = $tr.R - $origin.X + 1
+    $y = [int](($tr.T + $tr.B) / 2) - $origin.Y
+    $drag = & $dip 100
+    $lp = { param($xx) [IntPtr](($y -shl 16) -bor ($xx -band 0xFFFF)) }
+    $null = [W]::PostMessage($script:main, 0x201, [IntPtr]1, (& $lp $x))
+    $null = [W]::PostMessage($script:main, 0x200, [IntPtr]1, (& $lp ($x + $drag)))
+    $null = [W]::PostMessage($script:main, 0x202, [IntPtr]0, (& $lp ($x + $drag)))
+    $null = Wait-Until { [W]::Left($list) -ne $x0 } 2000
+    $moved = [W]::Left($list) - $x0
     # Ctrl+B hides only the sidebar; More > Folder tree again hides the tree.
     $how = Send-Command 23
     $sideGone = Wait-Until { -not [W]::IsWindowVisible($side) } 2000
@@ -786,7 +803,7 @@ Run-Check 'tree' {
     $hidden = Wait-Until { -not [W]::IsWindowVisible($script:nstc) } 2000
     $drop = [W]::GetProp($list, 'OleDropTargetInterface') -ne [IntPtr]::Zero
     $d = "More > Folder tree showed it beside the sidebar; splitter drag moved the list $moved px; Ctrl+B ($how) hid the sidebar=$sideGone and left the tree=$treeStays; More > Folder tree hid it=$hidden; list drop target registered=$drop"
-    if ($moved -ge 90 -and $moved -le 115 -and $sideGone -and $treeStays -and $hidden -and $drop) { @('PASS', $d) } else { @('FAIL', $d) }
+    if ($moved -ge (& $dip 90) -and $moved -le (& $dip 115) -and $sideGone -and $treeStays -and $hidden -and $drop) { @('PASS', $d) } else { @('FAIL', $d) }
   } finally { Remove-Fresh }
 }
 
@@ -918,7 +935,7 @@ Run-Check 'look' {
     if ($i -lt 0) { return @('FAIL', "list $rgn; no sidebar row for $($dl.Path) after 5 s") }
     $want = $dl.Name
     $top = Click-Row $sb $i
-    $went = Wait-Until { (Get-Title $script:main) -eq "$want - rexplorer" } 3000
+    $went = Wait-Until { (Get-Title $script:main) -eq "$want" } 3000
     $t = Get-Title $script:main
     $how = Send-Command 23
     $hidden = Wait-Until { -not [W]::IsWindowVisible($sb) } 2000
@@ -933,12 +950,12 @@ Run-Check 'home' {
     # A first run without folders starts at Home (its name is localized: ask the shell).
     if (-not (Launch-Fresh $null)) { return @('FAIL', 'no main window within 5 s') }
     $want = $StartName
-    $ok = Wait-Until { (Get-Title $script:main) -eq "$want - rexplorer" -and (Get-Count $script:main) -gt 0 } 3000
+    $ok = Wait-Until { (Get-Title $script:main) -eq "$want" -and (Get-Count $script:main) -gt 0 } 3000
     $t = Get-Title $script:main; $c = Get-Count $script:main
     $sb = Get-Sidebar
     $null = Wait-Until { [int][W]::SendMessage($sb, 0x8041, [IntPtr]0, [IntPtr]::Zero) -ge 0 } 5000
     $first = Get-Title $sb
-    $d = "title='$t' (want '$want - rexplorer') count=$c; first sidebar row target='$first'"
+    $d = "title='$t' (want '$want') count=$c; first sidebar row target='$first'"
     # Home is the first sidebar row exactly where the shell has a Home.
     if ($ok -and $first -and (($first -eq $homeId) -eq [bool]$HomeName)) { @('PASS', $d) } else { @('FAIL', $d) }
   } finally { Remove-Fresh }
@@ -956,7 +973,7 @@ Run-Check 'sidebar-shell' {
     $pc = [array]::IndexOf([string[]]$t, '::{20D04FE0-3AEA-1069-A2D8-08002B30309D}')
     $want = (New-Object -ComObject Shell.Application).NameSpace('shell:MyComputerFolder').Self.Name
     if ($pc -ge 0) { $null = Click-Row $sb $pc }
-    $opened = ($pc -ge 0) -and (Wait-Until { (Get-Title $script:main) -eq "$want - rexplorer" -and (Get-Count $script:main) -gt 0 } 5000)
+    $opened = ($pc -ge 0) -and (Wait-Until { (Get-Title $script:main) -eq "$want" -and (Get-Count $script:main) -gt 0 } 5000)
     $d = "Recycle Bin row=$b, This PC row=$pc (click opened '$want'=$opened), C:\ row=$c, $($t.Count) rows"
     if ($b -gt 0 -and $pc -gt $b -and $c -gt $pc -and $opened) { @('PASS', $d) } else { @('FAIL', "$d; targets: $($t -join ' | ')") }
   } finally { Remove-Fresh }
@@ -976,7 +993,7 @@ Run-Check 'loading' {
     $seen = $false; $t = ''; $st = ''
     while ($sw.ElapsedMilliseconds -lt 150) {
       $t = Get-Title $script:main; $st = Get-Status
-      if ($t -eq "$want - rexplorer" -and $st -like '*Loading*') { $seen = $true; break }
+      if ($t -eq "$want" -and $st -like '*Loading*') { $seen = $true; break }
       Start-Sleep -Milliseconds 5
     }
     $ms = $sw.ElapsedMilliseconds
@@ -984,7 +1001,7 @@ Run-Check 'loading' {
     $skeleton = Wait-Until { (Get-Count $script:main) -eq 0 -and (Get-Status) -like '*Loading*' } 600
     $d = "click on Network row $i -> title='$t' status='$st' after $ms ms; list emptied for the skeleton=$skeleton"
     if ($seen) { @('PASS', $d) }
-    elseif ($t -eq "$want - rexplorer") { @('SKIP', "enumeration finished first: $d") }
+    elseif ($t -eq "$want" -and $st -match '^\d+ items?\b' -and $st -notlike '*Loading*') { @('SKIP', "enumeration finished first: $d") }
     else { @('FAIL', $d) }
   } finally { Remove-Fresh }
 }
@@ -1330,16 +1347,21 @@ Run-Check 'sidebar-scroll-bar' {
     $went = $false
     if ($pick -ge 0) {
       $null = Click-Row $sb $pick
-      $want = Split-Path $targets[$pick].TrimEnd('\') -Leaf; if (-not $want) { $want = $targets[$pick] }
-      $went = Wait-Until { (Get-Title $script:main) -like "*$($want.TrimEnd('\'))* - rexplorer" -or (Get-Status) -match 'item' } 5000
+      $want = (New-Object -ComObject Shell.Application).NameSpace($targets[$pick]).Self.Name
+      $went = $want -and (Wait-Until { (Get-Title $script:main) -eq $want } 5000)
     }
     $null = [RexSmoke.Move]::MoveWindow($script:main, 20, 10, 900, 2000, $true); Start-Sleep -Milliseconds 600
-    $last = [int][W]::SendMessage($sb, 0x8040, [IntPtr]($targets.Count - 1), [IntPtr]::Zero)
-    $null = [W]::GetClientRect($sb, [ref]$c)
-    $fits = $last + 40 -le $c.B
+    # Measuring only the last row after scrolling can falsely say that
+    # every row fits. Query the native scroll range and page instead.
+    $si = New-Object W+SCROLLINFO
+    $si.cbSize = [Runtime.InteropServices.Marshal]::SizeOf($si)
+    $si.fMask = 7 # SIF_RANGE | SIF_PAGE | SIF_POS
+    $hasInfo = [W]::GetScrollInfo($sb, 1, [ref]$si) # SB_VERT
     $tall = & $bar
-    $d = "rows=$($targets.Count); 330 px high: bar width=$small, page down moved row 0 from $top0 to $moved, click on row $pick '$(if ($pick -ge 0) { $targets[$pick] })' opened=$went title '$(Get-Title $script:main)'; tall: rows fit=$fits bar width=$tall"
-    if ($small -gt 0 -and $moved -lt $top0 -and $pick -ge 0 -and $went -and (-not $fits -or $tall -eq 0)) { @('PASS', $d) } else { @('FAIL', $d) }
+    $fits = if ($hasInfo) { $si.nPage -ge ($si.nMax - $si.nMin + 1) } else { $tall -eq 0 }
+    $atTop = [int][W]::SendMessage($sb, 0x8040, [IntPtr]0, [IntPtr]::Zero) -eq $top0
+    $d = "rows=$($targets.Count); 330 px high: bar width=$small, page down moved row 0 from $top0 to $moved, click on row $pick '$(if ($pick -ge 0) { $targets[$pick] })' opened=$went title '$(Get-Title $script:main)'; tall: native range=$($si.nMin)..$($si.nMax) page=$($si.nPage) rows fit=$fits at top=$atTop bar width=$tall"
+    if ($small -gt 0 -and $moved -lt $top0 -and $pick -ge 0 -and $went -and ($hasInfo -or $tall -eq 0) -and (-not $fits -or ($tall -eq 0 -and $atTop))) { @('PASS', $d) } else { @('FAIL', $d) }
   } finally { Remove-Fresh }
 }
 
@@ -1419,7 +1441,7 @@ Run-Check 'sidebar-menu' {
     Start-Sleep -Milliseconds 800
     $stayed = (Get-Title $script:main) -eq $orig
     $null = Send-Command 12
-    $tab = Wait-Until { (Get-Title $script:main) -eq "$want - rexplorer" } 3000
+    $tab = Wait-Until { (Get-Title $script:main) -eq "$want" } 3000
     $d = "$($seen -join '; '); Open in new tab: stayed on '$orig'=$stayed, Ctrl+Tab -> '$(Get-Title $script:main)' (want '$want')=$tab"
     if ($stayed -and $tab) { @('PASS', $d) } else { @('FAIL', $d) }
   } finally { Remove-Fresh }
@@ -1497,7 +1519,7 @@ Run-Check 'crash-recovery' {
     } 6000
     if (-not $script:rec) { return @('FAIL', "no rexplorer.exe --recover within 6 s; first exited=$($script:cur.HasExited)") }
     $script:recMain = [IntPtr]::Zero
-    $titled = Wait-Until { $script:recMain = [W]::FindOfProcess([uint32]$script:rec.Id, 'RexplorerMain'); $script:recMain -ne [IntPtr]::Zero -and (Get-Title $script:recMain) -eq 'Windows - rexplorer' } 4000
+    $titled = Wait-Until { $script:recMain = [W]::FindOfProcess([uint32]$script:rec.Id, 'RexplorerMain'); $script:recMain -ne [IntPtr]::Zero -and (Get-Title $script:recMain) -eq 'Windows' } 4000
     $t = if ($script:recMain -ne [IntPtr]::Zero) { Get-Title $script:recMain } else { '' }
     $d = "crashed pid $first exited=$($script:cur.HasExited); recovery pid $($script:rec.Id) titled '$t'"
     if ($titled) { @('PASS', $d) } else { @('FAIL', $d) }
@@ -1531,7 +1553,7 @@ Run-Check 'views-tip' {
     $null = Wait-Until { [W]::IsWindowVisible($tt) } 4000; Start-Sleep -Milliseconds 200
     $first = & $tip
     Go-Address $b
-    $null = Wait-Until { (Get-Title $script:main) -like 'B - *' -and (Get-Count $script:main) -eq 1 } 5000; Start-Sleep -Milliseconds 300
+    $null = Wait-Until { (Get-Title $script:main) -eq 'B' -and (Get-Count $script:main) -eq 1 } 5000; Start-Sleep -Milliseconds 300
     & $move ($x + 2) $y
     $null = Wait-Until { [W]::IsWindowVisible($tt) } 4000; Start-Sleep -Milliseconds 200
     $second = & $tip
@@ -1824,7 +1846,7 @@ Run-Check 'address-asks-permission' {
     $atStart = Wait-Until { (& $box) -ne [IntPtr]::Zero } 1500
     # Typing the place shown is a refresh: away first.
     Go-Address $env:TEMP
-    $null = Wait-Until { (Get-Title $script:main) -eq "$(Split-Path $env:TEMP -Leaf) - rexplorer" } 5000
+    $null = Wait-Until { (Get-Title $script:main) -eq "$(Split-Path $env:TEMP -Leaf)" } 5000
     Go-Address $dir
     $asked = Wait-Until { (& $box) -ne [IntPtr]::Zero } 5000
     $dlg = & $box
@@ -1852,14 +1874,14 @@ Run-Check 'live-update-folder-gone' {
   New-Item -ItemType Directory -Path $dead -Force | Out-Null
   try {
     if (-not (Launch-Fresh $dead)) { return @('FAIL', 'no main window within 5 s') }
-    if (-not (Wait-Until { (Get-Title $script:main) -eq 'b - rexplorer' } 5000)) { return @('FAIL', "not on the folder: '$(Get-Title $script:main)'") }
+    if (-not (Wait-Until { (Get-Title $script:main) -eq 'b' } 5000)) { return @('FAIL', "not on the folder: '$(Get-Title $script:main)'") }
     Start-Sleep -Milliseconds 500
     Remove-Item (Join-Path $dir 'a') -Recurse -Force
     $leaf = Split-Path $dir -Leaf
-    $moved = Wait-Until { (Get-Title $script:main) -eq "$leaf - rexplorer" } 5000
+    $moved = Wait-Until { (Get-Title $script:main) -eq "$leaf" } 5000
     $byWatch = $moved
     # F5 leads to the same code.
-    if (-not $moved) { $null = Send-Command 4; $moved = Wait-Until { (Get-Title $script:main) -eq "$leaf - rexplorer" } 5000 }
+    if (-not $moved) { $null = Send-Command 4; $moved = Wait-Until { (Get-Title $script:main) -eq "$leaf" } 5000 }
     $box = [W]::FindOfProcess([uint32]$script:cur.Id, '#32770')
     $d = "after deleting a\b and a: by the change watch=$byWatch; title '$(Get-Title $script:main)', status '$(Get-Status)', message box=$($box -ne [IntPtr]::Zero)"
     if ($moved -and $box -eq [IntPtr]::Zero) { @('PASS', $d) } else { @('FAIL', $d) }
@@ -1884,9 +1906,9 @@ Run-Check 'session-restart-flag' {
   } finally { $env:APPDATA = $appdata }
   try {
     if ($script:main -eq [IntPtr]::Zero) { return @('FAIL', 'no main window within 5 s') }
-    $active = Wait-Until { (Get-Title $script:main) -eq "$(Split-Path $b -Leaf) - rexplorer" } 5000
+    $active = Wait-Until { (Get-Title $script:main) -eq "$(Split-Path $b -Leaf)" } 5000
     $null = Send-Command 31  # Ctrl+1
-    $first = Wait-Until { (Get-Title $script:main) -eq "$(Split-Path $a -Leaf) - rexplorer" } 3000
+    $first = Wait-Until { (Get-Title $script:main) -eq "$(Split-Path $a -Leaf)" } 3000
     # A tab switch saves the session, which is where a window registers.
     $saved = Wait-Until { (Get-Content -LiteralPath $ses -Raw) -match 'format=' } 5000
     $sb = New-Object System.Text.StringBuilder 1100; [uint32]$size = 1100; [uint32]$flags = 0
@@ -1914,7 +1936,7 @@ Run-Check 'session-damaged-settings' {
     $null = Wait-Until { $script:dlg = [W]::FindOfProcess([uint32]$script:cur.Id, '#32770'); $script:dlg -ne [IntPtr]::Zero -and (Box-Text $script:dlg) -match 'settings\.ini\.bad' } 5000
     $text = if ($script:dlg -ne [IntPtr]::Zero) { Box-Text $script:dlg } else { '' }
     if ($script:dlg -ne [IntPtr]::Zero) { $null = [W]::PostMessage($script:dlg, 0x10, [IntPtr]::Zero, [IntPtr]::Zero) }
-    $null = Wait-Until { (Get-Title $script:main) -eq 'Windows - rexplorer' } 5000
+    $null = Wait-Until { (Get-Title $script:main) -eq 'Windows' } 5000
     Stop-App $script:cur; Start-Sleep -Milliseconds 300
     $kept = [Convert]::ToBase64String([IO.File]::ReadAllBytes($ini)) -eq [Convert]::ToBase64String($bytes)
     $copy = (Test-Path "$ini.bad") -and [Convert]::ToBase64String([IO.File]::ReadAllBytes("$ini.bad")) -eq [Convert]::ToBase64String($bytes)
@@ -1928,7 +1950,7 @@ Run-Check 'session-damaged-settings' {
     Stop-App $script:cur; Start-Sleep -Milliseconds 300
     $env:APPDATA = $script:fake
     try { $null = Launch 'C:\Windows' } finally { $env:APPDATA = $appdata }
-    $null = Wait-Until { (Get-Title $script:main) -eq 'Windows - rexplorer' } 5000
+    $null = Wait-Until { (Get-Title $script:main) -eq 'Windows' } 5000
     $saved = $saved -and [IO.File]::ReadAllText($ini) -match '(?m)^compact_view=true'
     $still = [Convert]::ToBase64String([IO.File]::ReadAllBytes("$ini.bad")) -eq [Convert]::ToBase64String($bytes)
     $d = "box: '$text'; file kept=$kept; settings.ini.bad=$copy; a box on the second start=$again; title '$title'; a changed setting saved and kept by a restart=$saved, the copy still there=$still"
@@ -2129,7 +2151,7 @@ Run-Check 'explorer-args' {
   $dir = Join-Path $env:TEMP "rexplorer-smoke-args-$PID"
   New-Item -ItemType Directory -Path $dir -Force | Out-Null
   $file = Join-Path $dir 'pick.txt'; Set-Content -Path $file -Value 'x'
-  $want = "$(Split-Path $dir -Leaf) - rexplorer"
+  $want = "$(Split-Path $dir -Leaf)"
   $out = @(); $ok = $true
   try {
     # Start-App quotes the argument: "<dir>\" reaches the exe as <dir>" (the trailing-quote artefact).
@@ -2476,10 +2498,10 @@ if ($env:GITHUB_ACTIONS -eq 'true') { Run-Check 'network-places' {
     # Lists the place, or says what the app said instead.
     $go = { param($path, $leaf)
       Go-Address $path
-      $null = Wait-Until { (& $box) -ne [IntPtr]::Zero -or ((Get-Count $script:main) -gt 0 -and (Get-Title $script:main) -eq "$leaf - rexplorer") } 15000
+      $null = Wait-Until { (& $box) -ne [IntPtr]::Zero -or ((Get-Count $script:main) -gt 0 -and (Get-Title $script:main) -eq "$leaf") } 15000
       $b = & $box
       if ($b -ne [IntPtr]::Zero) { $said = (Box-Text $b).Trim() -replace '\s+', ' '; $null = [W]::PostMessage($b, 0x10, [IntPtr]::Zero, [IntPtr]::Zero); $null = Wait-Until { (& $box) -eq [IntPtr]::Zero } 3000; return "box '$said'" }
-      if ((Get-Count $script:main) -gt 0 -and (Get-Title $script:main) -eq "$leaf - rexplorer") { 'listed' } else { "not listed ($(Get-Count $script:main) items, '$(Get-Title $script:main)', status '$(Get-Status)', window enabled=$([W]::IsWindowEnabled($script:main)))" }
+      if ((Get-Count $script:main) -gt 0 -and (Get-Title $script:main) -eq "$leaf") { 'listed' } else { "not listed ($(Get-Count $script:main) items, '$(Get-Title $script:main)', status '$(Get-Status)', window enabled=$([W]::IsWindowEnabled($script:main)))" }
     }
     $share = & $go '\\localhost\C$\Windows' 'Windows'
     $used = @(Get-PSDrive -PSProvider FileSystem | ForEach-Object Name)
@@ -2545,13 +2567,13 @@ Run-Check 'network-wait' {
       $ok = $ok -and $slow -and $back
     }
     Go-Address (Join-Path $dir 'sub')
-    $landed = Wait-Until { (Get-Title $script:main) -eq 'sub - rexplorer' -and (Get-Count $script:main) -eq 1 } 5000
+    $landed = Wait-Until { (Get-Title $script:main) -eq 'sub' -and (Get-Count $script:main) -eq 1 } 5000
     # The late answers: the server stops, the loads given up fail at once.
     $silent.Stop(); $silent = $null
     $sw = [Diagnostics.Stopwatch]::StartNew(); $quiet = $true
     while ($sw.ElapsedMilliseconds -lt 5000) { if ((& $box) -ne [IntPtr]::Zero) { $quiet = $false; break }; Start-Sleep -Milliseconds 250 }
     $said = if ($quiet) { 'no error box' } else { $t = (Box-Text (& $box)).Trim() -replace '\s+', ' '; $null = [W]::PostMessage((& $box), 0x10, [IntPtr]::Zero, [IntPtr]::Zero); "error box '$t'" }
-    $still = (Get-Title $script:main) -eq 'sub - rexplorer' -and (Get-Count $script:main) -eq 1
+    $still = (Get-Title $script:main) -eq 'sub' -and (Get-Count $script:main) -eq 1
     $d = (($out.GetEnumerator() | ForEach-Object { "$($_.Key): $($_.Value)" }) -join '; ') + "; sub landed $landed; after the server stopped: $said, '$(Get-Title $script:main)', $(Get-Count $script:main) rows"
     if ($ok -and $landed -and $quiet -and $still) { @('PASS', $d) } else { @('FAIL', $d) }
   } finally { if ($silent) { $silent.Stop() }; Remove-Fresh; Remove-Item $dir -Recurse -Force -ErrorAction SilentlyContinue }
@@ -2581,8 +2603,8 @@ Run-Check 'history-stop' {
   try {
     if (-not (Launch-Fresh $root)) { return @('FAIL', 'no main window within 5 s') }
     $leaf = Split-Path $root -Leaf
-    Go-Address (Join-Path $root 'docs'); $null = Wait-Until { (Get-Title $script:main) -eq 'docs - rexplorer' } 4000
-    Go-Address (Join-Path $root 'docs\out'); $null = Wait-Until { (Get-Title $script:main) -eq 'out - rexplorer' } 4000
+    Go-Address (Join-Path $root 'docs'); $null = Wait-Until { (Get-Title $script:main) -eq 'docs' } 4000
+    Go-Address (Join-Path $root 'docs\out'); $null = Wait-Until { (Get-Title $script:main) -eq 'out' } 4000
     $at = Get-Title $script:main
     foreach ($c in 1, 1, 85) { $null = Send-Command $c }
     Start-Sleep -Milliseconds 1500
@@ -2592,7 +2614,7 @@ Run-Check 'history-stop' {
     $null = Send-Command 1; $null = Wait-Until { (Get-Title $script:main) -ne $first } 4000; Start-Sleep -Milliseconds 300
     $second = Get-Title $script:main
     $d = "on '$at'; after Back, Back, Stop: '$stayed'; Back: '$first'; Back: '$second'"
-    if ($at -eq 'out - rexplorer' -and $stayed -eq $at -and $first -eq 'docs - rexplorer' -and $second -eq "$leaf - rexplorer") { @('PASS', $d) } else { @('FAIL', $d) }
+    if ($at -eq 'out' -and $stayed -eq $at -and $first -eq 'docs' -and $second -eq "$leaf") { @('PASS', $d) } else { @('FAIL', $d) }
   } finally { Remove-Fresh; Remove-Item $root -Recurse -Force -ErrorAction SilentlyContinue }
 }
 
@@ -3041,12 +3063,21 @@ public static int Widest(uint dpi, string[] texts) {
       $k = if ($out.Contains("header$scale")) { "${scale}b" } else { $scale }
       $out["header$k"] = $g.B - $g.T; $out["row$k"] = $row.B - $row.T; $out["side$k"] = $w.R - $w.L; $out["inner$k"] = $c.R
     }
-    # The sidebar's label rectangle: 3 insets and a 16 px icon on its left, 2 insets on its right (sidebar.rs paint).
+    # Current navigation spacing: effective font em is capped at 18 DIP.
+    # The label box subtracts both outer/inner paddings, the icon and its gap
+    # (layout/spacing.rs, sidebar.rs). Test actual text-fit and round-trip,
+    # not an old fixed 220 DIP sidebar width.
+    $f100 = 10.0 * 96 / 72
+    $f225 = [Math]::Min(18.0, $f100 * 2.25)
+    $unit = [int][Math]::Floor([Math]::Min(5.0, [Math]::Max(2.0, $f225 / 4)) + 0.5)
+    $icon = [int][Math]::Floor(18.0 * $f225 / 13 + 0.5)
+    $px = { param($v) [int][Math]::Floor($v * $dpi / 96) }
     $s = { param($v) [int][Math]::Floor(($v * $dpi + 48) / 96) }
-    $out.room225 = $out.inner225 - 5 * (& $s 8) - (& $s 16)
+    $out.room225 = $out.inner225 - 5 * (& $px (2 * $unit)) - (& $px $icon)
     $out.text225 = [RexSmoke.TextLive]::Widest([uint32][Math]::Floor(($dpi * 225 + 50) / 100), @('Downloads', 'Documents'))
+    $out.min100 = & $s ([Math]::Ceiling(11 * $f100)); $out.max100 = & $s ([Math]::Ceiling(20 * $f100))
     $d = ($out.GetEnumerator() | ForEach-Object { "$($_.Key)=$($_.Value)" }) -join ' '
-    $ok = $out.header225 * 2 -ge $out.row225 -and $out.header100b -eq $out.header100 -and $out.side100 -eq (& $s 220) -and $out.side100b -eq $out.side100 -and $out.text225 -le $out.room225
+    $ok = $out.header225 * 2 -ge $out.row225 -and $out.header225 -gt $out.header100 -and $out.header100b -eq $out.header100 -and $out.row100b -eq $out.row100 -and $out.side100 -ge $out.min100 -and $out.side100 -le $out.max100 -and $out.side225 -ge $out.side100 -and $out.side100b -eq $out.side100 -and $out.text225 -le $out.room225
     if ($ok) { @('PASS', $d) } else { @('FAIL', $d) }
   } finally { Remove-Fresh; Remove-Item $dir, $file -Recurse -Force -ErrorAction SilentlyContinue }
 }
@@ -3267,7 +3298,7 @@ Run-Check 'columns-fold-menu' {
 }
 
 Run-Check 'search-open-location' {
-  # One search result's menu has "Open file location" right after Open; it opens the folder in this tab with the file
+  # The expanded menu offers "Open file location" once in the Filebox block before the Shell Open; it opens the folder in this tab with the file
   # selected, and Back returns to the results. The search the user ran with Enter is kept in searches.txt.
   $root = Join-Path $env:TEMP "rexplorer-smoke-location-$PID"
   Remove-Item $root -Recurse -Force -ErrorAction SilentlyContinue
@@ -3287,17 +3318,18 @@ Run-Check 'search-open-location' {
     # The shell's Open in the shell's language (the menu's own words follow the profile's).
     $verb = @((New-Object -ComObject Shell.Application).NameSpace((Join-Path $root 'inner')).ParseName('zqneedle1.txt').Verbs() | ForEach-Object { $_.Name.Replace('&', '') } | Where-Object { $_ })[0]
     $open = [Array]::IndexOf($e, $verb)
-    $after = $open -ge 0 -and $e.Count -gt $open + 1 -and $e[$open + 1] -eq 'Open file location'
-    $null = Menu-Pick 'Open file location'
-    $there = Wait-Until { (Get-Title $script:main) -eq 'inner - rexplorer' -and (Get-Count $script:main) -eq 2 } 5000
+    $location = [Array]::IndexOf($e, 'Open file location')
+    $offered = $location -ge 0 -and $open -gt $location -and @($e | Where-Object { $_ -eq 'Open file location' }).Count -eq 1
+    $picked = Menu-Pick 'Open file location'
+    $there = Wait-Until { (Get-Title $script:main) -eq 'inner' -and (Get-Count $script:main) -eq 2 } 5000
     Start-Sleep -Milliseconds 500
     $rows = Get-SelectedRows $list; $name = if ($rows.Count -eq 1) { [W]::ItemText($list, $rows[0]) } else { '' }
     $null = Send-Command 1
     $back = Wait-Until { (Get-Title $script:main).StartsWith('Search') -and (Get-Count $script:main) -eq 1 } 5000
     $kept = Join-Path $script:fake 'rexplorer\searches.txt'
     $file = if (Test-Path $kept) { (Get-Content $kept -Raw).Trim() } else { '<none>' }
-    $d = "menu [$($e -join ' | ')]: Open file location right after Open=$after; went to 'inner - rexplorer' with 2 rows=$there, selected '$name'; Back to the results=$back; searches.txt '$file'"
-    if ($after -and $there -and $name -eq 'zqneedle1.txt' -and $back -and $file -eq 'zqneedle1') { @('PASS', $d) } else { @('FAIL', $d) }
+    $d = "menu [$($e -join ' | ')]: Open file location in own block=$offered, picked=$picked; went to 'inner' with 2 rows=$there, selected '$name'; Back to the results=$back; searches.txt '$file'"
+    if ($offered -and $picked -and $there -and $name -eq 'zqneedle1.txt' -and $back -and $file -eq 'zqneedle1') { @('PASS', $d) } else { @('FAIL', $d) }
   } finally { Remove-Fresh; Remove-Item $root -Recurse -Force -ErrorAction SilentlyContinue }
 }
 
@@ -3507,7 +3539,7 @@ Run-Check 'suggest-scroll' {
     $null = Wait-Until { (Get-SuggestPopup) -ne [IntPtr]::Zero } 3000; Start-Sleep -Milliseconds 400
     $pop = Get-SuggestPopup; $h = @(Get-SuggestRows $pop)[0].Height
     $null = [W]::PostMessage($pop, 0x201, [IntPtr]1, [IntPtr]((([int](1 + $h * 1.5)) -shl 16) -bor 10))
-    $out.click = "went to '$(Get-Title $script:main)'=$(Wait-Until { (Get-Title $script:main) -eq 'f02 - rexplorer' } 4000)"
+    $out.click = "went to '$(Get-Title $script:main)'=$(Wait-Until { (Get-Title $script:main) -eq 'f02' } 4000)"
     $d = ($out.GetEnumerator() | ForEach-Object { "$($_.Key): $($_.Value)" }) -join '; '
     $ok = $out.open -eq 'in view 10 from f01, accessible rows 15, last 15/15' -and $out.wheel -eq 'from f04' -and $out.pgdn -eq "bar 'f10'" -and $out.click -like '*=True'
     if ($ok) { @('PASS', $d) } else { @('FAIL', $d) }
@@ -3576,7 +3608,7 @@ Run-Check 'suggest-address-keys' {
     $null = [W]::SendText($box, 0x0C, [IntPtr]::Zero, "$root\i"); $null = [W]::SendMessage($box, 0xB1, [IntPtr]($root.Length + 2), [IntPtr]($root.Length + 2))
     $null = [W]::PostMessage($box, 0x102, [IntPtr][int][char]'n', [IntPtr]::Zero); $null = Wait-Until $open 3000
     & $key 0x28; & $key 0x28; & $key 0x0D
-    $out.enter = "went to '$(Get-Title $script:main)'=$(Wait-Until { (Get-Title $script:main) -eq 'inner - rexplorer' } 4000)"
+    $out.enter = "went to '$(Get-Title $script:main)'=$(Wait-Until { (Get-Title $script:main) -eq 'inner' } 4000)"
     $d = ($out.GetEnumerator() | ForEach-Object { "$($_.Key): $($_.Value)" }) -join '; '
     $ok = $out.opened -and $out.esc -eq 'open=False focus in bar=True' -and $out.tab -eq "bar 'index' open=False focus in bar=True" -and $out.enter -like '*=True'
     if ($ok) { @('PASS', $d) } else { @('FAIL', $d) }
@@ -3609,7 +3641,7 @@ Run-Check 'suggest-click-focus' {
     $null = Wait-Until { Test-Landed $first } 4000
     Start-Sleep -Milliseconds 500
     $d = "rows [$($rows -join ', ')]; after the click and Ctrl+E: '$(Get-Title $script:main)'"
-    if (($rows -join ',') -eq 'other' -and (Get-Title $script:main) -eq 'other - rexplorer') { @('PASS', $d) } else { @('FAIL', $d) }
+    if (($rows -join ',') -eq 'other' -and (Get-Title $script:main) -eq 'other') { @('PASS', $d) } else { @('FAIL', $d) }
   } finally { Remove-Fresh; Remove-Item $root -Recurse -Force -ErrorAction SilentlyContinue }
 }
 
@@ -3636,7 +3668,7 @@ Run-Check 'suggest-exact-name' {
     $null = Wait-Until { Test-Landed $first } 4000
     $out.click = Get-Title $script:main
     $d = ($out.GetEnumerator() | ForEach-Object { "$($_.Key): $($_.Value)" }) -join '; '
-    $ok = $out.rows -eq 'per%ASTRA%,perconverted' -and $out.enter -eq 'per%ASTRA% - rexplorer' -and $out.click -eq 'per%ASTRA% - rexplorer'
+    $ok = $out.rows -eq 'per%ASTRA%,perconverted' -and $out.enter -eq 'per%ASTRA%' -and $out.click -eq 'per%ASTRA%'
     if ($ok) { @('PASS', $d) } else { @('FAIL', $d) }
   } finally { Remove-Item Env:ASTRA -ErrorAction SilentlyContinue; Remove-Fresh; Remove-Item $root -Recurse -Force -ErrorAction SilentlyContinue }
 }
@@ -3657,7 +3689,7 @@ Run-Check 'suggest-hover' {
     $null = [W]::PostMessage($script:addr, 0x100, [IntPtr]0x0D, [IntPtr]::Zero)
     $null = Wait-Until { Test-Landed $first } 4000
     $d = "rows [$($rows -join ', ')]; Enter after the pointer moved over the second: '$(Get-Title $script:main)'"
-    if (($rows -join ',') -eq 'ab,abc' -and (Get-Title $script:main) -eq 'ab - rexplorer') { @('PASS', $d) } else { @('FAIL', $d) }
+    if (($rows -join ',') -eq 'ab,abc' -and (Get-Title $script:main) -eq 'ab') { @('PASS', $d) } else { @('FAIL', $d) }
   } finally { Remove-Fresh; Remove-Item $root -Recurse -Force -ErrorAction SilentlyContinue }
 }
 
@@ -3723,13 +3755,13 @@ Run-Check 'folder-menu-tabs' {
     $orig = Get-Title $script:main
     $null = [W]::PostMessage($list, 0x7B, [IntPtr]0, [IntPtr](-1))
     if ((Wait-Menu 8000) -eq [IntPtr]::Zero) { return @('FAIL', 'no context menu for the pick') }
-    $null = Menu-Pick 'Open in new tab'
+    $picked = Menu-Pick 'Open in new tab'
     Start-Sleep -Milliseconds 800
     $stayed = (Get-Title $script:main) -eq $orig
     $null = Send-Command 12
-    $tab = Wait-Until { (Get-Title $script:main) -eq 'subfolder - rexplorer' } 3000
-    $d = "$($seen -join '; '); Open in new tab: stayed on '$orig'=$stayed, Ctrl+Tab -> '$(Get-Title $script:main)'=$tab"
-    if ($stayed -and $tab) { @('PASS', $d) } else { @('FAIL', $d) }
+    $tab = Wait-Until { (Get-Title $script:main) -eq 'subfolder' } 3000
+    $d = "$($seen -join '; '); Open in new tab: picked=$picked, stayed on '$orig'=$stayed, Ctrl+Tab -> '$(Get-Title $script:main)'=$tab"
+    if ($picked -and $stayed -and $tab) { @('PASS', $d) } else { @('FAIL', $d) }
   } finally { Remove-Fresh; Remove-Item $dir -Recurse -Force -ErrorAction SilentlyContinue }
 }
 
@@ -4247,11 +4279,13 @@ Run-Check 'folder-view-reset' {
     $second = $script:second; $m2 = $script:main
     $null = Wait-Until { (Get-Count $m2) -eq 6 } 5000
     $script:cur = $first; $script:main = $m1
-    $null = Send-Command 52
+    $null = Send-Command 91  # CMD_VIEW_SETTINGS
     $script:dlg = [IntPtr]::Zero
     $null = Wait-Until { $script:dlg = [W]::VisibleOfProcess([uint32]$first.Id, 'RexFolderOptions'); $script:dlg -ne [IntPtr]::Zero } 5000
     if ($script:dlg -eq [IntPtr]::Zero) { return @('FAIL', 'Folder options did not open') }
-    $null = [W]::PostMessage($script:dlg, 0x111, [IntPtr]135, [IntPtr]::Zero)  # ID_RESET_FOLDERS
+    $resetButton = [W]::GetDlgItem($script:dlg, 135)  # ID_RESET_FOLDERS
+    if ($resetButton -eq [IntPtr]::Zero -or -not [W]::IsWindowVisible($resetButton) -or -not [W]::IsWindowEnabled($resetButton)) { return @('FAIL', 'Views Reset Folders button missing, hidden or disabled') }
+    $null = [W]::PostMessage($resetButton, 0xF5, [IntPtr]::Zero, [IntPtr]::Zero)  # BM_CLICK
     $script:box = [IntPtr]::Zero
     $null = Wait-Until { $script:box = [W]::VisibleOfProcess([uint32]$first.Id, '#32770'); $script:box -ne [IntPtr]::Zero } 5000
     $asked = $script:box -ne [IntPtr]::Zero
@@ -4392,21 +4426,28 @@ Run-Check 'cloud-marks' {
 }
 
 Run-Check 'folder-options-expand' {
-  # Folder options > View lists "Expand to open folder" last; End + Space + OK writes expand_to_folder.
+  # Settings > Views: the native Expand to open folder checkbox (ID 142).
+  # Verify the actual before/after check state, then commit the opposite value.
   try {
     if (-not (Launch-Fresh 'C:\Windows')) { return @('FAIL', 'no main window within 5 s') }
-    $null = Send-Command 52  # CMD_FOLDER_OPTIONS
+    $null = Send-Command 91  # CMD_VIEW_SETTINGS
     $script:dlg = [IntPtr]::Zero
     $null = Wait-Until { $script:dlg = [W]::VisibleOfProcess([uint32]$script:cur.Id, 'RexFolderOptions'); $script:dlg -ne [IntPtr]::Zero } 5000
-    if ($script:dlg -eq [IntPtr]::Zero) { return @('FAIL', 'Folder options did not open') }
-    $opts = [Tree]::Find($script:dlg, 'RexOptList')
-    foreach ($k in 0x23, 0x20) { $null = [W]::SendMessage($opts, 0x100, [IntPtr]$k, [IntPtr]::Zero) }  # End, Space
-    $null = [W]::PostMessage($script:dlg, 0x111, [IntPtr]1, [IntPtr]::Zero)  # IDOK
+    if ($script:dlg -eq [IntPtr]::Zero) { return @('FAIL', 'Settings did not open') }
+    $opts = [W]::GetDlgItem($script:dlg, 142)
+    if ($opts -eq [IntPtr]::Zero -or -not [W]::IsWindowVisible($opts) -or -not [W]::IsWindowEnabled($opts)) { return @('FAIL', 'Views checkbox Expand to open folder missing, hidden or disabled') }
+    $before = [int][W]::SendMessage($opts, 0xF0, [IntPtr]::Zero, [IntPtr]::Zero) # BM_GETCHECK
+    if ($before -notin 0, 1) { return @('FAIL', "unexpected checkbox state $before") }
+    $want = 1 - $before
+    $null = [W]::PostMessage($opts, 0xF5, [IntPtr]::Zero, [IntPtr]::Zero) # BM_CLICK
+    $toggled = Wait-Until { [int][W]::SendMessage($opts, 0xF0, [IntPtr]::Zero, [IntPtr]::Zero) -eq $want } 2000
+    $null = [W]::PostMessage($script:dlg, 0x111, [IntPtr]1, [IntPtr]::Zero) # IDOK
     $closed = Wait-Until { [W]::VisibleOfProcess([uint32]$script:cur.Id, 'RexFolderOptions') -eq [IntPtr]::Zero } 3000
     $ini = Get-Content -Raw (Join-Path $script:fake 'rexplorer\settings.ini')
-    $key = [regex]::Match($ini, '(?m)^expand_to_folder=\w+').Value
-    $d = "End, Space, OK (closed=$closed) wrote '$key'"
-    if ($key) { @('PASS', $d) } else { @('FAIL', "$d; settings.ini: $($ini -replace '\r?\n', ' | ')") }
+    $key = [regex]::Match($ini, '(?m)^expand_to_folder=(true|false)\s*$').Groups[1].Value
+    $expected = if ($want -eq 1) { 'true' } else { 'false' }
+    $d = "Views checkbox $before -> $want (toggled=$toggled), OK (closed=$closed) wrote '$key' (want '$expected')"
+    if ($toggled -and $closed -and $key -eq $expected) { @('PASS', $d) } else { @('FAIL', "$d; settings.ini: $($ini -replace '\r?\n', ' | ')") }
   } finally { Remove-Fresh }
 }
 
@@ -4847,7 +4888,7 @@ function Test-Apart($r1, $r2) { $r1.R -le $r2.L -or $r2.R -le $r1.L -or $r1.B -l
 # The rows of every list on screen, as one flat list.
 function Get-ShownRows { $s = Get-ShownLists; , @(foreach ($h in $s) { $r = Get-AccRows $h; $r }) }
 function Get-ShownLists { $l = Get-DualLists; , @($l | Where-Object { $_ -ne [IntPtr]::Zero -and [W]::IsWindowVisible($_) }) }
-function Test-Titled($dir) { Wait-Until { (Get-Title $script:main) -like "$(Split-Path $dir -Leaf) -*" } 3000 }
+function Test-Titled($dir) { Wait-Until { (Get-Title $script:main) -eq (Split-Path $dir -Leaf) } 3000 }
 
 # Window-bound routing: each list shows its own folder to a screen reader; F6 (CMD_FOCUS_NEXT 57) into the second list
 # makes the address bar and title follow it, Focus other pane (CMD_FOCUS_OTHER_PANE 105) brings them back; a drag over the second list
@@ -5377,7 +5418,7 @@ Run-Check 'dual-units' {
     $pop = Type-Address "$b\o" 't'
     $sugg = if ($pop -ne [IntPtr]::Zero) { @(Get-SuggestRows $pop | ForEach-Object { Split-Path $_.Name -Leaf }) -join ',' } else { '' }
     if ($pop -ne [IntPtr]::Zero) { Click-SuggestRow $pop 0 }
-    $there = Wait-Until { (Get-Title $script:main) -eq 'other - rexplorer' } 4000
+    $there = Wait-Until { (Get-Title $script:main) -eq 'other' } 4000
     $same = ((& $rowsOf 0) -join ',') -eq $other
     $d += "4c suggestion [$sugg] clicked -> '$(Get-Title $script:main)', first list unchanged=$same"
     $ok = $ok -and $sugg -eq 'other' -and $there -and $same
@@ -5386,7 +5427,7 @@ Run-Check 'dual-units' {
     $boxText = { $t = (Box-Text $script:dlg).Trim() -replace '\s+', ' '; $null = [W]::PostMessage($script:dlg, 0x10, [IntPtr]::Zero, [IntPtr]::Zero); $null = Wait-Until { [W]::FindOfProcess([uint32]$script:cur.Id, '#32770') -eq [IntPtr]::Zero } 3000; $t }
     $null = Send-Command 105; $null = Test-Titled $a
     Select-Rows $l[0] @('a1.txt') 'a1.txt'; $null = Send-Command 43; Start-Sleep -Milliseconds 300
-    $null = Send-Command 105; $null = Wait-Until { (Get-Title $script:main) -eq 'other - rexplorer' } 2000
+    $null = Send-Command 105; $null = Wait-Until { (Get-Title $script:main) -eq 'other' } 2000
     $null = Send-Command 44
     $pasted = Wait-Until $box 15000; $pt = if ($pasted) { & $boxText } else { '' }
     $null = Send-Command 105; $null = Test-Titled $a

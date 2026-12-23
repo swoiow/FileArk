@@ -60,25 +60,27 @@ under MIT; the MIT text is below. CI fails when this table and `Cargo.lock` disa
 |---|---|---|---|
 | `aho-corasick` | 1.1.5 | Unlicense OR MIT | Copyright (c) 2015 Andrew Gallant |
 | `bitflags` | 2.13.2 | MIT OR Apache-2.0 | Copyright (c) 2014 The Rust Project Developers |
-| `libc` | 0.2.190 | MIT OR Apache-2.0 | Copyright (c) The Rust Project Developers |
-| `memchr` | 2.8.3 | Unlicense OR MIT | Copyright (c) 2015 Andrew Gallant |
-| `regex` | 1.13.1 | MIT OR Apache-2.0 | Copyright (c) 2014 The Rust Project Developers |
-| `regex-automata` | 0.4.18 | MIT OR Apache-2.0 | Copyright (c) 2014 The Rust Project Developers |
+| `libc` | 0.2.192 | MIT OR Apache-2.0 | Copyright (c) The Rust Project Developers |
+| `memchr` | 2.8.4 | Unlicense OR MIT | Copyright (c) 2015 Andrew Gallant |
+| `regex` | 1.13.2 | MIT OR Apache-2.0 | Copyright (c) 2014 The Rust Project Developers |
+| `regex-automata` | 0.4.19 | MIT OR Apache-2.0 | Copyright (c) 2014 The Rust Project Developers |
 | `regex-lite` | 0.1.9 | MIT OR Apache-2.0 | Copyright (c) 2014 The Rust Project Developers |
-| `regex-syntax` | 0.8.11 | MIT OR Apache-2.0 | Copyright (c) 2014 The Rust Project Developers |
+| `regex-syntax` | 0.8.12 | MIT OR Apache-2.0 | Copyright (c) 2014 The Rust Project Developers |
 | `unrar-ng` | 0.7.7, modified: built from `vendor/unrar-ng` with one fix (`VENDORED.md` there) | MIT OR Apache-2.0 | The unrar.rs authors (Danyel Bayraktar, vjoki, ttys3) |
 | `unrar-ng-sys` | 0.7.7 | MIT OR Apache-2.0 (bindings; libunrar as above) | The unrar.rs authors (Danyel Bayraktar, ttys3) |
 | `widestring` | 1.2.1 | MIT OR Apache-2.0 | The widestring-rs authors |
 | `winapi` | 0.3.9 | MIT OR Apache-2.0 | Copyright (c) 2015-2018 The winapi-rs Developers |
-| `windows` | 0.62.2 | MIT OR Apache-2.0 | Copyright (c) Microsoft Corporation |
-| `windows-collections` | 0.3.2 | MIT OR Apache-2.0 | Copyright (c) Microsoft Corporation |
-| `windows-core` | 0.62.2 | MIT OR Apache-2.0 | Copyright (c) Microsoft Corporation |
-| `windows-future` | 0.3.2 | MIT OR Apache-2.0 | Copyright (c) Microsoft Corporation |
-| `windows-link` | 0.2.1 | MIT OR Apache-2.0 | Copyright (c) Microsoft Corporation |
-| `windows-numerics` | 0.3.1 | MIT OR Apache-2.0 | Copyright (c) Microsoft Corporation |
-| `windows-result` | 0.4.1 | MIT OR Apache-2.0 | Copyright (c) Microsoft Corporation |
-| `windows-strings` | 0.5.1 | MIT OR Apache-2.0 | Copyright (c) Microsoft Corporation |
-| `windows-threading` | 0.2.1 | MIT OR Apache-2.0 | Copyright (c) Microsoft Corporation |
+| `windows` | 0.101.0 | MIT OR Apache-2.0 | Copyright (c) Microsoft Corporation |
+| `windows-collections` | 0.101.0 | MIT OR Apache-2.0 | Copyright (c) Microsoft Corporation |
+| `windows-core` | 0.101.0 | MIT OR Apache-2.0 | Copyright (c) Microsoft Corporation |
+| `windows-future` | 0.101.0 | MIT OR Apache-2.0 | Copyright (c) Microsoft Corporation |
+| `windows-link` | 0.101.0 | MIT OR Apache-2.0 | Copyright (c) Microsoft Corporation |
+| `windows-numerics` | 0.101.0 | MIT OR Apache-2.0 | Copyright (c) Microsoft Corporation |
+| `windows-reference` | 0.101.0 | MIT OR Apache-2.0 | Copyright (c) Microsoft Corporation |
+| `windows-result` | 0.101.0 | MIT OR Apache-2.0 | Copyright (c) Microsoft Corporation |
+| `windows-strings` | 0.101.0 | MIT OR Apache-2.0 | Copyright (c) Microsoft Corporation |
+| `windows-threading` | 0.101.0 | MIT OR Apache-2.0 | Copyright (c) Microsoft Corporation |
+| `windows-time` | 0.101.0 | MIT OR Apache-2.0 | Copyright (c) Microsoft Corporation |
 
 Used only while building, not part of the exe: `cc`, `find-msvc-tools`, `shlex` (compile libunrar), and the
 macro crates `windows-implement`, `windows-interface`, `proc-macro2`, `quote`, `syn`, `unicode-ident`. All are

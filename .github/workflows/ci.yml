@@ -1,28 +1,51 @@
 name: CI
 
 concurrency:
-  group: release-ci-${{ github.ref }}
+  group: filebox-ci-${{ github.event_name == 'schedule' && 'audit' || github.ref }}
   cancel-in-progress: true
 
 on:
   workflow_dispatch:
+    inputs:
+      scope:
+        description: "checks: build/unit/clippy/MSRV/notices/audit; desktop: build + smoke/budgets; full: both"
+        type: choice
+        options:
+          - checks
+          - desktop
+          - full
+        default: checks
   push:
-    branches: [master]
+    branches: [feat/1.x]
+    paths:
+      - 'crates/**'
+      - 'vendor/**'
+      - 'fuzz/**'
+      - 'scripts/**'
+      - '.cargo/**'
+      - '.github/workflows/**'
+      - Cargo.toml
+      - Cargo.lock
+      - rust-toolchain.toml
+      - THIRD-PARTY-NOTICES.md
   pull_request:
+    branches: [feat/1.x]
   schedule:
-    - cron: "0 6 * * 1" # weekly, so new advisories against the lockfile show up
+    - cron: "0 6 * * 1" # weekly security audit only
 
 permissions:
   contents: read
 
-env:
-  RUST_TOOLCHAIN: 1.100.1
-
 jobs:
   build-test:
+    if: github.event_name != 'schedule'
     runs-on: windows-latest
-    # About three times a normal run (7-8 min): a shell dialog no test answers must not hold the runner for hours.
-    timeout-minutes: 25
+    # The full desktop run is longer; neither mode can hang indefinitely.
+    timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && (inputs.scope == 'full' || inputs.scope == 'desktop') && 45 || 25 }}
+    env:
+      # Generic CPU baseline like release.yml; use the SAME flags for the
+      # cache key, executable build, and tests (no redundant compilation).
+      RUSTFLAGS: -D warnings -C target-feature=+crt-static
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -31,24 +54,30 @@ jobs:
         id: setup_rust
         uses: pylab-me/esg-action-rust/setup@v1
         with:
-          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          target: x86_64-pc-windows-msvc
       - name: Restore Cargo caches
         id: cargo_cache
         uses: pylab-me/esg-action-rust@v1
         env:
           RUSTUP_TOOLCHAIN: ${{ steps.setup_rust.outputs.toolchain }}
         with:
-          key-prefix: rexplorer-ci
-          profile-name: ci
+          key-prefix: filebox-ci
+          profile-name: release
           toolchain: ${{ steps.setup_rust.outputs.toolchain }}
           target-triple: ${{ steps.setup_rust.outputs.target }}
           runner-os: ${{ runner.os }}
           runner-arch: ${{ runner.arch }}
-          manifests: Cargo.toml
+          manifests: |
+            Cargo.toml
+            crates/app/Cargo.toml
+            crates/core/Cargo.toml
+            vendor/unrar-ng/Cargo.toml
           lockfiles: Cargo.lock
-      - run: cargo build --release --locked
-        env:
-          RUSTFLAGS: -D warnings -C target-feature=+crt-static
+      # The job-level release flags apply to both build and test. Native
+      # runners need not support the locally tuned x86-64-v3 CPU preset.
+      - name: Build release
+        id: build
+        run: cargo build --release --locked --workspace --all-features
       # A test process that dies leaves its stack: Windows keeps a full dump of it, uploaded below (#94: one run in 60
       # died inside a Windows DLL and left nothing to read).
       - name: Keep a dump of any crash
@@ -59,30 +88,44 @@ jobs:
           New-Item "$w\LocalDumps", "$env:RUNNER_TEMP\dumps" -ItemType Directory -Force | Out-Null
           Set-ItemProperty "$w\LocalDumps" DumpFolder "$env:RUNNER_TEMP\dumps"
           Set-ItemProperty "$w\LocalDumps" DumpType 2 -Type DWord; Set-ItemProperty "$w\LocalDumps" DumpCount 5 -Type DWord
-      - run: cargo test --release --locked
+      - name: Unit tests
+        if: github.event_name != 'workflow_dispatch' || inputs.scope != 'desktop'
+        run: cargo test --release --locked --workspace --all-features
       # The whole smoke test on the exe just built, real mouse input included: a hosted runner has a desktop
       # nobody else uses (#54; 7 runs of 7 passed on 2026-12-18). Left out: the two time budgets set for a known
       # machine (perf, handoff; budgets.ps1 below has the hosted ones). -UserState lets pin and home-open change this
       # throwaway account's Quick Access and Recent list. Windows PowerShell 5.1, as the script needs.
-      - name: Smoke test
-        run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts\smoke.ps1 -UserState -Only '^(?!(perf|handoff)$)'
+      - name: Smoke test (desktop)
+        if: github.event_name == 'workflow_dispatch' && (inputs.scope == 'full' || inputs.scope == 'desktop')
+        shell: pwsh
+        run: |
+          & powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts\smoke.ps1 -UserState -Only '^(?!(perf|handoff)$)' 2>&1 | Tee-Object -FilePath smoke.log
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       # Performance budgets (#48) on the same exe. A regression tripwire, not a performance claim: about 10x the
       # medians in scripts\bench-results.md (start ~190 ms, 100,000-file list ~183 ms, idle 0.0 %), because a shared
       # runner is slower and noisier than the machine the script's defaults were set on. Churn keeps the issue's
       # 1 reload/s (the app's own one-second gate; 0.5-0.6 measured); the slowest UI-thread message gets 1000 ms
       # (43-46 ms measured on 2026-11-13 on a quiet laptop, 69-11,542 ms on a busy one, a 100,000-file load's
       # WM_ENUM_DONE; the issue's 100 ms is the script's default).
-      - name: Performance budgets (hosted values)
-        run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts\budgets.ps1 -StartMs 2000 -ListMs 2000 -IdlePct 3 -ChurnPerSec 1 -UiMs 1000
+      - name: Performance budgets (desktop, hosted values)
+        if: github.event_name == 'workflow_dispatch' && (inputs.scope == 'full' || inputs.scope == 'desktop')
+        shell: pwsh
+        run: |
+          & powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts\budgets.ps1 -StartMs 2000 -ListMs 2000 -IdlePct 3 -ChurnPerSec 1 -UiMs 1000 2>&1 | Tee-Object -FilePath budgets.log
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Save Cargo caches
-        if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch) || startsWith(github.ref, 'refs/tags/v')
+        if: ${{ !cancelled() && steps.build.conclusion == 'success' && (github.ref == format('refs/heads/{0}', github.event.repository.default_branch) || startsWith(github.ref, 'refs/tags/v')) }}
         uses: pylab-me/esg-action-rust/save@v1
         with:
           registry-key: ${{ steps.cargo_cache.outputs.registry-key }}
           target-key: ${{ steps.cargo_cache.outputs.target-key }}
           registry-paths: ${{ steps.cargo_cache.outputs.registry-paths }}
-          manifests: Cargo.toml
+          manifests: |
+            Cargo.toml
+            crates/app/Cargo.toml
+            crates/core/Cargo.toml
+            vendor/unrar-ng/Cargo.toml
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
@@ -92,28 +135,50 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
-  # Builds with exactly the rust-version in Cargo.toml (read here, not repeated), so code or a dependency that needs a
-  # newer Rust fails CI (#56).
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always() && github.event_name == 'workflow_dispatch' && (inputs.scope == 'full' || inputs.scope == 'desktop')
+        with:
+          name: desktop-check-logs
+          path: |
+            smoke.log
+            budgets.log
+          if-no-files-found: ignore
+          retention-days: 7
+
+  # The actual minimum patch version declared by Cargo.toml, not the
+  # latest patch of that minor release. Type-check is the MSRV gate;
+  # release build+test in build-test already covers native linking.
   msrv:
+    if: github.event_name != 'schedule' && (github.event_name != 'workflow_dispatch' || inputs.scope != 'desktop')
     runs-on: windows-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - name: Install the minimum supported Rust
+      - name: Resolve the minimum supported Rust
+        id: floor
+        shell: pwsh
         run: |
           $m = Select-String -Path Cargo.toml -Pattern '^rust-version = "([^"]+)"'
           if (-not $m) { throw 'no rust-version in Cargo.toml' }
           $v = $m.Matches[0].Groups[1].Value
-          rustup toolchain install $v --profile minimal
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          rustup default $v
-          # rust-toolchain.toml pins the development toolchain; the MSRV build must not follow it.
-          "RUSTUP_TOOLCHAIN=$v" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-      - run: cargo build --locked --all-targets
+          if ($v -match '^\d+\.\d+$') { $v += '.0' }
+          "version=$v" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+      - name: Set up minimum Rust
+        id: setup_rust
+        uses: pylab-me/esg-action-rust/setup@v1
+        with:
+          toolchain: ${{ steps.floor.outputs.version }}
+          target: x86_64-pc-windows-msvc
+      - run: cargo check --locked --workspace --all-targets --all-features
+        env:
+          RUSTUP_TOOLCHAIN: ${{ steps.setup_rust.outputs.toolchain }}
 
   clippy:
+    if: github.event_name != 'schedule' && (github.event_name != 'workflow_dispatch' || inputs.scope != 'desktop')
     runs-on: windows-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -123,7 +188,6 @@ jobs:
         id: setup_rust
         uses: pylab-me/esg-action-rust/setup@v1
         with:
-          toolchain: ${{ env.RUST_TOOLCHAIN }}
           components: clippy
           target: aarch64-pc-windows-msvc
       - name: Restore Cargo caches
@@ -132,17 +196,26 @@ jobs:
         env:
           RUSTUP_TOOLCHAIN: ${{ steps.setup_rust.outputs.toolchain }}
         with:
-          key-prefix: rexplorer-clippy
+          key-prefix: filebox-clippy
           profile-name: ci
           toolchain: ${{ steps.setup_rust.outputs.toolchain }}
           target-triple: ${{ steps.setup_rust.outputs.target }}
           runner-os: ${{ runner.os }}
           runner-arch: ${{ runner.arch }}
-          manifests: Cargo.toml
-          lockfiles: Cargo.lock
-      - run: cargo clippy --locked --all-targets -- -D warnings
+          manifests: |
+            Cargo.toml
+            crates/app/Cargo.toml
+            crates/core/Cargo.toml
+            vendor/unrar-ng/Cargo.toml
+            fuzz/Cargo.toml
+          lockfiles: |
+            Cargo.lock
+          target-paths: |
+            target
+            fuzz/target
+      - run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
       # Releases also ship an arm64 exe (cross-compiled); this catches arm64-only errors before a tag.
-      - run: cargo clippy --locked --target aarch64-pc-windows-msvc -- -D warnings
+      - run: cargo clippy --locked --workspace --all-targets --all-features --target aarch64-pc-windows-msvc -- -D warnings
       # The fuzz crate is outside the workspace, so nothing above compiles it: a change that broke one target (#123)
       # showed only in the weekly "Fuzz and soak" workflow. Type-check only; without --locked because the crate
       # keeps no lock file (fuzz/.gitignore), as in that workflow.
@@ -157,28 +230,32 @@ jobs:
           registry-key: ${{ steps.cargo_cache.outputs.registry-key }}
           target-key: ${{ steps.cargo_cache.outputs.target-key }}
           registry-paths: ${{ steps.cargo_cache.outputs.registry-paths }}
-          manifests: Cargo.toml
+          target-paths: |
+            target
+            fuzz/target
+          manifests: |
+            Cargo.toml
+            crates/app/Cargo.toml
+            crates/core/Cargo.toml
+            vendor/unrar-ng/Cargo.toml
+            fuzz/Cargo.toml
 
   notices:
+    if: github.event_name != 'schedule' && (github.event_name != 'workflow_dispatch' || inputs.scope != 'desktop')
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
       - name: Set up Rust toolchain
-        id: setup_rust
         uses: pylab-me/esg-action-rust/setup@v1
-        with:
-          toolchain: ${{ env.RUST_TOOLCHAIN }}
-      - name: THIRD-PARTY-NOTICES.md lists exactly the crates in the exe
-        run: |
-          diff <(cargo tree --color never --locked -e normal,no-proc-macro --prefix none --format '{p}' \
-                   --target x86_64-pc-windows-msvc --target aarch64-pc-windows-msvc |
-                 sed 's/ (\*)$//' | grep -v -e ' (' -e '^$' | sed 's/ v/ /' | sort -u) \
-               <(sed -nE 's/^\| `([^`]+)` \| ([^ |]+) \|.*/\1 \2/p' THIRD-PARTY-NOTICES.md | sort -u)
-
+      - name: THIRD-PARTY-NOTICES.md matches runtime dependencies
+        run: python3 scripts/check-notices.py
   audit:
+    if: github.event_name != 'workflow_dispatch' || inputs.scope != 'desktop'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:

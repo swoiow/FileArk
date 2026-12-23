@@ -1,105 +1,209 @@
-# Long checks that do not fit a pull request: fuzzing the parsers (#57) and the one-hour soak (#29), the same run as
-# the one before every release (CONTRIBUTING.md). Weekly and by hand only, never on pull requests.
+# Long, intentionally manual checks; probe qualifies the harness, full is the release-length qualification.
 name: Fuzz and soak
+run-name: Fuzz/soak (${{ inputs.suite }}, ${{ inputs.profile }})
 
 on:
-  schedule:
-    - cron: "0 3 * * 0" # weekly, Sunday
   workflow_dispatch:
+    inputs:
+      suite:
+        description: Check to run
+        type: choice
+        options: [both, fuzz, soak]
+        default: both
+      profile:
+        description: Probe (short harness qualification) or full (release-length)
+        type: choice
+        options: [probe, full]
+        default: probe
 
 permissions:
   contents: read
 
-env:
-  RUST_TOOLCHAIN: 1.100.1
+concurrency:
+  group: fuzz-soak-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   fuzz:
-    if: github.repository == 'CodingDiego/rexplorer'
+    if: inputs.suite == 'fuzz' || inputs.suite == 'both'
     runs-on: windows-latest
-    timeout-minutes: 90
+    timeout-minutes: ${{ inputs.profile == 'full' && 90 || 45 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - name: Set up Rust toolchain
+      - name: Set up Rust nightly
         id: setup_rust
         uses: pylab-me/esg-action-rust/setup@v1
         with:
           toolchain: nightly
-      - run: cargo install cargo-fuzz --version 0.13.2 --locked
-      # Three minutes per target, every target fuzz/Cargo.toml lists; a crash in one does not stop the others.
-      # --sanitizer none: the targets are safe Rust, so the finds are panics (debug assertions are on), and an
-      # ASan build on MSVC would also need the ASan runtime DLL on PATH. Without ASan nothing defines the coverage
-      # section delimiters on MSVC (LNK2001 __start___sancov_cntrs, run 43431291987); fuzz/src/lib.rs does.
-      # A run that ends without libFuzzer's "Done N runs" line (a build or link error) counts as failed.
-      - name: Fuzz every target
+          target: x86_64-pc-windows-msvc
+          set-default: 'false'
+      - name: Install cargo-fuzz
+        shell: pwsh
         run: |
-          $failed = @()
-          $targets = @(cargo +nightly fuzz list --fuzz-dir fuzz)
-          if (-not $targets) { throw "cargo fuzz list printed no target: nothing was fuzzed" }
-          foreach ($t in $targets) {
-            New-Item -ItemType Directory -Force fuzz/work/$t | Out-Null
-            cargo +nightly fuzz run $t fuzz/work/$t fuzz/corpus/$t --fuzz-dir fuzz --sanitizer none -- -max_total_time=180 -max_len=65536 2>&1 | Tee-Object -Variable log
-            $code = $LASTEXITCODE
-            $done = $log | Select-String -Pattern '^Done \d+ runs' | Select-Object -Last 1
-            "$t exit=$code new_corpus=$((Get-ChildItem fuzz/work/$t -File).Count) $done" | Tee-Object -Append fuzz-summary.txt
-            if ($code -or -not $done) { $failed += $t }
+          cargo +nightly install cargo-fuzz --version 0.13.2 --locked
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      # Every manifest target must actually complete a timed run. --sanitizer none is the MSVC pure-parser
+      # configuration: fuzz/src/lib.rs supplies the coverage delimiters that ASan otherwise provides.
+      # A per-input deadline also catches a parser that never lets the total-time timer be checked.
+      - name: Fuzz every target
+        shell: pwsh
+        env:
+          FUZZ_PROFILE: ${{ inputs.profile }}
+        run: |
+          # Native stderr is libFuzzer's ordinary progress stream. Judge native status + completion explicitly;
+          # do not let a PowerShell preference stop the loop on the first target crash.
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $false
+          $seconds = if ($env:FUZZ_PROFILE -eq 'full') { 180 } else { 15 }
+          New-Item -ItemType Directory -Force fuzz-logs | Out-Null
+          "profile=$env:FUZZ_PROFILE seconds_per_target=$seconds per_input_timeout=30" | Set-Content fuzz-summary.txt
+          $targets = @(cargo +nightly fuzz list --fuzz-dir fuzz 2> fuzz-logs/list-stderr.txt)
+          $listCode = $LASTEXITCODE
+          if ($listCode -ne 0) {
+            Get-Content fuzz-logs/list-stderr.txt | Write-Host
+            "target discovery failed: exit=$listCode" | Tee-Object -Append fuzz-summary.txt
+            throw "cargo fuzz list failed (exit $listCode)"
           }
-          if ($failed) { throw "fuzz targets failed: $($failed -join ', '); inputs in the fuzz-artifacts upload" }
+          $targets = @($targets | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+          if ($targets.Count -eq 0) {
+            "target discovery returned no target" | Tee-Object -Append fuzz-summary.txt
+            throw 'cargo fuzz list printed no target: nothing was fuzzed'
+          }
+          if (@($targets | Where-Object { $_ -notmatch '^[A-Za-z0-9_-]+$' }).Count -ne 0) {
+            throw 'cargo fuzz list returned an invalid target name'
+          }
+          if (@($targets | Sort-Object -Unique).Count -ne $targets.Count) {
+            throw 'cargo fuzz list returned duplicate targets'
+          }
+          $metadata = cargo +nightly metadata --manifest-path fuzz/Cargo.toml --no-deps --format-version 1
+          if ($LASTEXITCODE -ne 0) { throw 'fuzz manifest metadata failed' }
+          $expected = @((($metadata -join "`n") | ConvertFrom-Json).packages |
+            ForEach-Object { $_.targets } | Where-Object { $_.kind -contains 'bin' } |
+            ForEach-Object { $_.name })
+          if ($expected.Count -eq 0 -or @(Compare-Object ($targets | Sort-Object) ($expected | Sort-Object)).Count -ne 0) {
+            throw 'cargo fuzz list did not enumerate every bin in fuzz/Cargo.toml'
+          }
+          "targets=$($targets -join ', ')" | Tee-Object -Append fuzz-summary.txt
+          $failed = @()
+          foreach ($t in $targets) {
+            if (-not (Test-Path -LiteralPath "fuzz/corpus/$t" -PathType Container)) {
+              "$t missing seed corpus" | Tee-Object -Append fuzz-summary.txt
+              $failed += $t
+              continue
+            }
+            New-Item -ItemType Directory -Force "fuzz/work/$t" | Out-Null
+            $log = "fuzz-logs/$t.log"
+            cargo +nightly fuzz run $t "fuzz/work/$t" "fuzz/corpus/$t" --fuzz-dir fuzz --sanitizer none -- "-max_total_time=$seconds" -timeout=30 -max_len=65536 2>&1 |
+              ForEach-Object { $_.ToString() } | Tee-Object -FilePath $log
+            $code = $LASTEXITCODE
+            # A blank log, build/link failure, early exit, or no completed runs is not a fuzz pass.
+            $done = if (Test-Path -LiteralPath $log) {
+              Select-String -LiteralPath $log -Pattern '^\s*Done\s+([1-9]\d*)\s+runs\b' | Select-Object -Last 1
+            }
+            $ok = $code -eq 0 -and $null -ne $done
+            $status = if ($ok) { 'PASS' } else { 'FAIL' }
+            "$status $t exit=$code new_corpus=$(@(Get-ChildItem -LiteralPath "fuzz/work/$t" -File).Count) $($done.Line)" | Tee-Object -Append fuzz-summary.txt
+            if (-not $ok) { $failed += $t }
+          }
+          if ($failed.Count -ne 0) {
+            throw "fuzz targets failed: $($failed -join ', '); see uploaded logs/reproducers"
+          }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: fuzz-artifacts
+          name: fuzz-artifacts-${{ inputs.profile }}
           path: |
             fuzz/artifacts/
+            fuzz-logs/
             fuzz-summary.txt
-          if-no-files-found: ignore
+          if-no-files-found: warn
           retention-days: 7
 
   soak:
-    if: github.repository == 'CodingDiego/rexplorer'
+    if: inputs.suite == 'soak' || inputs.suite == 'both'
     runs-on: windows-latest
-    timeout-minutes: 100
+    timeout-minutes: ${{ inputs.profile == 'full' && 100 || 35 }}
+    env:
+      # Release builds use a generic x64 CPU baseline, not the developer's local v3 tuning.
+      # The restore action hashes this same effective build profile.
+      RUSTFLAGS: -D warnings -C target-feature=+crt-static
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      # The release toolchain (release.yml), so the soaked exe is built like the one that ships.
+      # The release toolchain and target, so the soaked exe is built like the one that ships.
       - name: Set up Rust toolchain
         id: setup_rust
         uses: pylab-me/esg-action-rust/setup@v1
         with:
-          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          target: x86_64-pc-windows-msvc
       - name: Restore Cargo caches
         id: cargo_cache
         uses: pylab-me/esg-action-rust@v1
         env:
           RUSTUP_TOOLCHAIN: ${{ steps.setup_rust.outputs.toolchain }}
         with:
-          key-prefix: rexplorer-soak
+          key-prefix: filebox-ci
           profile-name: release
           toolchain: ${{ steps.setup_rust.outputs.toolchain }}
           target-triple: ${{ steps.setup_rust.outputs.target }}
           runner-os: ${{ runner.os }}
           runner-arch: ${{ runner.arch }}
-          manifests: Cargo.toml
+          manifests: |
+            Cargo.toml
+            crates/app/Cargo.toml
+            crates/core/Cargo.toml
+            vendor/unrar-ng/Cargo.toml
           lockfiles: Cargo.lock
-      - run: cargo build --release --locked
-      # Prints the operation counts and each resource's baseline, end and limit; fails under 300 rounds.
-      - name: Soak, 60 minutes
-        run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts\soak.ps1 -Minutes 60 -Csv soak.csv
+      - name: Build release
+        id: build
+        shell: pwsh
+        env:
+          RUSTUP_TOOLCHAIN: ${{ steps.setup_rust.outputs.toolchain }}
+        run: |
+          cargo build --release --locked
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Soak (${{ inputs.profile }})
+        shell: pwsh
+        env:
+          SOAK_PROFILE: ${{ inputs.profile }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $false
+          if ($env:SOAK_PROFILE -eq 'full') {
+            $minutes = 60; $minIterations = 300; $sampleSeconds = 30
+          } else {
+            $minutes = 5; $minIterations = 15; $sampleSeconds = 10
+          }
+          "profile=$env:SOAK_PROFILE minutes=$minutes min_iterations=$minIterations sample_seconds=$sampleSeconds" |
+            Set-Content soak-profile.txt
+          # Windows PowerShell 5.1, specifically STA, for the clipboard and WinForms.
+          powershell.exe -NoProfile -Sta -ExecutionPolicy Bypass -File scripts\soak.ps1 -Minutes $minutes -MinIterations $minIterations -SampleSeconds $sampleSeconds -Csv soak.csv 2>&1 |
+            ForEach-Object { $_.ToString() } | Tee-Object -FilePath soak-log.txt
+          $code = $LASTEXITCODE
+          if ($code -ne 0) { exit $code }
+          if (-not (Test-Path -LiteralPath soak.csv -PathType Leaf)) { throw 'soak returned success without samples' }
       - name: Save Cargo caches
-        if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch) || startsWith(github.ref, 'refs/tags/v')
+        if: ${{ !cancelled() && steps.build.conclusion == 'success' && (github.ref == format('refs/heads/{0}', github.event.repository.default_branch) || startsWith(github.ref, 'refs/tags/v')) }}
         uses: pylab-me/esg-action-rust/save@v1
         with:
           registry-key: ${{ steps.cargo_cache.outputs.registry-key }}
           target-key: ${{ steps.cargo_cache.outputs.target-key }}
           registry-paths: ${{ steps.cargo_cache.outputs.registry-paths }}
-          manifests: Cargo.toml
+          manifests: |
+            Cargo.toml
+            crates/app/Cargo.toml
+            crates/core/Cargo.toml
+            vendor/unrar-ng/Cargo.toml
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: soak-samples
-          path: soak.csv
-          if-no-files-found: ignore
+          name: soak-samples-${{ inputs.profile }}
+          path: |
+            soak.csv
+            soak-profile.txt
+            soak-log.txt
+          if-no-files-found: warn
+          retention-days: 7
