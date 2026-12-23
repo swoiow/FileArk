@@ -295,7 +295,7 @@ pub(super) unsafe fn draw(
     // own selection. Details needs no union: its fill starts at the client
     // edge. Pad by the Details highlight inset so the glyph is not flush
     // with the fill edge.
-    let (pad, _) = crate::layout::details_highlight_inset(visual.dpi.max(0) as u32);
+    let (pad, _) = crate::layout::row_highlight_inset(visual.dpi.max(0) as u32);
     let mut visual = *visual;
     if let Some(slot) = check {
         visual.rect = cover_checkbox(visual.rect, slot, pad);

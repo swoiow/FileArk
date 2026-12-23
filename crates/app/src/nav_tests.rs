@@ -1356,3 +1356,58 @@ fn column_resize_and_reorder_do_not_freeze_automatic_peers() {
         [(2, 180), (0, 0), (3, 90)]
     );
 }
+
+#[test]
+fn column_browser_never_saves_its_native_details_adapter() {
+    use views::View::*;
+    assert_eq!(
+        remembered_view(true, false, Some(Icons), Details, false, List),
+        "icons"
+    );
+    assert_eq!(remembered_view(true, false, None, Details, false, List), "");
+    assert_eq!(
+        remembered_view(true, true, Some(Icons), Details, false, List),
+        ""
+    );
+    assert_eq!(
+        remembered_view(false, false, Some(Icons), Details, false, List),
+        "details"
+    );
+    assert_eq!(
+        remembered_view(false, false, Some(Icons), Details, true, List),
+        "icons"
+    );
+}
+
+#[test]
+fn promoted_row_pick_is_generation_bound_and_one_shot() {
+    let mut pending = Some((3, Some(String::from("item"))));
+    assert_eq!(
+        take_column_pick(&mut pending, 3).flatten().as_deref(),
+        Some("item")
+    );
+    assert_eq!(take_column_pick(&mut pending, 3), None);
+    pending = Some((3, Some(String::from("obsolete"))));
+    assert_eq!(take_column_pick(&mut pending, 4), None);
+    assert_eq!(pending, None);
+    pending = Some((5, None)); // blank promotion is still an explicit mode action
+    assert_eq!(take_column_pick(&mut pending, 5), Some(None));
+    assert_eq!(pending, None);
+}
+
+#[test]
+fn passive_column_pick_rejects_a_case_only_replacement() {
+    let paths = || [String::from(r"C:\Tree\File.txt")].into_iter();
+    assert!(exact_column_pick(r"C:\Tree\File.txt", paths()));
+    assert!(!exact_column_pick(r"C:\Tree\file.txt", paths()));
+}
+
+#[test]
+fn a_finishing_column_load_cannot_clear_a_newer_transition() {
+    let mut transition = Some(12);
+    assert!(!finish_column_transition(&mut transition, 11));
+    assert_eq!(transition, Some(12));
+    assert!(finish_column_transition(&mut transition, 12));
+    assert_eq!(transition, None);
+    assert!(!finish_column_transition(&mut transition, 12));
+}

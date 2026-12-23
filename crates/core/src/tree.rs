@@ -374,6 +374,24 @@ pub fn is_reparse_point(path: &str) -> bool {
     a == INVALID_FILE_ATTRIBUTES || a & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0
 }
 
+/// Whether `path` itself is a plain directory on its own volume: readable, a
+/// directory, and not a reparse point. An archive file the shell opens as a
+/// folder, a junction, a mount point and a cloud placeholder all fail, as
+/// does anything unreadable. Like `is_reparse_point`, asked of a path with no
+/// link above it this never follows a link, so it cannot reach a share.
+pub fn is_plain_directory(path: &str) -> bool {
+    use windows::Win32::Storage::FileSystem::{
+        FILE_ATTRIBUTE_DIRECTORY,
+        FILE_ATTRIBUTE_REPARSE_POINT,
+        GetFileAttributesW,
+        INVALID_FILE_ATTRIBUTES,
+    };
+    let a = unsafe { GetFileAttributesW(&HSTRING::from(path)) };
+    a != INVALID_FILE_ATTRIBUTES
+        && a & FILE_ATTRIBUTE_DIRECTORY.0 != 0
+        && a & FILE_ATTRIBUTE_REPARSE_POINT.0 == 0
+}
+
 /// Creates the tree under `parent`, with Quick Access (if available) and This PC as roots; `hidden` lists hidden
 /// folders too and `protected` hidden system ones. `plan` reads each drop on a folder before the control runs it (for undo).
 /// shortcut: `hidden` is read once, when the tree is made; a later change of the setting shows after a restart.

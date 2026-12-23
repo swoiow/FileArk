@@ -1,5 +1,5 @@
 //! Places sidebar, window class "RexSidebar": titled sections of rows (small icon + label), the current place
-//! marked with a pill. A click sends WM_NOTIFY SN_PICK with an `NmSidebar` to the parent, which reads the row's
+//! marked with the shared flat row highlight. A click sends WM_NOTIFY SN_PICK with an `NmSidebar` to the parent, which reads the row's
 //! target with `target`; a right-click sends SN_CONTEXT the same way. Rows with an empty section title have no
 //! header. Rows (and their icons) are built by the caller, typically on a worker thread.
 
@@ -69,16 +69,37 @@ pub struct Row {
 
 // ---- pure model -----------------------------------------------------------------------------
 
-// Nav spacing is its own semantic scale (decoupled from file density, per the
-// design policy): fixed DIP constants, DPI-scaled at use. The region width and
-// row height come from the solver; these insets are the nav renderer's own.
+// Section spacing is independent of the file density. Row content spacing
+// uses the layout resolver; these constants describe section boundaries only.
 const TOP: i32 = 8;
 const HEADER: i32 = 28;
 const GAP: i32 = 8;
-const INSET: i32 = 8;
 
 fn scale(px: i32, dpi: u32) -> i32 {
     px * dpi as i32 / 96
+}
+
+/// The visible fill is inset independently of the row's content and hit
+/// rectangle, exactly as in the app's other flat row renderers.
+fn highlight_rect(cw: i32, top: i32, bottom: i32, dpi: u32) -> Option<RECT> {
+    let (x, y) = crate::layout::row_highlight_inset(dpi);
+    let r = RECT {
+        left: x,
+        top: top + y,
+        right: cw - x,
+        bottom: bottom - y,
+    };
+    (r.right > r.left && r.bottom > r.top).then_some(r)
+}
+
+/// Nav spacing is semantic and is independent of the active file view.
+fn nav_spacing(dpi: u32) -> crate::layout::Spacing {
+    crate::layout::spacing(
+        0,
+        theme::font_em(),
+        theme::line(dpi) * 96 / dpi.max(1) as i32,
+        crate::layout::Density::Balanced,
+    )
 }
 
 /// The DPI the rows' heights (`layout`, scrolling) are measured at; the Windows text size grows only their line
@@ -181,8 +202,10 @@ struct State {
     rects_row: i32,
     current: String,
     selected: Option<usize>,
-    /// The keyboard row (the dotted outline), while the sidebar has the focus.
+    /// The keyboard row, independent of the current navigation place.
     focus: Option<usize>,
+    /// Input modality; a mouse click moves focus, but does not request a keyboard ring.
+    keyboard_focus: bool,
     typed: String,
     typed_at: u32,
     hover: Option<usize>,
@@ -272,6 +295,7 @@ pub fn create(parent: HWND, id: usize) -> Result<HWND> {
             current: String::new(),
             selected: None,
             focus: None,
+            keyboard_focus: false,
             typed: String::new(),
             typed_at: 0,
             hover: None,
@@ -426,7 +450,10 @@ pub fn menu_point(hwnd: HWND, index: usize) -> POINT {
                 .filter(|r| r.bottom - s.scroll > 0 && r.top - s.scroll < rc.bottom)
             {
                 p = POINT {
-                    x: scale(INSET, GetDpiForWindow(hwnd)),
+                    x: scale(
+                        nav_spacing(GetDpiForWindow(hwnd)).nav_outer_x,
+                        GetDpiForWindow(hwnd),
+                    ),
                     y: r.bottom - s.scroll,
                 };
             }
@@ -492,7 +519,6 @@ unsafe fn reveal(hwnd: HWND, s: &mut State) {
 
 /// Reads only: a client may ask while the sidebar is in the middle of anything, so no `sync`.
 unsafe fn acc_tree(hwnd: HWND, s: &State, t: &mut access::Tree) {
-    let dpi = GetDpiForWindow(hwnd);
     let mut rc = RECT::default();
     let _ = GetClientRect(hwnd, &mut rc);
     t.name = tr("side.name").into();
@@ -516,9 +542,9 @@ unsafe fn acc_tree(hwnd: HWND, s: &State, t: &mut access::Tree) {
                     0
                 },
             rect: RECT {
-                left: scale(INSET, dpi),
+                left: rc.left,
                 top: r.top - s.scroll,
-                right: rc.right - scale(INSET, dpi),
+                right: rc.right,
                 bottom: r.bottom - s.scroll,
             },
             action: tr("tb.action_open"),
@@ -631,12 +657,19 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         }
         WM_LBUTTONDOWN => {
             // As Explorer's navigation pane: a click takes the keyboard focus, onto the row clicked.
+            s.keyboard_focus = false;
             s.pressed = row_at(hwnd, s, lparam);
             if s.pressed.is_some() {
                 s.focus = s.pressed;
             }
             let _ = InvalidateRect(Some(hwnd), None, false);
             let _ = SetFocus(Some(hwnd));
+        }
+        WM_RBUTTONDOWN => {
+            if s.keyboard_focus {
+                s.keyboard_focus = false;
+                let _ = InvalidateRect(Some(hwnd), None, false);
+            }
         }
         WM_LBUTTONUP | WM_RBUTTONUP => {
             let (picked, code) = if msg == WM_LBUTTONUP {
@@ -655,6 +688,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             s.focus = s.focus.or(s.selected).or(if s.rows.is_empty() { None } else { Some(0) });
             // From the keyboard (F6): the row comes into view. Not from a click, whose row is under the pointer.
             if s.pressed.is_none() {
+                s.keyboard_focus = true;
                 reveal(hwnd, s);
             }
             let _ = InvalidateRect(Some(hwnd), None, false);
@@ -665,7 +699,17 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         WM_KILLFOCUS => {
             let _ = InvalidateRect(Some(hwnd), None, false);
         }
+        WM_UPDATEUISTATE | WM_CHANGEUISTATE => {
+            // The system owns visibility of keyboard focus cues.
+            let result = DefWindowProcW(hwnd, msg, wparam, lparam);
+            let _ = InvalidateRect(Some(hwnd), None, false);
+            return result;
+        }
         WM_KEYDOWN => {
+            if !s.keyboard_focus {
+                s.keyboard_focus = true;
+                let _ = InvalidateRect(Some(hwnd), None, false);
+            }
             let key = VIRTUAL_KEY(wparam.0 as u16);
             if key == VK_RETURN {
                 if let Some(i) = s.focus {
@@ -697,6 +741,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             }
         }
         WM_CHAR => {
+            if !s.keyboard_focus {
+                s.keyboard_focus = true;
+                let _ = InvalidateRect(Some(hwnd), None, false);
+            }
             let now = GetMessageTime() as u32;
             let (typed, needle) = crate::list::type_ahead(
                 &s.typed,
@@ -765,8 +813,13 @@ unsafe fn paint(hwnd: HWND, s: &mut State) {
     };
     let old_font = SelectObject(dc, font.into());
     let sc = |v: i32| scale(v, dpi);
-    let (inset, icon) = (sc(INSET), sc(16));
+    let spacing = nav_spacing(dpi);
+    let inset = sc(spacing.nav_outer_x);
+    let pad = sc(spacing.nav_pad_x);
+    let icon = sc(spacing.nav_icon).max(1);
+    let gap = sc(spacing.nav_icon_gap);
     let focused = GetFocus() == hwnd;
+    let cues = SendMessageW(hwnd, WM_QUERYUISTATE, None, None).0 as u32 & UISF_HIDEFOCUS == 0;
     for (i, row) in s.rows.iter().enumerate() {
         let Some(r) = s.rects.get(i) else { break };
         let (top, bottom) = (r.top - s.scroll, r.bottom - s.scroll);
@@ -777,7 +830,7 @@ unsafe fn paint(hwnd: HWND, s: &mut State) {
             SelectObject(dc, s.header_font.into());
             SetTextColor(dc, COLORREF(t.secondary_text));
             let mut hr = RECT {
-                left: 2 * inset,
+                left: inset + pad,
                 top: top - header_h(dpi),
                 right: cw - inset,
                 bottom: top - scale(4, dpi),
@@ -791,25 +844,18 @@ unsafe fn paint(hwnd: HWND, s: &mut State) {
             DrawTextW(dc, &mut text, &mut hr, f);
             SelectObject(dc, font.into());
         }
-        let pill = RECT {
-            left: inset,
-            top,
-            right: cw - inset,
-            bottom,
-        };
-        let mut fill = t.background;
-        if s.selected == Some(i) {
-            fill = t.selection;
-            theme::fill_round(dc, &pill, fill, theme::pill_radius(dpi));
-        } else if s.hover == Some(i) {
-            fill = theme::hover(t);
-            theme::fill_round(dc, &pill, fill, theme::pill_radius(dpi));
-            theme::hot_outline(dc, &pill, t, theme::pill_radius(dpi), dpi);
+        let selected = s.selected == Some(i);
+        let hot = s.hover == Some(i);
+        let fill = theme::row_fill(t, t.background, selected, hot, None);
+        let visual = highlight_rect(cw, top, bottom, dpi);
+        if let Some(r) = &visual {
+            theme::paint_row_fill(dc, r, t, t.background, fill, selected, hot, dpi);
         }
+        let icon_x = inset + pad;
         if let Some(h) = row.icon {
             let _ = DrawIconEx(
                 dc,
-                pill.left + inset,
+                icon_x,
                 top + (bottom - top - icon) / 2,
                 h,
                 icon,
@@ -820,9 +866,9 @@ unsafe fn paint(hwnd: HWND, s: &mut State) {
             );
         }
         let mut lr = RECT {
-            left: pill.left + inset + icon + inset,
+            left: icon_x + icon + gap,
             top,
-            right: pill.right - inset,
+            right: (cw - inset - pad).max(icon_x + icon + gap),
             bottom,
         };
         if row.pinned {
@@ -830,7 +876,7 @@ unsafe fn paint(hwnd: HWND, s: &mut State) {
                 left: lr.right - icon,
                 ..lr
             };
-            lr.right = pr.left - inset / 2;
+            lr.right = (pr.left - gap / 2).max(lr.left);
             SelectObject(dc, s.pin_font.into());
             SetTextColor(
                 dc,
@@ -862,11 +908,20 @@ unsafe fn paint(hwnd: HWND, s: &mut State) {
             &mut lr,
             DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS,
         );
-        // Selected already shows the fill; a focus frame on top of it is a second
-        // border saying the same thing. The ring marks focus only when the row
-        // is not the selected one.
-        if focused && s.focus == Some(i) && s.selected != Some(i) {
-            theme::focus_ring(dc, &pill, t, fill, theme::pill_radius(dpi), dpi);
+        let row_focused = focused && s.focus == Some(i);
+        if let Some(r) = &visual {
+            if t.contrast.is_some() && row_focused && cues {
+                let _ = DrawFocusRect(dc, r);
+            } else if cues
+                && crate::presentation::state::ring_visible(
+                    row_focused,
+                    selected,
+                    s.keyboard_focus,
+                    t.contrast.is_some(),
+                )
+            {
+                theme::focus_ring(dc, r, t, fill, 0, dpi);
+            }
         }
     }
     SelectObject(dc, old_font);

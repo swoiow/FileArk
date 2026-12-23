@@ -227,6 +227,7 @@ fn f6_cycles_panes() {
     let order = panes_in_order(
         "view",
         None,
+        Some("inspector"),
         Some("crumbs"),
         "addr",
         "search",
@@ -237,24 +238,45 @@ fn f6_cycles_panes() {
     assert_eq!(
         order,
         [
-            "view", "crumbs", "addr", "search", "side", "tree", "strip", "nav", "tools", "cmds"
+            "view",
+            "inspector",
+            "crumbs",
+            "addr",
+            "search",
+            "side",
+            "tree",
+            "strip",
+            "nav",
+            "tools",
+            "cmds"
         ]
     );
     let walked: Vec<_> =
         std::iter::successors(Some(0), |&i| Some(next_pane(Some(i), order.len(), false)))
-            .take(11)
+            .take(12)
             .map(|i| order[i])
             .collect();
     assert_eq!(
         walked,
         [
-            "view", "crumbs", "addr", "search", "side", "tree", "strip", "nav", "tools", "cmds",
+            "view",
+            "inspector",
+            "crumbs",
+            "addr",
+            "search",
+            "side",
+            "tree",
+            "strip",
+            "nav",
+            "tools",
+            "cmds",
             "view"
         ]
     );
     assert_eq!(
         panes_in_order(
             "view",
+            None,
             None,
             None,
             "addr",
@@ -269,6 +291,7 @@ fn f6_cycles_panes() {
     assert_eq!(
         panes_in_order(
             "view",
+            None,
             None,
             None,
             "addr",
@@ -287,6 +310,7 @@ fn f6_cycles_two_lists() {
     let order = panes_in_order(
         "first",
         Some("second"),
+        None,
         Some("crumbs"),
         "addr",
         "search",

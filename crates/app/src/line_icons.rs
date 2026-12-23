@@ -110,6 +110,15 @@ fn segments(glyph: u32) -> Option<&'static [Segment]> {
         0xE7B3 | 0xE8A7 => {
             &[[2, 3, 14, 3], [14, 3, 14, 13], [14, 13, 2, 13], [2, 13, 2, 3], [10, 3, 10, 13]]
         }
+        // Column Browser: three equal columns, not Preview's side pane.
+        0xE90C => &[
+            [2, 3, 14, 3],
+            [14, 3, 14, 13],
+            [14, 13, 2, 13],
+            [2, 13, 2, 3],
+            [6, 3, 6, 13],
+            [10, 3, 10, 13],
+        ],
         0xE8E5 => &[
             [2, 5, 6, 5],
             [6, 5, 7, 7],
@@ -375,8 +384,8 @@ mod tests {
     fn geometry_is_bounded_and_falls_back() {
         for g in [
             0xE72B, 0xE72A, 0xE74A, 0xE70D, 0xE710, 0xE711, 0xE72C, 0xE8C8, 0xE8C6, 0xE77F, 0xE8AC,
-            0xE74D, 0xE72D, 0xE8CB, 0xE8A9, 0xE8FD, 0xE7B3, 0xE8A7, 0xE8E5, 0xE8F4, 0xE946, 0xE756,
-            0xE712, 0xE713, 0xE71C, 0xE945,
+            0xE74D, 0xE72D, 0xE8CB, 0xE8A9, 0xE8FD, 0xE7B3, 0xE8A7, 0xE90C, 0xE8E5, 0xE8F4, 0xE946,
+            0xE756, 0xE712, 0xE713, 0xE71C, 0xE945,
         ] {
             let lines = segments(g).unwrap();
             assert!(!lines.is_empty() && lines.len() <= 16);

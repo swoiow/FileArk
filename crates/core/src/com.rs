@@ -32,6 +32,12 @@ impl ComInit {
         Self::init(COINIT_MULTITHREADED)
     }
 
+    /// Whether initialization succeeded. A worker whose apartment failed must
+    /// report that, not let every COM call degrade into an unexplained error.
+    pub fn ok(&self) -> bool {
+        self.ok
+    }
+
     /// STA plus OLE (drag and drop, clipboard); needed before RegisterDragDrop or DoDragDrop.
     pub fn ole() -> Self {
         let ok = unsafe { OleInitialize(None) }.is_ok();

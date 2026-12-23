@@ -321,6 +321,12 @@ pub(crate) struct Tab {
     pub deleted: Option<Deleted>,
     /// Reset Folders: the next reload opens the folder as one never seen, not in the view, sort and columns it shows.
     pub forget_view: bool,
+    /// Explicit, tab-local workspace presentation. Never stored as a native View.
+    pub column_browser: bool,
+    /// A passive-column promotion selects exactly once on its own load.
+    pub(crate) column_pick: Option<(u64, Option<String>)>,
+    /// The Column presentation remains non-interactive until this load is installed.
+    pub(crate) column_transition: Option<u64>,
 }
 
 /// A delete of the selection the user made in a folder. The reload after it selects the row that took the deleted
@@ -526,38 +532,73 @@ pub(crate) unsafe fn navigate(
     history: History,
     asked: bool,
 ) {
+    let _ = navigate_with_pick(app, t, target, history, asked, None);
+}
+
+unsafe fn navigate_with_pick(
+    app: *mut App,
+    t: usize,
+    target: Target,
+    history: History,
+    asked: bool,
+    promotion: Option<Option<String>>,
+) -> Option<u64> {
     let _op = crate::watchdog::op("navigate");
+    let identity = {
+        let tabs = &(*app).tabs;
+        tabs.get(t)?.latest.clone()
+    };
     if t == (*app).active {
         flush_columns(app);
     }
-    (*app).generation += 1;
     crate::panes::stop_hover(app);
+    let t = find_tab((*app).tabs.iter().map(|tab| &tab.latest), &identity)?;
+    (*app).generation += 1;
     let generation = (*app).generation;
-    let Some(tab) = (&mut (*app).tabs).get_mut(t) else {
-        return;
-    };
+    let tab = &mut (&mut (*app).tabs)[t];
     tab.pending = generation;
+    if promotion.is_some() {
+        tab.select_after.clear();
+    }
+    tab.column_pick = promotion.map(|name| (generation, name));
+    tab.column_transition = tab.column_browser.then_some(generation);
     tab.latest.store(generation, Ordering::Relaxed);
     // A change notified from here on is not in this load.
     tab.dirty = false;
     if history != History::Refresh {
         (*app).new_item = None;
         tab.deleted = None;
-        let (name, parsing) = destination(&target);
-        tabs::set_title((*app).strip, t, &name);
-        tab.loading = Some(Loading {
-            name,
-            parsing,
+    }
+    // Shell destination resolution can pump messages. The issued generation
+    // is returned even if it was superseded, and must never retarget that newer load.
+    let (name, parsing) = destination(&target);
+    if identity.load(Ordering::Relaxed) != generation {
+        return Some(generation);
+    }
+    let Some(t) = find_tab((*app).tabs.iter().map(|tab| &tab.latest), &identity) else {
+        return Some(generation);
+    };
+    if history != History::Refresh {
+        (&mut (*app).tabs)[t].loading = Some(Loading {
+            name: name.clone(),
+            parsing: parsing.clone(),
             since: Instant::now(),
             history,
             said: false,
             step: None,
         });
-        if t == (*app).active {
+        tabs::set_title((*app).strip, t, &name);
+        if t == (*app).active && identity.load(Ordering::Relaxed) == generation {
             present_loading(app);
         }
         note_loading(app);
     }
+    if identity.load(Ordering::Relaxed) != generation {
+        return Some(generation);
+    }
+    let Some(t) = find_tab((*app).tabs.iter().map(|tab| &tab.latest), &identity) else {
+        return Some(generation);
+    };
     let tab = &mut (&mut (*app).tabs)[t];
     // A new navigation stops a search still running in this tab; its results stay until the load lands.
     if let Some(Source::Search(s)) = &mut tab.source {
@@ -579,7 +620,6 @@ pub(crate) unsafe fn navigate(
     // The shell's FTP folder lists nothing from the multi-threaded apartment (EnumObjects fails with E_UNEXPECTED;
     // seen 2026-11-13), and the embedded Explorer view shows a web page for it that never reaches the server: an
     // `ftp://` load gets a single-threaded apartment of its own.
-    let parsing = destination(&target).1;
     let sta = crate::connect::is_ftp(&parsing);
     // Network's devices are collected from here on.
     if places::is_network(&parsing) {
@@ -651,6 +691,7 @@ pub(crate) unsafe fn navigate(
             }),
         );
     });
+    Some(generation)
 }
 
 /// Whether Windows might ask about this failed load: a folder it would not list, or an error it can ask about.
@@ -697,6 +738,7 @@ pub(crate) static ENUM_DONE: crate::mailbox::Mailbox<Box<EnumDone>> =
 
 /// Navigates the active tab.
 pub(crate) unsafe fn go(app: *mut App, target: Target, history: History) {
+    crate::column_browser::cancel_pending_menu(app);
     // Every caller but `refresh` is something the user just did (a click, Enter, a menu pick, Back).
     navigate(
         app,
@@ -705,6 +747,34 @@ pub(crate) unsafe fn go(app: *mut App, target: Target, history: History) {
         history,
         history != History::Refresh,
     );
+}
+
+/// Promotes a passive column through the existing navigation path. The
+/// selected row belongs only to this particular load, not a later navigation.
+pub(crate) unsafe fn column_promote(
+    app: *mut App,
+    folder: String,
+    pick: Option<String>,
+) -> Option<u64> {
+    navigate_with_pick(
+        app,
+        (*app).active,
+        Target::Name(folder),
+        History::Push,
+        true,
+        Some(pick),
+    )
+}
+
+fn exact_column_pick(name: &str, mut paths: impl Iterator<Item = String>) -> bool {
+    paths.any(|path| path == name)
+}
+
+fn take_column_pick(
+    pending: &mut Option<(u64, Option<String>)>,
+    generation: u64,
+) -> Option<Option<String>> {
+    pending.take().filter(|(id, _)| *id == generation).map(|(_, name)| name)
 }
 
 /// Where to go when `name` does not parse: Windows without Home (older Windows 10 builds) starts at This PC.
@@ -1132,6 +1202,43 @@ fn find_tab<'a>(
     latests.position(|l| Arc::ptr_eq(l, id))
 }
 
+fn finish_column_transition(current: &mut Option<u64>, generation: u64) -> bool {
+    if *current == Some(generation) {
+        *current = None;
+        true
+    } else {
+        false
+    }
+}
+
+/// A consumed load's suppression survives every completion/error branch.
+/// The tab may move/close, or a nested navigation can supersede its generation.
+struct ColumnTransitionGuard {
+    app: *mut App,
+    identity: Arc<AtomicU64>,
+    generation: u64,
+}
+
+impl Drop for ColumnTransitionGuard {
+    fn drop(&mut self) {
+        unsafe {
+            let Some(t) = find_tab(
+                (*self.app).tabs.iter().map(|tab| &tab.latest),
+                &self.identity,
+            ) else {
+                return;
+            };
+            if finish_column_transition(
+                &mut (&mut (*self.app).tabs)[t].column_transition,
+                self.generation,
+            ) && t == (*self.app).active
+            {
+                crate::column_browser::schedule(self.app);
+            }
+        }
+    }
+}
+
 pub(crate) unsafe fn on_enum_done(app: *mut App, done: Box<EnumDone>) {
     let _op = crate::watchdog::op("show a loaded folder (nav::on_enum_done)");
     let Some(mut t) = (*app).tabs.iter().position(|x| x.pending == done.generation) else {
@@ -1151,7 +1258,13 @@ pub(crate) unsafe fn on_enum_done(app: *mut App, done: Box<EnumDone>) {
         return;
     }
     let Some(done) = done else { return };
+    let column_transition_guard = ColumnTransitionGuard {
+        app,
+        identity: (&(*app).tabs)[t].latest.clone(),
+        generation: done.generation,
+    };
     (&mut (*app).tabs)[t].pending = 0;
+    let column_pick = take_column_pick(&mut (&mut (*app).tabs)[t].column_pick, done.generation);
     // The folder shown is gone: the tab goes up, and Back returns to where it was.
     if let Some(place) = done.gone {
         navigate(app, t, Target::Name(place), History::Push, false);
@@ -1160,7 +1273,6 @@ pub(crate) unsafe fn on_enum_done(app: *mut App, done: Box<EnumDone>) {
     let was_loading = (&mut (*app).tabs)[t].loading.take().is_some();
     let hwnd = (*app).hwnd;
     let list = (*app).list;
-    let active = t == (*app).active;
     let mut result = done.result;
     // Bound on the loader's thread: Libraries and .zip folders answer only there until bound again here (a plain
     // directory answers on any thread). Unbound, every name would show empty: a failed load instead.
@@ -1188,6 +1300,16 @@ pub(crate) unsafe fn on_enum_done(app: *mut App, done: Box<EnumDone>) {
     if let Some(e) = unbound {
         result = Err(e);
     }
+    if column_transition_guard.identity.load(Ordering::Relaxed) != done.generation {
+        return;
+    }
+    let Some(now) = find_tab(
+        (*app).tabs.iter().map(|x| &x.latest),
+        &column_transition_guard.identity,
+    ) else {
+        return;
+    };
+    t = now;
     let loaded = match result {
         Err(LoadError {
             name,
@@ -1280,7 +1402,37 @@ pub(crate) unsafe fn on_enum_done(app: *mut App, done: Box<EnumDone>) {
     {
         sort_listing(l);
     }
+    if column_transition_guard.identity.load(Ordering::Relaxed) != done.generation {
+        return;
+    }
+    let Some(now) = find_tab(
+        (*app).tabs.iter().map(|x| &x.latest),
+        &column_transition_guard.identity,
+    ) else {
+        return;
+    };
+    t = now;
 
+    // A passive pick is an exact path, not the ordinary external-selection
+    // case-insensitive fallback. Validate against the newly loaded, locally
+    // owned source before taking mutable tab/source references.
+    let promoted = column_pick.is_some();
+    let column_pick = if let Some(name) = column_pick.flatten() {
+        let id = (&(*app).tabs)[t].latest.clone();
+        let exact = matches!(&loaded.source, Source::Shell(l)
+            if exact_column_pick(&name, l.items.iter().map(|item| item.parsing_name())));
+        if id.load(Ordering::Relaxed) != done.generation {
+            return;
+        }
+        let Some(now) = find_tab((*app).tabs.iter().map(|x| &x.latest), &id) else {
+            return;
+        };
+        t = now;
+        exact.then_some(name)
+    } else {
+        None
+    };
+    let active = t == (*app).active;
     let refresh = done.history == History::Refresh;
     // Read before the listing goes: in group view the list asks it (the groups callback) where each row is.
     let (shown, shown_top) = if refresh && active {
@@ -1355,7 +1507,10 @@ pub(crate) unsafe fn on_enum_done(app: *mut App, done: Box<EnumDone>) {
         }
     }
     // A reload adds them to the selection it keeps: "Show in folder" may have selected others already.
-    if !tab.select_after.is_empty() {
+    if promoted {
+        tab.select_after.clear();
+        keep = column_pick.into_iter().collect();
+    } else if !tab.select_after.is_empty() {
         let after = std::mem::take(&mut tab.select_after);
         if refresh {
             keep.extend(after)
@@ -1510,9 +1665,21 @@ unsafe fn show_source(app: *mut App, mode: Show) {
     let hwnd = (*app).hwnd;
     let list = (*app).list;
     let tab = cur(app);
+    // A completed unsupported navigation leaves the workspace mode. A load
+    // still in flight keeps the request until its destination is known.
+    let left_columns = tab.column_browser
+        && tab.loading.is_none()
+        && !lent
+        && !crate::column_browser::enabled(app);
+    if left_columns {
+        tab.column_browser = false;
+    }
     let Some(src) = &tab.source else {
         if !lent {
             source::leave_browser(app);
+        }
+        if (*app).views.column_adapter && !crate::column_browser::enabled(app) {
+            views::show_view(app, views::View::parse(&(*app).session.view));
         }
         views::reconcile_images(app);
         views::reset(app, 0);
@@ -1531,6 +1698,10 @@ unsafe fn show_source(app: *mut App, mode: Show) {
         _ => source::leave_browser(app),
     }
     crate::own_cols::shown(app);
+    let restore_native = (*app).views.column_adapter && !crate::column_browser::enabled(app);
+    if (left_columns || restore_native) && !matches!(src, Source::Shell(l) if !is_home(l)) {
+        views::show_view(app, views::View::parse(&(*app).session.view));
+    }
     if let Source::Shell(l) = src {
         // A folder opens in the view it was left in; one with no memory in the last view chosen anywhere.
         // A compare shows in Details (R5): its column is what a screen reader reads.
@@ -1550,7 +1721,11 @@ unsafe fn show_source(app: *mut App, mode: Show) {
             }
         }
     }
-    if !matches!(mode, Show::Restore { columns: false, .. }) {
+    if left_columns
+        || restore_native
+        || crate::column_browser::enabled(app)
+        || !matches!(mode, Show::Restore { columns: false, .. })
+    {
         set_columns(app, &src.columns());
         apply_layout(app);
     }
@@ -1566,7 +1741,7 @@ unsafe fn show_source(app: *mut App, mode: Show) {
         Some(WPARAM(count)),
         Some(LPARAM(LVSICF_NOSCROLL as isize)),
     );
-    list::set_groups(app, true);
+    list::set_groups(app, !crate::column_browser::enabled(app));
     // After the groups are back: dropping a watch with changes pending answers other programs' sent messages (#128).
     match src {
         // Afresh on every show, the old one dropped first: one kept through steady churn gets 3 s SHCNE_UPDATEDIR batches.
@@ -1642,7 +1817,11 @@ unsafe fn show_source(app: *mut App, mode: Show) {
     }
     // All uses of the old source/item references are finished before
     // measuring Shell cells, whose providers can pump messages.
-    crate::column_layout::apply(app, list, (*app).active, false, None);
+    if crate::column_browser::enabled(app) {
+        size_column_browser_list(list);
+    } else {
+        crate::column_layout::apply(app, list, (*app).active, false, None);
+    }
     if lent {
         return;
     }
@@ -1668,6 +1847,7 @@ pub(crate) unsafe fn show_chrome(app: *mut App) {
         crate::usage::sync(app);
         views::reconcile_images(app);
         update_chrome(app);
+        crate::column_browser::schedule(app);
         return;
     };
     // The shell's FTP folder keeps user:password in its names; nothing on screen shows the password.
@@ -1701,6 +1881,7 @@ pub(crate) unsafe fn show_chrome(app: *mut App) {
     crate::usage::sync(app);
     views::reconcile_images(app);
     update_chrome(app);
+    crate::column_browser::schedule(app);
 }
 
 /// Indices of the items whose parsing name is one of `names`, stopping at the last match. Exact matches come
@@ -2261,6 +2442,29 @@ pub(crate) fn filterable(l: &Listing) -> bool {
     !is_home(l)
 }
 
+/// The mode's native Details is a presentation adapter, never a folder
+/// override. A missing logical choice and an auto proposal stay missing.
+fn remembered_view(
+    column: bool,
+    auto: bool,
+    logical: Option<views::View>,
+    rendered: views::View,
+    compare: bool,
+    fallback: views::View,
+) -> String {
+    if auto {
+        return String::new();
+    }
+    let view = if column {
+        logical
+    } else if compare {
+        Some(logical.unwrap_or(fallback))
+    } else {
+        Some(rendered)
+    };
+    view.map_or(String::new(), |v| v.name().to_string())
+}
+
 /// Remembers the active folder's view, sort, grouping and columns (on disk, a moment later).
 pub(crate) unsafe fn remember_folder(app: *mut App) {
     let Some(l) = listing(app) else { return };
@@ -2269,20 +2473,18 @@ pub(crate) unsafe fn remember_folder(app: *mut App) {
     }
     // A compare shows its column and Details for a while: the folder keeps its own.
     let compare = crate::own_cols::Own::Compare.index();
-    let view = if crate::compare_view::showing(app) {
-        l.view.unwrap_or_else(|| views::View::parse(&(*app).session.view))
-    } else {
-        (*app).views.view
-    };
     let cols = l.layout.iter().copied().filter(|c| c.0 != compare).collect();
     let fv = session::FolderView {
         // An auto-classified view is a proposal, not an override: store empty
         // so the next open re-classifies instead of locking today's guess in.
-        view: if l.view_auto {
-            String::new()
-        } else {
-            view.name().to_string()
-        },
+        view: remembered_view(
+            crate::column_browser::enabled(app),
+            l.view_auto,
+            l.view,
+            (*app).views.view,
+            crate::compare_view::showing(app),
+            views::View::parse(&(*app).session.view),
+        ),
         sort: (l.sort_col, l.sort_desc),
         group: l.group,
         cols,
@@ -2329,6 +2531,9 @@ fn merge_width_modes(
 }
 
 pub(crate) unsafe fn mark_column_width(app: *mut App, pos: usize) {
+    if crate::column_browser::enabled(app) {
+        return;
+    }
     let Some(id) = listing(app).and_then(|l| l.columns.get(pos)).map(|c| c.index) else {
         return;
     };
@@ -2350,6 +2555,9 @@ pub(crate) unsafe fn clear_column_width_mark(list: HWND) {
 pub(crate) unsafe fn remember_layout(app: *mut App) {
     let mark = GetPropW((*app).list, WIDTH_EDIT).0 as usize;
     clear_column_width_mark((*app).list);
+    if crate::column_browser::enabled(app) {
+        return;
+    }
     let edited = mark.checked_sub(1).and_then(|n| u32::try_from(n).ok());
     let measured = header_layout(app);
     if measured.is_empty() {
@@ -2371,6 +2579,9 @@ fn auto_layout(mut layout: Vec<(u32, i32)>) -> Vec<(u32, i32)> {
 
 pub(crate) unsafe fn remember_auto_columns(app: *mut App) {
     clear_column_width_mark((*app).list);
+    if crate::column_browser::enabled(app) {
+        return;
+    }
     let layout = auto_layout(header_layout(app));
     if !layout.is_empty() {
         if let Some(Source::Shell(l)) = &mut cur(app).source {
@@ -2438,6 +2649,9 @@ fn layout_of(order: &[i32], shown: &[u32], widths96: &[i32]) -> Vec<(u32, i32)> 
 /// The active listing's layout as the header has it now; the listing's own outside Details (an icon view's header
 /// is not there to ask).
 pub(crate) unsafe fn header_layout(app: *mut App) -> Vec<(u32, i32)> {
+    if crate::column_browser::enabled(app) {
+        return Vec::new();
+    }
     let Some(l) = listing(app) else {
         return Vec::new();
     };
@@ -2485,6 +2699,10 @@ pub(crate) unsafe fn selection_layout(app: *mut App) -> Vec<(u32, i32)> {
 
 /// Puts the listing's remembered widths and order on the header (after set_columns).
 pub(crate) unsafe fn apply_layout(app: *mut App) {
+    if crate::column_browser::enabled(app) {
+        size_column_browser_list((*app).list);
+        return;
+    }
     let Some(l) = listing(app).filter(|l| !l.layout.is_empty()) else {
         return;
     };
@@ -2512,18 +2730,57 @@ pub(crate) unsafe fn apply_layout(app: *mut App) {
 /// One solver for automatic layout in either pane; manual positive widths
 /// stay fixed while automatic slots recalculate on window/scale changes.
 pub(crate) unsafe fn resize_defaults(app: *mut App, list: HWND, tab: usize) {
+    if list == (*app).list && tab == (*app).active && crate::column_browser::enabled(app) {
+        size_column_browser_list(list);
+        return;
+    }
     crate::views::resize_grid(app, list);
     crate::column_layout::apply(app, list, tab, false, None);
 }
 
+/// The single native Name slot fills its own client viewport, reserving
+/// space for a vertical scrollbar even before the items are populated.
+unsafe fn size_column_browser_list(list: HWND) {
+    let mut rc = RECT::default();
+    let _ = GetClientRect(list, &mut rc);
+    let scrollbar = if GetWindowLongW(list, GWL_STYLE) as u32 & WS_VSCROLL.0 == 0 {
+        windows::Win32::UI::HiDpi::GetSystemMetricsForDpi(SM_CXVSCROLL, GetDpiForWindow(list))
+    } else {
+        0
+    };
+    SendMessageW(
+        list,
+        LVM_SETCOLUMNWIDTH,
+        Some(WPARAM(0)),
+        Some(LPARAM((rc.right - scrollbar).max(1) as isize)),
+    );
+}
+
 pub(crate) unsafe fn set_columns(app: *mut App, columns: &[Column]) {
     let list = (*app).list;
+    let column = crate::column_browser::enabled(app);
+    let adapter_changed = (*app).views.column_adapter != column;
+    (*app).views.column_adapter = column;
+    if adapter_changed {
+        crate::ui::sync_list_style_of(app, list);
+    }
+    let columns = if column {
+        &columns[..columns.len().min(1)]
+    } else {
+        columns
+    };
+    let title = if column {
+        source(app).map(|s| crate::connect::redact(&s.title()))
+    } else {
+        None
+    };
+
     while SendMessageW(list, LVM_DELETECOLUMN, Some(WPARAM(0)), None).0 != 0 {}
     // Provisional insertion widths use the same constraints. The measured
     // solver replaces them as soon as the Details header is present.
     let dpi = GetDpiForWindow(list).max(96) as i32;
     for (i, c) in columns.iter().enumerate() {
-        let mut title: Vec<u16> = c.title.encode_utf16().collect();
+        let mut title: Vec<u16> = title.as_deref().unwrap_or(&c.title).encode_utf16().collect();
         title.push(0);
         let role = if i == 0 {
             crate::layout::ColumnId::Name
@@ -2557,6 +2814,9 @@ pub(crate) unsafe fn set_columns(app: *mut App, columns: &[Column]) {
         );
     }
     list::set_sort_arrow(app);
+    if column {
+        size_column_browser_list(list);
+    }
 }
 
 /// Reloads the active tab; a search runs again. Nothing while a navigation is in flight: reloading the place being
@@ -2673,6 +2933,8 @@ unsafe fn cancel_load(app: *mut App) {
     let tab = cur(app);
     // The worker gives up (before it asks for a sign-in), and a result that still arrives no longer matches the tab.
     tab.pending = 0;
+    tab.column_pick = None;
+    tab.column_transition = None;
     tab.latest.store((*app).generation, Ordering::Relaxed);
     if let Some(Loading {
         history,
@@ -2759,6 +3021,8 @@ unsafe fn restore_search(app: *mut App, kept: Kept, back: bool) {
     let tab = cur(app);
     // A load still in flight for this tab no longer lands here.
     tab.pending = 0;
+    tab.column_pick = None;
+    tab.column_transition = None;
     tab.latest.store((*app).generation, Ordering::Relaxed);
     tab.loading = None;
     tab.dirty = false;
@@ -3037,6 +3301,9 @@ pub(crate) unsafe fn new_tab_no_reuse(
         kept: Vec::new(),
         deleted: None,
         forget_view: false,
+        column_browser: false,
+        column_pick: None,
+        column_transition: None,
     });
     let t = (*app).tabs.len() - 1;
     tabs::add((*app).strip, &title);
@@ -3057,6 +3324,7 @@ pub(crate) unsafe fn new_start_tab(app: *mut App) {
 }
 
 pub(crate) unsafe fn switch_tab(app: *mut App, t: usize) {
+    crate::column_browser::cancel_pending_menu(app);
     let old = (*app).active;
     if t >= (*app).tabs.len() || t == old {
         return;

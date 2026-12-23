@@ -431,8 +431,8 @@ pub fn chrome_radius(dpi: u32) -> i32 {
     card_radius(dpi)
 }
 
-/// Selection/hover rects (list, sidebar, tabs, suggestions) share the
-/// single micro radius.
+/// Independent controls, tabs and suggestion cards share the micro radius.
+/// File and navigation rows use a rectangular highlight instead.
 pub fn pill_radius(dpi: u32) -> i32 {
     card_radius(dpi)
 }
@@ -805,6 +805,49 @@ pub fn hover_on(t: &Theme, surface: u32) -> u32 {
 
 pub fn hover(t: &Theme) -> u32 {
     hover_on(t, t.background)
+}
+
+/// The row state precedence shared by content, navigation and settings.
+pub(crate) fn row_fill(
+    t: &Theme,
+    surface: u32,
+    selected: bool,
+    hot: bool,
+    tint: Option<u32>,
+) -> u32 {
+    if selected {
+        t.selection
+    } else if hot {
+        hover_on(t, surface)
+    } else if t.contrast.is_some() {
+        surface
+    } else {
+        tint.unwrap_or(surface)
+    }
+}
+
+/// Paint one rectangular row background. Native adapters must suppress their
+/// own highlight if they paint this; focus is a separate final pass.
+#[allow(clippy::too_many_arguments)]
+pub(crate) unsafe fn paint_row_fill(
+    dc: HDC,
+    r: &RECT,
+    t: &Theme,
+    surface: u32,
+    fill: u32,
+    selected: bool,
+    hot: bool,
+    dpi: u32,
+) {
+    if r.right <= r.left || r.bottom <= r.top {
+        return;
+    }
+    if selected || fill != surface {
+        unsafe { fill_round(dc, r, fill, 0) };
+    }
+    if hot && !selected {
+        unsafe { hot_outline(dc, r, t, 0, dpi) };
+    }
 }
 
 /// The row tint of a folder compare's mark, `kind` 0 only here, 1 newer or older, 2 different or clash: the card's

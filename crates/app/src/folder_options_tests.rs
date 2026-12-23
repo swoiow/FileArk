@@ -3,93 +3,142 @@ use rexplorer_core::settings::Theme;
 
 use super::*;
 
-/// Every text of the dialog shows whole at 100 % and 225 % text size, in English, Spanish, Arabic and Chinese: each control inside the
-/// page, each label, option, button and hint in its box, and each row of the advanced list in the list's width.
 #[test]
-fn every_text_of_the_dialog_fits_its_place_at_both_text_sizes_in_every_language() {
+fn categories_dock_only_when_measured_regions_fit() {
+    for (nav, form, gaps) in [(160, 320, 48), (240, 500, 72), (320, 640, 96)] {
+        let boundary = nav + form + gaps;
+        assert!(!dock_categories(boundary - 1, nav, form, gaps));
+        assert!(dock_categories(boundary, nav, form, gaps));
+        assert!(dock_categories(boundary + 200, nav, form, gaps));
+    }
+}
+
+#[test]
+fn form_width_is_bounded_and_scrolls_only_below_minimum() {
+    for (min, max) in [(320, 720), (500, 1200), (640, 1440)] {
+        assert_eq!(form_width(min - 100, min, max), min);
+        assert_eq!(form_width(min, min, max), min);
+        assert_eq!(form_width(min + 100, min, max), min + 100);
+        assert_eq!(form_width(max + 400, min, max), max);
+    }
+}
+
+#[test]
+fn each_preference_has_one_control_and_every_category_has_a_form() {
+    let mut ids = std::collections::HashSet::new();
+    for c in CTLS.iter().filter(|c| c.id >= 0) {
+        assert!(ids.insert(c.id), "duplicate control {}", c.id);
+    }
+    for page in 0..PAGES.len() {
+        assert!(CTLS.iter().any(|c| c.page == page && c.id >= 0));
+    }
+    assert_eq!(CTLS[at(ID_DEFAULT_VIEW)].page, VIEWS);
+    assert_eq!(CTLS[at(ID_THEME)].page, APPEARANCE);
+    assert_eq!(CTLS[at(ID_LANGUAGE)].page, APPEARANCE);
+    assert_eq!(CTLS[at(ID_DENSITY_COMPACT)].page, VIEWS);
+    assert_eq!(CTLS[at(ID_MENU_EDITOR)].page, CONTEXT_MENU);
+    assert_eq!(CTLS[at(ID_SHORTCUT_EDITOR)].page, SHORTCUTS);
+    assert_eq!(CTLS[at(ID_CONFIG)].page, ADVANCED);
+}
+
+/// At the narrowest form (the measured 32-digit minimum, narrower than
+/// `geometry`'s own text space), every localized label's row contains the
+/// whole label: wrapped height fits the row height, and a check/radio label
+/// drawn with `label_layout`'s own rect and flags needs no ellipsis.
+#[test]
+fn narrow_long_localized_labels_wrap_instead_of_disappearing() {
     unsafe {
         let dc = CreateCompatibleDC(None);
-        let scrollbar = GetSystemMetrics(SM_CXVSCROLL);
-        let mut cut = Vec::new();
-        // 96, 120 and 144 are the usual display scales; 216 is 225 % text size on a 100 % display.
         for raw in [96, 120, 144, 168, 216] {
             let font = theme::ui_font(&Theme::light(), raw);
             let dpi = theme::text_dpi(raw) as i32;
-            for (name, lang) in [("en", None), ("es", Some(ES)), ("ar", Some(AR)), ("zh", Some(ZH))]
-            {
+            for lang in [None, Some(ES), Some(AR), Some(ZH)] {
                 let table = Table::new(lang);
-                let mut check = |what: &str, need: i32, have: i32| {
-                    if need > have {
-                        cut.push(format!("{name} at {raw}: {what} needs {need} of {have}"));
-                    }
-                };
-                let (page_w, page_h) = (PAGE.2 * dpi / 96, PAGE.3 * dpi / 96);
-                for ctl in &CTLS {
-                    let r = pos(ctl.r, dpi);
-                    check(
-                        &format!("{} inside the page (right)", ctl.text),
-                        r.right,
-                        page_w,
-                    );
-                    check(
-                        &format!("{} inside the page (bottom)", ctl.text),
-                        r.bottom,
-                        page_h,
-                    );
-                    let label = table.get(ctl.text).to_string();
-                    let width = r.right - r.left;
-                    match ctl.kind {
-                        Kind::Push => check(
-                            ctl.text,
-                            text_width(dc, font, &label) + 16 * dpi / 96,
-                            width,
-                        ),
-                        Kind::Label => check(ctl.text, text_width(dc, font, &label), width),
-                        Kind::Hint if r.bottom - r.top > 30 * dpi / 96 => {
-                            let mut calc = RECT { bottom: 0, ..r };
-                            text_calc(dc, font, &label, &mut calc);
-                            check(ctl.text, calc.bottom - calc.top, r.bottom - r.top);
+                let width = text_width(dc, font, "00000000000000000000000000000000");
+                for c in CTLS.iter().filter(|c| !c.text.is_empty()) {
+                    let label = table.get(c.text);
+                    assert!(!label.is_empty(), "{}", c.text);
+                    let available = (width
+                        - if matches!(c.kind, Kind::Check | Kind::Radio(_)) {
+                            24 * dpi / 96
+                        } else {
+                            0
+                        })
+                    .max(1);
+                    let lines = wrapped_height(dc, font, label, available);
+                    let height = row_height(c.kind, dpi, lines, ROW * dpi / 96);
+                    assert!(height >= lines, "{} at {raw}: {height} < {lines}", c.text);
+                    if matches!(c.kind, Kind::Check | Kind::Radio(_)) {
+                        let room = RECT {
+                            right: available,
+                            bottom: height,
+                            ..Default::default()
+                        };
+                        let (rect, w, flags) = label_layout(dc, font, label, room, dpi);
+                        let mut need = rect;
+                        let old = SelectObject(dc, font.into());
+                        theme::draw_text(dc, label, &mut need, flags | DT_CALCRECT | DT_NOPREFIX);
+                        SelectObject(dc, old);
+                        assert!(
+                            need.right - need.left <= rect.right - rect.left
+                                && need.bottom - need.top <= rect.bottom - rect.top
+                                && rect.bottom <= room.bottom,
+                            "{} at {raw}: need {need:?} in {rect:?}",
+                            c.text
+                        );
+                        if flags.contains(DT_SINGLELINE) {
+                            assert!(w <= available, "{} ellipsized at {raw}", c.text);
                         }
-                        Kind::Hint => check(ctl.text, text_width(dc, font, &label), width),
-                        Kind::Check | Kind::Radio(_) => {
-                            let room = RECT {
-                                left: r.left + 24 * dpi / 96,
-                                ..r
-                            };
-                            let (_, w, _) = label_layout(dc, font, &label, room, dpi);
-                            check(ctl.text, w, room.right - room.left);
-                        }
-                        _ => {}
                     }
-                }
-                // The advanced list: its text starts after the row's indent and box, and ends before the scroll bar.
-                let list = pos(CTLS[at(ID_LIST)].r, dpi);
-                for row in list_rows().iter().filter(|r| r.kind != Kind::Header) {
-                    let room = (list.right - list.left)
-                        - scrollbar * raw as i32 / 96
-                        - 16 * dpi / 96
-                        - row.level * 18 * dpi / 96
-                        - 24 * dpi / 96;
-                    // A 4 % margin: the same text measures a little differently at each display scale.
-                    check(
-                        row.text,
-                        text_width(dc, font, table.get(row.text)) * 104 / 100,
-                        room,
-                    );
                 }
             }
             let _ = DeleteObject(font.into());
         }
         let _ = DeleteDC(dc);
-        assert!(cut.is_empty(), "{cut:#?}");
     }
 }
 
-/// `r`'s bottom set to what `label` needs wrapped to its width.
-unsafe fn text_calc(dc: HDC, font: HFONT, label: &str, r: &mut RECT) {
-    let old = SelectObject(dc, font.into());
-    theme::draw_text(dc, label, r, DT_CALCRECT | DT_WORDBREAK | DT_NOPREFIX);
-    SelectObject(dc, old);
+/// The search-contents check label shows whole at 100% and 225% text size in
+/// every built-in language, in the narrowest form's geometry.
+#[test]
+fn folder_options_search_contents_label_shows_whole() {
+    unsafe {
+        let dc = CreateCompatibleDC(None);
+        for raw in [96, 216] {
+            let font = theme::ui_font(&Theme::light(), raw);
+            let dpi = theme::text_dpi(raw) as i32;
+            for lang in [None, Some(ES), Some(AR), Some(ZH)] {
+                let label = Table::new(lang).get("fo.search_contents").to_string();
+                assert_eq!(CTLS[at(ID_CONTENTS)].text, "fo.search_contents");
+                let available = (text_width(dc, font, "00000000000000000000000000000000")
+                    - 24 * dpi / 96)
+                    .max(1);
+                let lines = wrapped_height(dc, font, &label, available);
+                let room = RECT {
+                    right: available,
+                    bottom: row_height(Kind::Check, dpi, lines, ROW * dpi / 96),
+                    ..Default::default()
+                };
+                let (rect, w, flags) = label_layout(dc, font, &label, room, dpi);
+                let mut need = rect;
+                let old = SelectObject(dc, font.into());
+                theme::draw_text(dc, &label, &mut need, flags | DT_CALCRECT | DT_NOPREFIX);
+                SelectObject(dc, old);
+                assert!(
+                    need.right - need.left <= rect.right - rect.left
+                        && need.bottom - need.top <= rect.bottom - rect.top
+                        && rect.top >= room.top
+                        && rect.bottom <= room.bottom,
+                    "{lang:?} at {raw}: need {need:?} in {rect:?} of {room:?}"
+                );
+                if flags.contains(DT_SINGLELINE) {
+                    assert!(w <= available, "{lang:?} ellipsized at {raw}");
+                }
+            }
+            let _ = DeleteObject(font.into());
+        }
+        let _ = DeleteDC(dc);
+    }
 }
 
 #[test]
@@ -112,42 +161,4 @@ fn expand_to_folder_is_written_only_when_it_differs_from_explorer() {
         Some(true),
         "then ticked again: chosen"
     );
-}
-
-#[test]
-fn folder_options_search_contents_label_shows_whole() {
-    // The dialog's own layout and font, at 100 % and at 225 % text size, in every built-in language.
-    unsafe {
-        let dc = CreateCompatibleDC(None);
-        for raw in [96, 216] {
-            let font = theme::ui_font(&Theme::light(), raw);
-            let dpi = theme::text_dpi(raw) as i32;
-            for lang in [None, Some(ES), Some(AR)] {
-                let label = Table::new(lang).get("fo.search_contents").to_string();
-                let r = pos(CTLS[at(ID_CONTENTS)].r, dpi);
-                let room = RECT {
-                    left: r.left + 24 * dpi / 96,
-                    ..r
-                };
-                let (tr, width, flags) = label_layout(dc, font, &label, room, dpi);
-                // What the label's drawing needs, in the place and with the flags it is drawn with.
-                let mut need = tr;
-                let old = SelectObject(dc, font.into());
-                theme::draw_text(dc, &label, &mut need, flags | DT_CALCRECT | DT_NOPREFIX);
-                SelectObject(dc, old);
-                let at = format!("{lang:?} at {raw}: need {need:?} in {tr:?} of {r:?}");
-                assert!(
-                    need.right - need.left <= tr.right - tr.left
-                        && need.bottom - need.top <= tr.bottom - tr.top,
-                    "cut: {at}"
-                );
-                assert!(
-                    tr.top >= r.top && tr.bottom <= r.bottom && width <= room.right - room.left,
-                    "outside its box: {at}"
-                );
-            }
-            let _ = DeleteObject(font.into());
-        }
-        let _ = DeleteDC(dc);
-    }
 }

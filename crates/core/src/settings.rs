@@ -1025,6 +1025,285 @@ pub fn text_to_change(dir: &Path) -> Result<String, SettingsError> {
     }
 }
 
+/// The file's own line ending, so a hand-edited CRLF file stays CRLF.
+fn eol(text: &str) -> &'static str {
+    if text.contains("\r\n") { "\r\n" } else { "\n" }
+}
+
+/// The section a line opens, read as `parse_ini` reads it: a whole `[...]` line, the file's first line carrying
+/// the mark `parse_ini` strips. The name inside is trimmed; `[`, `]`, `;`, `#` and `=` in it are plain name.
+fn ini_header(line: &str, first: bool) -> Option<String> {
+    let line = if first {
+        line.trim_start_matches('\u{feff}')
+    } else {
+        line
+    };
+    line.trim()
+        .strip_prefix('[')
+        .and_then(|l| l.strip_suffix(']'))
+        .map(|n| n.trim().to_string())
+}
+
+/// Sets `key=value` in `[section]` of ini text, keeping every other line (comments included). An existing key is
+/// changed where it is, with its spacing around `=`; a new one goes right under the section's header.
+pub fn set_ini_key(text: &str, section: &str, key: &str, value: &str) -> String {
+    let is_section = |n: &str| match (n.strip_prefix("profile "), section.strip_prefix("profile "))
+    {
+        (Some(a), Some(b)) => a.trim() == b.trim(),
+        _ => n == section,
+    };
+    let mut out: Vec<String> = Vec::new();
+    let (mut inside, mut done, mut under, mut changed) = (false, false, None, false);
+    for (i, line) in text.lines().enumerate() {
+        if let Some(name) = ini_header(line, i == 0) {
+            inside = is_section(&name);
+            out.push(line.to_string());
+            if inside && under.is_none() {
+                under = Some(out.len());
+            }
+            continue;
+        }
+        if inside
+            && let Some((k, rest)) = line.split_once('=').filter(|(k, _)| {
+                if section == "keys" {
+                    k.trim().eq_ignore_ascii_case(key)
+                } else {
+                    k.trim() == key
+                }
+            })
+        {
+            if !done {
+                changed = rest.trim() != value;
+                let lead = k.len() + 1 + rest.len() - rest.trim_start().len();
+                out.push(format!("{}{value}", &line[..lead]));
+                done = true;
+            } else {
+                changed = true; // later duplicates of the key are dropped
+            }
+            continue;
+        }
+        out.push(line.to_string());
+    }
+    if !done {
+        changed = true;
+        match under {
+            Some(i) => out.insert(i, format!("{key}={value}")),
+            None => out.extend([format!("[{section}]"), format!("{key}={value}")]),
+        }
+    }
+    if !changed {
+        return text.to_string();
+    }
+    let eol = eol(text);
+    out.join(eol) + eol
+}
+
+/// Drops `key=...` lines from `[section]` of ini text, keeping every other line.
+pub fn remove_ini_key(text: &str, section: &str, key: &str) -> String {
+    let norm = |n: &str| {
+        n.strip_prefix("profile ")
+            .map_or_else(|| n.to_string(), |p| format!("profile {}", p.trim()))
+    };
+    let mut inside = false;
+    let mut removed = false;
+    let mut out: Vec<&str> = Vec::new();
+    for (i, line) in text.lines().enumerate() {
+        if let Some(name) = ini_header(line, i == 0) {
+            inside = norm(&name) == norm(section);
+        } else if inside
+            && line.split_once('=').is_some_and(|(k, _)| {
+                if section == "keys" {
+                    k.trim().eq_ignore_ascii_case(key)
+                } else {
+                    k.trim() == key
+                }
+            })
+        {
+            removed = true;
+            continue;
+        }
+        out.push(line);
+    }
+    if !removed {
+        return text.to_string();
+    }
+    let eol = eol(text);
+    out.join(eol) + eol
+}
+
+/// A single targeted edit transaction for settings.ini. Keep unknown keys,
+/// comments and line endings, and never write a newer format. A transaction
+/// whose result equals the file (or that only deletes from a missing or
+/// damaged file) writes nothing: deleting a key never creates or clears a file.
+pub fn edit_keys(dir: &Path, edits: &[(&str, &str, Option<&str>)]) -> Result<(), SettingsError> {
+    if edits.is_empty() {
+        return Ok(());
+    }
+    let path = dir.join("settings.ini");
+    let invalid = |reason| {
+        SettingsError::new(
+            &path,
+            std::io::Error::new(std::io::ErrorKind::InvalidData, reason),
+        )
+    };
+    // Validate before touching the file, so an injection attempt is refused
+    // even when the file is missing or the edit would be a no-op. The domain
+    // is `parse_ini`'s own: `;`/`#` comment only at a line's start and a
+    // header is a whole `[...]` line, so those marks inside a section or a
+    // key (a bookmark label like "Report #1" or "[draft] notes; v2") read
+    // back as written, and a section name is written inside `[...]`, where
+    // `[`, `]`, `;`, `#` and `=` are plain name. What cannot read back is
+    // refused: a control (a forged line), `=` in a key (the first one
+    // splits key from value), a key opening with `;`/`#` (a comment), edge
+    // whitespace `parse_ini` trims away, and a key opening with `[` whose
+    // value ends with `]` (the whole line then reads as a section header).
+    for &(section, key, value) in edits {
+        if section.is_empty()
+            || section.trim() != section
+            || section.chars().any(char::is_control)
+            || key.is_empty()
+            || key.trim() != key
+            || key.starts_with([';', '#'])
+            || key.contains('=')
+            || key.chars().any(char::is_control)
+            || value.is_some_and(|v| v.chars().any(char::is_control))
+            || (key.starts_with('[') && value.is_some_and(|v| v.trim_end().ends_with(']')))
+        {
+            return Err(invalid("invalid settings key or value"));
+        }
+    }
+    let pure_delete = edits.iter().all(|(_, _, value)| value.is_none());
+    let original = match read_settings(&path) {
+        Ok(text) => text,
+        // Nothing to delete from a missing or damaged file, and a pure
+        // deletion must not clear the damaged file the user still has.
+        Err(e)
+            if pure_delete
+                && matches!(
+                    e.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::InvalidData
+                ) =>
+        {
+            return Ok(());
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) if e.kind() == std::io::ErrorKind::InvalidData => match text_to_change(dir) {
+            Ok(text) => text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(e) => return Err(e),
+        },
+        Err(e) => return Err(e),
+    };
+    if parse_ini(&original).iter().any(|(name, pairs)| {
+        name == "general"
+            && pairs
+                .iter()
+                .any(|(key, value)| key == "format" && loaded_format(Some(value)) > FORMAT)
+    }) {
+        return Err(invalid("settings format is newer than this build"));
+    }
+    let mut text = original.clone();
+    for &(section, key, value) in edits {
+        text = match value {
+            Some(v) => set_ini_key(&text, section, key, v),
+            None => remove_ini_key(&text, section, key),
+        };
+    }
+    if text == original {
+        return Ok(());
+    }
+    write_atomic(&path, text)
+}
+
+/// Changes only the two font fields in an existing named theme. The
+/// resolved theme (not the system alias) is the authority, and user-edited
+/// color/extra fields, comments and sparse inheritance remain untouched.
+pub fn edit_theme_font(
+    dir: &Path,
+    previous: &Theme,
+    font: &str,
+    size: i32,
+) -> Result<(), SettingsError> {
+    let name = &previous.name;
+    let path = theme_path(dir, name);
+    let invalid = |reason| {
+        SettingsError::new(
+            &path,
+            std::io::Error::new(std::io::ErrorKind::InvalidData, reason),
+        )
+    };
+    if !matches!(
+        Path::new(name).components().collect::<Vec<_>>().as_slice(),
+        [std::path::Component::Normal(_)]
+    ) || name.contains(['/', '\\', ':'])
+        || font.trim().is_empty()
+        || font.contains(['\r', '\n'])
+        || !(6..=72).contains(&size)
+    {
+        return Err(invalid("invalid theme font"));
+    }
+    // A mac-light/mac-dark alias with no file of its own lands in the aliased
+    // light/dark file; an edited mac-*.ini present on disk is the authority.
+    let alias = match name.to_ascii_lowercase().as_str() {
+        "mac-light" => Some("light"),
+        "mac-dark" => Some("dark"),
+        _ => None,
+    };
+    let (name, path, text) = match std::fs::read_to_string(&path) {
+        Ok(t) => (name.as_str(), path.clone(), t),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && alias.is_some() => {
+            let target = alias.unwrap_or_default();
+            let target_path = theme_path(dir, target);
+            let text = match std::fs::read_to_string(&target_path) {
+                Ok(t) => t,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    let mut base = previous.clone();
+                    base.name = target.into();
+                    base.to_ini()
+                }
+                Err(e) => return Err(SettingsError::new(&target_path, e)),
+            };
+            (target, target_path, text)
+        }
+        Err(e)
+            if e.kind() == std::io::ErrorKind::NotFound
+                && matches!(name.as_str(), "light" | "dark") =>
+        {
+            (name.as_str(), path.clone(), previous.to_ini())
+        }
+        Err(e) => return Err(SettingsError::new(&path, e)),
+    };
+    let invalid = |reason| {
+        SettingsError::new(
+            &path,
+            std::io::Error::new(std::io::ErrorKind::InvalidData, reason),
+        )
+    };
+    if !parse_ini(&text).iter().any(|(section, _)| section == "theme") {
+        return Err(invalid("theme file is invalid"));
+    }
+    let current = Theme::from_ini(name, &text);
+    if current.format > FORMAT
+        || current.font != previous.font
+        || current.font_size != previous.font_size
+    {
+        return Err(invalid("theme changed or has a newer format"));
+    }
+    if current.font == font && current.font_size == size {
+        return Ok(());
+    }
+    let edited = set_ini_key(&text, "theme", "font", font);
+    let edited = set_ini_key(&edited, "theme", "font_size", &size.to_string());
+    if edited == text {
+        return Ok(());
+    }
+    // The themes directory may not exist yet on a first font edit.
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| SettingsError::new(&path, e))?;
+    }
+    write_atomic(&path, edited)
+}
+
 impl Settings {
     /// Before anything reads or writes settings.ini: a damaged one (`is_damaged`), which loads as the defaults, is left
     /// as it is and copied to `settings.ini.bad`, which no save touches. True when that copy was made now (once per

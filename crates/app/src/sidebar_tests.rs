@@ -459,14 +459,15 @@ fn accessible_rows() {
         assert!(k.iter().all(|k| k.role == ROLE_SYSTEM_LISTITEM));
         assert_ne!(k[0].state & STATE_SYSTEM_SELECTED, 0);
         assert_eq!(k[1].state & STATE_SYSTEM_SELECTED, 0);
-        let dpi = GetDpiForWindow(sb);
         let r = layout(&state(sb).unwrap().rows, row_dpi(sb));
+        let mut client = RECT::default();
+        let _ = GetClientRect(sb, &mut client);
         let want = screen(
             sb,
             RECT {
-                left: scale(INSET, dpi),
+                left: client.left,
                 top: r[1].top,
-                right: 220 - scale(INSET, dpi),
+                right: client.right,
                 bottom: r[1].bottom,
             },
         );
@@ -524,5 +525,71 @@ fn accessible_rows() {
             acc.accChildCount().unwrap_err().code(),
             windows::Win32::Foundation::CO_E_OBJNOTCONNECTED
         );
+    }
+}
+
+#[test]
+fn flat_highlight_insets_do_not_change_hit_geometry() {
+    let rows = [row("", "a"), row("", "b")];
+    for (dpi, width, height, expected) in [(96, 220, 24, (2, 1)), (192, 440, 48, (4, 2))] {
+        let r = layout_with(&rows, dpi, height, 0);
+        let visual = highlight_rect(width, r[0].top, r[0].bottom, dpi).unwrap();
+        assert_eq!((visual.left, visual.top - r[0].top), expected);
+        assert_eq!(
+            (width - visual.right, r[0].bottom - visual.bottom),
+            expected
+        );
+        assert_eq!(
+            hit(&r, r[0].top),
+            Some(0),
+            "upper visual gutter remains clickable"
+        );
+        assert_eq!(
+            hit(&r, r[0].bottom - 1),
+            Some(0),
+            "lower visual gutter remains clickable"
+        );
+        assert_eq!(hit(&r, r[0].bottom), Some(1));
+    }
+    assert!(highlight_rect(3, 0, 24, 96).is_none());
+}
+
+#[test]
+fn keyboard_moves_focus_without_changing_current_navigation() {
+    unsafe {
+        let parent = CreateWindowExW(
+            WINDOW_EX_STYLE(0),
+            w!("STATIC"),
+            PCWSTR::null(),
+            WS_OVERLAPPEDWINDOW,
+            0,
+            0,
+            800,
+            600,
+            None,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        let sb = create(parent, 7).unwrap();
+        let _ = MoveWindow(sb, 0, 0, 220, 400, false);
+        set_rows(sb, vec![row("", "a"), row("", "b")]);
+        select(sb, "a");
+        let top = layout(&state(sb).unwrap().rows, row_dpi(sb))[0].top;
+        SendMessageW(
+            sb,
+            WM_LBUTTONDOWN,
+            Some(WPARAM(1)),
+            Some(LPARAM(((top + 1) as isize) << 16)),
+        );
+        assert!(!state(sb).unwrap().keyboard_focus);
+        assert_eq!(state(sb).unwrap().selected, Some(0));
+        // A keyboard movement changes focus but is not a navigation action.
+        SendMessageW(sb, WM_KEYDOWN, Some(WPARAM(VK_DOWN.0 as usize)), None);
+        assert!(state(sb).unwrap().keyboard_focus);
+        assert_eq!(state(sb).unwrap().focus, Some(1));
+        assert_eq!(state(sb).unwrap().selected, Some(0));
+        let _ = DestroyWindow(parent);
     }
 }

@@ -176,9 +176,6 @@ pub(crate) unsafe fn create_children(app: *mut App) -> Result<()> {
     (*app).usage = crate::usage::create(app, hwnd, ID_USAGE)?;
     list::register_folder_drops(app);
     panes::create_preview(app)?;
-    if (*app).session.show_preview || (*app).session.show_details {
-        let _ = ShowWindow((*app).panes.preview, SW_SHOW);
-    }
     (*app).status = statusbar::create(hwnd, ID_STATUS)?;
     apply_theme(app);
     sync_list_style(app);
@@ -399,16 +396,36 @@ unsafe fn bind_file_checks(list: HWND, theme: &Theme, dpi: i32) -> bool {
 
 /// `sync_list_style` for one list.
 pub(crate) unsafe fn sync_list_style_of(app: *mut App, list: HWND) {
-    let p = &(*app).profile;
+    let (mut style, item_checkboxes) = (list_ex(&(*app).profile), (*app).profile.item_checkboxes);
+    let column = list == (*app).list && crate::column_browser::enabled(app);
+    // Column mode selects on click; native one-click activation would open
+    // the folder and skip the passive child. This is an adapter-only choice.
+    if column {
+        style &= !(LVS_EX_ONECLICKACTIVATE | LVS_EX_UNDERLINEHOT | LVS_EX_UNDERLINECOLD);
+    } else {
+        style |= LVS_EX_HEADERDRAGDROP;
+    }
     // The style mask deliberately includes CHECKBOXES, but list_ex never
     // sets it: automatic checkbox mutations would be a second authority.
     SendMessageW(
         list,
         LVM_SETEXTENDEDLISTVIEWSTYLE,
-        Some(WPARAM(LIST_EX_PROFILE as usize)),
-        Some(LPARAM(list_ex(p) as isize)),
+        Some(WPARAM((LIST_EX_PROFILE | LVS_EX_HEADERDRAGDROP) as usize)),
+        Some(LPARAM(style as isize)),
     );
-    let enabled = if p.item_checkboxes {
+    let header = HWND(SendMessageW(list, LVM_GETHEADER, None, None).0 as *mut c_void);
+    if !header.is_invalid() {
+        let before = GetWindowLongPtrW(header, GWL_STYLE);
+        let after = if column {
+            before | HDS_NOSIZING as isize
+        } else {
+            before & !(HDS_NOSIZING as isize)
+        };
+        if before != after {
+            SetWindowLongPtrW(header, GWL_STYLE, after);
+        }
+    }
+    let enabled = if item_checkboxes {
         ensure_file_checks(app, list)
     } else {
         release_file_checks(list);
@@ -581,8 +598,12 @@ pub(crate) unsafe fn apply_theme(app: *mut App) {
     panes::theme_tree(app);
 }
 
-/// A system color or contrast change (and ImmersiveColorSet): rebuilds the theme from the profile's theme name
-/// (a `system` theme follows Windows' app mode) and the contrast theme, and swaps it in when it differs.
+/// A system color or contrast change (and ImmersiveColorSet), a theme switch, or a font edit
+/// (`settings_font`): rebuilds the theme from the profile's theme name (a `system` theme follows
+/// Windows' app mode) and the contrast theme, and swaps it in when it differs. A font field change
+/// goes through `rescale`: the tall image list's height, the columns and both panes' metrics are
+/// derived from the measured line, so `apply_font` + `layout` alone would leave the old row height
+/// in the lists. A colour-only change keeps the cheap path and rebuilds nothing.
 // shortcut: the icon theme stays what startup loaded and open modal dialogs keep their colours; a restart picks both up.
 pub(crate) unsafe fn refresh_theme(app: *mut App) {
     use windows::Win32::Graphics::Gdi::{
@@ -601,6 +622,7 @@ pub(crate) unsafe fn refresh_theme(app: *mut App) {
     if theme == (*app).theme {
         return;
     }
+    let font_changed = theme.font != (*app).theme.font || theme.font_size != (*app).theme.font_size;
     let brushes = theme::Brushes::new(&theme);
     // The class brush first: the old brushes are deleted when they are replaced below.
     SetClassLongPtrW(
@@ -610,10 +632,16 @@ pub(crate) unsafe fn refresh_theme(app: *mut App) {
     );
     (*app).theme = theme;
     (*app).brushes = brushes;
+    // `apply_theme` first either way: it installs the line font `rescale` measures from.
     apply_theme(app);
-    sync_list_style(app);
-    apply_font(app);
-    layout(app);
+    if font_changed {
+        // Fonts, tall lists, columns/header and view spacing for both panes, sidebar, layout.
+        rescale(app);
+    } else {
+        sync_list_style(app);
+        apply_font(app);
+        layout(app);
+    }
     let _ = RedrawWindow(
         Some((*app).hwnd),
         None,
@@ -648,8 +676,9 @@ pub(crate) unsafe fn apply_font(app: *mut App) {
     panes::set_preview_fonts(app);
 }
 
-/// After a DPI change (WM_DPICHANGED) or a Windows text size change: fonts, image lists, columns, view spacing
-/// and layout again, then a full repaint for the children whose size did not change.
+/// After a DPI change (WM_DPICHANGED), a Windows text size change, or a theme font change
+/// (`refresh_theme`): fonts, image lists, columns, view spacing and layout again, then a full
+/// repaint for the children whose size did not change.
 pub(crate) unsafe fn rescale(app: *mut App) {
     use windows::Win32::Graphics::Gdi::{RDW_ALLCHILDREN, RDW_ERASE, RDW_INVALIDATE, RedrawWindow};
     apply_font(app);
@@ -884,6 +913,7 @@ fn next_pane(at: Option<usize>, n: usize, back: bool) -> usize {
 fn panes_in_order<T>(
     view: T,
     second: Option<T>,
+    inspector: Option<T>,
     crumbs: Option<T>,
     addr: T,
     search: T,
@@ -896,6 +926,7 @@ fn panes_in_order<T>(
     [
         Some(view),
         second,
+        inspector,
         crumbs,
         Some(addr),
         Some(search),
@@ -919,7 +950,7 @@ pub(crate) unsafe fn cycle_focus(app: *mut App, back: bool) {
         .panes
         .tree
         .as_ref()
-        .filter(|_| (*app).session.show_tree)
+        .filter(|t| IsWindowVisible(t.hwnd()).as_bool())
         .map(|t| t.hwnd());
     let shown = |h: HWND| IsWindowVisible(h).as_bool().then_some(h);
     let left = [shown((*app).sidebar), tree];
@@ -937,6 +968,7 @@ pub(crate) unsafe fn cycle_focus(app: *mut App, back: bool) {
     let panes = panes_in_order(
         view,
         second,
+        shown((*app).panes.preview),
         crumbs,
         (*app).addr,
         (*app).search,
@@ -1560,12 +1592,8 @@ pub(crate) unsafe fn more_menu(app: *mut App) {
             tr("menu.more.uninstall").to_string(),
         ),
         (
-            CMD_FOLDER_OPTIONS as usize,
-            tr("menu.more.folder_options").to_string(),
-        ),
-        (
             CMD_SETTINGS as usize,
-            tr("menu.more.settings_folder").to_string(),
+            tr("menu.more.folder_options").to_string(),
         ),
         (0, String::new()),
         (CMD_ABOUT as usize, tr("menu.more.about").to_string()),
@@ -1679,7 +1707,7 @@ pub(crate) unsafe fn more_menu(app: *mut App) {
         entries.extend(quick.iter().enumerate().map(|(i, (label, _))| (QUICK + i, label.clone())));
     }
     let r = toolbar::button_rect((*app).cmdbar, CMD_MORE).unwrap_or_default();
-    let tree_on = if (*app).session.show_tree {
+    let tree_on = if (*app).session.show_tree && panes::navigation_visible(app) {
         &[CMD_FOLDER_TREE as usize][..]
     } else {
         &[]
@@ -2373,7 +2401,7 @@ pub(crate) unsafe fn selected_bytes(app: *mut App, selected: usize) -> Option<u6
 /// The status bar's two view buttons: shown unless Home is, the one for the view in force marked.
 pub(crate) unsafe fn sync_view_buttons(app: *mut App) {
     let active = match (*app).views.view {
-        views::View::Details => Some(0),
+        views::View::Details if !crate::column_browser::enabled(app) => Some(0),
         views::View::Icons => Some(1),
         _ => None,
     };
@@ -2443,7 +2471,7 @@ pub(crate) unsafe fn update_status(app: *mut App) {
             crate::layout::Density::resolve(&(*app).profile.density, (*app).profile.compact_view)
         });
         if let Some(badge) = crate::presentation::viewbar::badge(
-            l.view_auto,
+            l.view_auto && !crate::column_browser::enabled(app),
             tr("tb.auto_view_label"),
             tr(crate::presentation::viewbar::density_label_key(density)),
         ) {
@@ -2556,7 +2584,7 @@ unsafe fn paint_title(app: *mut App, dc: windows::Win32::Graphics::Gdi::HDC) {
             crate::layout::Density::resolve(&a.profile.density, a.profile.compact_view)
         });
         let badge = crate::presentation::viewbar::badge(
-            listing.is_some_and(|l| l.view_auto),
+            listing.is_some_and(|l| l.view_auto) && !crate::column_browser::enabled(app),
             tr("tb.auto_view_label"),
             tr(crate::presentation::viewbar::density_label_key(density)),
         );

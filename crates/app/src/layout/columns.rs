@@ -273,3 +273,15 @@ pub(crate) fn header_required_width(
             0
         }
 }
+
+/// Name-only hierarchy columns share one text-based width contract.
+// Renderer consumes these logical bounds; no screen-class breakpoints.
+pub(crate) fn browser_column_bounds(font_em: f32) -> (i32, i32, i32) {
+    let f = effective_font(font_em);
+    let chrome = 36.0; // small icon, state slot/padding/indent allowance
+    (
+        (12.0 * f + chrome).ceil().max(176.0) as i32,
+        (17.0 * f + chrome).ceil().max(176.0) as i32,
+        (22.0 * f + chrome).ceil().max(176.0) as i32,
+    )
+}

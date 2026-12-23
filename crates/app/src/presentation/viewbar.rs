@@ -3,9 +3,9 @@
 //! inject the listing's `view_auto`, the view in force and localized labels;
 //! draw code and the command bar consume this, they do not re-derive it.
 
-/// Checked state of the view toolbar's stateful entries. `Details` and
-/// `Grid` are a segmented pair, but neither is checked while a view outside
-/// the pair (List, Small, Tiles, Content) is in force: the segment reports
+/// Checked state of the view toolbar's stateful entries. Details, Grid,
+/// and Columns share a segment, with no checked item when a native view
+/// outside the segment (List, Small, Tiles, Content) is in force: it reports
 /// the view, it does not force every view into one of two names. `auto` is
 /// the listing's `view_auto`: the view is a composition proposal, not a
 /// remembered override. A manual view choice clears it, so the badge and
@@ -15,15 +15,19 @@ pub(crate) struct ViewBar {
     pub auto: bool,
     pub details: bool,
     pub grid: bool,
+    pub columns: bool,
 }
 
 /// `view` is the view in force as (is_details, is_grid_family); the caller
 /// maps its view enum, this module owns the segment rule.
-pub(crate) fn state(auto: bool, view: (bool, bool)) -> ViewBar {
+pub(crate) fn state(auto: bool, view: (bool, bool), columns: bool) -> ViewBar {
+    // The native Details adapter behind Column Browser is implementation
+    // detail; its persistent Auto/Details/Grid state must not appear active.
     ViewBar {
-        auto,
-        details: view.0,
-        grid: view.1 && !view.0,
+        auto: auto && !columns,
+        details: view.0 && !columns,
+        grid: view.1 && !view.0 && !columns,
+        columns,
     }
 }
 

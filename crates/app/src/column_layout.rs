@@ -281,6 +281,9 @@ pub(crate) unsafe fn apply(
     force: bool,
     only: Option<usize>,
 ) -> bool {
+    if list == (*app).list && crate::column_browser::enabled(app) {
+        return false;
+    }
     if APPLYING.replace(true) {
         return false;
     }

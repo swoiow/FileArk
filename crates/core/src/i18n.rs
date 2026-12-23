@@ -13,9 +13,10 @@ pub const AR: &str = include_str!("lang/ar.ini");
 pub const ZH: &str = include_str!("lang/zh.ini");
 pub const BUILTIN: [(&str, &str); 4] = [("en", EN), ("es", ES), ("ar", AR), ("zh", ZH)];
 /// First segment of every key.
-pub const AREAS: [&str; 24] = [
+pub const AREAS: [&str; 25] = [
     "menu", "tb", "status", "group", "col", "home", "side", "fo", "conn", "pal", "preview", "tabs",
     "desk", "dlg", "err", "num", "cli", "inst", "reg", "usage", "dual", "sync", "compare", "title",
+    "column",
 ];
 
 pub struct Table {

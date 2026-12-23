@@ -1,5 +1,5 @@
 //! The command bar under the header, as Explorer has it: New v | Cut, Copy, Paste, Rename, Share, Delete | Sort v, View v |
-//! the view toolbar (Auto view, the Details/Grid segment, View settings) | More, and Preview at the right edge. The
+//! the view toolbar (Auto view, the Details/Grid/Columns segment, View settings) | More, and Preview at the right edge. The
 //! view toolbar is the design's command bar folded into this one bar, not a second band: its entries reuse the
 //! existing commands (Details/Grid/Preview) and state (`view_auto`, the view in force, `show_preview`), so there is
 //! one source of truth per action. Each command is a shell verb on the selection or the folder background, or
@@ -43,13 +43,16 @@ pub(crate) unsafe fn create(hwnd: HWND) -> Result<HWND> {
             (0xE8CB, CMD_SORT, tr("tb.sort")),
             (0xE8A9, CMD_VIEW_MENU, tr("tb.view")),
             toolbar::SEPARATOR,
-            // The view toolbar: Auto, the Details/Grid segment, View settings.
+            // The view toolbar: Auto, the Details/Grid/Columns segment, View settings.
             // Glyphs match the status bar's view buttons (Details/Grid) and
             // Folder options (settings gear), so one action reads the same
             // wherever it appears.
             (0xE945, CMD_AUTO_VIEW, tr("tb.auto_view")),
             (0xE8FD, CMD_VIEW1, &details),
             (0xF0E2, CMD_VIEW1 + 1, &grid),
+            // DockLeft: the font fallback reads as a columned workspace,
+            // distinct from Preview (0xE7B3) and Open in new window (0xE8A7).
+            (0xE90C, CMD_COLUMN_BROWSER, tr("menu.view.columns")),
             (0xE713, CMD_VIEW_SETTINGS, tr("tb.view_settings")),
             (0xE71C, CMD_SEARCH_OPTIONS, tr("tb.search_options")),
             toolbar::SEPARATOR,
@@ -68,7 +71,8 @@ pub(crate) unsafe fn create(hwnd: HWND) -> Result<HWND> {
     toolbar::set_label(bar, CMD_VIEW1, tr("menu.view.details"), false);
     toolbar::set_label(bar, CMD_VIEW1 + 1, tr("tb.grid_label"), false);
     toolbar::set_label(bar, CMD_VIEW_SETTINGS, tr("tb.view_settings"), false);
-    toolbar::set_group(bar, &[CMD_VIEW1, CMD_VIEW1 + 1]);
+    toolbar::set_label(bar, CMD_COLUMN_BROWSER, tr("tb.columns_label"), false);
+    toolbar::set_group(bar, &[CMD_VIEW1, CMD_VIEW1 + 1, CMD_COLUMN_BROWSER]);
     toolbar::set_label(bar, CMD_TOGGLE_PREVIEW, tr("tb.preview_label"), false);
     toolbar::set_menu(bar, CMD_MORE);
     Ok(bar)
@@ -146,7 +150,11 @@ pub(crate) unsafe fn update(app: *mut App) {
         CMD_SEARCH_OPTIONS,
         search && source::is_search(&tab.source),
     );
-    toolbar::set_checked(bar, CMD_TOGGLE_PREVIEW, a.session.show_preview);
+    toolbar::set_checked(
+        bar,
+        CMD_TOGGLE_PREVIEW,
+        a.session.show_preview && panes::inspector_visible(app),
+    );
     // The view toolbar's checked state, from the one state source each
     // entry reports: view_auto, the view in force (Disk usage's list/map
     // while it shows, as the status bar's buttons read it), show_preview.
@@ -160,10 +168,20 @@ pub(crate) unsafe fn update(app: *mut App) {
             a.views.view.is_grid(),
         ),
     };
-    let state = crate::presentation::viewbar::state(l.is_some_and(|l| l.view_auto), seg);
+    // Checked/enabled follow the tab's request, not momentary eligibility:
+    // during a load or transition into an unsupported location the Columns
+    // entry stays checked and clickable, so the workspace can always be left.
+    let column = crate::column_browser::requested(app);
+    let state = crate::presentation::viewbar::state(l.is_some_and(|l| l.view_auto), seg, column);
     toolbar::set_checked(bar, CMD_AUTO_VIEW, state.auto);
     toolbar::set_checked(bar, CMD_VIEW1, state.details);
     toolbar::set_checked(bar, CMD_VIEW1 + 1, state.grid);
+    toolbar::set_checked(bar, CMD_COLUMN_BROWSER, state.columns);
+    toolbar::set_enabled(
+        bar,
+        CMD_COLUMN_BROWSER,
+        column || crate::column_browser::available(app),
+    );
     // Auto classifies a file-system folder's composition; elsewhere there
     // is nothing to propose. Whether this folder's composition suggests a
     // view is known only by classifying (a shell read per item), so a
@@ -497,21 +515,23 @@ pub(crate) unsafe fn sort_entries(app: *mut App) -> (Vec<(usize, String)>, Vec<u
         (SORT_ASC, tr("menu.sort.ascending").to_string()),
         (SORT_DESC, tr("menu.sort.descending").to_string()),
     ]);
-    entries.extend([(0, String::new()), (GROUP_NONE, tr("menu.sort.no_groups").to_string())]);
-    entries.extend(
-        l.columns.iter().enumerate().filter(|(_, c)| shell(c)).map(|(p, c)| {
-            (
-                GROUP_BASE + p,
-                trf("menu.sort.group_by", &[("column", &c.title)]),
-            )
-        }),
-    );
-    if !l.groups.is_empty() {
-        entries.extend([
-            (0, String::new()),
-            (FOLD_ALL, tr("menu.sort.collapse_all").to_string()),
-            (UNFOLD_ALL, tr("menu.sort.expand_all").to_string()),
-        ]);
+    if !crate::column_browser::enabled(app) {
+        entries.extend([(0, String::new()), (GROUP_NONE, tr("menu.sort.no_groups").to_string())]);
+        entries.extend(
+            l.columns.iter().enumerate().filter(|(_, c)| shell(c)).map(|(p, c)| {
+                (
+                    GROUP_BASE + p,
+                    trf("menu.sort.group_by", &[("column", &c.title)]),
+                )
+            }),
+        );
+        if !l.groups.is_empty() {
+            entries.extend([
+                (0, String::new()),
+                (FOLD_ALL, tr("menu.sort.collapse_all").to_string()),
+                (UNFOLD_ALL, tr("menu.sort.expand_all").to_string()),
+            ]);
+        }
     }
     if nav::filterable(l) {
         entries.push((0, String::new()));
@@ -971,8 +991,19 @@ pub(crate) unsafe fn view_entries(app: *mut App) -> (Vec<(usize, String)>, Vec<u
             )
         })
         .collect();
-    // The columns can be chosen without the mouse too, while Details shows a folder listing (header menu's More...).
-    if (*app).views.view == crate::views::View::Details
+    // Column Browser is a separate workspace presentation, not a native icon/list view.
+    // The entry follows the tab's request so it can always be left, even
+    // while a load or transition makes it momentarily ineligible.
+    let column = crate::column_browser::requested(app);
+    if column || crate::column_browser::available(app) {
+        entries.push((
+            CMD_COLUMN_BROWSER as usize,
+            tr("menu.view.columns").to_string(),
+        ));
+    }
+    // The Details columns can be chosen without the mouse too (header menu's More...).
+    if !column
+        && (*app).views.view == crate::views::View::Details
         && nav::listing(app).is_some()
         && cur(app).loading.is_none()
     {
@@ -1016,7 +1047,12 @@ pub(crate) unsafe fn view_entries(app: *mut App) -> (Vec<(usize, String)>, Vec<u
         ),
         (CMD_HIDDEN as usize, tr("menu.view.hidden").to_string()),
     ]);
-    let mut checked = vec![(*app).views.view.command() as usize];
+    let presentation = if column {
+        CMD_COLUMN_BROWSER
+    } else {
+        (*app).views.view.command()
+    };
+    let mut checked = vec![presentation as usize];
     if let Some(d) = crate::dual::on(app) {
         checked.push(CMD_DUAL_PANE as usize);
         // Compare and sync live with dual pane, as a menu entry cannot be greyed here.
@@ -1056,10 +1092,22 @@ pub(crate) unsafe fn view_entries(app: *mut App) -> (Vec<(usize, String)>, Vec<u
         }
     }
     for (on, cmd) in [
-        (s.show_sidebar, CMD_TOGGLE_SIDEBAR),
-        (s.show_tree, CMD_FOLDER_TREE),
-        (s.show_preview, CMD_TOGGLE_PREVIEW),
-        (s.show_details, CMD_TOGGLE_DETAILS),
+        (
+            s.show_sidebar && panes::navigation_visible(app),
+            CMD_TOGGLE_SIDEBAR,
+        ),
+        (
+            s.show_tree && panes::navigation_visible(app),
+            CMD_FOLDER_TREE,
+        ),
+        (
+            s.show_preview && panes::inspector_visible(app),
+            CMD_TOGGLE_PREVIEW,
+        ),
+        (
+            s.show_details && panes::inspector_visible(app),
+            CMD_TOGGLE_DETAILS,
+        ),
     ] {
         if on {
             checked.push(cmd as usize);

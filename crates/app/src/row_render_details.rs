@@ -102,7 +102,12 @@ pub(super) unsafe fn draw(
         return false;
     };
     // Native and model must agree, or a partial manual row could hide a cell.
-    if n <= 0 || n as usize != src_count || n > 512 {
+    let projected = if list == (*app).list && crate::column_browser::enabled(app) {
+        1
+    } else {
+        src_count
+    };
+    if n <= 0 || n as usize != projected || n > 512 {
         return false;
     }
     let mut client = RECT::default();

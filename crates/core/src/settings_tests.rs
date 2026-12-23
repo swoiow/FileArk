@@ -956,3 +956,245 @@ fn theme_palette_and_legacy_surface_precedence() {
     );
     assert_eq!(format_color(inherited.surface), "#445566");
 }
+
+#[test]
+fn targeted_settings_transaction_preserves_unknown_keys_comments_and_format() {
+    let d = tmp("edit-keys");
+    let path = d.join("settings.ini");
+    let before = "[general]\r\nformat=1\r\n; retained\r\nlanguage=en\r\n[profile p]\r\nnewer_key=abc\r\n[other]\r\ncustom=1\r\n[keys]\r\nCMD.New_Tab=Ctrl+T\r\n";
+    std::fs::write(&path, before).unwrap();
+    edit_keys(
+        &d,
+        &[
+            ("general", "language", Some("zh")),
+            ("profile p", "theme", Some("light")),
+            ("keys", "cmd.new_tab", None),
+        ],
+    )
+    .unwrap();
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(
+        text.contains("; retained\r\n")
+            && text.contains("newer_key=abc\r\n")
+            && text.contains("custom=1\r\n")
+    );
+    assert_eq!(Settings::load_from(&d).language, "zh");
+    assert!(Settings::load_from(&d).keys.is_empty());
+    let future = text.replace("format=1", "format=999");
+    std::fs::write(&path, &future).unwrap();
+    assert!(edit_keys(&d, &[("general", "language", Some("es"))]).is_err());
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), future);
+    cleanup("edit-keys");
+}
+
+#[test]
+fn changing_font_keeps_sparse_theme_and_rejects_an_external_font_change() {
+    let d = tmp("font-only");
+    std::fs::create_dir_all(d.join("themes")).unwrap();
+    let path = d.join("themes/personal.ini");
+    std::fs::write(
+        &path,
+        "[theme]\nformat=1\nbase=light\n; keep\naccent=#224466\n[extra]\nkey=value\n",
+    )
+    .unwrap();
+    let t = Settings::load_from(&d).theme("personal").clone();
+    edit_theme_font(&d, &t, "Segoe UI", 12).unwrap();
+    let now = std::fs::read_to_string(&path).unwrap();
+    assert!(
+        now.contains("; keep\n")
+            && now.contains("base=light\n")
+            && now.contains("accent=#224466\n")
+            && now.contains("key=value\n")
+    );
+    assert!(!now.contains("surface=") && !now.contains("background="));
+    assert_eq!(Settings::load_from(&d).theme("personal").font_size, 12);
+    assert!(edit_theme_font(&d, &t, "Arial", 14).is_err());
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), now);
+    cleanup("font-only");
+}
+
+#[test]
+fn edit_keys_no_op_pure_delete_and_injection_write_nothing() {
+    let d = tmp("edit-keys-noop");
+    let path = d.join("settings.ini");
+    // Pure deletion from a missing file creates nothing.
+    edit_keys(&d, &[("keys", "cmd.new_tab", None)]).unwrap();
+    assert!(!path.exists());
+    // Same value and absent-key deletion leave the bytes exactly as they are
+    // (no trailing-newline normalization proves no rewrite happened).
+    let before = "[general]\nlanguage=en";
+    std::fs::write(&path, before).unwrap();
+    edit_keys(&d, &[("general", "language", Some("en"))]).unwrap();
+    edit_keys(&d, &[("general", "absent", None)]).unwrap();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+    // Injection through section, key or value is refused, file untouched.
+    for edits in [
+        vec![("general]\n[profile x", "language", Some("es"))],
+        vec![("general", "language\n[profile x]\ntheme", Some("es"))],
+        vec![("general", "language", Some("es\ntheme=dark"))],
+        vec![("general", "#language", Some("es"))],
+        vec![("general", ";language", Some("es"))],
+        vec![("general", "language=es", Some("fr"))],
+        vec![("general", "[language", Some("es]"))],
+    ] {
+        assert!(edit_keys(&d, &edits).is_err(), "{edits:?}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+    }
+    // A pure deletion never clears a damaged file.
+    let damaged = b"hello world\nfoo=bar\n";
+    std::fs::write(&path, damaged).unwrap();
+    edit_keys(&d, &[("keys", "cmd.new_tab", None)]).unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), damaged);
+    cleanup("edit-keys-noop");
+}
+
+#[test]
+fn edit_keys_punctuation_bookmarks_delete_and_read_back() {
+    let d = tmp("edit-keys-punct");
+    let path = d.join("settings.ini");
+    // Labels and a profile name carrying every mark `parse_ini` only treats
+    // specially at a line's start or as a whole `[...]` line.
+    let labels = ["Report #1", "中文 报告 [草稿];v2", "#置顶", ";备忘", "[草稿] notes", "尾巴 ]"];
+    let mut before = String::from(
+        "[general]\nformat=1\nprofile=work #1\n[profile work #1]\n; keep me\nview=details\n",
+    );
+    for label in labels {
+        before.push_str(&format!("bookmark.{label}=C:\\target\n"));
+    }
+    before.push_str("[profile other]\nbookmark.Report #1=C:\\other\n");
+    std::fs::write(&path, &before).unwrap();
+    assert_eq!(
+        Settings::load_from(&d).active_profile().bookmarks.len(),
+        labels.len()
+    );
+    for label in labels {
+        let key = format!("bookmark.{label}");
+        edit_keys(&d, &[("profile work #1", &key, None)]).unwrap();
+        assert!(
+            !Settings::load_from(&d)
+                .active_profile()
+                .bookmarks
+                .iter()
+                .any(|(l, _)| l == label),
+            "{label} still loaded after deletion"
+        );
+    }
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(
+        text.contains("; keep me\n") && text.contains("view=details\n"),
+        "{text}"
+    );
+    // The same label in another profile is untouched.
+    let s = Settings::load_from(&d);
+    let other = s.profiles.iter().find(|p| p.name == "other").unwrap();
+    assert_eq!(
+        other.bookmarks,
+        [("Report #1".to_string(), "C:\\other".to_string())]
+    );
+    // Writing such keys reads back, a value ending in `]` included: the
+    // `bookmark.` prefix keeps the line from opening with `[`.
+    edit_keys(
+        &d,
+        &[
+            ("profile work #1", "bookmark.Report #1", Some("C:\\foo[1]")),
+            ("profile work #1", "bookmark.中文 报告", Some("C:\\报告")),
+        ],
+    )
+    .unwrap();
+    // New keys land right under the header, so the second write reads first.
+    assert_eq!(
+        Settings::load_from(&d).active_profile().bookmarks,
+        [
+            ("中文 报告".to_string(), "C:\\报告".to_string()),
+            ("Report #1".to_string(), "C:\\foo[1]".to_string()),
+        ]
+    );
+    // A key or section name opening with a mark reads back too, written
+    // inside `[...]` or before the first `=`; only the `[`-key with a
+    // `]`-ending value (a forged header, refused below) does not.
+    edit_keys(
+        &d,
+        &[
+            ("odd; [x]=y #z", "k#1; [a]", Some("v")),
+            ("profile a]b[c;d#e=f", "theme", Some("light")),
+            ("profile work #1", "[draft] notes", Some("v1")),
+            ("profile work #1", "[a", Some("b")),
+        ],
+    )
+    .unwrap();
+    let sections = parse_ini(&std::fs::read_to_string(&path).unwrap());
+    assert!(
+        sections.iter().any(|(n, k)| n == "odd; [x]=y #z"
+            && k == &[("k#1; [a]".to_string(), "v".to_string())]),
+        "{sections:?}"
+    );
+    assert!(
+        Settings::load_from(&d).profiles.iter().any(|p| p.name == "a]b[c;d#e=f"),
+        "punctuation profile name did not read back"
+    );
+    let work = sections.iter().find(|(n, _)| n == "profile work #1").unwrap();
+    assert!(work.1.contains(&("[draft] notes".to_string(), "v1".to_string())));
+    assert!(work.1.contains(&("[a".to_string(), "b".to_string())));
+    edit_keys(&d, &[("profile work #1", "[draft] notes", None)]).unwrap();
+    // What cannot read back is refused, file untouched: a comment-opening
+    // or `=`-carrying key, edge whitespace, a control, and the forged
+    // header a `[`-key with a `]`-ending value would write.
+    let before = std::fs::read_to_string(&path).unwrap();
+    for edits in [
+        vec![("profile work #1", "#x", None)],
+        vec![("profile work #1", ";x", Some("v"))],
+        vec![("profile work #1", "a=b", None)],
+        vec![("profile work #1", " x", Some("v"))],
+        vec![("profile work #1", "x ", Some("v"))],
+        vec![("profile work #1", "a\tb", Some("v"))],
+        vec![("profile work #1", "[a", Some("b]"))],
+        vec![("profile work #1", "[a", Some("b] "))],
+        vec![("profile work #1", "[a]", Some("]"))],
+        vec![("", "x", Some("v"))],
+        vec![(" x", "x", Some("v"))],
+        vec![("a\tb", "x", Some("v"))],
+        vec![("profile work #1", "x", Some("v\n[general]\nprofile=other"))],
+    ] {
+        assert!(edit_keys(&d, &edits).is_err(), "{edits:?}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+    }
+    cleanup("edit-keys-punct");
+    // A refused deletion (a newer format) leaves the file and the loaded
+    // bookmark as they were, so the caller keeps its row.
+    let d = tmp("edit-keys-punct-future");
+    let path = d.join("settings.ini");
+    let future = "[general]\nformat=999\nprofile=default\n[profile default]\nbookmark.Report #1=C:\\reports\n";
+    std::fs::write(&path, future).unwrap();
+    assert!(edit_keys(&d, &[("profile default", "bookmark.Report #1", None)]).is_err());
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), future);
+    assert_eq!(
+        Settings::load_from(&d).active_profile().bookmarks,
+        [("Report #1".to_string(), "C:\\reports".to_string())]
+    );
+    cleanup("edit-keys-punct-future");
+}
+
+#[test]
+fn mac_alias_font_edit_lands_in_the_aliased_file() {
+    let d = tmp("font-mac-alias");
+    // No mac-light.ini of its own: the alias edits light.ini, creating no
+    // mac-light.ini that would shadow the alias.
+    edit_theme_font(&d, &Theme::mac_light(), "Segoe UI", 12).unwrap();
+    assert!(!d.join("themes/mac-light.ini").exists());
+    let light = std::fs::read_to_string(d.join("themes/light.ini")).unwrap();
+    assert!(light.contains("font=Segoe UI") && light.contains("font_size=12"));
+    assert_eq!(Settings::load_from(&d).theme("mac-light").font_size, 12);
+    // An edited mac-light.ini present on disk is the authority instead.
+    let mac = "[theme]\nformat=1\nbase=light\naccent=#224466\nfont=Segoe UI\nfont_size=12\n";
+    std::fs::write(d.join("themes/mac-light.ini"), mac).unwrap();
+    let t = Settings::load_from(&d).theme("mac-light").clone();
+    assert_eq!(t.name, "mac-light");
+    edit_theme_font(&d, &t, "Arial", 14).unwrap();
+    let now = std::fs::read_to_string(d.join("themes/mac-light.ini")).unwrap();
+    assert!(now.contains("font=Arial") && now.contains("accent=#224466"));
+    assert_eq!(
+        std::fs::read_to_string(d.join("themes/light.ini")).unwrap(),
+        light
+    );
+    cleanup("font-mac-alias");
+}

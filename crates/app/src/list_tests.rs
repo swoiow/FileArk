@@ -1023,3 +1023,14 @@ fn custom_row_paint_never_requests_a_second_native_layer() {
     assert_eq!(owner_draw_result(true), CDRF_SKIPDEFAULT);
     assert_eq!(owner_draw_result(false), CDRF_DODEFAULT);
 }
+
+#[test]
+fn comparison_tint_yields_to_any_visible_row_interaction() {
+    // Exhaustively verify the same priority gate used by draw_item.
+    for mask in 0..16 {
+        assert_eq!(
+            row_tint_allowed(mask & 1 != 0, mask & 2 != 0, mask & 4 != 0, mask & 8 != 0),
+            mask == 0,
+        );
+    }
+}

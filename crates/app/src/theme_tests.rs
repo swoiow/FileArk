@@ -815,3 +815,21 @@ fn selection_state_image_mask_does_not_paint_an_empty_box() {
         let _ = ImageList_Destroy(Some(checks));
     });
 }
+
+#[test]
+fn unified_row_fill_respects_state_precedence_and_actual_surface() {
+    for theme in [Theme::light(), Theme::dark()] {
+        let surface = theme.background;
+        let tint = blend(surface, 0x00AA_5500, 0.2);
+        assert_eq!(row_fill(&theme, surface, false, false, None), surface);
+        assert_eq!(row_fill(&theme, surface, false, false, Some(tint)), tint);
+        assert_eq!(
+            row_fill(&theme, surface, false, true, Some(tint)),
+            hover_on(&theme, surface)
+        );
+        assert_eq!(
+            row_fill(&theme, surface, true, true, Some(tint)),
+            theme.selection
+        );
+    }
+}

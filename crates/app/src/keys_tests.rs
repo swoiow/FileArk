@@ -34,7 +34,7 @@ fn overrides_replace_only_that_command() {
     let t = apply(
         &defaults,
         &[
-            ("cmd.new_tab".into(), "Ctrl+Y".into()),
+            ("cmd.new_tab".into(), "Ctrl+Alt+Y".into()),
             ("cmd.refresh".into(), "junk".into()),
             ("cmd.bogus".into(), "F1".into()),
         ],
@@ -45,18 +45,28 @@ fn overrides_replace_only_that_command() {
             .map(|a| (a.fVirt.0, a.key))
             .collect::<Vec<_>>()
     };
-    assert_eq!(of(CMD_NEW_TAB), vec![(FVIRTKEY.0 | FCONTROL.0, VK_Y.0)]);
+    assert_eq!(
+        of(CMD_NEW_TAB),
+        vec![(FVIRTKEY.0 | FCONTROL.0 | FALT.0, VK_Y.0)]
+    );
     assert_eq!(
         of(CMD_REFRESH).len(),
         2,
         "invalid entry keeps F5 and Ctrl+R"
     );
     assert_eq!(of(CMD_CLOSE_TAB).len(), 1);
+    // Atomic: one bad chord rejects the whole override, defaults stay.
     let t = apply(
         &defaults,
-        &[("cmd.address".into(), "Ctrl+L, Alt+D, nope".into())],
+        &[("cmd.address".into(), "Ctrl+Alt+L, nope".into())],
     );
-    assert_eq!(t.iter().filter(|a| a.cmd == CMD_ADDRESS).count(), 2);
+    assert_eq!(
+        t.iter()
+            .filter(|a| a.cmd == CMD_ADDRESS)
+            .map(|a| (a.fVirt.0, a.key))
+            .collect::<Vec<_>>(),
+        vec![(FVIRTKEY.0 | FCONTROL.0, VK_L.0), (FVIRTKEY.0 | FALT.0, VK_D.0)]
+    );
 }
 
 #[test]
@@ -106,15 +116,23 @@ fn new_view_commands_are_rebindable() {
         !t.iter()
             .any(|a| a.fVirt.0 == FVIRTKEY.0 | FCONTROL.0 | FSHIFT.0 && a.key == VK_7.0)
     );
+    // Ctrl+Shift+3 is Medium's default: Thumbnails takes it only when
+    // Medium validly moves off it.
     let t = apply(
         &ACCELS,
-        &[("cmd.view_thumbnails".into(), "Ctrl+Shift+3".into())],
+        &[
+            ("cmd.view_thumbnails".into(), "Ctrl+Shift+3".into()),
+            ("cmd.view_medium".into(), "Ctrl+Alt+M".into()),
+        ],
     );
     assert_eq!(
         of(&t, CMD_VIEW1 + 2),
         [(FVIRTKEY.0 | FCONTROL.0 | FSHIFT.0, VK_3.0)]
     );
-    assert!(of(&t, CMD_VIEW_MEDIUM).is_empty());
+    assert_eq!(
+        of(&t, CMD_VIEW_MEDIUM),
+        [(FVIRTKEY.0 | FCONTROL.0 | FALT.0, VK_M.0)]
+    );
     for (name, cmd) in [("cmd.view_list", CMD_VIEW_LIST), ("cmd.view_content", CMD_VIEW_CONTENT)] {
         let t = apply(&ACCELS, &[(name.into(), "Ctrl+Alt+K".into())]);
         assert_eq!(
@@ -280,16 +298,153 @@ fn f4_opens_the_address_history() {
 }
 
 #[test]
-fn user_chord_wins_over_a_default() {
+fn user_chord_cannot_steal_a_default() {
+    // Ctrl+Y stays Redo's; New Tab's override is rejected whole and its
+    // Ctrl+T default remains, instead of the later line shading Redo.
     let t = apply(&ACCELS, &[("cmd.new_tab".into(), "Ctrl+Y".into())]);
-    assert!(
-        !t.iter()
-            .any(|a| a.cmd == CMD_REDO && a.key == VK_Y.0 && a.fVirt.0 == FVIRTKEY.0 | FCONTROL.0)
+    let on = |flags: u8, key: VIRTUAL_KEY| {
+        t.iter()
+            .filter(|a| a.fVirt.0 == FVIRTKEY.0 | flags && a.key == key.0)
+            .map(|a| a.cmd)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(on(FCONTROL.0, VK_Y), [CMD_REDO]);
+    assert_eq!(on(FCONTROL.0, VK_T), [CMD_NEW_TAB]);
+    // Once Redo validly moves off Ctrl+Y the chord is free to take, and a
+    // straight swap of two defaults is effective in either line order.
+    let t = apply(
+        &ACCELS,
+        &[("cmd.new_tab".into(), "Ctrl+Y".into()), ("cmd.redo".into(), "Alt+Y".into())],
     );
-    let y: Vec<_> = t
+    assert_eq!(
+        t.iter()
+            .filter(|a| a.fVirt.0 == FVIRTKEY.0 | FCONTROL.0 && a.key == VK_Y.0)
+            .map(|a| a.cmd)
+            .collect::<Vec<_>>(),
+        [CMD_NEW_TAB]
+    );
+    for overrides in [
+        [
+            ("cmd.new_tab".into(), "Ctrl+W".into()),
+            ("cmd.close_tab".into(), "Ctrl+T".into()),
+        ],
+        [
+            ("cmd.close_tab".into(), "Ctrl+T".into()),
+            ("cmd.new_tab".into(), "Ctrl+W".into()),
+        ],
+    ] {
+        let t = apply(&ACCELS, &overrides);
+        let of = |cmd: u16| {
+            t.iter()
+                .filter(|a| a.cmd == cmd)
+                .map(|a| (a.fVirt.0, a.key))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(of(CMD_NEW_TAB), [(FVIRTKEY.0 | FCONTROL.0, VK_W.0)]);
+        assert_eq!(of(CMD_CLOSE_TAB), [(FVIRTKEY.0 | FCONTROL.0, VK_T.0)]);
+    }
+}
+
+#[test]
+fn reserved_chords_are_rejected_at_runtime() {
+    // Hand-edited lines naming the list's fixed keys (or a system/fixed tab
+    // chord) degrade to the command's default; the chord enters no table.
+    for (chord, flags, key) in [
+        ("Delete", 0, VK_DELETE),
+        ("Shift+Delete", FSHIFT.0, VK_DELETE),
+        ("F2", 0, VK_F2),
+        ("Ctrl+C", FCONTROL.0, VK_C),
+        ("Ctrl+V", FCONTROL.0, VK_V),
+        ("Backspace", 0, VK_BACK),
+        ("Alt+F4", FALT.0, VK_F4),
+        ("Ctrl+1", FCONTROL.0, VK_1),
+        ("Left", 0, VK_LEFT),
+    ] {
+        let t = apply(&ACCELS, &[("cmd.new_tab".into(), chord.into())]);
+        assert!(
+            !t.iter().any(|a| a.fVirt.0 == FVIRTKEY.0 | flags && a.key == key.0),
+            "{chord} must not shadow its fixed action"
+        );
+        assert_eq!(
+            t.iter()
+                .filter(|a| a.cmd == CMD_NEW_TAB)
+                .map(|a| (a.fVirt.0, a.key))
+                .collect::<Vec<_>>(),
+            [(FVIRTKEY.0 | FCONTROL.0, VK_T.0)],
+            "{chord} degrades to the default"
+        );
+    }
+    // One reserved chord poisons its whole override, valid sibling included.
+    let t = apply(&ACCELS, &[("cmd.new_tab".into(), "F24, Delete".into())]);
+    assert!(!t.iter().any(|a| a.key == VK_F24.0));
+    assert!(t.iter().any(|a| a.cmd == CMD_NEW_TAB && a.key == VK_T.0));
+    // A normal binding still takes effect and replaces the default.
+    let t = apply(&ACCELS, &[("cmd.new_tab".into(), "F24".into())]);
+    assert_eq!(
+        t.iter()
+            .filter(|a| a.cmd == CMD_NEW_TAB)
+            .map(|a| (a.fVirt.0, a.key))
+            .collect::<Vec<_>>(),
+        [(FVIRTKEY.0, VK_F24.0)]
+    );
+}
+
+#[test]
+fn duplicate_claims_reject_both_in_either_order() {
+    // Two commands claiming one free chord: neither wins by line order,
+    // both keep their defaults and the chord stays unassigned.
+    for overrides in [
+        [("cmd.new_tab".into(), "F24".into()), ("cmd.pin".into(), "F24".into())],
+        [("cmd.pin".into(), "F24".into()), ("cmd.new_tab".into(), "F24".into())],
+    ] {
+        let t = apply(&ACCELS, &overrides);
+        assert!(!t.iter().any(|a| a.key == VK_F24.0));
+        assert!(t.iter().any(|a| a.cmd == CMD_NEW_TAB && a.key == VK_T.0));
+        assert!(t.iter().any(|a| a.cmd == CMD_PIN && a.key == VK_D.0));
+    }
+    // A repeated chord inside one value, and two differing lines for one
+    // command, are duplicates too; restating the same line is not.
+    for overrides in [
+        vec![("cmd.new_tab".into(), "F24, F24".into())],
+        vec![("cmd.new_tab".into(), "F24".into()), ("cmd.new_tab".into(), "F23".into())],
+    ] {
+        let t = apply(&ACCELS, &overrides);
+        assert!(!t.iter().any(|a| a.key == VK_F24.0 || a.key == VK_F23.0));
+        assert!(t.iter().any(|a| a.cmd == CMD_NEW_TAB && a.key == VK_T.0));
+    }
+    let t = apply(
+        &ACCELS,
+        &[("cmd.new_tab".into(), "F24".into()), ("cmd.new_tab".into(), "f24".into())],
+    );
+    assert!(t.iter().any(|a| a.cmd == CMD_NEW_TAB && a.key == VK_F24.0));
+}
+
+#[test]
+fn rejection_cascades_to_claimants_of_restored_defaults() {
+    // Pin wants Ctrl+T, which New Tab would vacate — but New Tab's own
+    // override is reserved-illegal, so Ctrl+T is never vacated and Pin's
+    // claim falls with it; both defaults remain.
+    let t = apply(
+        &ACCELS,
+        &[("cmd.pin".into(), "Ctrl+T".into()), ("cmd.new_tab".into(), "Delete".into())],
+    );
+    let on_t: Vec<u16> = t
         .iter()
-        .filter(|a| a.key == VK_Y.0 && a.fVirt.0 == FVIRTKEY.0 | FCONTROL.0)
+        .filter(|a| a.fVirt.0 == FVIRTKEY.0 | FCONTROL.0 && a.key == VK_T.0)
+        .map(|a| a.cmd)
         .collect();
-    assert_eq!(y.len(), 1);
-    assert_eq!(y[0].cmd, CMD_NEW_TAB);
+    assert_eq!(on_t, [CMD_NEW_TAB]);
+    assert!(t.iter().any(|a| a.cmd == CMD_PIN && a.key == VK_D.0));
+}
+
+#[test]
+fn column_browser_is_rebindable_without_default_accelerator() {
+    assert!(!apply(&ACCELS, &[]).iter().any(|a| a.cmd == CMD_COLUMN_BROWSER));
+    let rebound = apply(
+        &ACCELS,
+        &[("cmd.column_browser".into(), "Ctrl+Alt+K".into())],
+    );
+    assert!(rebound.iter().any(|a| a.cmd == CMD_COLUMN_BROWSER
+        && a.key == VK_K.0
+        && a.fVirt.0 == (FVIRTKEY.0 | FCONTROL.0 | FALT.0)));
 }

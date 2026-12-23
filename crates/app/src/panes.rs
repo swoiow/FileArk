@@ -28,6 +28,7 @@ use windows::core::{GUID, Interface};
 
 use super::*;
 use crate::nav::{Listing, Target, go, listing, source};
+use crate::presentation::state::{Drawer, reconcile_drawer, toggle_drawer};
 use crate::sidebar::{self, Row};
 use crate::ui::Entry;
 
@@ -70,9 +71,9 @@ pub(crate) struct Panes {
     pub gap: i32,
     /// The left region currently solves as an overlay (window too narrow to dock).
     pub left_overlay: bool,
-    /// The overlay is explicitly open; closed is the default so a narrow window
-    /// never has navigation permanently covering the files.
-    pub overlay_open: bool,
+    /// One transient drawer at a time; persistent pane preferences remain in Session.
+    pub right_overlay: bool,
+    drawer: Option<Drawer>,
     /// Index for index with the sidebar's rows.
     pub sidebar_places: Vec<Place>,
     /// The row whose preview is pending prefetch (independent of visual hover).
@@ -301,38 +302,60 @@ pub(crate) unsafe fn set_preview_fonts(app: *mut App) {
 
 /// Folder tree: shown right of the sidebar, or alone when the sidebar is off.
 pub(crate) unsafe fn toggle_tree(app: *mut App) {
+    if (*app).panes.left_overlay
+        && (*app).session.show_tree
+        && (*app).panes.drawer != Some(Drawer::Navigation)
+    {
+        (*app).panes.drawer = Some(Drawer::Navigation);
+        show_left(app);
+        return;
+    }
     let s = &mut (*app).session;
     s.show_tree = !s.show_tree;
     if s.show_tree {
+        (*app).panes.drawer = Some(Drawer::Navigation);
         ensure_tree(app);
         sync_tree(app);
     }
     show_left(app);
 }
 
-/// Ctrl+B: the sidebar on or off; the tree stays as it is.
+/// Ctrl+B toggles a docked preference or the transient navigation drawer.
 pub(crate) unsafe fn toggle_sidebar(app: *mut App) {
-    // In overlay territory Ctrl+B opens/closes the floating navigation; the
-    // session's docked preference is not touched.
     if (*app).panes.left_overlay {
-        (*app).panes.overlay_open = !(*app).panes.overlay_open;
-        // layout alone owns the native visibility of sidebar/tree (including tree-only mode).
+        (*app).panes.drawer = toggle_drawer((*app).panes.drawer, Drawer::Navigation);
         ui::layout(app);
+        commands::update(app);
         return;
     }
-    let s = &mut (*app).session;
-    s.show_sidebar = !s.show_sidebar;
+    (*app).session.show_sidebar = !(*app).session.show_sidebar;
+    if (*app).session.show_sidebar {
+        (*app).panes.drawer = Some(Drawer::Navigation);
+    }
     show_left(app);
 }
 
-/// Esc closes an open navigation overlay; true when it did.
+/// Esc closes the current transient layer without rewriting the user's
+/// docked preferences. Restore the content focus, not a hidden window.
 pub(crate) unsafe fn close_overlay(app: *mut App) -> bool {
-    if (*app).panes.left_overlay && (*app).panes.overlay_open {
-        (*app).panes.overlay_open = false;
-        ui::layout(app);
-        return true;
+    if (*app).panes.drawer.take().is_none() {
+        return false;
     }
-    false
+    ui::layout(app);
+    let _ = SetFocus(Some(
+        source::browser_hwnd(app).unwrap_or_else(|| ui::view_hwnd(app)),
+    ));
+    commands::update(app);
+    true
+}
+
+pub(crate) unsafe fn navigation_visible(app: *mut App) -> bool {
+    !(*app).panes.left_overlay || (*app).panes.drawer == Some(Drawer::Navigation)
+}
+
+pub(crate) unsafe fn inspector_visible(app: *mut App) -> bool {
+    ((*app).session.show_preview || (*app).session.show_details)
+        && (!(*app).panes.right_overlay || (*app).panes.drawer == Some(Drawer::Inspector))
 }
 
 /// Shows the left panes the session asks for (the sidebar, the tree, both or none) and lays out.
@@ -363,24 +386,32 @@ pub(crate) fn right_panes(preview: bool, details: bool, which: RightPane) -> (bo
 }
 
 pub(crate) unsafe fn toggle_right(app: *mut App, which: RightPane) {
-    let a = &mut *app;
-    (a.session.show_preview, a.session.show_details) =
-        right_panes(a.session.show_preview, a.session.show_details, which);
-    let any = a.session.show_preview || a.session.show_details;
-    // Releases a hosted preview handler and leaves details mode.
-    preview_pane::show(a.panes.preview, None);
-    let _ = ShowWindow(a.panes.preview, if any { SW_SHOW } else { SW_HIDE });
-    ui::layout(app);
-    // With both panes off it shows nothing, and stops a copy made for the preview.
-    update_preview(app);
-    commands::update(app);
-    nav::session_changed(app);
-    // The keys move no focus, so a screen reader hears the change through the pane, shown or hidden.
-    let shown = if which == RightPane::Preview {
+    let current = if which == RightPane::Preview {
         (*app).session.show_preview
     } else {
         (*app).session.show_details
     };
+    if (*app).panes.right_overlay && current {
+        (*app).panes.drawer = toggle_drawer((*app).panes.drawer, Drawer::Inspector);
+    } else {
+        let (preview, details) = right_panes(
+            (*app).session.show_preview,
+            (*app).session.show_details,
+            which,
+        );
+        (*app).session.show_preview = preview;
+        (*app).session.show_details = details;
+        if preview || details {
+            (*app).panes.drawer = Some(Drawer::Inspector);
+        }
+        // The mode changed: release a hosted preview and stop the old request.
+        preview_pane::show((*app).panes.preview, None);
+        nav::session_changed(app);
+    }
+    ui::layout(app);
+    update_preview(app);
+    commands::update(app);
+    let shown = inspector_visible(app);
     preview_pane::note((*app).panes.preview, &toggled_note(which, shown));
 }
 
@@ -444,6 +475,13 @@ unsafe fn nav_label_width(app: *mut App, dpi: u32) -> i32 {
 /// overlays the card instead of squeezing it. The left pane runs to the window's edge
 /// (it is part of the frame); the cards keep the solved gap from everything.
 pub(crate) unsafe fn layout(app: *mut App, top: i32, bottom: i32, w: i32) {
+    let old_preview_visible =
+        GetWindowLongW((*app).panes.preview, GWL_STYLE) as u32 & WS_VISIBLE.0 != 0;
+    let focus = GetFocus();
+    let inside = |h: HWND| focus == h || IsChild(h, focus).as_bool();
+    let focus_in_preview = inside((*app).panes.preview);
+    let focus_in_navigation =
+        inside((*app).sidebar) || (*app).panes.tree.as_ref().is_some_and(|t| inside(t.hwnd()));
     let a = &mut *app;
     let dpi = GetDpiForWindow(a.hwnd);
     let h = (bottom - top).max(0);
@@ -474,6 +512,7 @@ pub(crate) unsafe fn layout(app: *mut App, top: i32, bottom: i32, w: i32) {
         inspector,
         inspector_preferred: (preview_width > 0).then_some(preview_width),
         grid_view: a.views.view.px() > 0,
+        hierarchy_view: crate::column_browser::enabled(app),
         measurements: Default::default(),
     });
     // Applied-geometry snapshot for the diag log (no paths, no file names):
@@ -504,6 +543,7 @@ pub(crate) unsafe fn layout(app: *mut App, top: i32, bottom: i32, w: i32) {
     };
     // The card first: overlay regions float over it and must end up above it.
     let card = crate::dual::place(app, main);
+    let active_card = crate::column_browser::place(app, card);
     let a = &mut *app;
     let (left, top, cw, ch) = (
         card.left,
@@ -511,30 +551,57 @@ pub(crate) unsafe fn layout(app: *mut App, top: i32, bottom: i32, w: i32) {
         card.right - card.left,
         card.bottom - card.top,
     );
-    let _ = MoveWindow(a.list, left, top, cw, ch, true);
+    let _ = MoveWindow(
+        a.list,
+        active_card.left,
+        active_card.top,
+        (active_card.right - active_card.left).max(0),
+        (active_card.bottom - active_card.top).max(0),
+        true,
+    );
     let _ = MoveWindow(a.home, left, top, cw, ch, true);
     let _ = MoveWindow(a.usage, left, top, cw, ch, true);
-    a.panes.list_rect = card;
+    a.panes.list_rect = active_card;
     if let Some(b) = &a.browser {
         let _ = b.set_rect(a.panes.list_rect);
         // Explorer's own window paints itself: a (jagged) region is the only way to round it.
         theme::round_corners(b.hwnd(), theme::card_radius(dpi));
     }
-    if inspector {
+    a.panes.left_overlay = sol.left.mode == crate::layout::RegionMode::Overlay;
+    a.panes.right_overlay = sol.inspector.mode == crate::layout::RegionMode::Overlay;
+    a.panes.drawer = reconcile_drawer(a.panes.drawer, a.panes.left_overlay, a.panes.right_overlay);
+    let show_inspector =
+        inspector && (!a.panes.right_overlay || a.panes.drawer == Some(Drawer::Inspector));
+    if old_preview_visible != show_inspector {
+        let _ = ShowWindow(
+            a.panes.preview,
+            if show_inspector {
+                SW_SHOWNOACTIVATE
+            } else {
+                SW_HIDE
+            },
+        );
+    }
+    if show_inspector {
         let pw = px(if sol.inspector.mode == crate::layout::RegionMode::Dock {
             sol.inspector.width
         } else {
             sol.inspector.overlay_width
         });
-        let right = w - px(sol.spacing.outer_x);
-        let _ = MoveWindow(a.panes.preview, right - pw, top, pw, h, true);
-        a.panes.split_preview = RECT {
-            left: right - pw - gap,
-            top,
-            right: right - pw,
-            bottom,
+        let right = w - if a.panes.right_overlay {
+            0
+        } else {
+            px(sol.spacing.outer_x)
         };
-        if sol.inspector.mode == crate::layout::RegionMode::Overlay {
+        let _ = MoveWindow(
+            a.panes.preview,
+            (right - pw).max(0),
+            top,
+            pw.min(right.max(0)),
+            h,
+            true,
+        );
+        if a.panes.right_overlay {
             let _ = SetWindowPos(
                 a.panes.preview,
                 Some(HWND_TOP),
@@ -542,15 +609,18 @@ pub(crate) unsafe fn layout(app: *mut App, top: i32, bottom: i32, w: i32) {
                 0,
                 0,
                 0,
-                SWP_NOMOVE | SWP_NOSIZE,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
             );
+        } else {
+            a.panes.split_preview = RECT {
+                left: right - pw - gap,
+                top,
+                right: right - pw,
+                bottom,
+            };
         }
     }
-    a.panes.left_overlay = sol.left.mode == crate::layout::RegionMode::Overlay;
-    if !a.panes.left_overlay || n == 0 {
-        a.panes.overlay_open = false;
-    }
-    let show_left = n > 0 && (!a.panes.left_overlay || a.panes.overlay_open);
+    let show_left = n > 0 && (!a.panes.left_overlay || a.panes.drawer == Some(Drawer::Navigation));
     let side_visible = show_left && show_sidebar;
     let tree_visible = show_left && show_tree;
     let visible = |hwnd: HWND, show: bool| {
@@ -562,20 +632,24 @@ pub(crate) unsafe fn layout(app: *mut App, top: i32, bottom: i32, w: i32) {
     if let Some(t) = a.panes.tree.as_ref() {
         visible(t.hwnd(), tree_visible);
     }
-    // The sidebar, then the tree right of it; both take the one solved width, and the splitter after the last sizes both.
+    // A narrow drawer with two navigation surfaces stacks them rather than
+    // crushing either below its horizontal minimum. Docked widths stay independent.
     if show_left {
+        let stacked = sol.left_overlay_stacked;
         let tw = px(if sol.left.mode == crate::layout::RegionMode::Dock {
             sol.left.width
-        } else if show_sidebar && show_tree {
-            // One overlay budget shared by sidebar+tree, not one each.
-            sol.left.overlay_width / 2
+        } else if show_sidebar && show_tree && !stacked {
+            (sol.left.overlay_width - sol.gap).max(2) / 2
         } else {
             sol.left.overlay_width
-        });
+        })
+        .max(1);
+        let section_h = if stacked { (h - gap).max(0) / 2 } else { h };
         let mut x = 0;
+        let mut y = top;
         if show_sidebar {
-            let _ = MoveWindow(a.sidebar, x, top, tw, h, true);
-            if sol.left.mode == crate::layout::RegionMode::Overlay {
+            let _ = MoveWindow(a.sidebar, x, y, tw, section_h, true);
+            if a.panes.left_overlay {
                 let _ = SetWindowPos(
                     a.sidebar,
                     Some(HWND_TOP),
@@ -586,13 +660,17 @@ pub(crate) unsafe fn layout(app: *mut App, top: i32, bottom: i32, w: i32) {
                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
                 );
             }
-            x += tw + gap;
+            if stacked {
+                y += section_h + gap;
+            } else {
+                x += tw + gap;
+            }
         }
         if show_tree {
             if let Some(t) = a.panes.tree.as_ref() {
                 t.set_rect(RECT {
                     left: x,
-                    top,
+                    top: y,
                     right: x + tw,
                     bottom,
                 });
@@ -610,12 +688,35 @@ pub(crate) unsafe fn layout(app: *mut App, top: i32, bottom: i32, w: i32) {
             }
             x += tw + gap;
         }
-        a.panes.split_tree = RECT {
-            left: x - gap,
-            top,
-            right: x,
-            bottom,
-        };
+        if !a.panes.left_overlay {
+            a.panes.split_tree = RECT {
+                left: x - gap,
+                top,
+                right: x,
+                bottom,
+            };
+        }
+    }
+    // Resize/switch can hide the window that previously held keyboard focus.
+    if (focus_in_preview && !show_inspector) || (focus_in_navigation && !show_left) {
+        let _ = SetFocus(Some(
+            source::browser_hwnd(app).unwrap_or_else(|| ui::view_hwnd(app)),
+        ));
+    }
+    if old_preview_visible != show_inspector {
+        if show_inspector {
+            schedule_preview(app);
+        } else {
+            let _ = KillTimer(Some((*app).hwnd), TIMER_PREVIEW);
+            stop_hover(app);
+            preview_pane::show((*app).panes.preview, None);
+            (*app).panes.remote.stop();
+        }
+        toolbar::set_checked(
+            (*app).cmdbar,
+            CMD_TOGGLE_PREVIEW,
+            show_inspector && (*app).session.show_preview,
+        );
     }
 }
 
@@ -979,6 +1080,20 @@ fn answers(target: &str) -> bool {
     rx.recv_timeout(std::time::Duration::from_millis(300)).unwrap_or(false)
 }
 
+/// Removes the bookmark `label` from `bookmarks` once `persist` has removed it from settings.ini. A refused
+/// persist leaves `bookmarks` untouched: the sidebar keeps the row a restart would show again. True when it left.
+fn remove_bookmark(
+    bookmarks: &mut Vec<(String, String)>,
+    label: &str,
+    persist: impl FnOnce() -> bool,
+) -> bool {
+    if !persist() {
+        return false;
+    }
+    bookmarks.retain(|(l, _)| l != label);
+    true
+}
+
 /// Right-click on a sidebar row: Open, Open in new tab, Open in new window, the row's own entry (Unpin from Home on a
 /// pinned Quick Access folder, Pin to Home and Remove from Home on a frequent one, Remove bookmark on a bookmark),
 /// then the shell's menu for the item (Properties, Eject...).
@@ -1021,6 +1136,7 @@ pub(crate) unsafe fn sidebar_menu(app: *mut App, index: usize, at: Option<POINT>
                 SIDE_TAB => "cmd.open_tab",
                 SIDE_WINDOW => "cmd.new_window",
                 SIDE_PIN if matches!(kind, Kind::Frequent) => "cmd.pin",
+                SIDE_PIN if matches!(kind, Kind::Bookmark(_)) => "cmd.remove_bookmark",
                 SIDE_PIN => "cmd.unpin",
                 SIDE_REMOVE => "cmd.side_remove",
                 _ => "-",
@@ -1102,9 +1218,13 @@ pub(crate) unsafe fn sidebar_menu(app: *mut App, index: usize, at: Option<POINT>
         (Some(SIDE_PIN), Kind::Frequent) => quick_access_verb(app, &target, "pintohome"),
         (Some(SIDE_REMOVE), Kind::Frequent) => quick_access_verb(app, &target, "removefromhome"),
         (Some(SIDE_PIN), Kind::Bookmark(label)) => {
-            views::remove_profile_key(&(*app).profile.name, &format!("bookmark.{label}"));
-            (*app).profile.bookmarks.retain(|(l, _)| *l != label);
-            sidebar_changed(app);
+            let removed = remove_bookmark(&mut (*app).profile.bookmarks, &label, || {
+                views::remove_profile_key(&(*app).profile.name, &format!("bookmark.{label}"))
+                    .is_ok()
+            });
+            if removed {
+                sidebar_changed(app);
+            }
         }
         _ => {}
     }
@@ -1508,7 +1628,7 @@ pub(crate) unsafe fn end_drag(app: *mut App) {
 
 /// Selection changed: refresh the preview once the selection settles.
 pub(crate) unsafe fn schedule_preview(app: *mut App) {
-    if (*app).session.show_preview || (*app).session.show_details {
+    if inspector_visible(app) {
         SetTimer(Some((*app).hwnd), TIMER_PREVIEW, 150, None);
         stop_hover(app);
     }
@@ -1519,7 +1639,7 @@ pub(crate) unsafe fn schedule_preview(app: *mut App) {
 pub(crate) unsafe fn set_hover(app: *mut App, item: Option<usize>) {
     (*app).panes.hover = item;
     let _ = KillTimer(Some((*app).hwnd), TIMER_HOVER);
-    if item.is_some() && (*app).session.show_preview {
+    if item.is_some() && (*app).session.show_preview && inspector_visible(app) {
         SetTimer(
             Some((*app).hwnd),
             TIMER_HOVER,
@@ -1618,6 +1738,10 @@ fn subject_in(folder: &IShellFolder, pidl: &Pidl, item: &ShellItem) -> preview_p
 
 /// Shows the focused (else first) selected item, or nothing without a selection.
 pub(crate) unsafe fn update_preview(app: *mut App) {
+    if !inspector_visible(app) {
+        (*app).panes.remote.stop();
+        return;
+    }
     let mut copying = None;
     if (*app).session.show_details {
         update_details(app);
@@ -2003,6 +2127,32 @@ pub(crate) fn size_and_type_columns(folder: &IShellFolder) -> (Option<u32>, Opti
 
 /// "12 KB", "12.345 KB", "1,024 bytes" -> bytes. Separators are dropped whatever the locale.
 // shortcut: a decimal size ("1,5 MB") reads as 15 MB; Explorer's Size column shows whole KB for files
+#[cfg(test)]
+mod bookmark_remove_tests {
+    use super::remove_bookmark;
+
+    #[test]
+    fn a_refused_persist_keeps_the_bookmark() {
+        let mut bookmarks = vec![
+            ("Report #1".to_string(), "C:\\reports".to_string()),
+            ("中文 报告".to_string(), "C:\\cn".to_string()),
+        ];
+        let before = bookmarks.clone();
+        assert!(!remove_bookmark(&mut bookmarks, "Report #1", || false));
+        assert_eq!(bookmarks, before);
+    }
+
+    #[test]
+    fn a_persisted_removal_drops_only_that_label() {
+        let mut bookmarks = vec![
+            ("Report #1".to_string(), "C:\\reports".to_string()),
+            ("中文 报告".to_string(), "C:\\cn".to_string()),
+        ];
+        assert!(remove_bookmark(&mut bookmarks, "Report #1", || true));
+        assert_eq!(bookmarks, [("中文 报告".to_string(), "C:\\cn".to_string())]);
+    }
+}
+
 #[cfg(test)]
 #[path = "panes_tests.rs"]
 mod tests;

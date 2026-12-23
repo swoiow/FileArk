@@ -14,6 +14,7 @@ mod auto_view;
 #[allow(dead_code)] // parts of the API are for later steps
 mod breadcrumb;
 mod choose_details;
+mod column_browser;
 mod column_layout;
 mod commands;
 mod compare_view;
@@ -45,6 +46,8 @@ mod rename_dialog;
 mod row_icons;
 mod rtl;
 mod session;
+mod settings_font;
+mod settings_shortcuts;
 mod setup;
 mod sftp_view;
 mod shellwin;
@@ -229,8 +232,6 @@ const CMD_SHARE: u16 = 49;
 /// More > Install as default file manager... / Uninstall...
 const CMD_INSTALL: u16 = 50;
 const CMD_UNINSTALL: u16 = 51;
-/// More > Folder options...
-const CMD_FOLDER_OPTIONS: u16 = 52;
 /// Ctrl+Shift+N, Ctrl+Enter, F11, Ctrl+I.
 const CMD_NEW_FOLDER: u16 = 53;
 const CMD_OPEN_TAB: u16 = 54;
@@ -294,6 +295,8 @@ const CMD_DISK_USAGE: u16 = 89;
 /// CMD_VIEW1 + 1 and CMD_TOGGLE_PREVIEW: one command path per action.
 const CMD_AUTO_VIEW: u16 = 90;
 const CMD_VIEW_SETTINGS: u16 = 91;
+/// Column browsing workspace (not a native icon-size step).
+const CMD_COLUMN_BROWSER: u16 = 92;
 /// The selection's "Copy SHA-256" (its context menu, More, the palette).
 const CMD_COPY_SHA256: u16 = 93;
 /// Dual pane (`dual.rs`): on and off (F9), the panes trading places, the selection copied or moved into the other
@@ -442,6 +445,7 @@ pub(crate) struct App {
     /// The drop-down of suggestions under the address bar and the search box.
     suggest: suggest_list::Suggest,
     panes: panes::Panes,
+    column_browser: column_browser::State,
     views: views::Views,
     /// The embedded Explorer view of the active tab, when it is in browser mode.
     browser: Option<rexplorer_core::browser::EmbeddedBrowser>,
@@ -742,6 +746,7 @@ fn main() -> Result<()> {
             searches: source::load_searches(dir.join("searches.txt")),
             suggest: Default::default(),
             panes: panes::Panes::default(),
+            column_browser: Default::default(),
             browser: None,
             browser_at: None,
             usn: Default::default(),
@@ -1508,12 +1513,16 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 arm_change(app, 150);
             }
         }
+        column_browser::WM_ACTION => column_browser::on_action(app),
+        column_browser::WM_SCAN_DONE => column_browser::on_scan_done(app),
         WM_TIMER => {
             let _ = KillTimer(Some(hwnd), wparam.0);
             if wparam.0 == TIMER_CHANGE {
                 (*app).change_armed = false;
             }
             match wparam.0 {
+                column_browser::TIMER => column_browser::on_timer(app),
+                column_browser::SCAN_TIMER => column_browser::on_scan_timer(app),
                 TIMER_REFRESH => nav::refresh(app),
                 TIMER_CHANGE => {
                     // The other pane's folder too: a change there (a copy into it) shows without a tab switch.
@@ -1617,6 +1626,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             {
                 rexplorer_core::dragdrop::unregister(w);
             }
+            column_browser::destroy(app);
             views::destroy(app);
             panes::end_remote(app);
             archive_view::cleanup_dir(&archive_view::session_dir());
@@ -1782,6 +1792,40 @@ pub(crate) unsafe fn enter_address(app: *mut App, text: &str, exact: bool) {
 }
 
 unsafe fn on_command(app: *mut App, cmd: u16) {
+    column_browser::cancel_pending_menu(app);
+    // A passive column promotion first changes the destination chrome and
+    // only later commits its selection. Never send a file action to the old
+    // listing during that gap, even from a keyboard accelerator.
+    if column_browser::loading(app)
+        && !matches!(
+            cmd,
+            CMD_BACK
+                | CMD_FORWARD
+                | CMD_UP
+                | CMD_REFRESH
+                | CMD_STOP
+                | CMD_ESCAPE
+                | CMD_ADDRESS
+                | CMD_ADDRESS_HISTORY
+                | CMD_SEARCH
+                | CMD_NEW_TAB
+                | CMD_CLOSE_TAB
+                | CMD_NEXT_TAB
+                | CMD_PREV_TAB
+                | CMD_TOGGLE_SIDEBAR
+                | CMD_FOLDER_TREE
+                | CMD_TOGGLE_PREVIEW
+                | CMD_TOGGLE_DETAILS
+                | CMD_FULLSCREEN
+                | CMD_FOCUS_NEXT
+                | CMD_FOCUS_PREV
+        )
+        && !(CMD_TAB1..CMD_TAB1 + 9).contains(&cmd)
+        && !(cmd == CMD_ENTER && GetFocus() == (*app).addr)
+    {
+        let _ = MessageBeep(MB_OK);
+        return;
+    }
     // Gate 3: a command acts on the pane the keyboard is in; none while a focus change waits on a pump.
     if !dual::command_gate(
         app,
@@ -1898,13 +1942,17 @@ unsafe fn on_command(app: *mut App, cmd: u16) {
         CMD_ITEM_CHECKS => folder_options::flip(app, |p| p.item_checkboxes = !p.item_checkboxes),
         CMD_FILE_EXTS => folder_options::flip(app, |p| p.show_extensions = !p.show_extensions),
         CMD_HIDDEN => folder_options::flip(app, |p| p.show_hidden = !p.show_hidden),
-        CMD_CHOOSE_DETAILS => commands::more_columns(app),
+        CMD_CHOOSE_DETAILS if !column_browser::enabled(app) => commands::more_columns(app),
         CMD_RENAME_SEVERAL => list::rename_several(app),
         CMD_FIND_DUPS => dups::start(app, (*app).active, true),
         CMD_KEEP_ONE => dups::select_all_but_one(app),
         CMD_DISK_USAGE => usage::start(app, true),
         CMD_COPY_SHA256 => own_cols::copy(app),
         CMD_DUAL_PANE => {
+            if column_browser::requested(app) && dual::on(app).is_none() {
+                message((*app).hwnd, rexplorer_core::i18n::tr("column.unavailable"));
+                return;
+            }
             if !dual::set_on(app, dual::on(app).is_none()) {
                 let _ = MessageBeep(MB_OK);
             }
@@ -1946,6 +1994,7 @@ unsafe fn on_command(app: *mut App, cmd: u16) {
         CMD_DELETE => list::verb_on_selection(app, "delete", GetKeyState(VK_SHIFT.0 as i32) < 0),
         CMD_SORT => commands::sort_menu(app),
         CMD_VIEW_MENU => commands::view_menu(app),
+        CMD_COLUMN_BROWSER => column_browser::toggle(app),
         CMD_AUTO_VIEW => {
             if !views::apply_auto(app) {
                 let _ = MessageBeep(MB_OK);
@@ -1974,19 +2023,13 @@ unsafe fn on_command(app: *mut App, cmd: u16) {
         }
         CMD_INSTALL | CMD_UNINSTALL => {
             ui::install_flow(Some((*app).hwnd), cmd == CMD_UNINSTALL, true, false, None);
-            // The install question may have saved check_updates: Folder options shows what is saved.
+            // The install question may have saved check_updates: FileArk Settings shows what is saved.
             let saved = Settings::load();
             if let Some(p) = saved.profiles.iter().find(|p| p.name == (*app).profile.name) {
                 (*app).profile.check_updates = p.check_updates;
             }
         }
-        CMD_FOLDER_OPTIONS => folder_options::run(app),
-        CMD_SETTINGS => nav::new_tab(
-            app,
-            nav::Target::Name(settings::dir().display().to_string()),
-            true,
-            None,
-        ),
+        CMD_SETTINGS => folder_options::run(app),
         CMD_ABOUT => ui::about(app),
         CMD_UPDATE => match notice() {
             Notice::Install => update_now(app),

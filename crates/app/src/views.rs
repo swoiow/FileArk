@@ -6,6 +6,8 @@ use std::ops::Range;
 
 use rexplorer_core::icons::{self, IconTheme};
 use rexplorer_core::images::ImageCache;
+#[cfg(test)]
+use rexplorer_core::settings::{remove_ini_key, set_ini_key};
 use windows::Win32::Foundation::{COLORREF, SIZE};
 use windows::Win32::Graphics::Gdi::{
     AC_SRC_ALPHA,
@@ -349,6 +351,8 @@ struct ThemeIcons {
 
 pub(crate) struct Views {
     pub view: View,
+    /// The pane currently has a Name-only Column Browser native header.
+    pub(crate) column_adapter: bool,
     /// Ctrl+wheel delta not yet worth a whole notch.
     wheel: i32,
     /// LVSIL_NORMAL list for the icon views; index 0 is the transparent placeholder.
@@ -392,6 +396,7 @@ impl Views {
     pub fn new(view: View) -> Views {
         Views {
             view,
+            column_adapter: false,
             wheel: 0,
             normal: HIMAGELIST::default(),
             size: 0,
@@ -467,6 +472,14 @@ fn measured_row_px(dpi: u32, density: crate::layout::Density) -> i32 {
         theme::font_em(),
         theme::line(dpi) * 96 / dpi.max(1) as i32,
         density,
+    )
+}
+
+/// Physical row height of the current listing (including density override).
+pub(crate) unsafe fn active_row_px(app: *mut App) -> i32 {
+    measured_row_px(
+        GetDpiForWindow((*app).hwnd),
+        pane_density(app, (*app).active),
     )
 }
 
@@ -961,6 +974,11 @@ pub(crate) unsafe fn resize_grid(app: *mut App, list: HWND) {
 
 /// Switches the list to `view` without saving it (a folder opening in the view it remembers).
 pub(crate) unsafe fn show_view(app: *mut App, view: View) {
+    let view = if crate::column_browser::enabled(app) {
+        View::Details
+    } else {
+        view
+    };
     // Also re-apply the same icon view when its images were released while
     // hidden (`release_images`): apply recreates the normal list then.
     if (*app).views.view != view {
@@ -1098,6 +1116,9 @@ pub(crate) unsafe fn reconcile_images(app: *mut App) {
 
 /// Switches the list to `view`, saving it to the session and the profile and as the active folder's own.
 pub(crate) unsafe fn set_view(app: *mut App, view: View) {
+    if crate::column_browser::requested(app) {
+        crate::column_browser::leave(app);
+    }
     // A compare shows in Details only (its column is what a screen reader reads): another view ends it first.
     if view != View::Details && crate::compare_view::showing(app) {
         crate::compare_view::clear(app);
@@ -1149,6 +1170,9 @@ pub(crate) unsafe fn apply_auto(app: *mut App) -> bool {
     let Some(suggestion) = crate::auto_view::classify(comp) else {
         return false;
     };
+    if crate::column_browser::requested(app) {
+        crate::column_browser::leave(app);
+    }
     if suggestion.view != View::Details && crate::compare_view::showing(app) {
         crate::compare_view::clear(app);
     }
@@ -1617,55 +1641,119 @@ unsafe fn retry_deferred_images(app: *mut App) {
     }
 }
 
-/// A completion can settle only the exact attempt that asked. A stale
-/// bitmap is dropped even if the same row has since asked again.
-unsafe fn accept_thumb(app: *mut App, mut d: thumbs::Done) {
-    let (token, i) = (d.id >> 32, d.id & 0xFFFF_FFFF);
-    let pane = [
+/// The pane whose current listing generation is `token`, focused pane first.
+unsafe fn pane_with_token<'a>(app: *mut App, token: usize) -> Option<dual::PaneRef<'a>> {
+    [
         Some(dual::focused(app)),
         dual::other_list(app).and_then(|l| dual::pane_of(app, l)),
     ]
     .into_iter()
     .flatten()
-    .find(|p| p.views.token == token);
-    let Some(p) = pane.filter(|p| !p.views.normal.is_invalid()) else {
-        return;
-    };
-    let v = &mut *p.views;
-    if v.slots.get(i) != Some(&REQUESTED) || v.pending.get(&i).is_none_or(|a| a.id != d.attempt) {
-        return;
-    }
-    v.pending.remove(&i);
-    if d.cancelled {
-        v.slots[i] = UNKNOWN;
-        // The row may already have been scrolled back into view.
-        if v.visible.contains(&i) {
-            v.retry_images = true;
+    .find(|p| p.views.token == token)
+}
+
+/// A completion can settle only the exact attempt that asked. A stale
+/// bitmap is dropped even if the same row has since asked again.
+///
+/// A finished bitmap is committed in one step, after its cache key is known:
+/// `row_key` asks the shell for a parsing name and may pump messages, and a
+/// navigation, sort or view change handled in that pump renews the token and
+/// resets slots/pending for a new generation. Placing or caching before the
+/// shell call would let the old bitmap land in that new generation (under the
+/// new row's key), so identity and key are taken owned first — with no pane
+/// borrow held across the call — and token, row and attempt are re-verified on
+/// a freshly found pane before anything is placed, settled or cached.
+unsafe fn accept_thumb(app: *mut App, mut d: thumbs::Done) {
+    let (token, i) = (d.id >> 32, d.id & 0xFFFF_FFFF);
+    // No shell call is needed to settle a cancelled or failed attempt, so
+    // those finish under this first borrow. A bitmap only copies its tab out;
+    // its pending entry stays as the attempt's ownership marker while the
+    // shell call below may pump.
+    let tab = {
+        let Some(p) = pane_with_token(app, token).filter(|p| !p.views.normal.is_invalid()) else {
+            return;
+        };
+        let v = &mut *p.views;
+        if v.slots.get(i) != Some(&REQUESTED) || v.pending.get(&i).is_none_or(|a| a.id != d.attempt)
+        {
+            return;
         }
-        return;
-    }
-    let Some(bmp) = d.bitmap else {
-        fail_image(v, i);
-        return;
-    };
-    // Keep a finished image cached when a scroll left no available slot.
-    // Do not trade a visible image for a prefetch that has since gone away.
-    if let Some(place) = placement(v, i) {
-        if place_image(v, i, bmp, place).is_none() {
+        if d.cancelled {
+            v.pending.remove(&i);
+            v.slots[i] = UNKNOWN;
+            // The row may already have been scrolled back into view.
+            if v.visible.contains(&i) {
+                v.retry_images = true;
+            }
+            return;
+        }
+        if d.bitmap.is_none() {
+            v.pending.remove(&i);
             fail_image(v, i);
+            return;
         }
-    } else {
-        v.slots[i] = UNKNOWN;
-    }
-    if let Some(k) = row_key(app, p.tab, i) {
-        let bytes = rexplorer_core::images::image_bytes(v.size);
-        if let Some(owned) = d.bitmap.take() {
-            v.cache.insert(cache_key(v.view, v.size, &k), owned, bytes);
+        p.tab
+    };
+    // Owned identity and cache key for the row the bitmap belongs to. The
+    // identity is read before `row_key` can pump; the key is cloned out of
+    // the listing before the shell is asked, so both describe the old row
+    // even if the pump replaces the listing.
+    let identity = nav::source_of(app, tab).and_then(|s| crate::context_menu::row(s, i));
+    let key = row_key(app, tab, i);
+    // Re-acquire the pane and re-verify before committing. No pane for the
+    // token: a new generation owns the slots and pending map now, and this
+    // bitmap must not touch them. A different attempt on the row likewise
+    // owns it. The token also covers view and image size: changing either
+    // releases the images and renews it.
+    let Some(p) = pane_with_token(app, token) else {
+        return;
+    };
+    // The row as the pane shows it now (its tab pairing may have moved);
+    // `row` reads PIDLs from memory and does not pump.
+    let row_now = nav::source_of(app, p.tab).and_then(|s| crate::context_menu::row(s, i));
+    let list = p.list;
+    let redraw = {
+        let v = &mut *p.views;
+        if v.slots.get(i) != Some(&REQUESTED) || v.pending.get(&i).is_none_or(|a| a.id != d.attempt)
+        {
+            return;
         }
-    }
-    if v.visible.contains(&i) && v.slots.get(i).is_some_and(|s| *s > 0) {
+        v.pending.remove(&i);
+        if row_now != identity || v.normal.is_invalid() {
+            // The exact attempt is settled, but its bitmap belongs to a row
+            // (or an image list) that is gone: drop it unplaced and uncached,
+            // and let the row ask again for what it shows now.
+            v.slots[i] = UNKNOWN;
+            if v.visible.contains(&i) {
+                v.retry_images = true;
+            }
+            return;
+        }
+        let Some(bmp) = d.bitmap else {
+            fail_image(v, i);
+            return;
+        };
+        // Keep a finished image cached when a scroll left no available slot.
+        // Do not trade a visible image for a prefetch that has since gone away.
+        if let Some(place) = placement(v, i) {
+            if place_image(v, i, bmp, place).is_none() {
+                fail_image(v, i);
+            }
+        } else {
+            v.slots[i] = UNKNOWN;
+        }
+        if let Some(k) = key {
+            let bytes = rexplorer_core::images::image_bytes(v.size);
+            if let Some(owned) = d.bitmap.take() {
+                v.cache.insert(cache_key(v.view, v.size, &k), owned, bytes);
+            }
+        }
+        v.visible.contains(&i) && v.slots.get(i).is_some_and(|s| *s > 0)
+    };
+    // After the borrows: the redraw message may re-enter.
+    if redraw {
         SendMessageW(
-            p.list,
+            list,
             LVM_REDRAWITEMS,
             Some(WPARAM(i)),
             Some(LPARAM(i as isize)),
@@ -1834,123 +1922,37 @@ pub(crate) unsafe fn fit(src: HBITMAP, size: i32) -> Option<HBITMAP> {
 
 // ---- persistence and the starter icon theme ------------------------------------------------------
 
-/// The file's own line ending, so a hand-edited CRLF file stays CRLF.
-fn eol(text: &str) -> &'static str {
-    if text.contains("\r\n") { "\r\n" } else { "\n" }
-}
-
-/// Sets `key=value` in `[section]` of ini text, keeping every other line (comments included). An existing key is
-/// changed where it is, with its spacing around `=`; a new one goes right under the section's header.
-fn set_ini_key(text: &str, section: &str, key: &str, value: &str) -> String {
-    let header = |l: &str| {
-        l.trim()
-            .strip_prefix('[')
-            .and_then(|l| l.strip_suffix(']'))
-            .map(|n| n.trim().to_string())
-    };
-    let is_section = |n: &str| match (n.strip_prefix("profile "), section.strip_prefix("profile "))
-    {
-        (Some(a), Some(b)) => a.trim() == b.trim(),
-        _ => n == section,
-    };
-    let mut out: Vec<String> = Vec::new();
-    let (mut inside, mut done, mut under) = (false, false, None);
-    for line in text.lines() {
-        if let Some(name) = header(line) {
-            inside = is_section(&name);
-            out.push(line.to_string());
-            if inside && under.is_none() {
-                under = Some(out.len());
-            }
-            continue;
-        }
-        if inside && let Some((k, rest)) = line.split_once('=').filter(|(k, _)| k.trim() == key) {
-            if !done {
-                let lead = k.len() + 1 + rest.len() - rest.trim_start().len();
-                out.push(format!("{}{value}", &line[..lead]));
-                done = true;
-            }
-            continue; // later duplicates of the key are dropped
-        }
-        out.push(line.to_string());
-    }
-    if !done {
-        match under {
-            Some(i) => out.insert(i, format!("{key}={value}")),
-            None => out.extend([format!("[{section}]"), format!("{key}={value}")]),
-        }
-    }
-    let eol = eol(text);
-    out.join(eol) + eol
-}
-
-/// Drops `key=...` lines from `[section]` of ini text, keeping every other line.
-fn remove_ini_key(text: &str, section: &str, key: &str) -> String {
-    let header = |l: &str| {
-        l.trim()
-            .strip_prefix('[')
-            .and_then(|l| l.strip_suffix(']'))
-            .map(|n| n.trim().to_string())
-    };
-    let norm = |n: &str| {
-        n.strip_prefix("profile ")
-            .map_or_else(|| n.to_string(), |p| format!("profile {}", p.trim()))
-    };
-    let mut inside = false;
-    let mut out: Vec<&str> = Vec::new();
-    for line in text.lines() {
-        if let Some(name) = header(line) {
-            inside = norm(&name) == norm(section);
-        } else if inside && line.split_once('=').is_some_and(|(k, _)| k.trim() == key) {
-            continue;
-        }
-        out.push(line);
-    }
-    let eol = eol(text);
-    out.join(eol) + eol
-}
-
-/// Removes a key of the profile's section in settings.ini (a sidebar bookmark), comments and order kept.
-pub(crate) fn remove_profile_key(profile: &str, key: &str) {
-    let path = settings::dir().join("settings.ini");
-    let Ok(text) = settings::read_settings(&path) else {
-        return;
-    };
-    let _ = settings::write_atomic(
-        &path,
-        remove_ini_key(&text, &format!("profile {profile}"), key),
-    );
+/// Removes a key of the profile's section in settings.ini (a sidebar bookmark). The caller updates its
+/// in-memory state only on `Ok`: a refused removal (unwritable file, newer format) is still in the file,
+/// so the row it backs stays, as a restart would show it again.
+pub(crate) fn remove_profile_key(
+    profile: &str,
+    key: &str,
+) -> std::result::Result<(), settings::SettingsError> {
+    settings::edit_keys(
+        &settings::dir(),
+        &[(&format!("profile {profile}"), key, None)],
+    )
 }
 
 pub(crate) unsafe fn save_profile_key(profile: &str, key: &str, value: &str) {
-    let path = settings::dir().join("settings.ini");
-    let text = match settings::text_to_change(&settings::dir()) {
-        Ok(t) => t,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
-        // Locked right now: writing from an empty text would erase every other setting.
-        Err(_) => return,
-    };
-    let _ = settings::write_atomic(
-        &path,
-        set_ini_key(&text, &format!("profile {profile}"), key, value),
+    let _ = settings::edit_keys(
+        &settings::dir(),
+        &[(&format!("profile {profile}"), key, Some(value))],
     );
 }
 
-/// Sets several keys of the profile's section in settings.ini in one write; an unreadable file is an error, not empty.
+/// Set several profile keys in one targeted write.
 pub(crate) fn try_save_profile_keys(
     profile: &str,
     pairs: &[(&str, String)],
 ) -> std::result::Result<(), settings::SettingsError> {
-    let path = settings::dir().join("settings.ini");
-    let mut text = match settings::text_to_change(&settings::dir()) {
-        Ok(t) => t,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
-        Err(e) => return Err(e),
-    };
-    for (k, v) in pairs {
-        text = set_ini_key(&text, &format!("profile {profile}"), k, v);
-    }
-    settings::write_atomic(&path, text)
+    let section = format!("profile {profile}");
+    let edits: Vec<_> = pairs
+        .iter()
+        .map(|(key, value)| (section.as_str(), *key, Some(value.as_str())))
+        .collect();
+    settings::edit_keys(&settings::dir(), &edits)
 }
 
 const STARTER: [&str; 2] = ["folder", "file"];

@@ -50,6 +50,7 @@ pub(super) const ACTIONS: &[&str] = &[
     "cmd.home_frequent",
     "cmd.home_cloud",
     "cmd.side_remove",
+    "cmd.remove_bookmark",
     "cmd.extract_all",
     "cmd.extract_here",
     "dynamic.view",
@@ -65,13 +66,13 @@ pub(super) enum Node {
     Group { label: String, items: Vec<Node> },
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct Preset {
     contexts: HashMap<String, Vec<String>>,
     groups: HashMap<String, Group>,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Group {
     label: Option<String>,
     items: Option<Vec<String>>,
@@ -213,8 +214,190 @@ impl Preset {
         Ok(out)
     }
 
+    /// Replace only the chosen context, retaining all other contexts and shared groups.
+    pub(super) fn replace_context(&mut self, context: &str, nodes: Option<&[Node]>) {
+        if let Some(old) = self.contexts.remove(context) {
+            self.prune_groups(&old);
+        }
+        if let Some(nodes) = nodes {
+            let ids = self.encode_nodes(nodes);
+            self.contexts.insert(context.to_string(), ids);
+        }
+    }
+
+    fn prune_groups(&mut self, ids: &[String]) {
+        for id in ids {
+            let Some(key) = id.strip_prefix("grp.") else {
+                continue;
+            };
+            if self.contexts.values().any(|v| v.contains(id))
+                || self.groups.values().any(|g| g.items.as_ref().is_some_and(|v| v.contains(id)))
+            {
+                continue;
+            }
+            if let Some(group) = self.groups.remove(key) {
+                self.prune_groups(&group.items.unwrap_or_default());
+            }
+        }
+    }
+
+    fn encode_nodes(&mut self, nodes: &[Node]) -> Vec<String> {
+        nodes
+            .iter()
+            .map(|node| match node {
+                Node::Action(id) => id.clone(),
+                Node::Separator => "-".into(),
+                Node::Group { label, items } => {
+                    let items = self.encode_nodes(items);
+                    let key = (0..)
+                        .map(|i| format!("editor_{i}"))
+                        .find(|i| !self.groups.contains_key(i))
+                        .unwrap_or_default();
+                    let id = format!("grp.{key}");
+                    self.groups.insert(
+                        key,
+                        Group {
+                            label: Some(label.clone()),
+                            items: Some(items),
+                        },
+                    );
+                    id
+                }
+            })
+            .collect()
+    }
+
+    /// Stable schema-1 output; parser is the final authority on limits and validity.
+    pub(super) fn to_ini(&self) -> String {
+        let mut out = String::from("[meta]\nformat=1\n");
+        for context in CONTEXTS {
+            if let Some(ids) = self.contexts.get(*context) {
+                out.push_str(&format!("\n[{context}]\norder={}\n", ids.join(",")));
+            }
+        }
+        let mut groups: Vec<_> = self.groups.iter().collect();
+        groups.sort_by_key(|(id, _)| *id);
+        for (id, group) in groups {
+            out.push_str(&format!(
+                "\n[group.{id}]\nlabel={}\nitems={}\n",
+                group.label.as_deref().unwrap_or_default(),
+                group.items.as_deref().unwrap_or_default().join(",")
+            ));
+        }
+        out
+    }
+
     pub(super) fn for_context(&self, context: &str) -> Option<Vec<Node>> {
         self.contexts.get(context).and_then(|ids| self.tree(ids).ok())
+    }
+
+    /// Targeted write over the user's own file: only the changed contexts and
+    /// the groups they added or orphaned are edited in place, so comments,
+    /// section order and untouched sections survive byte for byte (the same
+    /// standard as settings.ini). New sections append at the end.
+    pub(super) fn to_ini_preserving(
+        &self,
+        base: &Preset,
+        changed: &[&str],
+        original: &str,
+    ) -> String {
+        fn header_name(line: &str) -> Option<&str> {
+            line.trim_start_matches('\u{feff}')
+                .trim()
+                .strip_prefix('[')
+                .and_then(|l| l.strip_suffix(']'))
+                .map(str::trim)
+        }
+        fn span(lines: &[String], section: &str) -> Option<(usize, usize)> {
+            let start = lines.iter().position(|l| header_name(l) == Some(section))?;
+            let end = lines[start + 1..]
+                .iter()
+                .position(|l| header_name(l).is_some())
+                .map_or(lines.len(), |i| start + 1 + i);
+            Some((start, end))
+        }
+        fn set_key(lines: &mut Vec<String>, section: &str, key: &str, value: &str) {
+            match span(lines, section) {
+                Some((start, end)) => {
+                    let at = lines[start + 1..end]
+                        .iter()
+                        .position(|l| l.split_once('=').is_some_and(|(k, _)| k.trim() == key))
+                        .map(|i| start + 1 + i);
+                    match at {
+                        Some(i) => lines[i] = format!("{key}={value}"),
+                        None => lines.insert(start + 1, format!("{key}={value}")),
+                    }
+                }
+                None => {
+                    if lines.last().is_some_and(|l| !l.trim().is_empty()) {
+                        lines.push(String::new());
+                    }
+                    lines.push(format!("[{section}]"));
+                    lines.push(format!("{key}={value}"));
+                }
+            }
+        }
+        fn remove_section(lines: &mut Vec<String>, section: &str) {
+            if let Some((start, end)) = span(lines, section) {
+                // Drop the header and its key lines; comments and blanks stay.
+                let kept: Vec<String> = lines[start + 1..end]
+                    .iter()
+                    .filter(|l| {
+                        let t = l.trim();
+                        t.is_empty() || t.starts_with([';', '#'])
+                    })
+                    .cloned()
+                    .collect();
+                lines.splice(start..end, kept);
+            }
+        }
+        let bom = original.starts_with('\u{feff}');
+        let eol = if original.contains("\r\n") {
+            "\r\n"
+        } else {
+            "\n"
+        };
+        let mut lines: Vec<String> =
+            original.trim_start_matches('\u{feff}').lines().map(str::to_string).collect();
+        for context in changed {
+            match self.contexts.get(*context) {
+                Some(ids) => set_key(&mut lines, context, "order", &ids.join(",")),
+                None => remove_section(&mut lines, context),
+            }
+        }
+        let mut groups: Vec<_> = self.groups.iter().collect();
+        groups.sort_by_key(|(id, _)| *id);
+        for (id, group) in groups {
+            let unchanged = base
+                .groups
+                .get(id)
+                .is_some_and(|old| old.label == group.label && old.items == group.items);
+            if !unchanged {
+                let section = format!("group.{id}");
+                set_key(
+                    &mut lines,
+                    &section,
+                    "label",
+                    group.label.as_deref().unwrap_or_default(),
+                );
+                set_key(
+                    &mut lines,
+                    &section,
+                    "items",
+                    &group.items.as_deref().unwrap_or_default().join(","),
+                );
+            }
+        }
+        for id in base.groups.keys() {
+            if !self.groups.contains_key(id) {
+                remove_section(&mut lines, &format!("group.{id}"));
+            }
+        }
+        let mut out = lines.join(eol) + eol;
+        if bom {
+            out.insert(0, '\u{feff}');
+        }
+        out
     }
 }
 

@@ -82,6 +82,8 @@ pub(crate) struct Input {
     pub inspector: bool,
     pub inspector_preferred: Option<i32>,
     pub grid_view: bool,
+    /// Name-only hierarchy workspace: preserve adjacent columns before docked auxiliaries.
+    pub hierarchy_view: bool,
     pub measurements: Measurements,
 }
 
@@ -92,6 +94,8 @@ pub(crate) struct Solution {
     pub gap: i32,
     pub left: Region,
     pub inspector: Region,
+    /// Two left regions stack in a single drawer if their minima cannot fit side-by-side.
+    pub left_overlay_stacked: bool,
     pub main_min: i32,
     /// The main card's rect within the client band the caller places it in (y/h are the
     /// caller's band; x/w are solved). Widths conserve: docked regions + gaps + outer
@@ -124,6 +128,13 @@ pub(crate) fn solve(input: &Input) -> Solution {
             name_size_min as f32 + 2.0 * s.outer_x as f32
         })
         .ceil() as i32;
+    let (main_min, with_inspector_min) = if input.hierarchy_view {
+        let (column_min, _, _) = browser_column_bounds(f);
+        let pad = 2 * s.content_pad;
+        (2 * column_min + pad + 1, 3 * column_min + pad + 2)
+    } else {
+        (main_min, main_min)
+    };
 
     // Sidebar minimum from the label itself: icon + gap + indentation + both sides'
     // region and row padding + border, capped at 18F (ellipsis past that).
@@ -159,11 +170,16 @@ pub(crate) fn solve(input: &Input) -> Solution {
     };
     let left_dock = n > 0 && w >= main_min + n * nav_min + fixed(true, false);
     let inspector_dock = input.inspector
-        && w >= main_min
+        && w >= with_inspector_min
             + (if left_dock { n * nav_min } else { 0 })
             + inspector_min
             + fixed(left_dock, true);
 
+    let main_min = if inspector_dock {
+        with_inspector_min
+    } else {
+        main_min
+    };
     let mut remaining = (w - main_min - fixed(left_dock, inspector_dock)).max(0);
     let left_w = if left_dock {
         let each = nav_pref
@@ -189,6 +205,15 @@ pub(crate) fn solve(input: &Input) -> Solution {
         (w - main_x - if inspector_dock { gap + inspector_w } else { 0 } - s.outer_x).max(0);
     let available = (main_w - 2 * s.outer_x).max(1);
 
+    let overlay_cap = (w as f32 * 0.88) as i32;
+    let left_overlay_stacked = !left_dock && n == 2 && overlay_cap < n * nav_min + gap;
+    let overlay_width = if left_overlay_stacked {
+        nav_pref
+    } else {
+        n * nav_pref + (n - 1).max(0) * gap
+    }
+    .min(overlay_cap)
+    .max(1);
     let left = if n == 0 {
         Region::hidden(nav_min, nav_pref, nav_max)
     } else if left_dock {
@@ -207,7 +232,7 @@ pub(crate) fn solve(input: &Input) -> Solution {
             min: nav_min,
             preferred: nav_pref,
             max: nav_max,
-            overlay_width: nav_pref.min((w as f32 * 0.88) as i32).max(1),
+            overlay_width,
         }
     };
     let inspector = if !input.inspector {
@@ -239,6 +264,7 @@ pub(crate) fn solve(input: &Input) -> Solution {
         gap,
         left,
         inspector,
+        left_overlay_stacked,
         main_min,
         main: Rect {
             x: main_x,

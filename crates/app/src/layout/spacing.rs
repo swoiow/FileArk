@@ -10,18 +10,15 @@ pub(crate) const HEADER_SORT_SLOT_DIP: i32 = 14;
 pub(crate) const HEADER_FILTER_SLOT_DIP: i32 = 20;
 pub(crate) const HEADER_FILTER_MIN_DIP: i32 = 48;
 
-/// Visual inset only: Details hover and selection share the same rectangular
-/// background. Keep native row height, content padding and hit targets intact.
-pub(crate) const DETAILS_HIGHLIGHT_X_DIP: i32 = 2;
-pub(crate) const DETAILS_HIGHLIGHT_Y_DIP: i32 = 1;
+/// Visual inset only: file and navigation rows share the same rectangular
+/// background. Keep row height, content padding and hit targets intact.
+pub(crate) const ROW_HIGHLIGHT_X_DIP: i32 = 2;
+pub(crate) const ROW_HIGHLIGHT_Y_DIP: i32 = 1;
 
-pub(crate) fn details_highlight_inset(dpi: u32) -> (i32, i32) {
+pub(crate) fn row_highlight_inset(dpi: u32) -> (i32, i32) {
     let dpi = if dpi == 0 { 96 } else { dpi } as i32;
     let scale = |dip: i32| ((dip * dpi + 48) / 96).max(1);
-    (
-        scale(DETAILS_HIGHLIGHT_X_DIP),
-        scale(DETAILS_HIGHLIGHT_Y_DIP),
-    )
+    (scale(ROW_HIGHLIGHT_X_DIP), scale(ROW_HIGHLIGHT_Y_DIP))
 }
 
 /// The Spacing Resolver's output: every margin, padding, gap and row metric, derived

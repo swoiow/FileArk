@@ -2,11 +2,12 @@
 //! Native shell menus remain an explicit provider; menu arrangement never grants capabilities.
 pub(crate) mod list_provider;
 mod preset;
-
+mod settings_editor;
 use std::io::Read;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+pub(crate) use settings_editor::edit_settings;
 use windows::Win32::System::DataExchange::GetClipboardSequenceNumber;
 
 use crate::source::{self, Source};
@@ -15,12 +16,21 @@ use crate::{App, HWND, LPARAM, LVM_GETNEXTITEM, LVNI_FOCUSED, SendMessageW, WPAR
 
 type Contribution = (&'static str, Entry);
 const MAX_CONFIG_BYTES: u64 = 64 * 1024;
+const TOOLS: &[&str] = &[
+    "cmd.copy_path",
+    "cmd.copy_sha256",
+    "cmd.tags",
+    "cmd.remove_tags",
+    "cmd.run_as_admin",
+    "cmd.copy_to_other",
+    "cmd.move_to_other",
+];
 
-fn load() -> Result<preset::Preset, &'static str> {
+fn read_file() -> Result<Option<Vec<u8>>, &'static str> {
     let p = rexplorer_core::settings::dir().join("context-menu.ini");
     let f = match std::fs::File::open(p) {
         Ok(f) => f,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(preset::Preset::default()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(_) => return Err("cannot read file"),
     };
     let mut bytes = Vec::new();
@@ -30,7 +40,14 @@ fn load() -> Result<preset::Preset, &'static str> {
     if bytes.len() as u64 > MAX_CONFIG_BYTES {
         return Err("file too large");
     }
-    preset::Preset::parse(std::str::from_utf8(&bytes).map_err(|_| "not UTF-8")?)
+    Ok(Some(bytes))
+}
+
+fn load() -> Result<preset::Preset, &'static str> {
+    match read_file()? {
+        Some(bytes) => preset::Preset::parse(std::str::from_utf8(&bytes).map_err(|_| "not UTF-8")?),
+        None => Ok(preset::Preset::default()),
+    }
 }
 
 fn is_separator(e: &Entry) -> bool {
@@ -67,7 +84,7 @@ fn materialize(
                 let sub = materialize(items, available);
                 if !sub.is_empty() {
                     // The label is user data, not an accelerator definition.
-                    let mut e = Entry::new(0, &label.replace('&', "&&"), 0);
+                    let mut e = Entry::new(0, &label.replace('&', "&&"), 0xE713);
                     e.sub = sub;
                     out.push(e);
                 }
@@ -95,20 +112,11 @@ pub(crate) fn arrange(context: &str, items: Vec<Contribution>) -> Vec<Entry> {
     match configured {
         None => {
             // Compact default: utilities form one submenu while common file operations retain their order.
-            let tools = [
-                "cmd.copy_path",
-                "cmd.copy_sha256",
-                "cmd.tags",
-                "cmd.remove_tags",
-                "cmd.run_as_admin",
-                "cmd.copy_to_other",
-                "cmd.move_to_other",
-            ];
             let mut out = Vec::new();
             let mut sub = Vec::new();
             let mut at = None;
             for (id, e) in items {
-                if tools.contains(&id) {
+                if TOOLS.contains(&id) {
                     at.get_or_insert(out.len());
                     sub.push(e);
                 } else {

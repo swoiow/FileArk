@@ -13,6 +13,7 @@ fn input(width: i32) -> Input {
         inspector: false,
         inspector_preferred: None,
         grid_view: false,
+        hierarchy_view: false,
         measurements: Measurements::default(),
     }
 }
@@ -320,6 +321,50 @@ fn details_highlight_has_only_a_dpi_scaled_visual_inset() {
         (192, (4, 2)),
         (240, (5, 3)),
     ] {
-        assert_eq!(details_highlight_inset(dpi), expected, "DPI {dpi}");
+        assert_eq!(row_highlight_inset(dpi), expected, "DPI {dpi}");
     }
+}
+
+#[test]
+fn two_navigation_regions_stack_when_the_drawer_cannot_fit_both_minima() {
+    let mut input = Input {
+        width: 360,
+        height: 800,
+        font_em: 13.0,
+        measured_line: 16,
+        density: Density::Balanced,
+        left_count: 2,
+        nav_label: 112,
+        left_preferred: None,
+        inspector: false,
+        inspector_preferred: None,
+        grid_view: false,
+        hierarchy_view: false,
+        measurements: Default::default(),
+    };
+    let small = solve(&input);
+    assert_eq!(small.left.mode, RegionMode::Overlay);
+    assert!(small.left_overlay_stacked);
+    assert!(small.left.overlay_width >= small.left.min);
+    input.width = 660;
+    let wider = solve(&input);
+    assert!(!wider.left_overlay_stacked);
+    if wider.left.mode == RegionMode::Overlay {
+        assert!(wider.left.overlay_width >= 2 * wider.left.min + wider.gap);
+    }
+}
+
+#[test]
+fn hierarchy_reserves_columns_before_docking_auxiliaries() {
+    let mut i = input(790);
+    i.hierarchy_view = true;
+    i.inspector = true;
+    let (min, _, _) = browser_column_bounds(i.font_em);
+    let medium = solve(&i);
+    assert_eq!(medium.inspector.mode, RegionMode::Overlay);
+    assert!(medium.main.w >= 2 * min + 2 * medium.spacing.content_pad);
+    i.width = 1500;
+    let large = solve(&i);
+    assert_eq!(large.inspector.mode, RegionMode::Dock);
+    assert!(large.main.w >= 3 * min + 2 * large.spacing.content_pad);
 }

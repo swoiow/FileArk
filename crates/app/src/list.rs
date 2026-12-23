@@ -76,6 +76,17 @@ pub(crate) unsafe fn on_notify(app: *mut App, lparam: LPARAM) -> LRESULT {
             _ => LRESULT(0),
         };
     }
+    if hdr.hwndFrom == (*app).list
+        && crate::column_browser::loading(app)
+        && matches!(
+            hdr.code,
+            LVN_ITEMACTIVATE | LVN_BEGINDRAG | LVN_BEGINRDRAG | NM_RCLICK | LVN_KEYDOWN
+        )
+    {
+        // Explicit generation-checked rename intents (e.g. New Folder)
+        // are still handled by the existing BEGINLABELEDIT gate below.
+        return LRESULT(0);
+    }
     match hdr.code {
         LVN_GETDISPINFOW => {
             let di = &mut *(lparam.0 as *mut NMLVDISPINFOW);
@@ -100,8 +111,10 @@ pub(crate) unsafe fn on_notify(app: *mut App, lparam: LPARAM) -> LRESULT {
             }
         }
         LVN_COLUMNCLICK => {
-            let nm = &*(lparam.0 as *const NMLISTVIEW);
-            on_column_click(app, nm.iSubItem as usize);
+            if !crate::column_browser::enabled(app) {
+                let nm = &*(lparam.0 as *const NMLISTVIEW);
+                on_column_click(app, nm.iSubItem as usize);
+            }
         }
         LVN_ITEMACTIVATE => {
             let nm = &*(lparam.0 as *const NMITEMACTIVATE);
@@ -110,6 +123,9 @@ pub(crate) unsafe fn on_notify(app: *mut App, lparam: LPARAM) -> LRESULT {
             }
         }
         LVN_ITEMCHANGED | LVN_ODSTATECHANGED => {
+            if USER_INPUT.get() {
+                crate::column_browser::cancel_pending_menu(app);
+            }
             // Only the user's own pick keeps the search: not a selection the program restores (tab switch, reload).
             if hdr.code == LVN_ITEMCHANGED
                 && (*(lparam.0 as *const NMLISTVIEW)).uNewState & LVIS_SELECTED.0 != 0
@@ -120,6 +136,16 @@ pub(crate) unsafe fn on_notify(app: *mut App, lparam: LPARAM) -> LRESULT {
             unselect_folded(app);
             SetTimer(Some((*app).hwnd), TIMER_STATUS, 100, None);
             panes::schedule_preview(app);
+            let selected_changed = if hdr.code == LVN_ITEMCHANGED {
+                let n = &*(lparam.0 as *const NMLISTVIEW);
+                (n.uNewState ^ n.uOldState) & LVIS_SELECTED.0 != 0
+            } else {
+                let n = &*(lparam.0 as *const NMLVODSTATECHANGE);
+                (n.uNewState.0 ^ n.uOldState.0) & LVIS_SELECTED.0 != 0
+            };
+            if selected_changed {
+                crate::column_browser::selection_changed(app);
+            }
         }
         LVN_ODCACHEHINT => {
             let nm = &*(lparam.0 as *const NMLVCACHEHINT);
@@ -670,7 +696,7 @@ pub(crate) unsafe fn set_sort_arrow(app: *mut App) {
 /// The active listing's groups on the list (none when `on` is false or it has none). Off before any item-count
 /// change and on after it: the list lays out its groups by their item counts.
 pub(crate) unsafe fn set_groups(app: *mut App, on: bool) {
-    let on = on && (*app).views.view != views::View::List; // comctl32 has no groups in list mode
+    let on = on && (*app).views.view != views::View::List && !crate::column_browser::enabled(app); // comctl32 has no groups in list mode
     let list = (*app).list;
     SendMessageW(list, LVM_REMOVEALLGROUPS, None, None);
     let shown = shown_groups(app).filter(|g| on && !g.0.is_empty());
@@ -974,6 +1000,9 @@ unsafe fn shown_groups<'a>(app: *mut App) -> Option<(&'a [(String, usize)], usiz
 
 /// `shown_groups` of tab `t`.
 unsafe fn shown_groups_of<'a>(app: *mut App, t: usize) -> Option<(&'a [(String, usize)], usize)> {
+    if t == (*app).active && crate::column_browser::enabled(app) {
+        return None;
+    }
     match nav::source_of(app, t)? {
         Source::Shell(l) => Some((&l.groups, l.items.len())),
         Source::Search(s) => s.dups.as_ref().map(|d| (&d.groups[..], s.rows.len())),
@@ -1237,6 +1266,9 @@ pub(crate) unsafe fn register_drop(app: *mut App, list: HWND) {
         let app = ptr as *mut App;
         unsafe {
             let hwnd = (*app).hwnd;
+            if HWND(lh as *mut c_void) == (*app).list && crate::column_browser::loading(app) {
+                return None;
+            }
             let l = nav::listing_of(app, tab_of(app)?)?;
             let i = row_at(HWND(lh as *mut c_void), pt);
             let folder_item =
@@ -1271,6 +1303,9 @@ pub(crate) unsafe fn register_drop(app: *mut App, list: HWND) {
     // Called before the shell runs the drop, while the destination names are still free.
     let on_drop = move |pt: POINTL, data: &IDataObject| unsafe {
         let app = ptr as *mut App;
+        if HWND(lh as *mut c_void) == (*app).list && crate::column_browser::loading(app) {
+            return None;
+        }
         let l = nav::listing_of(app, tab_of(app)?)?;
         let dest = usize::try_from(row_at(HWND(lh as *mut c_void), pt))
             .ok()
@@ -1610,6 +1645,7 @@ unsafe fn menu_point(list: HWND, item: Option<usize>) -> POINT {
 /// On the Home page our own entry on folders is "Unpin from Home" (pinned) or "Pin to Home" (frequent); elsewhere
 /// "Pin to Home".
 pub(crate) unsafe fn show_menu(app: *mut App, on_item: bool, at: Option<POINT>) {
+    crate::column_browser::cancel_pending_menu(app);
     if (*app).active_menu.is_some() {
         return;
     }
@@ -2174,7 +2210,7 @@ unsafe fn home_menu(app: *mut App, pt: POINT) {
         (
             "cmd.folder_options",
             Entry::new(
-                CMD_FOLDER_OPTIONS as usize,
+                CMD_SETTINGS as usize,
                 tr("menu.more.folder_options"),
                 0xE713,
             ),
@@ -2402,7 +2438,10 @@ pub(crate) unsafe fn fit_column(app: *mut App, pos: Option<usize>) {
 
 unsafe fn fit(app: *mut App, only: Option<usize>) {
     let list = (*app).list;
-    if (*app).views.view != views::View::Details || !IsWindowVisible(list).as_bool() {
+    if crate::column_browser::enabled(app)
+        || (*app).views.view != views::View::Details
+        || !IsWindowVisible(list).as_bool()
+    {
         return;
     }
     if crate::column_layout::apply(app, list, (*app).active, true, only) {
@@ -3169,20 +3208,28 @@ struct RowVisual {
     dpi: i32,
 }
 
+/// Informational comparison tint must not compete with an interaction cue.
+fn row_tint_allowed(selected: bool, hot: bool, focus: bool, ring: bool) -> bool {
+    !(selected || hot || focus || ring)
+}
+
 /// Called only after the complete custom item geometry has been validated.
 unsafe fn paint_row_background(dc: HDC, t: &Theme, visual: &RowVisual) {
-    let radius = theme::pill_radius(visual.dpi as u32);
-    if visual.selected || visual.hot || visual.fill != t.surface {
-        theme::fill_round(dc, &visual.rect, visual.fill, radius);
-    }
-    if visual.hot && !visual.selected {
-        theme::hot_outline(dc, &visual.rect, t, radius, visual.dpi as u32);
-    }
+    theme::paint_row_fill(
+        dc,
+        &visual.rect,
+        t,
+        t.surface,
+        visual.fill,
+        visual.selected,
+        visual.hot,
+        visual.dpi as u32,
+    );
     if visual.focus {
+        // Contrast themes retain the native system focus cue.
         let _ = windows::Win32::Graphics::Gdi::DrawFocusRect(dc, &visual.rect);
-    }
-    if visual.ring {
-        theme::focus_ring(dc, &visual.rect, t, visual.fill, radius, visual.dpi as u32);
+    } else if visual.ring {
+        theme::focus_ring(dc, &visual.rect, t, visual.fill, 0, visual.dpi as u32);
     }
 }
 
@@ -3288,8 +3335,8 @@ fn owner_draw_result(drawn: bool) -> u32 {
     }
 }
 
-/// FileArk owns one row background (selection wins over hover). The unthemed
-/// native control draws its content over that background, not a second highlight.
+/// FileArk owns one flat highlight and paints the complete highlighted item;
+/// ordinary rows and geometry failures retain the native painter alone.
 unsafe fn draw_item(app: *mut App, p: &mut dual::PaneRef, cd: &mut NMLVCUSTOMDRAW) -> u32 {
     // A group's stages carry its id in dwItemSpec, not a row.
     if cd.dwItemType == LVCDI_GROUP {
@@ -3329,36 +3376,27 @@ unsafe fn draw_item(app: *mut App, p: &mut dual::PaneRef, cd: &mut NMLVCUSTOMDRA
             // The folder a drag would drop into looks selected, as in Explorer (the hover is too faint in dark themes).
             let checked = state & LVIS_SELECTED.0 != 0;
             let selected = checked || p.view.drop_row == Some(i);
-            let native_hot = cd.nmcd.uItemState.0 & CDIS_HOT.0 != 0;
-            let hot = ROW_HOT.get() == Some((list.0 as isize, i)) || native_hot;
-            // The keyboard focus is drawn here, since CDIS_FOCUS is stripped below. Contrast: a rectangle. Other
-            // themes: the shared focus ring, on a selected row too (its stripe stays), once the keyboard is in use
-            // (the system's focus-cue state, as for every other control).
+            // The pointer-owned hit test is authoritative. Native CDIS_HOT
+            // may survive a scroll/reload; below it is only a reason to
+            // suppress a stale native highlight, not a new hover state.
+            let hot = ROW_HOT.get() == Some((list.0 as isize, i));
             let focused = state & LVIS_FOCUSED.0 != 0 && GetFocus() == list;
-            let focus = t.contrast.is_some() && focused;
-            // No ring around a selected row in any view: the fill already says it,
-            // and a full accent frame reads as a second selection box.
-            // Mouse-origin focus shows no ring; keyboard navigation does.
-            let ring =
-                crate::presentation::state::ring_visible(
-                    focused,
-                    selected,
-                    KEYBOARD_FOCUS.load(std::sync::atomic::Ordering::Relaxed),
-                    t.contrast.is_some(),
-                ) && SendMessageW(list, WM_QUERYUISTATE, None, None).0 as u32 & UISF_HIDEFOCUS == 0;
-            // A folder compare's mark (none in contrast themes, where the Compare column's text says it).
-            let tint = if selected || hot {
-                None
-            } else {
+            let focus_cues = focused
+                && SendMessageW(list, WM_QUERYUISTATE, None, None).0 as u32 & UISF_HIDEFOCUS == 0;
+            let focus = t.contrast.is_some() && focus_cues;
+            let ring = crate::presentation::state::ring_visible(
+                focus_cues,
+                selected,
+                KEYBOARD_FOCUS.load(std::sync::atomic::Ordering::Relaxed),
+                t.contrast.is_some(),
+            );
+            // Comparison tint is subordinate to every visible interaction cue.
+            let tint = if row_tint_allowed(selected, hot, focus, ring) {
                 crate::compare_view::tint(app, p, i)
-            };
-            let fill = if selected {
-                t.selection
-            } else if hot {
-                theme::hover_on(t, t.surface)
             } else {
-                tint.unwrap_or(t.surface)
+                None
             };
+            let fill = theme::row_fill(t, t.surface, selected, hot, tint);
             let dim = is_cut(app, p.tab, i);
             p.view.dim_row = dim.then_some(i);
             let native_highlight =
@@ -3380,10 +3418,8 @@ unsafe fn draw_item(app: *mut App, p: &mut dual::PaneRef, cd: &mut NMLVCUSTOMDRA
                         (crate::layout::TILE_GAP_X * dpi + 96) / 192,
                         (crate::layout::TILE_GAP_Y * dpi + 96) / 192,
                     )
-                } else if details {
-                    crate::layout::details_highlight_inset(dpi as u32)
                 } else {
-                    (dpi / 96, dpi / 96)
+                    crate::layout::row_highlight_inset(dpi as u32)
                 };
                 let (left, right) = if details {
                     // Fill stops at the columns' edge, not the client edge:
@@ -3394,15 +3430,15 @@ unsafe fn draw_item(app: *mut App, p: &mut dual::PaneRef, cd: &mut NMLVCUSTOMDRA
                 };
                 // Clamp to the client area: a details row's rect can run past
                 // the visible width, and the ring must not follow it out.
-                let pill = RECT {
-                    left: (left + m).max(client.left + 1),
-                    top: r.top + v,
-                    right: (right - m).min(client.right - 1),
-                    bottom: r.bottom - v,
+                let highlight = RECT {
+                    left: (left + m).max(client.left),
+                    top: (r.top + v).max(client.top),
+                    right: (right - m).min(client.right),
+                    bottom: (r.bottom - v).min(client.bottom),
                 };
                 let visual = RowVisual {
                     row: i,
-                    rect: pill,
+                    rect: highlight,
                     fill,
                     selected,
                     checked,
@@ -4031,6 +4067,9 @@ static UNSELECTING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBoo
 /// all read the selection and nobody acts on rows they cannot see. Nothing to do when nothing is folded, so Select all
 /// stays one message there.
 unsafe fn unselect_folded(app: *mut App) {
+    if crate::column_browser::enabled(app) {
+        return;
+    }
     let spans: Vec<std::ops::Range<usize>> = match listing(app) {
         Some(l) if !l.folded.is_empty() => (0..l.groups.len())
             .filter(|&id| l.folded.contains(&l.groups[id].0))
@@ -4624,6 +4663,45 @@ pub(crate) unsafe extern "system" fn subclass(
             return other_list_message(data as *mut App, hwnd, msg, wparam, lparam);
         }
     }
+    let app = data as *mut App;
+    if crate::column_browser::loading(app) && (input || msg == WM_CONTEXTMENU) {
+        return LRESULT(0);
+    }
+    if crate::column_browser::enabled(app) {
+        if msg == WM_MOUSEWHEEL && GetKeyState(VK_CONTROL.0 as i32) < 0 {
+            return LRESULT(0);
+        }
+        if msg == WM_KEYDOWN
+            && GetKeyState(VK_CONTROL.0 as i32) >= 0
+            && GetKeyState(VK_MENU.0 as i32) >= 0
+            && GetKeyState(VK_SHIFT.0 as i32) >= 0
+            && ((*app).renaming.is_none())
+        {
+            let key = VIRTUAL_KEY(wparam.0 as u16);
+            // The visual direction mirrors with the system layout.
+            if matches!(key, VK_LEFT | VK_RIGHT) {
+                let forward = (key == VK_RIGHT) != rexplorer_core::i18n::is_rtl();
+                if crate::column_browser::step(app, forward) {
+                    return LRESULT(0);
+                }
+            }
+        }
+        if msg == WM_MOUSEHWHEEL
+            || (msg == WM_MOUSEWHEEL
+                && GetKeyState(VK_SHIFT.0 as i32) < 0
+                && GetKeyState(VK_CONTROL.0 as i32) >= 0)
+        {
+            let delta = (wparam.0 >> 16) as i16;
+            let forward = if msg == WM_MOUSEHWHEEL {
+                delta > 0
+            } else {
+                delta < 0
+            };
+            if crate::column_browser::scroll(app, forward != rexplorer_core::i18n::is_rtl()) {
+                return LRESULT(0);
+            }
+        }
+    }
     if check_input(data as *mut App, hwnd, msg, wparam, lparam) {
         return LRESULT(0);
     }
@@ -4635,6 +4713,9 @@ pub(crate) unsafe extern "system" fn subclass(
             && nm.hwndFrom.0 as usize == SendMessageW(hwnd, LVM_GETHEADER, None, None).0 as usize
         {
             let app = data as *mut App;
+            if crate::column_browser::enabled(app) {
+                return LRESULT(0);
+            }
             nav::flush_columns(app);
             let header = &*(lparam.0 as *const NMHEADERW);
             let pos = usize::try_from(header.iItem).ok();
@@ -4691,7 +4772,13 @@ pub(crate) unsafe extern "system" fn subclass(
         && wparam.0 != 0
         && wparam.0 == SendMessageW(hwnd, LVM_GETHEADER, None, None).0 as usize
     {
-        crate::commands::column_menu(app, lparam.0 as i16 as i32, (lparam.0 >> 16) as i16 as i32);
+        if !crate::column_browser::enabled(app) {
+            crate::commands::column_menu(
+                app,
+                lparam.0 as i16 as i32,
+                (lparam.0 >> 16) as i16 as i32,
+            );
+        }
         return LRESULT(0);
     }
     // Shift+F10 and the Menu key (a right click arrives as NM_RCLICK instead).
@@ -4894,7 +4981,7 @@ unsafe fn other_list_message(
 }
 
 /// A flat header in both themes (the DarkMode header themes are ignored on this Windows build): surface fill,
-/// secondary-text labels, no dividers or bottom line; a hovered column gets a rounded hover fill.
+/// secondary-text labels, no dividers or bottom line; a hovered column gets the neutral row tint.
 unsafe fn draw_header(app: *mut App, list: HWND, nm: &NMCUSTOMDRAW) -> u32 {
     let t = &(*app).theme;
     let fill = |r: &RECT, c: u32| {
@@ -4917,15 +5004,15 @@ unsafe fn draw_header(app: *mut App, list: HWND, nm: &NMCUSTOMDRAW) -> u32 {
                 == nm.dwItemSpec + 1
                 || nm.uItemState.0 & CDIS_HOT.0 != 0;
             if hot {
-                let m = 4 * dpi / 96;
+                let (m, v) = crate::layout::row_highlight_inset(dpi as u32);
                 let hr = RECT {
                     left: r.left + m,
-                    top: r.top + m,
+                    top: r.top + v,
                     right: r.right - m,
-                    bottom: r.bottom - m,
+                    bottom: r.bottom - v,
                 };
-                theme::fill_round(nm.hdc, &hr, theme::hover(t), theme::pill_radius(dpi as u32));
-                theme::hot_outline(nm.hdc, &hr, t, theme::pill_radius(dpi as u32), dpi as u32);
+                let hover = theme::row_fill(t, t.surface, false, true, None);
+                theme::paint_row_fill(nm.hdc, &hr, t, t.surface, hover, false, true, dpi as u32);
             }
             let mut buf = [0u16; 260];
             let mut hi = HDITEMW {

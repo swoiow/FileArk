@@ -318,6 +318,40 @@ impl ShellFolder {
         }
     }
 
+    /// Streams a bounded passive listing without an owner window (no permission prompts).
+    /// Returns true when the raw item budget was reached or the callback stopped enumeration.
+    /// A provider failure is an error, not an empty folder. Used only from a worker apartment.
+    pub fn enumerate_preview(
+        &self,
+        max: usize,
+        mut each: impl FnMut(ShellItem) -> bool,
+    ) -> Result<bool> {
+        let flags = (SHCONTF_FOLDERS.0
+            | SHCONTF_NONFOLDERS.0
+            | SHCONTF_INCLUDEHIDDEN.0
+            | SHCONTF_INCLUDESUPERHIDDEN.0) as u32;
+        let mut e: Option<IEnumIDList> = None;
+        unsafe { self.folder.EnumObjects(HWND::default(), flags, &mut e).ok()? };
+        let Some(e) = e else { return Ok(false) };
+        // One item at a time: the next call is the only unavoidable provider latency,
+        // and no unprocessed PIDLs remain allocated if the callback cancels.
+        for _ in 0..max {
+            let (mut one, mut fetched) = ([ptr::null_mut::<ITEMIDLIST>(); 1], 0u32);
+            unsafe { e.Next(&mut one, Some(&mut fetched)).ok()? };
+            if fetched == 0 || one[0].is_null() {
+                return Ok(false);
+            }
+            if !each(ShellItem {
+                parent: self.folder.clone(),
+                pidl: unsafe { Pidl::from_raw(one[0]) },
+            }) {
+                return Ok(true);
+            }
+        }
+        // The conservative truncation indicator avoids making another shell call past the cap.
+        Ok(true)
+    }
+
     /// Makes this folder and its `items`, bound on another thread, callable from this one. An apartment-threaded
     /// namespace (Libraries, .zip folders) refuses calls from any thread but the one it was bound on
     /// (RPC_E_WRONG_THREAD: empty names, no open, no copy), so it is bound again here and its items, whose child IDs

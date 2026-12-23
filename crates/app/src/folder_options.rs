@@ -1,6 +1,7 @@
-//! More > Folder options...: a modal themed tabbed dialog (General, View, Search) for the profile's keys.
-//! The tab strip, group headers, labels, check boxes and radios are painted by hand; edits, the start-folder combo and the
-//! advanced list (window class "RexOptList") are real controls on the dialog.
+//! FileArk Settings: one transactional profile draft, six semantic categories.
+//! A native, resizable owned window; categories dock when measured text and form
+//! minimums fit, otherwise a selector chooses the same form. The workspace stays
+//! intact while this modal edit session is open.
 
 use std::ffi::c_void;
 use std::sync::Once;
@@ -31,7 +32,6 @@ use windows::Win32::UI::Controls::{
     ODS_FOCUS,
     ODS_SELECTED,
     ODT_COMBOBOX,
-    SetScrollInfo,
     SetWindowTheme,
 };
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
@@ -56,7 +56,6 @@ const ID_FREQ: i32 = 107;
 const ID_CLEAR: i32 = 108;
 const ID_RESTORE_TABS: i32 = 109;
 const ID_RESTORE: i32 = 110; // + page
-const ID_LIST: i32 = 120;
 const ID_HIDDEN_SHOW: i32 = 121;
 const ID_HIDDEN_HIDE: i32 = 122;
 const ID_EXT: i32 = 123;
@@ -87,14 +86,52 @@ const ID_DENSITY_GALLERY: i32 = 149;
 const ID_DENSITY_ROOMY: i32 = 150;
 const ID_FOLDER_TITLE: i32 = 151;
 
-const PAGES: [&str; 3] = ["fo.page_general", "fo.page_view", "fo.page_search"];
-const TAB: (i32, i32, i32, i32) = (12, 12, 72, 28);
-/// Client size and page rectangle (x, y, w, h) in 96-DPI pixels; the controls are placed relative to the page.
-const CLIENT: (i32, i32) = (520, 600);
-const STYLE: WINDOW_STYLE =
-    WINDOW_STYLE(WS_POPUP.0 | WS_CAPTION.0 | WS_SYSMENU.0 | WS_CLIPCHILDREN.0);
-const PAGE: (i32, i32, i32, i32) = (12, 40, 496, 510);
-const ROW: i32 = 24;
+const ID_THEME: i32 = 152;
+const ID_LANGUAGE: i32 = 153;
+const ID_MENU_EDITOR: i32 = 154;
+const ID_SHORTCUT_EDITOR: i32 = 155;
+const ID_CONFIG: i32 = 156;
+const ID_CATEGORY: i32 = 157;
+const ID_FONT_EDITOR: i32 = 158;
+const ID_DEFAULT_VIEW: i32 = 159;
+const ID_CATEGORY_FIRST: i32 = 160;
+const GENERAL: usize = 0;
+const APPEARANCE: usize = 1;
+const VIEWS: usize = 2;
+const CONTEXT_MENU: usize = 3;
+const SHORTCUTS: usize = 4;
+const ADVANCED: usize = 5;
+// The default is the profile/session fallback, never an explicit folder/type view.
+const DEFAULT_VIEWS: [(views::View, &str); 9] = [
+    (views::View::Details, "menu.view.details"),
+    (views::View::List, "menu.view.list"),
+    (views::View::Small, "menu.view.small"),
+    (views::View::Medium, "menu.view.medium"),
+    (views::View::Icons, "menu.view.large"),
+    (views::View::ExtraLarge, "menu.view.extra_large"),
+    (views::View::Thumbnails, "menu.view.thumbnails"),
+    (views::View::Tiles, "menu.view.tiles"),
+    (views::View::Content, "menu.view.content"),
+];
+
+const PAGES: [&str; 6] = [
+    "fo.page_general",
+    "fo.page_appearance",
+    "fo.page_view",
+    "fo.page_context_menu",
+    "fo.page_shortcuts",
+    "fo.advanced",
+];
+const CLIENT: (i32, i32) = (780, 640);
+const STYLE: WINDOW_STYLE = WINDOW_STYLE(
+    WS_POPUP.0
+        | WS_CAPTION.0
+        | WS_SYSMENU.0
+        | WS_CLIPCHILDREN.0
+        | WS_THICKFRAME.0
+        | WS_MAXIMIZEBOX.0,
+);
+const ROW: i32 = 28;
 const DROP_ROWS: i32 = 7;
 const COMBO_ROW: i32 = 28;
 
@@ -108,7 +145,6 @@ pub(crate) enum Kind {
     Push,
     Combo,
     Edit,
-    List,
 }
 
 struct Ctl {
@@ -116,224 +152,168 @@ struct Ctl {
     kind: Kind,
     id: i32,
     text: &'static str,
-    r: (i32, i32, i32, i32),
+    indent: i32,
 }
 
-#[allow(clippy::too_many_arguments)] // const constructor for the control table
-const fn c(
-    page: usize,
-    kind: Kind,
-    id: i32,
-    text: &'static str,
-    x: i32,
-    y: i32,
-    w: i32,
-    h: i32,
-) -> Ctl {
+const fn c(page: usize, kind: Kind, id: i32, text: &'static str, indent: i32) -> Ctl {
     Ctl {
         page,
         kind,
         id,
         text,
-        r: (x, y, w, h),
+        indent,
     }
 }
 
-const RESTORE: (i32, i32, i32, i32) = (324, 436, 160, 32);
-
-const CTLS: [Ctl; 38] = [
-    c(0, Kind::Label, -1, "fo.open_to", 12, 12, 180, 26),
-    c(0, Kind::Combo, ID_START, "", 200, 12, 232, 26),
-    c(0, Kind::Header, -1, "fo.click_items", 12, 52, 472, 20),
+// All controls exist once and keep their draft when the category or responsive
+// mode changes. Section Restore resets just that section's profile fields.
+const CTLS: &[Ctl] = &[
+    c(GENERAL, Kind::Header, -1, "fo.startup", 0),
+    c(GENERAL, Kind::Label, -1, "fo.open_to", 0),
+    c(GENERAL, Kind::Combo, ID_START, "", 0),
+    c(GENERAL, Kind::Check, ID_RESTORE_TABS, "fo.restore_tabs", 0),
+    c(GENERAL, Kind::Check, ID_WIN_E_WINDOW, "fo.win_e_window", 0),
+    c(GENERAL, Kind::Check, ID_TAB_REUSE, "fo.tab_reuse", 0),
+    c(GENERAL, Kind::Header, -1, "fo.click_items", 0),
+    c(GENERAL, Kind::Radio(1), ID_SINGLE, "fo.single_click", 0),
     c(
-        0,
-        Kind::Radio(1),
-        ID_SINGLE,
-        "fo.single_click",
-        24,
-        76,
-        448,
-        ROW,
-    ),
-    c(
-        0,
+        GENERAL,
         Kind::Radio(2),
         ID_UL_ALWAYS,
         "fo.underline_always",
-        48,
-        100,
-        424,
-        ROW,
+        24,
     ),
     c(
-        0,
+        GENERAL,
         Kind::Radio(2),
         ID_UL_HOVER,
         "fo.underline_hover",
-        48,
-        124,
-        424,
-        ROW,
-    ),
-    c(
-        0,
-        Kind::Radio(1),
-        ID_DOUBLE,
-        "fo.double_click",
         24,
-        148,
-        448,
-        ROW,
     ),
-    c(0, Kind::Header, -1, "fo.privacy", 12, 188, 472, 20),
+    c(GENERAL, Kind::Radio(1), ID_DOUBLE, "fo.double_click", 0),
+    c(GENERAL, Kind::Header, -1, "fo.privacy", 0),
+    c(GENERAL, Kind::Check, ID_RECENT, "fo.show_recent", 0),
+    c(GENERAL, Kind::Check, ID_FREQ, "fo.show_frequent", 0),
+    c(GENERAL, Kind::Check, ID_CLOUD, "fo.show_cloud", 0),
+    c(GENERAL, Kind::Label, -1, "fo.clear_recent", 0),
+    c(GENERAL, Kind::Push, ID_CLEAR, "fo.clear", 0),
+    c(GENERAL, Kind::Push, ID_RESTORE, "fo.restore_defaults", 0),
+    c(APPEARANCE, Kind::Header, -1, "fo.page_appearance", 0),
+    c(APPEARANCE, Kind::Label, -1, "fo.theme", 0),
+    c(APPEARANCE, Kind::Combo, ID_THEME, "", 0),
+    c(APPEARANCE, Kind::Hint, -1, "fo.theme_hint", 0),
+    c(APPEARANCE, Kind::Label, -1, "fo.language", 0),
+    c(APPEARANCE, Kind::Combo, ID_LANGUAGE, "", 0),
+    c(APPEARANCE, Kind::Hint, -1, "fo.language_hint", 0),
+    c(APPEARANCE, Kind::Hint, -1, "fo.edit_font_hint", 0),
+    c(APPEARANCE, Kind::Push, ID_FONT_EDITOR, "fo.edit_font", 0),
     c(
-        0,
-        Kind::Check,
-        ID_RECENT,
-        "fo.show_recent",
-        24,
-        212,
-        448,
-        ROW,
-    ),
-    c(
-        0,
-        Kind::Check,
-        ID_FREQ,
-        "fo.show_frequent",
-        24,
-        236,
-        448,
-        ROW,
-    ),
-    c(0, Kind::Check, ID_CLOUD, "fo.show_cloud", 24, 260, 448, ROW),
-    c(0, Kind::Label, -1, "fo.clear_recent", 24, 292, 300, 26),
-    c(0, Kind::Push, ID_CLEAR, "fo.clear", 384, 292, 88, 26),
-    c(0, Kind::Header, -1, "fo.startup", 12, 328, 472, 20),
-    c(
-        0,
-        Kind::Check,
-        ID_RESTORE_TABS,
-        "fo.restore_tabs",
-        24,
-        352,
-        296,
-        ROW,
-    ),
-    c(
-        0,
-        Kind::Check,
-        ID_WIN_E_WINDOW,
-        "fo.win_e_window",
-        24,
-        376,
-        296,
-        ROW,
-    ),
-    c(
-        0,
-        Kind::Check,
-        ID_UPDATES,
-        "fo.check_updates",
-        24,
-        400,
-        296,
-        ROW,
-    ),
-    c(
-        0,
-        Kind::Push,
-        ID_RESTORE,
-        "fo.restore_defaults",
-        RESTORE.0,
-        436,
-        RESTORE.2,
-        RESTORE.3,
-    ),
-    c(1, Kind::Header, -1, "fo.folder_views", 12, 12, 472, 20),
-    c(1, Kind::Hint, -1, "fo.folder_views_hint", 24, 36, 448, 40),
-    c(
-        1,
-        Kind::Push,
-        ID_APPLY_FOLDERS,
-        "fo.apply_folders",
-        24,
-        80,
-        210,
-        26,
-    ),
-    c(
-        1,
-        Kind::Push,
-        ID_RESET_FOLDERS,
-        "fo.reset_folders",
-        242,
-        80,
-        210,
-        26,
-    ),
-    c(1, Kind::Header, -1, "fo.advanced", 12, 124, 472, 20),
-    c(1, Kind::List, ID_LIST, "", 12, 148, 472, 200),
-    c(1, Kind::Header, -1, "fo.timing", 12, 364, 472, 20),
-    c(1, Kind::Label, -1, "fo.search_delay", 24, 392, 200, 26),
-    c(1, Kind::Edit, ID_SEARCH_DELAY, "", 240, 392, 72, 26),
-    c(1, Kind::Hint, -1, "fo.range_search", 364, 392, 120, 26),
-    c(1, Kind::Label, -1, "fo.hover_delay", 24, 426, 200, 26),
-    c(1, Kind::Edit, ID_HOVER_DELAY, "", 240, 426, 72, 26),
-    c(1, Kind::Hint, -1, "fo.range_hover", 364, 426, 120, 26),
-    c(
-        1,
+        APPEARANCE,
         Kind::Push,
         ID_RESTORE + 1,
         "fo.restore_defaults",
-        RESTORE.0,
-        464,
-        RESTORE.2,
-        RESTORE.3,
+        0,
     ),
-    c(2, Kind::Header, -1, "fo.when_searching", 12, 12, 472, 20),
+    c(VIEWS, Kind::Label, -1, "fo.default_view", 0),
+    c(VIEWS, Kind::Combo, ID_DEFAULT_VIEW, "", 0),
+    c(VIEWS, Kind::Hint, -1, "fo.default_view_hint", 0),
+    c(VIEWS, Kind::Header, -1, "fo.density", 0),
     c(
-        2,
+        VIEWS,
+        Kind::Radio(3),
+        ID_DENSITY_COMPACT,
+        "fo.density_compact",
+        0,
+    ),
+    c(
+        VIEWS,
+        Kind::Radio(3),
+        ID_DENSITY_BALANCED,
+        "fo.density_balanced",
+        0,
+    ),
+    c(
+        VIEWS,
+        Kind::Radio(3),
+        ID_DENSITY_GALLERY,
+        "fo.density_gallery",
+        0,
+    ),
+    c(
+        VIEWS,
+        Kind::Radio(3),
+        ID_DENSITY_ROOMY,
+        "fo.density_roomy",
+        0,
+    ),
+    c(VIEWS, Kind::Header, -1, "fo.files_folders", 0),
+    c(VIEWS, Kind::Label, -1, "fo.hidden", 0),
+    c(VIEWS, Kind::Radio(4), ID_HIDDEN_SHOW, "fo.hidden_show", 0),
+    c(VIEWS, Kind::Radio(4), ID_HIDDEN_HIDE, "fo.hidden_hide", 0),
+    c(VIEWS, Kind::Check, ID_EXT, "fo.hide_ext", 0),
+    c(VIEWS, Kind::Check, ID_PROTECTED, "fo.hide_protected", 0),
+    c(VIEWS, Kind::Check, ID_STATUS, "fo.show_status", 0),
+    c(
+        VIEWS,
         Kind::Check,
-        ID_SYSTEM,
-        "fo.include_system",
-        24,
-        36,
-        448,
-        ROW,
+        ID_FOLDER_TITLE,
+        "fo.show_folder_title",
+        0,
     ),
+    c(VIEWS, Kind::Check, ID_PREVIEW, "fo.preview_handlers", 0),
+    c(VIEWS, Kind::Check, ID_CHECKS, "fo.check_boxes", 0),
+    c(VIEWS, Kind::Check, ID_NO_THUMBS, "fo.never_thumbs", 0),
+    c(VIEWS, Kind::Check, ID_FULL_PATH, "fo.full_path", 0),
+    c(VIEWS, Kind::Check, ID_TIPS, "fo.item_tips", 0),
+    c(VIEWS, Kind::Header, -1, "fo.nav_pane", 0),
+    c(VIEWS, Kind::Check, ID_EXPAND, "fo.expand_to_folder", 0),
+    c(VIEWS, Kind::Header, -1, "fo.folder_views", 0),
+    c(VIEWS, Kind::Hint, -1, "fo.folder_views_hint", 0),
+    c(VIEWS, Kind::Push, ID_APPLY_FOLDERS, "fo.apply_folders", 0),
+    c(VIEWS, Kind::Push, ID_RESET_FOLDERS, "fo.reset_folders", 0),
+    c(VIEWS, Kind::Push, ID_RESTORE + 2, "fo.restore_defaults", 0),
+    c(CONTEXT_MENU, Kind::Header, -1, "fo.page_context_menu", 0),
+    c(CONTEXT_MENU, Kind::Hint, -1, "fo.editor_scope", 0),
     c(
-        2,
-        Kind::Check,
-        ID_ARCHIVES,
-        "fo.include_archives",
-        24,
-        60,
-        448,
-        ROW,
-    ),
-    // Two rows: its label is longer than the page is wide.
-    c(
-        2,
-        Kind::Check,
-        ID_CONTENTS,
-        "fo.search_contents",
-        24,
-        84,
-        448,
-        2 * ROW,
-    ),
-    c(
-        2,
+        CONTEXT_MENU,
         Kind::Push,
-        ID_RESTORE + 2,
-        "fo.restore_defaults",
-        RESTORE.0,
-        196,
-        RESTORE.2,
-        RESTORE.3,
+        ID_MENU_EDITOR,
+        "fo.edit_context_menu",
+        0,
     ),
-    c(2, Kind::Hint, -1, "fo.elevated_hint", 24, 144, 448, 40),
+    c(SHORTCUTS, Kind::Header, -1, "fo.page_shortcuts", 0),
+    c(SHORTCUTS, Kind::Hint, -1, "fo.editor_scope", 0),
+    c(
+        SHORTCUTS,
+        Kind::Push,
+        ID_SHORTCUT_EDITOR,
+        "fo.edit_shortcuts",
+        0,
+    ),
+    c(ADVANCED, Kind::Header, -1, "fo.when_searching", 0),
+    c(ADVANCED, Kind::Check, ID_SYSTEM, "fo.include_system", 0),
+    c(ADVANCED, Kind::Check, ID_ARCHIVES, "fo.include_archives", 0),
+    c(ADVANCED, Kind::Check, ID_CONTENTS, "fo.search_contents", 0),
+    c(ADVANCED, Kind::Hint, -1, "fo.elevated_hint", 0),
+    c(ADVANCED, Kind::Header, -1, "fo.timing", 0),
+    c(ADVANCED, Kind::Label, -1, "fo.search_delay", 0),
+    c(ADVANCED, Kind::Edit, ID_SEARCH_DELAY, "", 0),
+    c(ADVANCED, Kind::Hint, -1, "fo.range_search", 0),
+    c(ADVANCED, Kind::Label, -1, "fo.hover_delay", 0),
+    c(ADVANCED, Kind::Edit, ID_HOVER_DELAY, "", 0),
+    c(ADVANCED, Kind::Hint, -1, "fo.range_hover", 0),
+    c(ADVANCED, Kind::Header, -1, "fo.advanced", 0),
+    c(ADVANCED, Kind::Check, ID_UPDATES, "fo.check_updates", 0),
+    c(ADVANCED, Kind::Check, ID_VERIFY, "fo.verify_copies", 0),
+    c(ADVANCED, Kind::Check, ID_DIAG, "fo.diag_log", 0),
+    c(ADVANCED, Kind::Push, ID_CONFIG, "fo.open_config", 0),
+    c(
+        ADVANCED,
+        Kind::Push,
+        ID_RESTORE + 5,
+        "fo.restore_defaults",
+        0,
+    ),
 ];
 
 fn at(id: i32) -> usize {
@@ -343,16 +323,6 @@ fn at(id: i32) -> usize {
 /// The DPI the dialog is laid out at: the window's, grown by the Windows text size (every control holds text).
 fn dpi_of(h: HWND) -> i32 {
     theme::text_dpi(unsafe { GetDpiForWindow(h) }) as i32
-}
-
-fn pos(r: (i32, i32, i32, i32), dpi: i32) -> RECT {
-    let s = |v: i32| v * dpi / 96;
-    RECT {
-        left: s(r.0),
-        top: s(r.1),
-        right: s(r.0 + r.2),
-        bottom: s(r.1 + r.3),
-    }
 }
 
 fn solid(dc: HDC, r: &RECT, color: u32) {
@@ -408,14 +378,6 @@ fn field_colors(t: &Theme) -> (u32, u32) {
     )
 }
 
-fn line_color(t: &Theme) -> u32 {
-    if t.contrast.is_some() {
-        t.text
-    } else {
-        theme::blend(t.surface, t.text, 0.14)
-    }
-}
-
 pub(crate) struct Fonts {
     pub ui: HFONT,
     pub glyphs: HFONT,
@@ -458,7 +420,7 @@ pub(crate) unsafe fn draw_option(
             fade(if on { t.accent } else { t.secondary_text }),
             glyph,
             &mut gr,
-            DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+            DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
         );
     } else if on {
         theme::fill_round(dc, &b, fade(t.accent), 4 * dpi / 96);
@@ -469,7 +431,7 @@ pub(crate) unsafe fn draw_option(
             theme::on_accent(t),
             "\u{E73E}",
             &mut gr,
-            DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+            DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
         );
     } else {
         field(dc, &b, fade(t.secondary_text), bg, 4 * dpi / 96);
@@ -535,319 +497,21 @@ unsafe fn label_layout(
     )
 }
 
-// ---- the advanced list ----------------------------------------------------------------------------------
-
-struct Row {
-    kind: Kind,
-    level: i32,
-    id: i32,
-    text: &'static str,
-    on: bool,
-}
-
-const fn row(kind: Kind, level: i32, id: i32, text: &'static str) -> Row {
-    Row {
-        kind,
-        level,
-        id,
-        text,
-        on: false,
-    }
-}
-
-struct ListState {
-    theme: Theme,
-    fonts: Fonts,
-    rows: Vec<Row>,
-    top: i32,
-    focus: usize,
-    parent: HWND,
-}
-
-fn list_rows() -> Vec<Row> {
-    vec![
-        row(Kind::Header, 0, -1, "fo.files_folders"),
-        row(Kind::Header, 1, -1, "fo.hidden"),
-        row(Kind::Radio(1), 2, ID_HIDDEN_SHOW, "fo.hidden_show"),
-        row(Kind::Radio(1), 2, ID_HIDDEN_HIDE, "fo.hidden_hide"),
-        row(Kind::Check, 1, ID_EXT, "fo.hide_ext"),
-        row(Kind::Check, 1, ID_PROTECTED, "fo.hide_protected"),
-        row(Kind::Check, 1, ID_STATUS, "fo.show_status"),
-        row(Kind::Check, 1, ID_FOLDER_TITLE, "fo.show_folder_title"),
-        row(Kind::Check, 1, ID_PREVIEW, "fo.preview_handlers"),
-        row(Kind::Check, 1, ID_CHECKS, "fo.check_boxes"),
-        row(Kind::Check, 1, ID_NO_THUMBS, "fo.never_thumbs"),
-        row(Kind::Check, 1, ID_FULL_PATH, "fo.full_path"),
-        row(Kind::Check, 1, ID_TIPS, "fo.item_tips"),
-        row(Kind::Check, 1, ID_VERIFY, "fo.verify_copies"),
-        row(Kind::Header, 0, -1, "fo.nav_pane"),
-        row(Kind::Check, 1, ID_EXPAND, "fo.expand_to_folder"),
-        row(Kind::Check, 1, ID_TAB_REUSE, "fo.tab_reuse"),
-        row(Kind::Check, 1, ID_DIAG, "fo.diag_log"),
-        row(Kind::Header, 1, -1, "fo.density"),
-        row(Kind::Radio(3), 2, ID_DENSITY_COMPACT, "fo.density_compact"),
-        row(
-            Kind::Radio(3),
-            2,
-            ID_DENSITY_BALANCED,
-            "fo.density_balanced",
-        ),
-        row(Kind::Radio(3), 2, ID_DENSITY_GALLERY, "fo.density_gallery"),
-        row(Kind::Radio(3), 2, ID_DENSITY_ROOMY, "fo.density_roomy"),
-    ]
-}
-
-unsafe fn list_state(h: HWND) -> *mut ListState {
-    GetWindowLongPtrW(h, GWLP_USERDATA) as *mut ListState
-}
-
-fn row_h(dpi: i32) -> i32 {
-    ROW * dpi / 96
-}
-
-unsafe fn list_scroll(h: HWND, ls: &mut ListState) {
-    let mut rc = RECT::default();
-    let _ = GetClientRect(h, &mut rc);
-    let dpi = dpi_of(h);
-    let total = ls.rows.len() as i32 * row_h(dpi);
-    let page = rc.bottom - 2;
-    ls.top = ls.top.clamp(0, (total - page).max(0));
-    let si = SCROLLINFO {
-        cbSize: size_of::<SCROLLINFO>() as u32,
-        fMask: SIF_RANGE | SIF_PAGE | SIF_POS,
-        nMin: 0,
-        nMax: total - 1,
-        nPage: page.max(0) as u32,
-        nPos: ls.top,
-        nTrackPos: 0,
-    };
-    SetScrollInfo(h, SB_VERT, &si, true);
-}
-
-unsafe fn list_paint(h: HWND, ls: &ListState) {
-    let mut ps = PAINTSTRUCT::default();
-    let wdc = BeginPaint(h, &mut ps);
-    let mut rc = RECT::default();
-    let _ = GetClientRect(h, &mut rc);
-    let dc = CreateCompatibleDC(Some(wdc));
-    let bmp = CreateCompatibleBitmap(wdc, rc.right, rc.bottom);
-    let old = SelectObject(dc, bmp.into());
-    crate::rtl::match_dc(dc, wdc);
-    let (t, dpi) = (&ls.theme, dpi_of(h));
-    let (border, fill) = field_colors(t);
-    solid(dc, &rc, t.surface);
-    field(dc, &rc, border, fill, 4 * dpi / 96);
-    let (rh, focused) = (row_h(dpi), GetFocus() == h);
-    for (i, r) in ls.rows.iter().enumerate() {
-        let top = 1 + i as i32 * rh - ls.top;
-        if top + rh < 1 || top > rc.bottom {
-            continue;
-        }
-        let x = 8 * dpi / 96 + r.level * 18 * dpi / 96;
-        let right = rc.right - 8 * dpi / 96;
-        let rr = RECT {
-            left: x,
-            top,
-            right,
-            bottom: top + rh,
-        };
-        if focused && i == ls.focus && !matches!(r.kind, Kind::Header) {
-            let pill = RECT {
-                left: 4 * dpi / 96,
-                top: top + 1,
-                right: rc.right - 4 * dpi / 96,
-                bottom: top + rh - 1,
-            };
-            if t.contrast.is_some() {
-                let _ = DrawFocusRect(dc, &pill);
-            } else {
-                theme::fill_round(dc, &pill, t.selection, 4 * dpi / 96);
-            }
-        }
-        if r.kind == Kind::Header {
-            let mut tr = rr;
-            text(
-                dc,
-                ls.fonts.ui,
-                if r.level == 0 {
-                    t.text
-                } else {
-                    t.secondary_text
-                },
-                loc(r.text),
-                &mut tr,
-                DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
-            );
-        } else {
-            draw_option(
-                dc,
-                &rr,
-                r.kind,
-                r.on,
-                true,
-                false,
-                loc(r.text),
-                t,
-                &ls.fonts,
-                dpi,
-                fill,
-            );
-        }
-    }
-    let _ = BitBlt(wdc, 0, 0, rc.right, rc.bottom, Some(dc), 0, 0, SRCCOPY);
-    SelectObject(dc, old);
-    let _ = DeleteObject(bmp.into());
-    let _ = DeleteDC(dc);
-    let _ = EndPaint(h, &ps);
-}
-
-/// Toggles a check or selects a radio (clearing its group) and tells the dialog.
-unsafe fn list_set(h: HWND, ls: &mut ListState, i: usize) {
-    match ls.rows[i].kind {
-        Kind::Check => ls.rows[i].on = !ls.rows[i].on,
-        Kind::Radio(g) => {
-            for r in ls.rows.iter_mut().filter(|r| r.kind == Kind::Radio(g)) {
-                r.on = false;
-            }
-            ls.rows[i].on = true;
-        }
-        _ => return,
-    }
-    let _ = InvalidateRect(Some(h), None, false);
-    SendMessageW(
-        ls.parent,
-        WM_COMMAND,
-        Some(WPARAM(ID_LIST as usize)),
-        Some(LPARAM(h.0 as isize)),
-    );
-}
-
-unsafe fn list_focus(h: HWND, ls: &mut ListState, i: usize) {
-    ls.focus = i;
-    let mut rc = RECT::default();
-    let _ = GetClientRect(h, &mut rc);
-    let rh = row_h(dpi_of(h));
-    ls.top = ls.top.min(i as i32 * rh).max((i as i32 + 1) * rh - (rc.bottom - 2));
-    list_scroll(h, ls);
-    let _ = InvalidateRect(Some(h), None, false);
-}
-
-unsafe extern "system" fn list_proc(h: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-    if msg == WM_NCCREATE {
-        let cs = &*(lparam.0 as *const CREATESTRUCTW);
-        SetWindowLongPtrW(h, GWLP_USERDATA, cs.lpCreateParams as isize);
-        return DefWindowProcW(h, msg, wparam, lparam);
-    }
-    let ls = list_state(h);
-    if ls.is_null() {
-        return DefWindowProcW(h, msg, wparam, lparam);
-    }
-    let ls = &mut *ls;
-    match msg {
-        WM_ERASEBKGND => LRESULT(1),
-        WM_PAINT => {
-            list_paint(h, ls);
-            LRESULT(0)
-        }
-        WM_SIZE => {
-            list_scroll(h, ls);
-            LRESULT(0)
-        }
-        WM_GETDLGCODE => LRESULT(DLGC_WANTARROWS as isize),
-        WM_SETFOCUS | WM_KILLFOCUS => {
-            let _ = InvalidateRect(Some(h), None, false);
-            LRESULT(0)
-        }
-        WM_LBUTTONDOWN => {
-            let _ = SetFocus(Some(h));
-            let y = (lparam.0 >> 16) as i16 as i32;
-            let i = (y - 1 + ls.top).max(0) / row_h(dpi_of(h));
-            if (i as usize) < ls.rows.len() && ls.rows[i as usize].kind != Kind::Header {
-                list_focus(h, ls, i as usize);
-                list_set(h, ls, i as usize);
-            }
-            LRESULT(0)
-        }
-        WM_MOUSEWHEEL => {
-            let lines = (wparam.0 >> 16) as i16 as i32 / 120;
-            ls.top -= lines * 3 * row_h(dpi_of(h));
-            list_scroll(h, ls);
-            let _ = InvalidateRect(Some(h), None, false);
-            LRESULT(0)
-        }
-        WM_VSCROLL => {
-            let mut si = SCROLLINFO {
-                cbSize: size_of::<SCROLLINFO>() as u32,
-                fMask: SIF_ALL,
-                ..Default::default()
-            };
-            let _ = GetScrollInfo(h, SB_VERT, &mut si);
-            let rh = row_h(dpi_of(h));
-            ls.top = match SCROLLBAR_COMMAND((wparam.0 & 0xFFFF) as i32) {
-                SB_LINEUP => ls.top - rh,
-                SB_LINEDOWN => ls.top + rh,
-                SB_PAGEUP => ls.top - si.nPage as i32,
-                SB_PAGEDOWN => ls.top + si.nPage as i32,
-                SB_THUMBTRACK | SB_THUMBPOSITION => si.nTrackPos,
-                _ => ls.top,
-            };
-            list_scroll(h, ls);
-            let _ = InvalidateRect(Some(h), None, false);
-            LRESULT(0)
-        }
-        WM_KEYDOWN => {
-            let vk = VIRTUAL_KEY(wparam.0 as u16);
-            let n = ls.rows.len();
-            let step = |from: usize, down: bool| -> Option<usize> {
-                let order: Vec<usize> = if down {
-                    (from + 1..n).collect()
-                } else {
-                    (0..from).rev().collect()
-                };
-                order.into_iter().find(|&i| ls.rows[i].kind != Kind::Header)
-            };
-            let target = match vk {
-                VK_DOWN | VK_RIGHT => step(ls.focus, true),
-                VK_UP | VK_LEFT => step(ls.focus, false),
-                VK_HOME => (0..n).find(|&i| ls.rows[i].kind != Kind::Header),
-                VK_END => step(n, false),
-                VK_SPACE => {
-                    list_set(h, ls, ls.focus);
-                    return LRESULT(0);
-                }
-                _ => None,
-            };
-            if let Some(i) = target {
-                let radio_move = matches!((ls.rows[ls.focus].kind, ls.rows[i].kind), (Kind::Radio(a), Kind::Radio(b)) if a == b);
-                list_focus(h, ls, i);
-                if radio_move {
-                    list_set(h, ls, i);
-                }
-            }
-            LRESULT(0)
-        }
-        WM_NCDESTROY => {
-            SetWindowLongPtrW(h, GWLP_USERDATA, 0);
-            drop(Box::from_raw(ls as *mut ListState));
-            DefWindowProcW(h, msg, wparam, lparam)
-        }
-        _ => DefWindowProcW(h, msg, wparam, lparam),
-    }
-}
-
-// ---- the dialog -----------------------------------------------------------------------------------------
-
 struct State {
     app: *mut App,
     theme: Theme,
     fonts: Fonts,
     /// The dialog's own UI font (the same as `fonts.ui`), deleted when it closes or a DPI change replaces it.
     own_ui: HFONT,
-    bg: HBRUSH,
     field: HBRUSH,
     hw: Vec<HWND>,
     on: Vec<bool>,
-    list: *mut ListState,
+    categories: [HWND; PAGES.len()],
+    selector: HWND,
+    themes: Vec<String>,
+    languages: Vec<String>,
+    language: String,
+    geometry: Geometry,
     /// The start entry Home and This PC leave out: the profile's own folder.
     start_other: Option<String>,
     page: usize,
@@ -856,130 +520,305 @@ struct State {
     apply: HWND,
     dirty: bool,
     ready: bool,
+    laying_out: bool,
     done: bool,
+    open_config: bool,
     /// Restore defaults was pressed on the View page: `expand_to_folder` follows Explorer's setting again.
     expand_restored: bool,
     /// Where the content is scrolled to: a work area smaller than the dialog shows part of it.
     scroll: crate::fit::Scroll,
 }
 
-unsafe fn page_origin(dpi: i32) -> (i32, i32) {
-    (PAGE.0 * dpi / 96, PAGE.1 * dpi / 96)
-}
-
-/// The size the dialog's content is laid out in: `CLIENT` at `dpi`, or the client area where that is larger.
-unsafe fn extent(hwnd: HWND, dpi: i32) -> (i32, i32) {
-    let mut rc = RECT::default();
-    let _ = GetClientRect(hwnd, &mut rc);
-    (
-        (CLIENT.0 * dpi / 96).max(rc.right),
-        (CLIENT.1 * dpi / 96).max(rc.bottom),
-    )
-}
-
-struct Frame {
-    top: i32,
-    bottom: i32,
+#[derive(Default)]
+struct Geometry {
+    form: RECT,
+    wide: bool,
+    nav: RECT,
+    category_h: i32,
+    selector: RECT,
     buttons: [(i32, i32, i32, i32); 3],
+    rows: Vec<RECT>,
+    content: (i32, i32),
+    fixed: i32,
 }
 
-unsafe fn frame(hwnd: HWND, st: &State) -> Frame {
-    let mut rc = RECT::default();
-    let _ = GetClientRect(hwnd, &mut rc);
-    let dpi = GetDpiForWindow(hwnd);
-    let d = |n: i32| n * dpi as i32 / 96;
-    let (pad, gap, h) = (d(12), d(8), theme::band(32, 10, dpi));
+fn dock_categories(width: i32, nav_min: i32, form_min: i32, gaps: i32) -> bool {
+    width >= nav_min.saturating_add(form_min).saturating_add(gaps)
+}
+
+fn form_width(available: i32, minimum: i32, maximum: i32) -> i32 {
+    available.clamp(minimum, maximum.max(minimum))
+}
+
+/// One form row's height from its wrapped label height: the row always
+/// contains the whole label, wrapping instead of ellipsizing.
+fn row_height(kind: Kind, dpi: i32, lines: i32, category_h: i32) -> i32 {
+    let d = |n: i32| (n * dpi / 96).max(1);
+    match kind {
+        Kind::Header => d(ROW).max(lines + d(8)),
+        Kind::Hint | Kind::Label => lines.max(d(20)) + d(6),
+        Kind::Check | Kind::Radio(_) => d(ROW).max(lines + d(10)),
+        Kind::Push => category_h.max(lines + d(14)),
+        Kind::Combo | Kind::Edit => category_h,
+    }
+}
+
+unsafe fn wrapped_height(dc: HDC, font: HFONT, label: &str, width: i32) -> i32 {
+    let old = SelectObject(dc, font.into());
+    let mut r = RECT {
+        right: width.max(1),
+        ..Default::default()
+    };
+    theme::draw_text(dc, label, &mut r, DT_CALCRECT | DT_WORDBREAK | DT_NOPREFIX);
+    SelectObject(dc, old);
+    r.bottom
+}
+
+unsafe fn geometry(hwnd: HWND, st: &State) -> Geometry {
+    let mut client = RECT::default();
+    let _ = GetClientRect(hwnd, &mut client);
+    let dpi = dpi_of(hwnd);
+    let display = GetDpiForWindow(hwnd).max(1) as i32;
+    let d = |n: i32| (n * dpi / 96).max(1);
+    let physical = |n: i32| ((n * display + 48) / 96).max(1);
     let dc = GetDC(Some(hwnd));
-    let widths = ["fo.ok", "fo.cancel", "fo.apply"]
-        .map(|k| d(96).max(text_width(dc, st.fonts.ui, loc(k)) + d(24)));
-    ReleaseDC(Some(hwnd), dc);
+    let font = st.fonts.ui;
+    let font_em = st.theme.font_size as f32 * 96.0 / 72.0 * theme::text_scale() as f32 / 100.0;
+    let measured_line = (wrapped_height(dc, font, "Ag", 1000) * 96 + display - 1) / display;
+    let tokens = crate::layout::spacing(
+        client.right * 96 / display,
+        font_em,
+        measured_line,
+        crate::layout::Density::Balanced,
+    );
+    let pad = physical(4 * tokens.unit);
+    let gap = physical(2 * tokens.unit);
+    let nav_min =
+        PAGES.iter().map(|key| text_width(dc, font, loc(key))).max().unwrap_or(0) + 2 * pad;
+    // The same font measures a readable form minimum instead of choosing a
+    // threshold based on the monitor size or a fixed pixel resolution.
+    let form_min = text_width(dc, font, "00000000000000000000000000000000") + 4 * pad;
+    let form_max = (text_width(dc, font, &"0".repeat(72)) + 4 * pad).max(form_min);
+    let category_h = physical(tokens.line + 4 * tokens.unit)
+        .max(wrapped_height(dc, font, "Ag", nav_min) + physical(4 * tokens.unit));
+    let wide = dock_categories(client.right, nav_min, form_min, 3 * pad)
+        && client.bottom >= (PAGES.len() as i32 + 1) * category_h + 4 * pad;
+    let nav = RECT {
+        left: pad,
+        right: pad + nav_min,
+        top: pad,
+        bottom: client.bottom - pad,
+    };
+    let selector = RECT {
+        left: pad,
+        right: (client.right - pad).max(pad + 1),
+        top: pad,
+        bottom: pad + category_h,
+    };
+    let top = if wide { pad } else { selector.bottom + gap };
+    let left = if wide { nav.right + pad } else { pad };
+    let right = (client.right - pad).max(left + 1);
+    let mut widths = ["fo.ok", "fo.cancel", "fo.apply"].map(|k| {
+        d(96)
+            .max(text_width(dc, font, loc(k)) + d(24))
+            .min((client.right - 2 * pad).max(1))
+    });
     let mut buttons = [(0, 0, 0, 0); 3];
-    let (mut x, mut y) = (rc.right - pad, rc.bottom - pad - h);
+    let h = category_h;
+    // In a short, narrow work area reserve at least one form row. Keep footer
+    // controls reachable even if their translated text must be ellipsized.
+    if client.bottom - top < 4 * h + 3 * pad + 2 * gap {
+        let available = (client.right - 2 * pad - 2 * gap).max(3);
+        if widths.iter().sum::<i32>() > available {
+            widths = [available / 3, available / 3, available - 2 * (available / 3)];
+        }
+    }
+    let (mut x, mut y) = (client.right - pad, client.bottom - pad - h);
     for i in (0..3).rev() {
-        let w = widths[i].min((rc.right - 2 * pad).max(1));
-        if i != 2 && x - w < pad {
-            x = rc.right - pad;
+        if i != 2 && x - widths[i] < pad {
+            x = client.right - pad;
             y -= h + gap;
         }
-        buttons[i] = (x - w, y, w, h);
-        x -= w + gap;
+        buttons[i] = (x - widths[i], y, widths[i], h);
+        x -= widths[i] + gap;
     }
-    let top = page_origin(dpi_of(hwnd)).1;
-    if y - pad < top + ROW * dpi_of(hwnd) / 96 {
-        let shift = CLIENT.1 * dpi_of(hwnd) / 96 - rc.bottom - st.scroll.y;
-        for b in &mut buttons {
-            b.1 += shift;
-        }
-        return Frame {
-            top: 0,
-            bottom: 0,
-            buttons,
-        };
-    }
-    Frame {
+    let bottom = (y - pad).max(top + 1);
+    let form = RECT {
+        left,
+        right,
         top,
-        bottom: rc.bottom - y + pad,
+        bottom,
+    };
+    let content_w = form_width(right - left, form_min, form_max);
+    let mut rows = vec![RECT::default(); CTLS.len()];
+    let mut cy = pad;
+    for (i, ctl) in CTLS.iter().enumerate().filter(|(_, c)| c.page == st.page) {
+        let cx = pad + if ctl.indent == 0 { 0 } else { d(ctl.indent) };
+        let avail = (content_w - cx - pad).max(1);
+        let label = loc(ctl.text);
+        let text_space = (avail
+            - if matches!(ctl.kind, Kind::Radio(_) | Kind::Check) {
+                d(24)
+            } else if ctl.kind == Kind::Push {
+                2 * pad
+            } else {
+                0
+            })
+        .max(1);
+        let lines = wrapped_height(dc, font, label, text_space);
+        if ctl.kind == Kind::Header {
+            cy += gap;
+        }
+        let height = row_height(ctl.kind, dpi, lines, category_h);
+        let width = match ctl.kind {
+            Kind::Push => avail.min(d(180).max(text_width(dc, font, label) + 2 * pad)),
+            Kind::Edit => avail.min(d(160)),
+            _ => avail,
+        };
+        rows[i] = RECT {
+            left: cx,
+            right: cx + width,
+            top: cy,
+            bottom: cy + height,
+        };
+        cy += height
+            + if matches!(ctl.kind, Kind::Label) {
+                0
+            } else {
+                d(4)
+            };
+    }
+    ReleaseDC(Some(hwnd), dc);
+    Geometry {
+        form,
+        wide,
+        nav,
+        category_h,
+        selector,
         buttons,
+        rows,
+        content: (content_w + left + pad, cy + pad),
+        fixed: client.bottom - bottom + top,
     }
 }
 
 unsafe fn fit_page(hwnd: HWND, st: &mut State) {
-    let dpi = dpi_of(hwnd);
-    let f = frame(hwnd, st);
-    let end = CTLS
-        .iter()
-        .filter(|c| c.page == st.page)
-        .map(|c| c.r.1 + c.r.3)
-        .max()
-        .unwrap_or(0);
-    let height = if f.top == 0 { CLIENT.1 } else { end + 16 };
-    st.scroll.fit_page(
-        hwnd,
-        (CLIENT.0 * dpi / 96, height * dpi / 96),
-        f.top + f.bottom,
-    );
+    if st.laying_out {
+        return;
+    }
+    st.laying_out = true;
+    for _ in 0..2 {
+        st.geometry = geometry(hwnd, st);
+        st.scroll.fit_page(hwnd, st.geometry.content, st.geometry.fixed);
+    }
+    // Win32 bars may shrink the client on the first fit. Recompute using
+    // its actual size; never store a presentation mode as a preference.
+    st.geometry = geometry(hwnd, st);
+    st.laying_out = false;
 }
 
 unsafe fn place(hwnd: HWND, st: &State) {
     let dpi = dpi_of(hwnd);
-    let f = frame(hwnd, st);
-    let mut client = RECT::default();
-    let _ = GetClientRect(hwnd, &mut client);
+    let g = &st.geometry;
+    let origin = (g.form.left - st.scroll.x, g.form.top - st.scroll.y);
     let s = |v: i32| v * dpi / 96;
-    let (ox, oy) = page_origin(dpi);
-    let (ox, oy) = (ox - st.scroll.x, oy - st.scroll.y);
     let eh = st.theme.font_size * dpi / 72 * 4 / 3 + s(4);
-    for (i, ctl) in CTLS.iter().enumerate() {
+    for (i, ctl) in CTLS.iter().enumerate().filter(|(_, c)| c.page == st.page) {
         let h = st.hw[i];
         if h.0.is_null() {
             continue;
         }
-        let r = pos(ctl.r, dpi);
-        let (x, y, w, hh) = (ox + r.left, oy + r.top, r.right - r.left, r.bottom - r.top);
+        let r = g.rows[i];
+        let (x, y, w, hh) = (
+            origin.0 + r.left,
+            origin.1 + r.top,
+            r.right - r.left,
+            r.bottom - r.top,
+        );
+        if ctl.kind == Kind::Combo {
+            SendMessageW(
+                h,
+                CB_SETITEMHEIGHT,
+                Some(WPARAM(0)),
+                Some(LPARAM(hh as isize)),
+            );
+            SendMessageW(
+                h,
+                CB_SETITEMHEIGHT,
+                Some(WPARAM(usize::MAX)),
+                Some(LPARAM((hh - s(5)).max(1) as isize)),
+            );
+        }
         let _ = match ctl.kind {
-            Kind::Edit => MoveWindow(h, x + s(8), y + (hh - eh) / 2, w - s(16), eh, true),
+            Kind::Edit => MoveWindow(
+                h,
+                x + s(8),
+                y + (hh - eh.min(hh)) / 2,
+                (w - s(16)).max(1),
+                eh.min(hh),
+                true,
+            ),
             Kind::Combo => MoveWindow(h, x, y, w, hh + DROP_ROWS * s(COMBO_ROW), true),
             _ => MoveWindow(h, x, y, w, hh, true),
         };
-        // The child keeps its full rect for keyboard navigation, clipped to the scrolling page.
         let mut r = RECT::default();
         let _ = GetWindowRect(h, &mut r);
-        let mut origin = POINT::default();
-        let _ = ClientToScreen(hwnd, &mut origin);
-        let y = r.top - origin.y;
-        let height = r.bottom - r.top;
-        let top = (f.top - y).clamp(0, height);
-        let bottom = (client.bottom - f.bottom - y).clamp(top, height);
-        let region = if top == 0 && bottom == height {
-            HRGN::default()
+        let mut client_origin = POINT::default();
+        let _ = ClientToScreen(hwnd, &mut client_origin);
+        let r = crate::rtl::screen_to_local(r, client_origin, crate::rtl::mirrored(hwnd));
+        let (x, y) = (r.left, r.top);
+        let (width, height) = (r.right - r.left, r.bottom - r.top);
+        let left = (g.form.left - x).clamp(0, width);
+        let right = (g.form.right - x).clamp(left, width);
+        let top = (g.form.top - y).clamp(0, height);
+        let bottom = (g.form.bottom - y).clamp(top, height);
+        let region = if left == 0 && top == 0 && right == width && bottom == height {
+            None
         } else {
-            CreateRectRgn(0, top, r.right - r.left, bottom)
+            Some(CreateRectRgn(left, top, right, bottom))
         };
-        if SetWindowRgn(h, Some(region), true) == 0 && !region.is_invalid() {
+        if SetWindowRgn(h, region, true) == 0
+            && let Some(region) = region.filter(|r| !r.is_invalid())
+        {
             let _ = DeleteObject(region.into());
         }
     }
-    for (h, (x, y, w, height)) in [st.ok, st.cancel, st.apply].into_iter().zip(f.buttons) {
+    // Move focus to its equivalent navigation control when layout switches.
+    let focused = GetFocus();
+    let new_focus = if g.wide && focused == st.selector {
+        Some(st.categories[st.page])
+    } else if !g.wide && st.categories.contains(&focused) {
+        Some(st.selector)
+    } else {
+        None
+    };
+    if let Some(h) = new_focus {
+        let _ = ShowWindow(h, SW_SHOW);
+        let _ = SetFocus(Some(h));
+    }
+    for (i, h) in st.categories.into_iter().enumerate() {
+        let _ = MoveWindow(
+            h,
+            g.nav.left,
+            g.nav.top + i as i32 * g.category_h,
+            g.nav.right - g.nav.left,
+            g.category_h,
+            true,
+        );
+        let _ = ShowWindow(h, if g.wide { SW_SHOW } else { SW_HIDE });
+        let _ = InvalidateRect(Some(h), None, false);
+    }
+    let r = g.selector;
+    let _ = MoveWindow(
+        st.selector,
+        r.left,
+        r.top,
+        r.right - r.left,
+        r.bottom - r.top + PAGES.len() as i32 * g.category_h,
+        true,
+    );
+    let _ = ShowWindow(st.selector, if g.wide { SW_HIDE } else { SW_SHOW });
+    for (h, (x, y, w, height)) in [st.ok, st.cancel, st.apply].into_iter().zip(g.buttons) {
         let _ = MoveWindow(h, x, y, w, height, true);
     }
 }
@@ -1012,6 +851,32 @@ unsafe fn create_children(hwnd: HWND, st: &mut State) {
         h
     };
     let tab = WS_TABSTOP.0;
+    for (i, key) in PAGES.iter().enumerate() {
+        st.categories[i] = mk(
+            w!("BUTTON"),
+            loc(key),
+            tab | BS_OWNERDRAW as u32,
+            ID_CATEGORY_FIRST + i as i32,
+            std::ptr::null(),
+        );
+        let _ = SetWindowSubclass(st.categories[i], Some(category_subclass), 0xF019, 0);
+    }
+    st.selector = mk(
+        w!("COMBOBOX"),
+        "",
+        tab | WS_VSCROLL.0 | (CBS_DROPDOWNLIST | CBS_HASSTRINGS) as u32,
+        ID_CATEGORY,
+        std::ptr::null(),
+    );
+    for key in PAGES {
+        SendMessageW(
+            st.selector,
+            CB_ADDSTRING,
+            None,
+            Some(LPARAM(HSTRING::from(loc(key)).as_ptr() as isize)),
+        );
+    }
+    let _ = rexplorer_core::access::set_name(st.selector, loc("fo.category"));
     for (i, ctl) in CTLS.iter().enumerate() {
         st.hw[i] = match ctl.kind {
             // Real check and radio buttons, so a screen reader hears what they are and whether they are on; they are
@@ -1059,32 +924,6 @@ unsafe fn create_children(hwnd: HWND, st: &mut State) {
                 name_after_label(h, i);
                 h
             }
-            Kind::List => {
-                let ls = Box::new(ListState {
-                    theme: st.theme.clone(),
-                    fonts: Fonts {
-                        ui: st.fonts.ui,
-                        glyphs: st.fonts.glyphs,
-                    },
-                    rows: list_rows(),
-                    top: 0,
-                    focus: 2,
-                    parent: hwnd,
-                });
-                let p = Box::into_raw(ls);
-                st.list = p;
-                let h = mk(
-                    w!("RexOptList"),
-                    "",
-                    tab | WS_VSCROLL.0,
-                    ctl.id,
-                    p as *const c_void,
-                );
-                if dark {
-                    let _ = SetWindowTheme(h, w!("DarkMode_Explorer"), PCWSTR::null());
-                }
-                h
-            }
             _ => HWND::default(),
         };
     }
@@ -1115,7 +954,7 @@ unsafe fn create_children(hwnd: HWND, st: &mut State) {
     // The views of a folder type come from the folder the dialog was opened on: Home, a search or an archive has none.
     let _ = EnableWindow(
         st.hw[at(ID_APPLY_FOLDERS)],
-        nav::view_kind(st.app).is_some(),
+        !crate::column_browser::requested(st.app) && nav::view_kind(st.app).is_some(),
     );
 }
 
@@ -1139,38 +978,43 @@ unsafe fn sync_check(st: &State, i: usize) {
 }
 
 unsafe fn show_page(st: &mut State, page: usize) {
-    st.page = page;
+    let old_focus = GetFocus();
+    let old_control = st.hw.contains(&old_focus) && !old_focus.0.is_null();
+    st.page = page.min(PAGES.len() - 1);
+    SendMessageW(st.selector, CB_SETCURSEL, Some(WPARAM(st.page)), None);
+    // Keep the category action's focus if navigation triggered it.
     for (i, ctl) in CTLS.iter().enumerate() {
         if !st.hw[i].0.is_null() {
-            let _ = ShowWindow(st.hw[i], if ctl.page == page { SW_SHOW } else { SW_HIDE });
+            let _ = ShowWindow(
+                st.hw[i],
+                if ctl.page == st.page {
+                    SW_SHOW
+                } else {
+                    SW_HIDE
+                },
+            );
         }
     }
     let parent = GetParent(st.ok).unwrap_or_default();
+    st.scroll.x = 0;
     st.scroll.y = 0;
     fit_page(parent, st);
     place(parent, st);
-    let _ = InvalidateRect(Some(parent), None, true);
-    if let Some(i) = CTLS.iter().position(|c| {
-        c.page == page
-            && !matches!(c.kind, Kind::Header | Kind::Label | Kind::Hint)
-            && (c.kind != Kind::Push)
-    }) {
-        let _ = SetFocus(Some(st.hw[i]));
+    if old_control && !IsWindowVisible(old_focus).as_bool() {
+        let _ = SetFocus(Some(if st.geometry.wide {
+            st.categories[st.page]
+        } else {
+            st.selector
+        }));
     }
+    let _ = InvalidateRect(Some(parent), None, true);
 }
 
 unsafe fn get_on(st: &State, id: i32) -> bool {
-    match st.list.as_ref().and_then(|l| l.rows.iter().find(|r| r.id == id)) {
-        Some(r) => r.on,
-        None => st.on[at(id)],
-    }
+    st.on[at(id)]
 }
 
 unsafe fn set_on(st: &mut State, id: i32, on: bool) {
-    if let Some(r) = st.list.as_mut().and_then(|l| l.rows.iter_mut().find(|r| r.id == id)) {
-        r.on = on;
-        return;
-    }
     st.on[at(id)] = on;
     sync_check(st, at(id));
 }
@@ -1184,7 +1028,7 @@ unsafe fn number(h: HWND, old: u32) -> u32 {
 /// Sets the controls of `page` (every page for None) from `p`.
 unsafe fn load(st: &mut State, p: &Profile, page: Option<usize>) {
     let want = |pg: usize| page.is_none_or(|x| x == pg);
-    if want(0) {
+    if want(GENERAL) {
         let combo = st.hw[at(ID_START)];
         SendMessageW(combo, CB_RESETCONTENT, None, None);
         let mut entries = vec![loc("fo.start_home").to_string(), loc("side.this_pc").to_string()];
@@ -1220,80 +1064,121 @@ unsafe fn load(st: &mut State, p: &Profile, page: Option<usize>) {
             Some(WPARAM(0)),
             Some(LPARAM(COMBO_ROW as isize * dpi / 96)),
         );
-        let always = p.underline_titles == "always";
-        for (id, on) in [
-            (ID_SINGLE, p.single_click),
-            (ID_DOUBLE, !p.single_click),
-            (ID_UL_ALWAYS, always),
-            (ID_UL_HOVER, !always),
-            (ID_RECENT, p.show_recent),
-            (ID_FREQ, p.show_frequent),
-            (ID_CLOUD, p.show_cloud_files),
-            (ID_RESTORE_TABS, p.restore_tabs),
-            (ID_WIN_E_WINDOW, p.win_e_window),
-            (ID_UPDATES, p.check_updates),
-        ] {
+    }
+    if want(APPEARANCE) {
+        let theme = if page.is_some() {
+            Profile::default_profile().theme
+        } else {
+            p.theme.clone()
+        };
+        let language = if page.is_some() {
+            "system"
+        } else {
+            st.language.as_str()
+        };
+        for (id, values, selected) in
+            [(ID_THEME, &st.themes, theme.as_str()), (ID_LANGUAGE, &st.languages, language)]
+        {
+            let combo = st.hw[at(id)];
+            SendMessageW(combo, CB_RESETCONTENT, None, None);
+            for value in values {
+                let label = if value == "system" {
+                    loc("fo.follow_system")
+                } else {
+                    value.as_str()
+                };
+                SendMessageW(
+                    combo,
+                    CB_ADDSTRING,
+                    None,
+                    Some(LPARAM(HSTRING::from(label).as_ptr() as isize)),
+                );
+            }
+            let index = values.iter().position(|v| v == selected).unwrap_or(0);
+            SendMessageW(combo, CB_SETCURSEL, Some(WPARAM(index)), None);
+        }
+    }
+    if want(VIEWS) {
+        let combo = st.hw[at(ID_DEFAULT_VIEW)];
+        SendMessageW(combo, CB_RESETCONTENT, None, None);
+        for (_, label) in DEFAULT_VIEWS {
+            SendMessageW(
+                combo,
+                CB_ADDSTRING,
+                None,
+                Some(LPARAM(HSTRING::from(loc(label)).as_ptr() as isize)),
+            );
+        }
+        let view = views::View::parse(&p.view);
+        let selected = DEFAULT_VIEWS.iter().position(|(v, _)| *v == view).unwrap_or(0);
+        SendMessageW(combo, CB_SETCURSEL, Some(WPARAM(selected)), None);
+    }
+    let always = p.underline_titles == "always";
+    for (id, on) in [
+        (ID_SINGLE, p.single_click),
+        (ID_DOUBLE, !p.single_click),
+        (ID_UL_ALWAYS, always),
+        (ID_UL_HOVER, !always),
+        (ID_RECENT, p.show_recent),
+        (ID_FREQ, p.show_frequent),
+        (ID_CLOUD, p.show_cloud_files),
+        (ID_RESTORE_TABS, p.restore_tabs),
+        (ID_WIN_E_WINDOW, p.win_e_window),
+        (ID_UPDATES, p.check_updates),
+        (ID_HIDDEN_SHOW, p.show_hidden),
+        (ID_HIDDEN_HIDE, !p.show_hidden),
+        (ID_EXT, !p.show_extensions),
+        (ID_STATUS, p.show_status),
+        (ID_FOLDER_TITLE, p.show_folder_title),
+        (ID_PREVIEW, p.preview_handlers),
+        (ID_CHECKS, p.item_checkboxes),
+        (ID_PROTECTED, !p.show_protected),
+        (ID_NO_THUMBS, p.never_thumbnails),
+        (ID_FULL_PATH, p.full_path_title),
+        (ID_TIPS, p.item_tips),
+        (ID_VERIFY, p.verify_copies),
+        (ID_EXPAND, expand_to_folder(p)),
+        (ID_TAB_REUSE, p.tab_reuse == "focus"),
+        (ID_DIAG, p.diag_log),
+        (
+            ID_DENSITY_COMPACT,
+            crate::layout::Density::resolve(&p.density, p.compact_view)
+                == crate::layout::Density::Compact,
+        ),
+        (
+            ID_DENSITY_BALANCED,
+            crate::layout::Density::resolve(&p.density, p.compact_view)
+                == crate::layout::Density::Balanced,
+        ),
+        (
+            ID_DENSITY_GALLERY,
+            crate::layout::Density::resolve(&p.density, p.compact_view)
+                == crate::layout::Density::Gallery,
+        ),
+        (
+            ID_DENSITY_ROOMY,
+            crate::layout::Density::resolve(&p.density, p.compact_view)
+                == crate::layout::Density::Roomy,
+        ),
+        (ID_SYSTEM, p.search_system),
+        (ID_ARCHIVES, p.search_archives),
+        (ID_CONTENTS, p.search_contents),
+    ] {
+        if want(CTLS[at(id)].page) {
             set_on(st, id, on);
         }
     }
-    if want(1) {
-        for (id, on) in [
-            (ID_HIDDEN_SHOW, p.show_hidden),
-            (ID_HIDDEN_HIDE, !p.show_hidden),
-            (ID_EXT, !p.show_extensions),
-            (ID_STATUS, p.show_status),
-            (ID_FOLDER_TITLE, p.show_folder_title),
-            (ID_PREVIEW, p.preview_handlers),
-            (ID_CHECKS, p.item_checkboxes),
-            (ID_PROTECTED, !p.show_protected),
-            (ID_NO_THUMBS, p.never_thumbnails),
-            (ID_FULL_PATH, p.full_path_title),
-            (ID_TIPS, p.item_tips),
-            (ID_VERIFY, p.verify_copies),
-            (ID_EXPAND, expand_to_folder(p)),
-            (ID_TAB_REUSE, p.tab_reuse == "focus"),
-            (ID_DIAG, p.diag_log),
-            (
-                ID_DENSITY_COMPACT,
-                crate::layout::Density::resolve(&p.density, p.compact_view)
-                    == crate::layout::Density::Compact,
-            ),
-            (
-                ID_DENSITY_BALANCED,
-                crate::layout::Density::resolve(&p.density, p.compact_view)
-                    == crate::layout::Density::Balanced,
-            ),
-            (
-                ID_DENSITY_GALLERY,
-                crate::layout::Density::resolve(&p.density, p.compact_view)
-                    == crate::layout::Density::Gallery,
-            ),
-            (
-                ID_DENSITY_ROOMY,
-                crate::layout::Density::resolve(&p.density, p.compact_view)
-                    == crate::layout::Density::Roomy,
-            ),
-        ] {
-            set_on(st, id, on);
-        }
-        if let Some(l) = st.list.as_mut() {
-            let checked = if p.show_hidden {
-                ID_HIDDEN_SHOW
-            } else {
-                ID_HIDDEN_HIDE
-            };
-            l.focus = l.rows.iter().position(|r| r.id == checked).unwrap_or(l.focus);
-        }
+    if want(ADVANCED) {
         for (id, ms) in [(ID_SEARCH_DELAY, p.search_delay_ms), (ID_HOVER_DELAY, p.hover_preview_ms)]
         {
             let _ = SetWindowTextW(st.hw[at(id)], &HSTRING::from(ms.to_string()));
         }
     }
-    if want(2) {
-        set_on(st, ID_SYSTEM, p.search_system);
-        set_on(st, ID_ARCHIVES, p.search_archives);
-        set_on(st, ID_CONTENTS, p.search_contents);
-    }
+}
+
+unsafe fn choice(st: &State, id: i32, values: &[String], old: &str) -> String {
+    let index = SendMessageW(st.hw[at(id)], CB_GETCURSEL, None, None).0;
+    values.get(index as usize).cloned().unwrap_or_else(|| old.to_string())
 }
 
 /// The profile the controls describe, on top of the current one.
@@ -1311,6 +1196,13 @@ unsafe fn profile_of(st: &State, base: &Profile) -> Profile {
     };
     Profile {
         start,
+        theme: choice(st, ID_THEME, &st.themes, &base.theme),
+        view: {
+            let sel = SendMessageW(st.hw[at(ID_DEFAULT_VIEW)], CB_GETCURSEL, None, None).0;
+            DEFAULT_VIEWS
+                .get(sel as usize)
+                .map_or_else(|| base.view.clone(), |(view, _)| view.name().to_string())
+        },
         single_click: get_on(st, ID_SINGLE),
         underline_titles: if get_on(st, ID_UL_ALWAYS) {
             "always"
@@ -1397,24 +1289,155 @@ unsafe fn mark_dirty(st: &mut State) {
         st.dirty = true;
         let _ = EnableWindow(st.apply, true);
         let _ = InvalidateRect(Some(st.apply), None, false);
+        sync_actions(st);
+    }
+}
+
+unsafe fn sync_actions(st: &State) {
+    for id in [
+        ID_FONT_EDITOR,
+        ID_MENU_EDITOR,
+        ID_SHORTCUT_EDITOR,
+        ID_CONFIG,
+        ID_CLEAR,
+        ID_RESET_FOLDERS,
+        ID_APPLY_FOLDERS,
+    ] {
+        let available = id != ID_APPLY_FOLDERS
+            || (!crate::column_browser::requested(st.app) && nav::view_kind(st.app).is_some());
+        let _ = EnableWindow(st.hw[at(id)], !st.dirty && available);
     }
 }
 
 unsafe fn apply(st: &mut State, hwnd: HWND) {
     let new = profile_of(st, &(*st.app).profile);
-    if !apply_profile(st.app, new, hwnd) {
+    let language = choice(st, ID_LANGUAGE, &st.languages, &st.language);
+    let changed = (language != st.language).then_some(language.as_str());
+    if !apply_profile_with_language(st.app, new, hwnd, changed) {
         return;
     }
+    st.language = language;
     st.dirty = false;
     let _ = EnableWindow(st.apply, false);
     let _ = InvalidateRect(Some(st.apply), None, false);
+    sync_actions(st);
 }
 
 /// Dialog accent pills: OK is the accent, the rest sit on a background-colored field with a frame.
+const CATEGORY_HOT: PCWSTR = w!("RexSettingsCategoryHot");
+
+unsafe extern "system" fn category_subclass(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    id: usize,
+    _data: usize,
+) -> LRESULT {
+    match msg {
+        WM_MOUSEMOVE => {
+            if GetPropW(hwnd, CATEGORY_HOT).0.is_null() {
+                let mut tme = TRACKMOUSEEVENT {
+                    cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                    dwFlags: TME_LEAVE,
+                    hwndTrack: hwnd,
+                    dwHoverTime: 0,
+                };
+                if TrackMouseEvent(&mut tme).is_ok() {
+                    let _ = SetPropW(
+                        hwnd,
+                        CATEGORY_HOT,
+                        Some(windows::Win32::Foundation::HANDLE(
+                            std::ptr::dangling_mut::<c_void>(),
+                        )),
+                    );
+                    let _ = InvalidateRect(Some(hwnd), None, false);
+                }
+            }
+        }
+        windows::Win32::UI::Controls::WM_MOUSELEAVE | WM_SHOWWINDOW
+            if msg != WM_SHOWWINDOW || wparam.0 == 0 =>
+        {
+            let _ = RemovePropW(hwnd, CATEGORY_HOT);
+            let _ = InvalidateRect(Some(hwnd), None, false);
+        }
+        WM_NCDESTROY => {
+            let _ = RemovePropW(hwnd, CATEGORY_HOT);
+            let _ =
+                windows::Win32::UI::Shell::RemoveWindowSubclass(hwnd, Some(category_subclass), id);
+        }
+        _ => {}
+    }
+    DefSubclassProc(hwnd, msg, wparam, lparam)
+}
+
+unsafe fn push_text(dc: HDC, font: HFONT, color: u32, label: &str, mut r: RECT, dpi: i32) {
+    let padding = (8 * dpi / 96).max(1);
+    r.left += padding;
+    r.right = (r.right - padding).max(r.left + 1);
+    let height = wrapped_height(dc, font, label, r.right - r.left);
+    if height <= r.bottom - r.top {
+        r.top += (r.bottom - r.top - height) / 2;
+        text(dc, font, color, label, &mut r, DT_CENTER | DT_WORDBREAK);
+    } else {
+        text(
+            dc,
+            font,
+            color,
+            label,
+            &mut r,
+            DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+        );
+    }
+}
+
 unsafe fn draw_push(st: &State, di: &DRAWITEMSTRUCT) {
     let t = &st.theme;
     let id = di.CtlID as i32;
     let dpi = dpi_of(di.hwndItem);
+    if (ID_CATEGORY_FIRST..ID_CATEGORY_FIRST + PAGES.len() as i32).contains(&id) {
+        let current = id == ID_CATEGORY_FIRST + st.page as i32;
+        let t = &st.theme;
+        let dc = di.hDC;
+        let r = di.rcItem;
+        solid(dc, &r, t.background);
+        let display_dpi = GetDpiForWindow(di.hwndItem);
+        let (mx, my) = crate::layout::row_highlight_inset(display_dpi);
+        let mut inner = RECT {
+            left: r.left + mx,
+            top: r.top + my,
+            right: r.right - mx,
+            bottom: r.bottom - my,
+        };
+        let hot = !GetPropW(di.hwndItem, CATEGORY_HOT).0.is_null();
+        let fill = theme::row_fill(t, t.background, current, hot, None);
+        theme::paint_row_fill(dc, &inner, t, t.background, fill, current, hot, display_dpi);
+        let focused = di.itemState.0 & ODS_FOCUS.0 != 0 && di.itemState.0 & 0x0200 == 0;
+        if t.contrast.is_some() && focused {
+            let _ = DrawFocusRect(dc, &inner);
+        } else if crate::presentation::state::ring_visible(
+            focused,
+            current,
+            true,
+            t.contrast.is_some(),
+        ) {
+            theme::focus_ring(dc, &inner, t, fill, 0, display_dpi);
+        }
+        inner.left += 12 * dpi / 96;
+        text(
+            dc,
+            st.fonts.ui,
+            if current {
+                theme::on_selection(t, t.text)
+            } else {
+                t.text
+            },
+            loc(PAGES[(id - ID_CATEGORY_FIRST) as usize]),
+            &mut inner,
+            DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
+        );
+        return;
+    }
     let primary = id == IDOK.0;
     let disabled = di.itemState.0 & ODS_DISABLED.0 != 0;
     let outside = if CTLS[at(id)].id == id {
@@ -1426,7 +1449,7 @@ unsafe fn draw_push(st: &State, di: &DRAWITEMSTRUCT) {
     // The keyboard focus shows once the keyboard is in use (ODS_NOFOCUSRECT clear).
     let focus =
         di.itemState.0 & ODS_FOCUS.0 != 0 && di.itemState.0 & 0x0200 /* ODS_NOFOCUSRECT */ == 0;
-    let radius = 6 * dpi / 96;
+    let radius = 3 * dpi / 96;
     let (border, fill) = if primary && !disabled {
         let a = theme::primary_fill(t, false, pressed);
         (a, a)
@@ -1446,10 +1469,10 @@ unsafe fn draw_push(st: &State, di: &DRAWITEMSTRUCT) {
     };
     let dc = di.hDC;
     solid(dc, &di.rcItem, outside);
-    let mut buf = [0u16; 64];
+    let mut buf = vec![0u16; GetWindowTextLengthW(di.hwndItem).max(0) as usize + 1];
     let n = GetWindowTextW(di.hwndItem, &mut buf) as usize;
     let label = String::from_utf16_lossy(&buf[..n]);
-    let mut r = di.rcItem;
+    let r = di.rcItem;
     // One pixel in: the outline includes its right and bottom edge.
     let inner = RECT {
         right: r.right - 1,
@@ -1457,14 +1480,7 @@ unsafe fn draw_push(st: &State, di: &DRAWITEMSTRUCT) {
         ..r
     };
     if let Some(c) = theme::contrast_button(dc, &inner, t, pressed, focus, disabled, radius) {
-        text(
-            dc,
-            st.fonts.ui,
-            c,
-            &label,
-            &mut r,
-            DT_CENTER | DT_VCENTER | DT_SINGLELINE,
-        );
+        push_text(dc, st.fonts.ui, c, &label, r, dpi);
         return;
     }
     field(dc, &di.rcItem, border, fill, radius);
@@ -1492,14 +1508,7 @@ unsafe fn draw_push(st: &State, di: &DRAWITEMSTRUCT) {
     } else {
         t.text
     };
-    text(
-        dc,
-        st.fonts.ui,
-        color,
-        &label,
-        &mut r,
-        DT_CENTER | DT_VCENTER | DT_SINGLELINE,
-    );
+    push_text(dc, st.fonts.ui, color, &label, r, dpi);
 }
 
 /// The start combo's field and its drop-down rows; a long custom path is shortened in the middle.
@@ -1570,7 +1579,7 @@ unsafe fn draw_item(st: &State, di: &DRAWITEMSTRUCT) {
 unsafe fn draw_check(st: &State, i: usize, cd: &NMCUSTOMDRAW) {
     let h = cd.hdr.hwndFrom;
     solid(cd.hdc, &cd.rc, st.theme.surface);
-    let mut buf = [0u16; 128];
+    let mut buf = vec![0u16; GetWindowTextLengthW(h).max(0) as usize + 1];
     let n = GetWindowTextW(h, &mut buf) as usize;
     let label = String::from_utf16_lossy(&buf[..n]);
     let (enabled, focus) = (
@@ -1592,161 +1601,70 @@ unsafe fn draw_check(st: &State, i: usize, cd: &NMCUSTOMDRAW) {
     );
 }
 
-fn tab_rect(i: usize, dpi: i32) -> RECT {
-    pos((TAB.0 + i as i32 * TAB.2, TAB.1, TAB.2, TAB.3), dpi)
-}
-
 unsafe fn paint_background(hwnd: HWND, dc: HDC, st: &State) {
     let (t, dpi) = (&st.theme, dpi_of(hwnd));
-    let (cw, ch) = extent(hwnd, dpi);
-    let rc = RECT {
-        left: 0,
-        top: 0,
-        right: cw,
-        bottom: ch,
-    };
-    solid(dc, &rc, t.background);
-    let line = line_color(t);
-    let mut page = pos(PAGE, dpi);
-    let f = frame(hwnd, st);
     let mut client = RECT::default();
     let _ = GetClientRect(hwnd, &mut client);
-    if f.top != 0 {
-        page.bottom = client.bottom - f.bottom;
+    solid(dc, &client, t.background);
+    solid(dc, &st.geometry.form, t.surface);
+    let page = st.geometry.form;
+    let saved = SaveDC(dc);
+    if saved == 0 {
+        return;
     }
-    solid(dc, &page, line);
-    solid(
-        dc,
-        &RECT {
-            left: page.left + 1,
-            top: page.top + 1,
-            right: page.right - 1,
-            bottom: page.bottom - 1,
-        },
-        t.surface,
-    );
-    for (i, name) in PAGES.iter().enumerate() {
-        let r = tab_rect(i, dpi);
-        let mut tr = r;
-        if i == st.page {
-            let body = RECT {
-                bottom: r.bottom + 1,
-                ..r
-            };
-            solid(dc, &body, line);
-            solid(
-                dc,
-                &RECT {
-                    left: r.left + 1,
-                    top: r.top + 1,
-                    right: r.right - 1,
-                    bottom: r.bottom + 1,
-                },
-                t.surface,
-            );
-            solid(
-                dc,
-                &RECT {
-                    left: r.left,
-                    top: r.top,
-                    right: r.right,
-                    bottom: r.top + 2 * dpi / 96,
-                },
-                t.accent,
-            );
-            text(
-                dc,
-                st.fonts.ui,
-                t.text,
-                loc(name),
-                &mut tr,
-                DT_CENTER | DT_VCENTER | DT_SINGLELINE,
-            );
-        } else {
-            text(
-                dc,
-                st.fonts.ui,
-                t.secondary_text,
-                loc(name),
-                &mut tr,
-                DT_CENTER | DT_VCENTER | DT_SINGLELINE,
-            );
-        }
-    }
-    let (ox, oy) = page_origin(dpi);
-    let oy = oy - if f.top == 0 { 0 } else { st.scroll.y };
-    let _ = IntersectClipRect(
-        dc,
-        page.left + 1,
-        page.top + 1,
-        page.right - 1,
-        page.bottom - 1,
-    );
-    for ctl in CTLS.iter().filter(|c| c.page == st.page) {
-        let mut r = pos(ctl.r, dpi);
-        r = RECT {
-            left: r.left + ox,
-            top: r.top + oy,
-            right: r.right + ox,
-            bottom: r.bottom + oy,
-        };
+    let _ = IntersectClipRect(dc, page.left, page.top, page.right, page.bottom);
+    for (i, ctl) in CTLS.iter().enumerate().filter(|(_, c)| c.page == st.page) {
+        let mut r = st.geometry.rows[i];
+        r.left += page.left - st.scroll.x;
+        r.right += page.left - st.scroll.x;
+        r.top += page.top - st.scroll.y;
+        r.bottom += page.top - st.scroll.y;
         match ctl.kind {
-            Kind::Header => {
-                let mut tr = r;
-                text(
-                    dc,
-                    st.fonts.ui,
-                    t.text,
-                    loc(ctl.text),
-                    &mut tr,
-                    DT_VCENTER | DT_SINGLELINE,
-                );
-                let x = r.left + text_width(dc, st.fonts.ui, loc(ctl.text)) + 8 * dpi / 96;
-                solid(
-                    dc,
-                    &RECT {
-                        left: x,
-                        top: (r.top + r.bottom) / 2,
-                        right: r.right,
-                        bottom: (r.top + r.bottom) / 2 + 1,
-                    },
-                    line,
-                );
-            }
-            Kind::Label => {
-                let mut tr = r;
-                text(
-                    dc,
-                    st.fonts.ui,
-                    t.text,
-                    loc(ctl.text),
-                    &mut tr,
-                    DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
-                );
-            }
-            Kind::Hint => {
-                let mut tr = r;
-                let flags = if r.bottom - r.top > 30 * dpi / 96 {
-                    DT_WORDBREAK
+            Kind::Header | Kind::Label | Kind::Hint => {
+                let ink = if ctl.kind == Kind::Hint {
+                    t.secondary_text
                 } else {
-                    DT_VCENTER | DT_SINGLELINE
+                    t.text
                 };
                 text(
                     dc,
                     st.fonts.ui,
-                    t.secondary_text,
+                    ink,
                     loc(ctl.text),
-                    &mut tr,
-                    flags,
+                    &mut r,
+                    DT_WORDBREAK | DT_NOPREFIX,
                 );
             }
             Kind::Edit => {
                 let (border, fill) = field_colors(t);
-                field(dc, &r, border, fill, 4 * dpi / 96);
+                field(dc, &r, border, fill, 3 * dpi / 96);
             }
             _ => {}
         }
     }
+    let _ = RestoreDC(dc, saved);
+}
+
+/// Remakes the dialog's two fonts for `dpi` at the current text scale and hands the UI font to every control;
+/// the old pair is deleted after the swap. Shared by DPI and text-size changes.
+unsafe fn rebuild_fonts(st: &mut State, dpi: u32) {
+    let (ui, glyphs) = (
+        theme::ui_font(&st.theme, dpi),
+        theme::icon_font(theme::text_dpi(dpi), 16),
+    );
+    for &h in st
+        .hw
+        .iter()
+        .chain(st.categories.iter())
+        .chain([&st.selector, &st.ok, &st.cancel, &st.apply])
+        .filter(|h| !h.0.is_null())
+    {
+        SendMessageW(h, WM_SETFONT, Some(WPARAM(ui.0 as usize)), Some(LPARAM(1)));
+    }
+    for old in [st.own_ui, st.fonts.glyphs].into_iter().filter(|f| !f.is_invalid()) {
+        let _ = DeleteObject(old.into());
+    }
+    (st.own_ui, st.fonts) = (ui, Fonts { ui, glyphs });
 }
 
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
@@ -1761,10 +1679,21 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
     }
     let st = &mut *st;
     match msg {
+        WM_GETMINMAXINFO => {
+            let m = &mut *(lparam.0 as *mut MINMAXINFO);
+            let dpi = GetDpiForWindow(hwnd).max(1) as i32;
+            let mut wr = RECT::default();
+            let _ = GetWindowRect(hwnd, &mut wr);
+            let work = crate::fit::work_area(&wr);
+            m.ptMinTrackSize.x = (360 * dpi / 96).min((work.right - work.left).max(1));
+            m.ptMinTrackSize.y = (320 * dpi / 96).min((work.bottom - work.top).max(1));
+            LRESULT(0)
+        }
         WM_SIZE => {
-            if !st.ok.0.is_null() {
+            if !st.ok.0.is_null() && !st.laying_out {
                 fit_page(hwnd, st);
                 place(hwnd, st);
+                let _ = InvalidateRect(Some(hwnd), None, true);
             }
             LRESULT(0)
         }
@@ -1775,33 +1704,29 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             }
             LRESULT(0)
         }
+        // The Windows text size changed while Settings is open: the main window rescales behind the modal, and
+        // this dialog's own fonts and row geometry follow the same scale instead of mixing old fonts with the
+        // new text_scale() on the next resize. Broadcast order between top-level windows is unspecified, so
+        // refresh the scale here too (idempotent).
+        WM_SETTINGCHANGE => {
+            if theme::refresh_text_scale() {
+                let dpi = GetDpiForWindow(hwnd);
+                rebuild_fonts(st, dpi);
+                if !st.ok.0.is_null() && !st.laying_out {
+                    fit_page(hwnd, st);
+                    place(hwnd, st);
+                }
+                let _ = InvalidateRect(Some(hwnd), None, true);
+            }
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
         // Moved to a monitor of another scale: sized for it again, inside its work area (WM_SIZE lays the controls
         // out again).
         WM_DPICHANGED => {
-            // The fonts were sized for the previous monitor: make both again for this one.
             let dpi = (wparam.0 & 0xFFFF) as u32;
-            let (ui, glyphs) = (
-                theme::ui_font(&st.theme, dpi),
-                theme::icon_font(theme::text_dpi(dpi), 16),
-            );
-            for &h in st.hw.iter().chain([&st.ok, &st.cancel, &st.apply]).filter(|h| !h.0.is_null())
-            {
-                SendMessageW(h, WM_SETFONT, Some(WPARAM(ui.0 as usize)), Some(LPARAM(1)));
-            }
-            if !st.list.is_null() {
-                (*st.list).fonts = Fonts { ui, glyphs };
-            }
-            for old in [st.own_ui, st.fonts.glyphs].into_iter().filter(|f| !f.is_invalid()) {
-                let _ = DeleteObject(old.into());
-            }
-            (st.own_ui, st.fonts) = (ui, Fonts { ui, glyphs });
-            let text_dpi = theme::text_dpi(dpi) as i32;
-            let r = crate::fit::window_rect(
-                (CLIENT.0 * text_dpi / 96, CLIENT.1 * text_dpi / 96),
-                STYLE,
-                dpi,
-                &*(lparam.0 as *const RECT),
-            );
+            rebuild_fonts(st, dpi);
+            let suggested = &*(lparam.0 as *const RECT);
+            let r = crate::fit::inside(*suggested, crate::fit::work_area(suggested));
             let _ = SetWindowPos(
                 hwnd,
                 None,
@@ -1815,58 +1740,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             LRESULT(0)
         }
         WM_ERASEBKGND => {
-            // The whole content is painted, and the part scrolled to is copied.
-            // shortcut: a bitmap the size of the content on every erase (29 MB at 250 % scale and Text size 225 %),
-            // paint only the client area through a shifted origin if scrolling ever stutters.
-            let dc = HDC(wparam.0 as *mut c_void);
-            let mut rc = RECT::default();
-            let _ = GetClientRect(hwnd, &mut rc);
-            let (cw, ch) = extent(hwnd, dpi_of(hwnd));
-            let mem = CreateCompatibleDC(Some(dc));
-            let bmp = CreateCompatibleBitmap(dc, cw, ch);
-            let old = SelectObject(mem, bmp.into());
-            crate::rtl::match_dc(mem, dc);
-            paint_background(hwnd, mem, st);
-            let sy = if frame(hwnd, st).top == 0 {
-                st.scroll.y
-            } else {
-                0
-            };
-            let _ = BitBlt(
-                dc,
-                0,
-                0,
-                rc.right,
-                rc.bottom,
-                Some(mem),
-                st.scroll.x,
-                sy,
-                SRCCOPY,
-            );
-            SelectObject(mem, old);
-            let _ = DeleteObject(bmp.into());
-            let _ = DeleteDC(mem);
+            paint_background(hwnd, HDC(wparam.0 as *mut c_void), st);
             LRESULT(1)
-        }
-        WM_LBUTTONDOWN => {
-            let (x, y) = (
-                lparam.0 as i16 as i32 + st.scroll.x,
-                (lparam.0 >> 16) as i16 as i32
-                    + if frame(hwnd, st).top == 0 {
-                        st.scroll.y
-                    } else {
-                        0
-                    },
-            );
-            let dpi = dpi_of(hwnd);
-            if let Some(i) = (0..PAGES.len()).find(|&i| {
-                let r = tab_rect(i, dpi);
-                x >= r.left && x < r.right && y >= r.top && y < r.bottom
-            }) && i != st.page
-            {
-                show_page(st, i);
-            }
-            LRESULT(0)
         }
         WM_CTLCOLOREDIT | WM_CTLCOLORLISTBOX | WM_CTLCOLORSTATIC => {
             let hdc = HDC(wparam.0 as *mut c_void);
@@ -1911,11 +1786,23 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 }
                 x if x == IDCANCEL.0 => st.done = true,
                 ID_APPLY => apply(st, hwnd),
-                ID_LIST => {
-                    sync_enabled(st);
-                    mark_dirty(st);
+                ID_CATEGORY if code == 1 => {
+                    let page = SendMessageW(st.selector, CB_GETCURSEL, None, None).0;
+                    if page >= 0 { show_page(st, page as usize); }
                 }
-                ID_CLEAR => {
+                x if (ID_CATEGORY_FIRST..ID_CATEGORY_FIRST + PAGES.len() as i32).contains(&x) => {
+                    show_page(st, (x - ID_CATEGORY_FIRST) as usize);
+                }
+                ID_FONT_EDITOR if !st.dirty => {
+                    if crate::settings_font::edit(hwnd, st.app) { st.done = true; }
+                }
+                ID_MENU_EDITOR if !st.dirty => crate::context_menu::edit_settings(hwnd, &st.theme),
+                ID_SHORTCUT_EDITOR if !st.dirty => crate::settings_shortcuts::edit(hwnd, &st.theme),
+                ID_CONFIG if !st.dirty => {
+                    st.open_config = true;
+                    st.done = true;
+                }
+                ID_CLEAR if !st.dirty => {
                     (*st.app).recent.clear();
                     (*st.app).recent.save();
                     (*st.app).searches.clear();
@@ -1933,7 +1820,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     let _ = EnableWindow(st.hw[i], false);
                     let _ = InvalidateRect(Some(st.hw[i]), None, false);
                 }
-                ID_APPLY_FOLDERS | ID_RESET_FOLDERS => {
+                ID_APPLY_FOLDERS | ID_RESET_FOLDERS if !st.dirty => {
                     // Read at the press: the box's message loop comes back into this procedure (`st` is not touched
                     // after it), and the active folder may change while it is open.
                     let (app, apply) = (st.app, id == ID_APPLY_FOLDERS);
@@ -1949,14 +1836,15 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                         }
                     }
                 }
-                x if (ID_RESTORE..ID_RESTORE + 3).contains(&x) => {
-                    load(st, &Profile::default_profile(), Some((x - ID_RESTORE) as usize));
-                    st.expand_restored |= x - ID_RESTORE == 1;
+                x if (ID_RESTORE..ID_RESTORE + PAGES.len() as i32).contains(&x) => {
+                    let page = (x - ID_RESTORE) as usize;
+                    load(st, &Profile::default_profile(), Some(page));
+                    st.expand_restored |= page == VIEWS;
                     sync_enabled(st);
                     mark_dirty(st);
                     let _ = InvalidateRect(Some(hwnd), None, true);
                 }
-                ID_START if code == 1 /* CBN_SELCHANGE */ => mark_dirty(st),
+                ID_START | ID_THEME | ID_LANGUAGE | ID_DEFAULT_VIEW if code == 1 /* CBN_SELCHANGE */ => mark_dirty(st),
                 ID_SEARCH_DELAY | ID_HOVER_DELAY if code == 0x0300 /* EN_CHANGE */ => mark_dirty(st),
                 // Owner-drawn buttons report the second click of a double click as BN_DOUBLECLICKED (5).
                 _ if CTLS[i].id == id && (code == 0 || code == 5) => {
@@ -2018,7 +1906,6 @@ fn register() {
                 });
             };
         class(w!("RexFolderOptions"), wndproc);
-        class(w!("RexOptList"), list_proc);
     });
 }
 
@@ -2045,6 +1932,16 @@ unsafe fn pre_translate(hwnd: HWND, st: &mut State, msg: &MSG) -> bool {
         return true;
     }
     let focus = GetFocus();
+    if st.categories.contains(&focus) && matches!(vk, VK_UP | VK_DOWN) {
+        let next = if vk == VK_UP {
+            (st.page + n - 1) % n
+        } else {
+            (st.page + 1) % n
+        };
+        show_page(st, next);
+        let _ = SetFocus(Some(st.categories[next]));
+        return true;
+    }
     let Some(i) = st.hw.iter().position(|&h| h == focus && !h.0.is_null()) else {
         return false;
     };
@@ -2086,11 +1983,30 @@ unsafe fn pre_translate(hwnd: HWND, st: &mut State, msg: &MSG) -> bool {
 /// Shows the dialog over the main window; edits and Apply act on the app as they happen.
 unsafe fn dialog(app: *mut App, page: usize) {
     register();
-    let (parent, t, p) = ((*app).hwnd, &(*app).theme, (*app).profile.clone());
+    let (parent, t, p) = ((*app).hwnd, (*app).theme.clone(), (*app).profile.clone());
     let dpi = dpi_of(parent);
     // Its own font: the main window replaces (and deletes) its font on a text size change while this is open.
-    let ui = theme::ui_font(t, GetDpiForWindow(parent));
+    let ui = theme::ui_font(&t, GetDpiForWindow(parent));
     let glyphs = theme::icon_font(dpi as u32, 16);
+    let saved = Settings::load();
+    let mut themes = vec!["system".to_string()];
+    for t in &saved.themes {
+        if !themes.contains(&t.name) {
+            themes.push(t.name.clone());
+        }
+    }
+    if !themes.contains(&p.theme) {
+        themes.push(p.theme.clone());
+    }
+    let mut languages = vec!["system".to_string()];
+    for code in rexplorer_core::i18n::available(&settings::dir()) {
+        if !languages.contains(&code) {
+            languages.push(code);
+        }
+    }
+    if !languages.contains(&saved.language) {
+        languages.push(saved.language.clone());
+    }
     let start_other = (!p.start.eq_ignore_ascii_case(HOME_START)
         && !p.start.eq_ignore_ascii_case(THIS_PC))
     .then(|| p.start.clone());
@@ -2099,11 +2015,15 @@ unsafe fn dialog(app: *mut App, page: usize) {
         theme: t.clone(),
         fonts: Fonts { ui, glyphs },
         own_ui: ui,
-        bg: CreateSolidBrush(COLORREF(t.background)),
         field: CreateSolidBrush(COLORREF(t.background)),
         hw: vec![HWND::default(); CTLS.len()],
         on: vec![false; CTLS.len()],
-        list: std::ptr::null_mut(),
+        categories: [HWND::default(); PAGES.len()],
+        selector: HWND::default(),
+        themes,
+        languages,
+        language: saved.language,
+        geometry: Geometry::default(),
         start_other,
         page,
         ok: HWND::default(),
@@ -2111,7 +2031,9 @@ unsafe fn dialog(app: *mut App, page: usize) {
         apply: HWND::default(),
         dirty: false,
         ready: false,
+        laying_out: false,
         done: false,
+        open_config: false,
         expand_restored: false,
         scroll: Default::default(),
     });
@@ -2128,7 +2050,7 @@ unsafe fn dialog(app: *mut App, page: usize) {
     let created = CreateWindowExW(
         crate::rtl::layout(),
         w!("RexFolderOptions"),
-        &HSTRING::from(loc("fo.title")),
+        &HSTRING::from(loc("fo.settings_title")),
         STYLE,
         wr.left,
         wr.top,
@@ -2142,7 +2064,7 @@ unsafe fn dialog(app: *mut App, page: usize) {
     if let Ok(hwnd) = created {
         // A contrast theme keeps the system's caption and frame.
         if t.contrast.is_none() {
-            theme::apply_control(hwnd, t); // its scroll bars, when it has them
+            theme::apply_control(hwnd, &t); // its scroll bars, when it has them
             let dark = t.dark as i32;
             let _ = DwmSetWindowAttribute(
                 hwnd,
@@ -2164,13 +2086,22 @@ unsafe fn dialog(app: *mut App, page: usize) {
         sync_enabled(&st);
         // The WM_SIZE of creation came before the controls: the scroll range and the first layout are set here.
         show_page(&mut st, page);
+        sync_actions(&st);
         st.ready = true;
         let _ = EnableWindow(parent, false);
         let _ = ShowWindow(hwnd, SW_SHOW);
+        let _ = SetFocus(Some(if st.geometry.wide {
+            st.categories[st.page]
+        } else {
+            st.selector
+        }));
         let mut msg = MSG::default();
         while !st.done {
-            if !GetMessageW(&mut msg, None, 0, 0).as_bool() {
-                PostQuitMessage(msg.wParam.0 as i32); // hand WM_QUIT back to the main loop
+            let result = GetMessageW(&mut msg, None, 0, 0).0;
+            if result <= 0 {
+                if result == 0 {
+                    PostQuitMessage(msg.wParam.0 as i32);
+                }
                 break;
             }
             if !pre_translate(hwnd, &mut st, &msg) && !IsDialogMessageW(hwnd, &msg).as_bool() {
@@ -2178,10 +2109,12 @@ unsafe fn dialog(app: *mut App, page: usize) {
                 DispatchMessageW(&msg);
             }
             // Tab can move the focus to a control scrolled out of view.
-            let frame = frame(hwnd, &st);
+            let form = st.geometry.form;
+            let mut client = RECT::default();
+            let _ = GetClientRect(hwnd, &mut client);
             if msg.message == WM_KEYDOWN
-                && (frame.top == 0 || st.hw.contains(&GetFocus()))
-                && st.scroll.reveal_page(hwnd, GetFocus(), frame.top, frame.bottom)
+                && st.hw.contains(&GetFocus())
+                && st.scroll.reveal_page(hwnd, GetFocus(), form.top, client.bottom - form.bottom)
             {
                 place(hwnd, &st);
                 let _ = InvalidateRect(Some(hwnd), None, true);
@@ -2190,10 +2123,17 @@ unsafe fn dialog(app: *mut App, page: usize) {
         let _ = EnableWindow(parent, true); // before destroy, so activation returns to the parent
         let _ = DestroyWindow(hwnd);
     }
-    let _ = DeleteObject(st.bg.into());
     let _ = DeleteObject(st.field.into());
     for f in [st.fonts.glyphs, st.own_ui].into_iter().filter(|f| !f.is_invalid()) {
         let _ = DeleteObject(f.into());
+    }
+    if st.open_config {
+        nav::new_tab(
+            app,
+            nav::Target::Name(settings::dir().display().to_string()),
+            true,
+            None,
+        );
     }
 }
 
@@ -2210,11 +2150,27 @@ pub(crate) fn sync(p: &Profile) {
 
 /// Makes `new` the profile: saves the keys that changed to settings.ini and applies them live.
 unsafe fn apply_profile(app: *mut App, new: Profile, owner: HWND) -> bool {
+    apply_profile_with_language(app, new, owner, None)
+}
+
+unsafe fn apply_profile_with_language(
+    app: *mut App,
+    new: Profile,
+    owner: HWND,
+    language: Option<&str>,
+) -> bool {
     let old = (*app).profile.clone();
     let changed = new.changed_keys(&old);
-    let pairs: Vec<_> = changed.iter().map(|(key, value)| (key.as_str(), value.clone())).collect();
-    if !pairs.is_empty()
-        && let Err(e) = views::try_save_profile_keys(&new.name, &pairs)
+    let section = format!("profile {}", new.name);
+    let mut edits: Vec<_> = changed
+        .iter()
+        .map(|(key, value)| (section.as_str(), key.as_str(), Some(value.as_str())))
+        .collect();
+    if let Some(language) = language {
+        edits.push(("general", "language", Some(language)));
+    }
+    if !edits.is_empty()
+        && let Err(e) = settings::edit_keys(&settings::dir(), &edits)
     {
         message(
             owner,
@@ -2223,7 +2179,14 @@ unsafe fn apply_profile(app: *mut App, new: Profile, owner: HWND) -> bool {
         return false;
     }
     (*app).profile = new.clone();
+    if old.view != new.view {
+        (*app).session.view = new.view.clone();
+        nav::session_changed(app);
+    }
     sync(&new);
+    if old.theme != new.theme {
+        ui::refresh_theme(app);
+    }
     if new.check_updates && !old.check_updates {
         check_updates((*app).hwnd);
     }
@@ -2262,6 +2225,9 @@ pub(crate) unsafe fn flip(app: *mut App, change: impl FnOnce(&mut Profile)) {
 /// The active folder's type and its view, sort, grouping and columns: what "Apply to Folders" makes the default of
 /// that type. None where the button does not apply (`nav::view_kind`).
 unsafe fn folder_view(app: *mut App) -> Option<(nav::FolderKind, session::FolderView)> {
+    if crate::column_browser::requested(app) {
+        return None;
+    }
     let (Some(kind), Some(Source::Shell(l))) = (nav::view_kind(app), nav::source(app)) else {
         return None;
     };
@@ -2311,16 +2277,16 @@ pub(crate) unsafe fn toggle(app: *mut App, recent: bool) {
     let _ = apply_profile(app, p, (*app).hwnd);
 }
 
-/// CMD_FOLDER_OPTIONS: the General page, as Explorer opens it.
+/// CMD_SETTINGS opens the General section of the FileArk settings window.
 pub(crate) unsafe fn run(app: *mut App) {
-    dialog(app, 0);
+    dialog(app, GENERAL);
 }
 
 /// CMD_VIEW_SETTINGS (the view toolbar): the same dialog on its View page,
-/// where density, tab reuse and the folder-view rules live. One settings
+/// where density and the folder-view rules live. One settings
 /// surface; the toolbar entry only chooses the page.
 pub(crate) unsafe fn run_view(app: *mut App) {
-    dialog(app, 1);
+    dialog(app, VIEWS);
 }
 
 #[cfg(test)]

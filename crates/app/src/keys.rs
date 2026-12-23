@@ -13,7 +13,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use crate::*;
 
 /// The commands a `[keys]` line can name.
-const NAMES: [(&str, u16); 59] = [
+pub(crate) const NAMES: [(&str, u16); 61] = [
     ("cmd.back", CMD_BACK),
     ("cmd.forward", CMD_FORWARD),
     ("cmd.up", CMD_UP),
@@ -46,6 +46,8 @@ const NAMES: [(&str, u16); 59] = [
     ("cmd.view_content", CMD_VIEW_CONTENT),
     ("cmd.auto_view", CMD_AUTO_VIEW),
     ("cmd.view_settings", CMD_VIEW_SETTINGS),
+    ("cmd.column_browser", CMD_COLUMN_BROWSER),
+    ("cmd.settings", CMD_SETTINGS),
     ("cmd.new_folder", CMD_NEW_FOLDER),
     ("cmd.open_tab", CMD_OPEN_TAB),
     ("cmd.fullscreen", CMD_FULLSCREEN),
@@ -76,7 +78,7 @@ const NAMES: [(&str, u16); 59] = [
 ];
 
 /// `Ctrl+Shift+X`, `F5`, `Alt+Left`: (modifier flags, virtual key); None when it is not one of those.
-fn parse_chord(s: &str) -> Option<(u8, VIRTUAL_KEY)> {
+pub(crate) fn parse_chord(s: &str) -> Option<(u8, VIRTUAL_KEY)> {
     let mut flags = 0;
     let mut parts = s.split('+').map(str::trim).peekable();
     let mut key = None;
@@ -106,6 +108,7 @@ fn parse_chord(s: &str) -> Option<(u8, VIRTUAL_KEY)> {
                 "end" => VK_END,
                 "pageup" => VK_PRIOR,
                 "pagedown" => VK_NEXT,
+                "add" => VK_ADD,
                 k if k.len() >= 2
                     && k.starts_with('f')
                     && k[1..].parse::<u16>().is_ok_and(|n| (1..=24).contains(&n)) =>
@@ -125,30 +128,143 @@ fn parse_chord(s: &str) -> Option<(u8, VIRTUAL_KEY)> {
     key.map(|k| (flags, k))
 }
 
-/// The default table with each overridden command's accelerators replaced by its valid `Ctrl+X[, Alt+Y]` entries;
-/// a command whose entries are all invalid keeps its defaults.
+/// Chords no `[keys]` line may assign, the single authority the editor and
+/// runtime both check: system chords (dead or window-closing), the list's
+/// fixed keys (copy/cut/paste/select-all, rename, delete, back), the fixed
+/// Ctrl+1…9 tab chords, and bare or Shift-only navigation/editing keys, whose
+/// assignment would silently eat list navigation, selection or typing.
+pub(crate) fn reserved(flags: u8, vk: VIRTUAL_KEY) -> Option<&'static str> {
+    let (ctrl, alt, shift) = (FCONTROL.0, FALT.0, FSHIFT.0);
+    let system = matches!(
+        (flags, vk),
+        (f, VK_F4) | (f, VK_TAB) | (f, VK_ESCAPE) | (f, VK_SPACE) if f == alt
+    ) || (flags == ctrl && vk == VK_ESCAPE)
+        || (flags == ctrl | shift && vk == VK_ESCAPE)
+        || (flags == ctrl | alt && vk == VK_DELETE)
+        || (flags == 0 && vk == VK_F10)
+        || (flags == shift && vk == VK_F10);
+    if system {
+        return Some("system");
+    }
+    // list::on_key fires these regardless of Ctrl/Shift (copy excepted), and
+    // Ctrl+1…9 always switch tabs, so an accelerator on any of them would
+    // shadow a fixed action instead of replacing a default.
+    let fixed = matches!(vk, VK_BACK | VK_DELETE) && flags & alt == 0
+        || vk == VK_F2 && flags & (alt | shift) == 0
+        || flags == ctrl && matches!(vk, VK_C | VK_X | VK_V | VK_A)
+        || flags == ctrl | shift && matches!(vk, VK_X | VK_V | VK_A)
+        || flags == ctrl && vk == VK_INSERT
+        || flags == shift && vk == VK_INSERT
+        || flags == ctrl && (VK_1.0..=VK_9.0).contains(&vk.0);
+    if fixed {
+        return Some("fixed");
+    }
+    if flags & (ctrl | alt) == 0
+        && matches!(
+            vk,
+            VK_LEFT
+                | VK_RIGHT
+                | VK_UP
+                | VK_DOWN
+                | VK_HOME
+                | VK_END
+                | VK_PRIOR
+                | VK_NEXT
+                | VK_SPACE
+                | VK_INSERT
+        )
+    {
+        return Some("navigation");
+    }
+    None
+}
+
+/// The default table with each validly overridden command's accelerators
+/// replaced by its `Ctrl+X[, Alt+Y]` entries. An override is atomic: one
+/// unparsable, reserved or repeated chord, a second differing line for the
+/// same command, a chord another override also claims, or a chord that is
+/// still another command's default rejects the whole override and that
+/// command keeps its defaults — no entry silently shades another, whatever
+/// the line order. A default chord its owner validly moves off is free to
+/// take, so swaps the editor accepts stay effective. The file itself is
+/// never rewritten here; a rejected hand edit stays for its author to fix.
 pub fn apply(defaults: &[ACCEL], overrides: &[(String, String)]) -> Vec<ACCEL> {
-    let mut table = defaults.to_vec();
+    type Chords = Vec<(u8, u16)>;
+    // Candidates in first-appearance order; a differing repeat poisons its
+    // command (None), an identical repeat is the same candidate restated.
+    let mut candidates: Vec<(u16, Option<Chords>)> = Vec::new();
     for (name, value) in overrides {
         let Some(&(_, cmd)) = NAMES.iter().find(|(n, _)| n.eq_ignore_ascii_case(name)) else {
             continue;
         };
-        let chords: Vec<ACCEL> = value
-            .split(',')
-            .filter_map(parse_chord)
-            .map(|(flags, key)| ACCEL {
-                fVirt: ACCEL_VIRT_FLAGS(FVIRTKEY.0 | flags),
-                key: key.0,
-                cmd,
-            })
-            .collect();
-        if !chords.is_empty() {
-            // A user's chord wins over another command's default.
-            table.retain(|a| {
-                a.cmd != cmd && !chords.iter().any(|c| c.fVirt == a.fVirt && c.key == a.key)
-            });
-            table.extend(chords);
+        let parsed: Option<Chords> = if value.trim().is_empty() {
+            Some(Vec::new())
+        } else {
+            value
+                .split(',')
+                .map(|chord| parse_chord(chord).map(|(flags, key)| (flags, key.0)))
+                .collect()
+        };
+        // Restating the same chords in another order is not a conflict.
+        let same = |a: &Option<Chords>, b: &Option<Chords>| match (a, b) {
+            (Some(a), Some(b)) => a.len() == b.len() && a.iter().all(|chord| b.contains(chord)),
+            _ => a == b,
+        };
+        match candidates.iter_mut().find(|(c, _)| *c == cmd) {
+            Some((_, slot)) if !same(slot, &parsed) => *slot = None,
+            Some(_) => {}
+            None => candidates.push((cmd, parsed)),
         }
+    }
+    // Intrinsically illegal overrides never reach the conflict rounds, so
+    // they cannot drag a valid claimant of the same chord down with them.
+    let mut live: Vec<(u16, Chords)> = candidates
+        .into_iter()
+        .filter_map(|(cmd, chords)| {
+            let chords = chords?;
+            let legal = !chords.is_empty()
+                && chords.iter().enumerate().all(|(i, &(flags, key))| {
+                    reserved(flags, VIRTUAL_KEY(key)).is_none()
+                        && !chords[..i].contains(&(flags, key))
+                });
+            legal.then_some((cmd, chords))
+        })
+        .collect();
+    // Reject to a fixed point: a rejected command's defaults return, which
+    // can in turn block a claimant of one of those chords. Each round reads
+    // one snapshot, so both claimants of a duplicated chord fall together.
+    loop {
+        let reject: Vec<u16> = live
+            .iter()
+            .filter(|(cmd, chords)| {
+                chords.iter().any(|chord| {
+                    live.iter().any(|(other, theirs)| other != cmd && theirs.contains(chord))
+                        || defaults.iter().any(|a| {
+                            a.cmd != *cmd
+                                && !live.iter().any(|(owner, _)| *owner == a.cmd)
+                                && a.fVirt.0 == FVIRTKEY.0 | chord.0
+                                && a.key == chord.1
+                        })
+                })
+            })
+            .map(|(cmd, _)| *cmd)
+            .collect();
+        if reject.is_empty() {
+            break;
+        }
+        live.retain(|(cmd, _)| !reject.contains(cmd));
+    }
+    let mut table: Vec<ACCEL> = defaults
+        .iter()
+        .filter(|a| !live.iter().any(|(cmd, _)| *cmd == a.cmd))
+        .copied()
+        .collect();
+    for (cmd, chords) in live {
+        table.extend(chords.into_iter().map(|(flags, key)| ACCEL {
+            fVirt: ACCEL_VIRT_FLAGS(FVIRTKEY.0 | flags),
+            key,
+            cmd,
+        }));
     }
     table
 }
