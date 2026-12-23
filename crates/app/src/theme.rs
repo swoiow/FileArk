@@ -578,10 +578,10 @@ pub fn text_scale() -> u32 {
     }
 }
 
-/// Re-reads the text size (on WM_SETTINGCHANGE); true when it changed. `REXPLORER_TEXT_SCALE` (a percentage) stands
+/// Re-reads the text size (on WM_SETTINGCHANGE); returns the current value. `REXPLORER_TEXT_SCALE` (a percentage) stands
 /// in for the Windows setting, so a test can lay the app out at 225 % without changing the user's settings; as
 /// `@<file>` it is read from that file, so a test can change it while the app runs.
-pub fn refresh_text_scale() -> bool {
+pub fn refresh_text_scale() -> u32 {
     let forced = std::env::var("REXPLORER_TEXT_SCALE").ok().map(|v| match v.strip_prefix('@') {
         Some(file) => std::fs::read_to_string(file).unwrap_or_default(),
         None => v,
@@ -593,7 +593,8 @@ pub fn refresh_text_scale() -> bool {
             "TextScaleFactor",
         )
     }));
-    TEXT_SCALE.swap(s, std::sync::atomic::Ordering::Relaxed) != s
+    TEXT_SCALE.store(s, std::sync::atomic::Ordering::Relaxed);
+    s
 }
 
 /// The registry value, absent meaning 100 %; out-of-range values are clamped to what Settings offers.
@@ -603,13 +604,121 @@ fn clamp_text_scale(raw: Option<u32>) -> u32 {
 
 /// `dpi` grown by `pct` percent of text size.
 fn scaled_dpi(dpi: u32, pct: u32) -> u32 {
-    (dpi * pct + 50) / 100
+    crate::layout::DpiScale::new(dpi, pct).text_dpi()
 }
 
 /// `dpi` grown by the text size: pass it for fonts and for metrics that hold text (rows, bars, tiles, dialogs),
 /// never for glyph or icon sizes.
 pub fn text_dpi(dpi: u32) -> u32 {
     scaled_dpi(dpi, text_scale())
+}
+
+/// Shared cache read, independent per-window applied baseline.
+pub(crate) fn window_scale(raw_dpi: u32) -> crate::layout::DpiScale {
+    crate::layout::DpiScale::new(raw_dpi, text_scale())
+}
+
+/// Native dialogs share the same event translation. Re-read on every
+/// setting broadcast, but rebuild only if this dialog's own scale changed.
+pub(crate) unsafe fn scale_event(
+    applied: &mut crate::layout::DpiScale,
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+) -> Option<crate::layout::DpiScale> {
+    let raw = if msg == WM_DPICHANGED {
+        (wparam.0 & 0xffff) as u32
+    } else {
+        GetDpiForWindow(hwnd)
+    };
+    let text = if msg == WM_SETTINGCHANGE {
+        refresh_text_scale()
+    } else {
+        text_scale()
+    };
+    let next = crate::layout::DpiScale::new(raw, text);
+    if *applied == next {
+        return None;
+    }
+    *applied = next;
+    Some(next)
+}
+
+/// DPI changes supply a rectangle; text-scale broadcasts do not.
+pub(crate) unsafe fn scale_rect(hwnd: HWND, msg: u32, lparam: LPARAM) -> RECT {
+    if msg == WM_DPICHANGED && lparam.0 != 0 {
+        *(lparam.0 as *const RECT)
+    } else {
+        let mut r = RECT::default();
+        let _ = GetWindowRect(hwnd, &mut r);
+        r
+    }
+}
+
+/// Move a modal to its resolved rectangle. If the work-area constraint leaves
+/// its client size unchanged, no WM_SIZE is guaranteed: explicitly run its
+/// existing layout entry point after fonts change. No dialog-state borrow
+/// is carried through a second layout call.
+pub(crate) unsafe fn apply_scale_rect(hwnd: HWND, r: RECT) {
+    let mut before = RECT::default();
+    let _ = GetClientRect(hwnd, &mut before);
+    let _ = SetWindowPos(
+        hwnd,
+        None,
+        r.left,
+        r.top,
+        r.right - r.left,
+        r.bottom - r.top,
+        SWP_NOZORDER | SWP_NOACTIVATE,
+    );
+    let mut after = RECT::default();
+    let _ = GetClientRect(hwnd, &mut after);
+    if before == after {
+        SendMessageW(hwnd, WM_SIZE, None, None);
+    }
+}
+
+/// Native metrics are expressed at the owning monitor's raw scale.
+pub(crate) unsafe fn system_metric(hwnd: HWND, index: SYSTEM_METRICS_INDEX) -> i32 {
+    use windows::Win32::UI::HiDpi::GetSystemMetricsForDpi;
+    GetSystemMetricsForDpi(
+        index,
+        crate::layout::DpiScale::new(GetDpiForWindow(hwnd), 100).raw(),
+    )
+}
+
+/// The desktop hook receives physical screen coordinates; its target shell
+/// ListView can span monitors, so resolve the actual press point's monitor.
+pub(crate) unsafe fn point_dpi(point: POINT, fallback: HWND) -> u32 {
+    use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
+    let monitor = MonitorFromPoint(point, MONITOR_DEFAULTTONEAREST);
+    let (mut x, mut y) = (0, 0);
+    if GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut x, &mut y).is_ok() && x != 0 {
+        x
+    } else {
+        crate::layout::DpiScale::new(GetDpiForWindow(fallback), 100).raw()
+    }
+}
+
+/// A manifest may already have set PMv2; a failed request alone does not mean
+/// the resulting context is wrong. Record observed context for each process.
+pub(crate) unsafe fn enable_per_monitor_v2() {
+    use windows::Win32::UI::HiDpi::{
+        AreDpiAwarenessContextsEqual,
+        DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+        GetThreadDpiAwarenessContext,
+        SetProcessDpiAwarenessContext,
+    };
+    let requested = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    let active = AreDpiAwarenessContextsEqual(
+        GetThreadDpiAwarenessContext(),
+        DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+    )
+    .as_bool();
+    rexplorer_core::diag::event(
+        "dpi_context",
+        format!("requested={}; pmv2={active}", requested.is_ok()),
+    );
 }
 
 /// LOGFONT height of a `pt`-point font at `dpi` and `pct` percent text size.
@@ -767,7 +876,15 @@ fn measured_line(face: String, pt: i32, dpi: u32, heading: bool) -> i32 {
             muldiv(pt, scaled_dpi(dpi, text_scale()) as i32, 72) * 4 / 3
         }
     };
-    LINES.with(|l| l.borrow_mut().push((key, h)));
+    LINES.with(|l| {
+        let mut l = l.borrow_mut();
+        // Bound cached measurements across monitor and font edits; no GDI handles are retained.
+        const MAX_LINE_MEASUREMENTS: usize = 32;
+        if l.len() >= MAX_LINE_MEASUREMENTS {
+            l.remove(0);
+        }
+        l.push((key, h));
+    });
     h
 }
 
@@ -830,6 +947,50 @@ pub fn hover_on(t: &Theme, surface: u32) -> u32 {
 
 pub fn hover(t: &Theme) -> u32 {
     hover_on(t, t.background)
+}
+
+/// A checked command uses the selected palette, not a second hover face.
+pub(crate) fn checked_ink(t: &Theme) -> u32 {
+    if contrast_ratio(t.accent, t.selection) >= 4.5 {
+        on_selection(t, t.accent)
+    } else {
+        on_selection(t, t.text)
+    }
+}
+
+/// One centered 1-DIP divider inside an already solved inter-region gap.
+/// This paint projection does not narrow the hit target or change layout.
+fn divider_line(gap: RECT, vertical: bool, px: i32) -> Option<RECT> {
+    let (w, h) = (gap.right - gap.left, gap.bottom - gap.top);
+    if w <= 0 || h <= 0 || px <= 0 {
+        return None;
+    }
+    if vertical {
+        let width = px.min(w);
+        let left = gap.left + (w - width) / 2;
+        Some(RECT {
+            left,
+            right: left + width,
+            ..gap
+        })
+    } else {
+        let height = px.min(h);
+        let top = gap.top + (h - height) / 2;
+        Some(RECT {
+            top,
+            bottom: top + height,
+            ..gap
+        })
+    }
+}
+
+pub(crate) unsafe fn paint_divider(dc: HDC, gap: RECT, vertical: bool, t: &Theme, dpi: u32) {
+    let px = muldiv(1, dpi as i32, 96).max(1);
+    if let Some(line) = divider_line(gap, vertical, px) {
+        let brush = CreateSolidBrush(COLORREF(t.border));
+        FillRect(dc, &line, brush);
+        let _ = DeleteObject(brush.into());
+    }
 }
 
 /// The row state precedence shared by content, navigation and settings.

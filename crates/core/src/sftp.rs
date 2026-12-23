@@ -568,11 +568,28 @@ impl Spawned {
         self.child.id()
     }
 
-    /// Ends the process and everything it started, and reaps it.
+    /// Ends only this owned process tree. Reap normally, but a stalled
+    /// kernel I/O cancellation must not hold the shutting-down session forever.
     pub fn kill(&mut self) {
         self.job.terminate();
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        terminate_child(&mut self.child);
+    }
+}
+
+/// A child can remain in termination while Windows cancels pending driver
+/// I/O. Stop waiting after the budget; the job's close remains the fallback.
+fn terminate_child(child: &mut Child) {
+    let _ = child.kill();
+    let until = Instant::now() + Duration::from_secs(1);
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) | Err(_) => return,
+            Ok(None) if Instant::now() >= until => {
+                crate::crash::log("sftp: owned child termination not observable within 1 s");
+                return;
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(20)),
+        }
     }
 }
 
@@ -629,8 +646,7 @@ pub fn start_in_job(cmd: &mut Command, job: &Job) -> Result<Child, SessionError>
         .map_err(|e| SessionError::from(io::Error::from(e)))
         .and_then(|_| resume(child.id()));
     if let Err(e) = started {
-        let _ = child.kill();
-        let _ = child.wait();
+        terminate_child(&mut child);
         crate::crash::log(&format!(
             "sftp: {} not started in its job ({e})",
             cmd.get_program().to_string_lossy()
@@ -841,6 +857,11 @@ impl Session {
         if self.dead {
             return Err(fail(crate::i18n::tr("err.sftp_closed")).into());
         }
+        // A fast-responding server must not bypass retirement merely by
+        // never timing out. Do not start a further request after abort.
+        if let Some(e) = self.gave_up(limit, stop) {
+            return Err(e.into());
+        }
         let mut out = (pkt.len() as u32).to_be_bytes().to_vec();
         out.extend_from_slice(pkt);
         if self.packets.as_ref().is_none_or(|tx| tx.send(out).is_err()) {
@@ -886,8 +907,9 @@ impl Session {
     fn kill(&mut self) {
         self.dead = true;
         self.packets = None;
-        if let Some(c) = self.child.as_mut() {
+        if let Some(mut c) = self.child.take() {
             c.kill();
+            // Closing its non-inheritable job handle is the final kill-on-close boundary.
         }
     }
 

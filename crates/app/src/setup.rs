@@ -18,12 +18,7 @@ use windows::Win32::Graphics::Dwm::{
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Controls::*;
-use windows::Win32::UI::HiDpi::{
-    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
-    GetDpiForSystem,
-    GetDpiForWindow,
-    SetProcessDpiAwarenessContext,
-};
+use windows::Win32::UI::HiDpi::{GetDpiForSystem, GetDpiForWindow};
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetFocus};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, PCWSTR, w};
@@ -77,6 +72,7 @@ fn layout(dpi: i32) -> Layout {
 }
 
 struct State {
+    scale: crate::layout::DpiScale,
     theme: Theme,
     fonts: Fonts,
     title_font: HFONT,
@@ -345,8 +341,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             }
             LRESULT(0)
         }
-        WM_DPICHANGED => {
-            let frame_dpi = (wparam.0 & 0xFFFF) as u32;
+        WM_DPICHANGED | WM_SETTINGCHANGE => {
+            let Some(scale) = theme::scale_event(&mut st.scale, hwnd, msg, wparam) else {
+                return DefWindowProcW(hwnd, msg, wparam, lparam);
+            };
+            let frame_dpi = scale.raw();
             let (new, title) = fonts(&st.theme, frame_dpi);
             SendMessageW(
                 st.title,
@@ -370,17 +369,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 content(hwnd),
                 STYLE,
                 frame_dpi,
-                &*(lparam.0 as *const RECT),
+                &theme::scale_rect(hwnd, msg, lparam),
             );
-            let _ = SetWindowPos(
-                hwnd,
-                None,
-                r.left,
-                r.top,
-                r.right - r.left,
-                r.bottom - r.top,
-                SWP_NOZORDER | SWP_NOACTIVATE,
-            );
+            theme::apply_scale_rect(hwnd, r);
             let _ = InvalidateRect(Some(hwnd), None, true);
             LRESULT(0)
         }
@@ -457,7 +448,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
 
 /// Shows the window until Install worked or it is closed. The process exits right after, so nothing is freed here.
 pub(crate) unsafe fn run() -> InstallOutcome {
-    let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    crate::theme::enable_per_monitor_v2();
     let _com = rexplorer_core::com::ComInit::ole();
     let saved = Settings::load();
     let profile = saved.active_profile();
@@ -481,6 +472,7 @@ pub(crate) unsafe fn run() -> InstallOutcome {
     RegisterClassW(&wc);
     let (ui, title_font) = fonts(&t, GetDpiForSystem());
     let mut st = Box::new(State {
+        scale: theme::window_scale(GetDpiForSystem()),
         theme: t.clone(),
         fonts: ui,
         title_font,

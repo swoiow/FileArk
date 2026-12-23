@@ -42,41 +42,78 @@ pub fn others() -> i32 {
     REFS.load(Ordering::SeqCst)
 }
 
-/// After the last window closed: lets go of `own` and pumps messages (a shell thread can call into objects of this
-/// thread, such as the data of a drop) until the shell has let go too. A reference some extension leaked would keep
-/// a process with no window for ever: once no window of the process (the copy's own dialog, a question it asks) has
-/// shown for `idle`, it leaves anyway. Returns how long it waited.
-pub fn linger(own: Option<IUnknown>, idle: Duration) -> Duration {
-    linger_while(own, idle, any_window_shown)
+/// Safe drain result; remaining shell references expired the invisible
+/// idle allowance, rather than completing normally.
+#[derive(Debug, Clone, Copy)]
+pub struct DrainReport {
+    pub elapsed: Duration,
+    pub shell_refs_remaining: i32,
+}
+
+/// After the last window closed, release our shell reference and keep the STA
+/// pumping. An accepted app operation (copy/recycle rollback, extraction
+/// stage, remote cleanup) may still need that apartment even when no shell
+/// reference exists. No timeout kills an active app operation; the caller
+/// supplies cooperative cancellation and network-owned abort boundaries.
+/// An unknown shell reference has only the pre-existing invisible idle
+/// allowance, while a visible native copy/question keeps the process alive.
+pub fn linger(
+    own: Option<IUnknown>,
+    idle: Duration,
+    app_jobs: impl FnMut() -> bool,
+) -> DrainReport {
+    linger_while(own, idle, any_window_shown, app_jobs)
 }
 
 fn linger_while(
     own: Option<IUnknown>,
     idle: Duration,
     window_shown: impl Fn() -> bool,
-) -> Duration {
+    mut app_jobs: impl FnMut() -> bool,
+) -> DrainReport {
     let start = Instant::now();
-    if own.is_none() {
-        return Duration::ZERO;
-    }
+    let held = own.is_some();
     drop(own);
     let mut shown = Instant::now();
-    while others() > 0 && shown.elapsed() < idle {
-        if window_shown() {
+    let remaining = loop {
+        let jobs = app_jobs();
+        let refs = if held { others() } else { 0 };
+        // An application job may itself hand work to a shell thread late
+        // in the drain. Its invisible idle allowance starts after that
+        // known operation ends, not in the middle of it.
+        if refs > 0 && (jobs || window_shown()) {
             shown = Instant::now();
+        }
+        if !drain_pending(jobs, refs, shown.elapsed(), idle) {
+            break refs.max(0);
         }
         unsafe {
             MsgWaitForMultipleObjects(None, false, 100, QS_ALLINPUT);
             let mut msg = MSG::default();
-            while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+            // Even a stream of heartbeat or other posted messages must return
+            // to the shutdown policy and cancellation checks.
+            for _ in 0..64 {
+                if !PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                    break;
+                }
                 let _ = TranslateMessage(&msg);
                 DispatchMessageW(&msg);
             }
         }
+    };
+    if held {
+        // Only clear a reference that this process successfully installed.
+        unsafe { SHSetInstanceExplorer(None::<&IUnknown>) };
     }
-    // Past here nothing may take the reference: the object goes with its last holder, a leaked one's included.
-    unsafe { SHSetInstanceExplorer(None::<&IUnknown>) };
-    start.elapsed()
+    DrainReport {
+        elapsed: start.elapsed(),
+        shell_refs_remaining: remaining,
+    }
+}
+
+/// Pure drain policy: only unknown, invisible shell references expire.
+fn drain_pending(jobs: bool, shell_refs: i32, invisible: Duration, idle: Duration) -> bool {
+    jobs || (shell_refs > 0 && invisible < idle)
 }
 
 /// Whether a top-level window of this process is visible. One that cannot be activated asks nothing and does not count:

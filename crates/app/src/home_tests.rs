@@ -1019,3 +1019,13 @@ fn accessible_tiles_pills_and_rows() {
         );
     }
 }
+
+#[test]
+fn home_icon_key_uses_raw_monitor_pixels_not_text_dpi() {
+    assert_eq!(home_icon_sizes(96), (40, 20));
+    assert_eq!(home_icon_sizes(120), (50, 25));
+    assert_eq!(home_icon_sizes(144), (60, 30));
+    // 96 DPI at 125% text and 120 DPI at 100% text have equal text DPI,
+    // but the bitmap request is different and cannot reuse an old-size icon.
+    assert_ne!(home_icon_sizes(96), home_icon_sizes(120));
+}

@@ -85,6 +85,17 @@ pub(super) struct Native {
     icons_initialized: bool,
     padded: Option<GenericIcons>,
     padded_size: Option<(i32, i32)>,
+    /// An allocation failure is not a valid size; throttle retries of this same request.
+    padded_retry: Option<((i32, i32), std::time::Instant)>,
+}
+
+fn needs_padded_icons(
+    valid: Option<(i32, i32)>,
+    retry: Option<((i32, i32), std::time::Instant)>,
+    requested: (i32, i32),
+    now: std::time::Instant,
+) -> bool {
+    valid != Some(requested) && !retry.is_some_and(|(failed, at)| failed == requested && now < at)
 }
 
 /// Match Details' row-height image geometry with just two immutable images.
@@ -552,12 +563,17 @@ impl Native {
             // active Details does. Clamp defensive allocation dimensions.
             let w = (16 * GetDpiForWindow(parent) as i32 / 96).clamp(16, 256);
             let h = (row_height.saturating_sub(1)).clamp(w, 512);
-            if (*native).padded_size != Some((w, h))
-                && let Some(source) = (*native).icons
+            let requested = (w, h);
+            if needs_padded_icons(
+                (*native).padded_size,
+                (*native).padded_retry,
+                requested,
+                std::time::Instant::now(),
+            ) && let Some(source) = (*native).icons
             {
-                // Retry only on a changed size after allocation failure.
-                (*native).padded_size = Some((w, h));
                 if let Some(next) = padded_icons(source, w, h) {
+                    (*native).padded_size = Some(requested);
+                    (*native).padded_retry = None;
                     let old = (*native).padded.replace(next);
                     // No callbacks observe a freed handle: publish per-slot
                     // indices first, reattach every HWND, then destroy old.
@@ -579,6 +595,13 @@ impl Native {
                     if let Some(old) = old {
                         let _ = ImageList_Destroy(Some(old.list));
                     }
+                } else {
+                    // Keep the old native list alive, but never claim it satisfies
+                    // the requested geometry. Retry on a later sync, not in paint.
+                    (*native).padded_retry = Some((
+                        requested,
+                        std::time::Instant::now() + std::time::Duration::from_millis(250),
+                    ));
                 }
             }
         }
@@ -734,6 +757,14 @@ impl Native {
         }
     }
 
+    /// Previously solved visible host frames for the parent divider painter.
+    pub(super) fn visible_frames(&self) -> Vec<RECT> {
+        self.slots
+            .iter()
+            .filter_map(|slot| slot.state.try_borrow().ok()?.bound.as_ref().map(|p| p.rect))
+            .collect()
+    }
+
     pub(super) unsafe fn hide(native: *mut Self) {
         (*native).pending.borrow_mut().take();
         Self::hide_from(native, 0);
@@ -753,12 +784,32 @@ impl Native {
             let _ = ImageList_Destroy(Some(owned.list));
         }
         (*native).padded_size = None;
+        (*native).padded_retry = None;
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn padded_failure_is_not_a_valid_size_and_retries_after_backoff() {
+        use std::time::{Duration, Instant};
+        let now = Instant::now();
+        let old = Some((16, 25));
+        let requested = (20, 31);
+        let retry = Some((requested, now + Duration::from_millis(250)));
+        assert!(needs_padded_icons(old, None, requested, now));
+        assert!(!needs_padded_icons(old, retry, requested, now));
+        assert!(needs_padded_icons(
+            old,
+            retry,
+            requested,
+            now + Duration::from_millis(250)
+        ));
+        assert!(needs_padded_icons(old, retry, (24, 36), now));
+        assert!(!needs_padded_icons(Some(requested), None, requested, now));
+    }
+
     #[test]
     fn horizontal_wheel_is_physical_and_vertical_stays_native() {
         let param = |delta: i16, keys: usize| WPARAM(((delta as u16 as usize) << 16) | keys);

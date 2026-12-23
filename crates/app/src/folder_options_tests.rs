@@ -169,3 +169,72 @@ fn expand_to_folder_is_written_only_when_it_differs_from_explorer() {
         "then ticked again: chosen"
     );
 }
+
+#[test]
+fn footer_faces_cannot_draw_over_adjacent_buttons_or_leak_dc_state() {
+    unsafe {
+        let dc = CreateCompatibleDC(None);
+        let info = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: 180,
+                biHeight: -40,
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut bits = std::ptr::null_mut();
+        let bitmap = CreateDIBSection(Some(dc), &info, DIB_RGB_COLORS, &mut bits, None, 0).unwrap();
+        let old = SelectObject(dc, bitmap.into());
+        let whole = RECT {
+            left: 0,
+            top: 0,
+            right: 180,
+            bottom: 40,
+        };
+        let button = RECT {
+            left: 20,
+            top: 4,
+            right: 80,
+            bottom: 34,
+        };
+        let original = 0x0000_FF00;
+        let outside = 0x0000_FFFF;
+        solid(dc, &whole, outside);
+        let _ = SetTextColor(dc, COLORREF(original));
+        let _ = IntersectClipRect(dc, 0, 0, 70, 40);
+        assert!(with_item_clip(dc, button, || {
+            // Even a painter's overdraw (e.g. the +1 in fill_round) cannot
+            // cross the item's boundary, nor its original window clip.
+            solid(dc, &whole, 0);
+            let _ = SetTextColor(dc, COLORREF(0x00FF_FFFF));
+        }));
+        assert_eq!(GetTextColor(dc), COLORREF(original));
+        let mut after = RECT::default();
+        assert_eq!(GetClipBox(dc, &mut after), SIMPLEREGION);
+        assert_eq!(after, RECT { right: 70, ..whole });
+        let _ = SelectClipRgn(dc, None);
+        assert_eq!(GetPixel(dc, 19, 20), COLORREF(outside));
+        assert_eq!(GetPixel(dc, 20, 20), COLORREF(0));
+        assert_eq!(GetPixel(dc, 69, 20), COLORREF(0));
+        assert_eq!(GetPixel(dc, 70, 20), COLORREF(outside));
+        assert_eq!(GetPixel(dc, 35, 34), COLORREF(outside));
+        let _ = SelectObject(dc, old);
+        let _ = DeleteObject(bitmap.into());
+        let _ = DeleteDC(dc);
+    }
+}
+
+#[test]
+fn footer_and_form_buttons_keep_distinct_surfaces() {
+    for t in [Theme::light(), Theme::dark()] {
+        for id in [IDOK.0, IDCANCEL.0, ID_APPLY, ID_CATEGORY_FIRST] {
+            assert_eq!(button_outside(&t, id), t.background);
+        }
+        assert_eq!(button_outside(&t, ID_MENU_EDITOR), t.surface);
+        assert_eq!(button_outside(&t, ID_RESTORE), t.surface);
+    }
+}

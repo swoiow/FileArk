@@ -116,21 +116,70 @@ pub(super) struct Layout {
     pub widths: Vec<i32>,
 }
 
-/// Select a bounded contiguous window around the active column and allocate
-/// whole-column widths. Prefer showing the immediate child, when it exists,
-/// and use spare slots for ancestors. Explicit scrolling can shift that
-/// window but cannot hide the active native list. Widths grow equally up to
-/// the measured preferred size, then up to max. Beyond that the remaining
-/// viewport is blank rather than stretching beyond readable proportions.
-pub(super) fn layout(
-    width: i32,
-    count: usize,
-    active: usize,
-    min: i32,
-    preferred: i32,
-    max: i32,
-    scroll_bias: Option<usize>,
-) -> Layout {
+/// Path-scoped preferences are deliberately tab-local and bounded. They hold
+/// a requested *reading width* in DIP, not current physical geometry.
+#[derive(Default)]
+pub(crate) struct ColumnWidths(Vec<(String, i32)>);
+
+impl ColumnWidths {
+    pub(super) fn get(&self, path: &str) -> Option<i32> {
+        self.0.iter().find(|(p, _)| same_path(p, path)).map(|(_, w)| *w)
+    }
+
+    pub(super) fn set(&mut self, path: &str, dip: i32) {
+        self.remove(path);
+        if self.0.len() >= MAX_ANCESTORS {
+            self.0.remove(0);
+        }
+        self.0.push((path.to_owned(), dip.max(1)));
+    }
+
+    pub(super) fn remove(&mut self, path: &str) {
+        self.0.retain(|(p, _)| !same_path(p, path));
+    }
+}
+
+/// Drive letters are case-insensitive; directories beneath a root may not be.
+pub(super) fn same_path(a: &str, b: &str) -> bool {
+    match (a.as_bytes().first(), b.as_bytes().first()) {
+        (Some(a0), Some(b0)) => a0.eq_ignore_ascii_case(b0) && a.get(1..) == b.get(1..),
+        _ => a == b,
+    }
+}
+
+/// Select a readable contiguous window of whole columns. Its feasible maximum
+/// uses measured minima, actual client space, path depth, and the native pool;
+/// its default count uses preferred width, adding a column whenever the
+/// measured maxima would otherwise leave avoidable space.
+/// The active list always survives. Child/ancestor preference and explicit
+/// scroll bias choose *which* columns, never a hard-coded count.
+///
+/// Readable widths start at min; explicit preferences consume available room
+/// first, then auto columns grow fairly to preferred and max. They never
+/// violate a passive column's maximum. If depth/cap/manual preferences leave
+/// surplus, the active viewport owns that extra surface (including its
+/// scrollbar and background), rather than leaving an orphan card margin.
+/// The surplus is transient geometry, never stored as a width preference.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Viewport {
+    pub width: i32,
+    pub count: usize,
+    pub active: usize,
+    pub bounds: (i32, i32, i32),
+    pub scroll_bias: Option<usize>,
+    /// Keep both boundaries steady during an actual divider capture.
+    pub frozen: Option<(usize, usize)>,
+}
+
+pub(super) fn layout(view: Viewport, manual: &[Option<i32>]) -> Layout {
+    let Viewport {
+        width,
+        count,
+        active,
+        bounds: (min, preferred, max),
+        scroll_bias,
+        frozen,
+    } = view;
     if count == 0 || width <= 0 {
         return Layout {
             first: 0,
@@ -141,39 +190,177 @@ pub(super) fn layout(
     let min = min.max(1);
     let preferred = preferred.max(min);
     let max = max.max(preferred);
-    // Prefer the measured readable column width, but show the immediate
-    // child whenever two minimum-width columns fit. Never partially show
-    // another column or exceed the pooled native-control budget.
     let capacity = ((width / min) as usize).max(1).min(count).min(MAX_VISIBLE);
-    let wanted = ((i64::from(width) + i64::from(preferred) - 1) / i64::from(preferred)) as usize;
-    let wanted = if active < count - 1 {
-        wanted.max(2)
+    let (first, visible) = if let Some((first, n)) = frozen.filter(|&(first, n)| {
+        n > 0
+            && n <= capacity
+            && first <= active
+            && active - first < n
+            && first <= count.saturating_sub(n)
+    }) {
+        (first, n)
     } else {
-        wanted.max(1)
+        // Preserve the established preference-driven count (ceil favors one
+        // more ancestor/child if its minimum fits). A max-width remainder
+        // may require a whole additional column, subject to capacity.
+        let wanted =
+            ((i64::from(width) + i64::from(preferred) - 1) / i64::from(preferred)) as usize;
+        let need = ((i64::from(width) + i64::from(max) - 1) / i64::from(max)) as usize;
+        let visible = wanted.max(need).max(if active + 1 < count { 2 } else { 1 }).min(capacity);
+        let first_min = (active + 1).saturating_sub(visible);
+        let first_max = active.min(count - visible);
+        let default_end = if visible >= 2 && active < count - 1 {
+            active + 2
+        } else {
+            active + 1
+        };
+        let first = scroll_bias
+            .unwrap_or_else(|| default_end.saturating_sub(visible))
+            .clamp(first_min, first_max);
+        (first, visible)
     };
-    let visible = wanted.min(capacity);
-    let first_min = (active + 1).saturating_sub(visible);
-    let first_max = active.min(count - visible);
-    let default_end = if visible >= 2 && active < count - 1 {
-        active + 2
-    } else {
-        active + 1
-    };
-    let first = scroll_bias
-        .unwrap_or_else(|| default_end.saturating_sub(visible))
-        .clamp(first_min, first_max);
 
-    // Use i64 for all capacity arithmetic, including extreme input.
-    let budget = i64::from(width).min(i64::from(max) * visible as i64);
-    let base = (budget / visible as i64) as i32;
-    let remainder = (budget % visible as i64) as usize;
-    let widths = (0..visible).map(|i| base + i32::from(i < remainder)).collect();
+    let floor = min.min(width);
+    let mut widths = vec![floor; visible];
+    let mut remaining = i64::from(width) - i64::from(floor) * visible as i64;
+    let requested: Vec<_> = (first..first + visible)
+        .map(|i| manual.get(i).copied().flatten().map(|w| w.clamp(min, max)))
+        .collect();
+
+    // Allocate in bounded stages. A round shares the remaining pixels among
+    // all still-eligible columns, irrespective of path order (except the final
+    // indivisible pixel). A narrow resize clamps explicit preferences without
+    // erasing them; they are re-applied when the viewport becomes wide enough.
+    fn grow(widths: &mut [i32], remaining: &mut i64, target: impl Fn(usize) -> i32) {
+        while *remaining > 0 {
+            let eligible: Vec<_> = widths
+                .iter()
+                .enumerate()
+                .filter_map(|(i, &w)| (w < target(i)).then_some(i))
+                .collect();
+            if eligible.is_empty() {
+                break;
+            }
+            let share = (*remaining / eligible.len() as i64).max(1);
+            for i in eligible {
+                let take = share.min(i64::from(target(i) - widths[i])).min(*remaining);
+                widths[i] += take as i32;
+                *remaining -= take;
+                if *remaining == 0 {
+                    break;
+                }
+            }
+        }
+    }
+    grow(&mut widths, &mut remaining, |i| {
+        requested[i].unwrap_or(floor)
+    });
+    grow(&mut widths, &mut remaining, |i| {
+        if requested[i].is_none() {
+            preferred
+        } else {
+            floor
+        }
+    });
+    grow(&mut widths, &mut remaining, |i| {
+        if requested[i].is_none() { max } else { floor }
+    });
+
+    // Only the active native list gets viewport-only surplus. This is not a
+    // preferred read width, and therefore can't expand a future workspace.
+    widths[active - first] += remaining as i32;
     Layout { first, widths }
+}
+
+/// Identity and geometry captured from the effective viewport; any change
+/// invalidates a pointer gesture before it can write a different tab/path.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct CaptureStamp {
+    pub tab: usize,
+    pub generation: u64,
+    pub listing: u64,
+    pub card_width: i32,
+    pub dpi: u32,
+    pub bounds: (i32, i32),
+    pub gap: i32,
+    pub rtl: bool,
+}
+
+/// Drag a boundary between two visible columns. The total pitch is fixed;
+/// every passive column keeps its readability floor/ceiling. The active
+/// surface may absorb surplus (its persisted *preference* is still capped).
+/// Signed delta is in logical path direction, not physical screen direction.
+pub(super) fn drag_pair(
+    before: [i32; 2],
+    active: [bool; 2],
+    delta: i32,
+    min: i32,
+    max: i32,
+    outside_active_room: Option<i32>,
+) -> [i32; 2] {
+    let total = before[0].saturating_add(before[1]);
+    if total < min.saturating_mul(2) {
+        return before;
+    }
+    // With two passive neighbours, the downstream active viewport is
+    // the residual owner. This makes a separator between two max-width
+    // passive columns genuinely movable (one can shrink, the other stays
+    // capped), without leaving a blank strip or compressing active below min.
+    if let Some(room) = outside_active_room {
+        let hi = max.max(min).min(total.saturating_add(room.max(0)).saturating_sub(min));
+        let left = before[0].saturating_add(delta).clamp(min, hi);
+        let right = total.saturating_sub(left).clamp(min, max.max(min));
+        return [left, right];
+    }
+    let cap = |i: usize| {
+        if active[i] {
+            total.saturating_sub(min)
+        } else {
+            max.max(min)
+        }
+    };
+    let lower = min.max(total.saturating_sub(cap(1)));
+    let upper = cap(0).min(total.saturating_sub(min));
+    if lower > upper {
+        return before;
+    }
+    let left = before[0].saturating_add(delta).clamp(lower, upper);
+    [left, total - left]
+}
+
+/// Physical pointer movement projected into the order of the path, also
+/// when visual columns flow right-to-left.
+pub(super) fn drag_delta(start: i32, now: i32, rtl: bool) -> i32 {
+    if rtl {
+        start.saturating_sub(now)
+    } else {
+        now.saturating_sub(start)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn auto_layout(
+        width: i32,
+        count: usize,
+        active: usize,
+        bounds: (i32, i32, i32),
+        scroll_bias: Option<usize>,
+    ) -> Layout {
+        layout(
+            Viewport {
+                width,
+                count,
+                active,
+                bounds,
+                scroll_bias,
+                frozen: None,
+            },
+            &[],
+        )
+    }
 
     #[test]
     fn inclusive_windows_ancestry_is_host_independent() {
@@ -284,21 +471,21 @@ mod tests {
     #[test]
     fn default_favors_child_with_nearest_ancestors() {
         assert_eq!(
-            layout(900, 8, 5, 200, 250, 320, None),
+            auto_layout(900, 8, 5, (200, 250, 320), None),
             Layout {
                 first: 3,
                 widths: vec![225; 4]
             }
         );
         assert_eq!(
-            layout(400, 8, 5, 200, 250, 320, None),
+            auto_layout(400, 8, 5, (200, 250, 320), None),
             Layout {
                 first: 5,
                 widths: vec![200; 2]
             }
         );
         assert_eq!(
-            layout(600, 8, 7, 200, 250, 320, None),
+            auto_layout(600, 8, 7, (200, 250, 320), None),
             Layout {
                 first: 5,
                 widths: vec![200; 3]
@@ -307,38 +494,50 @@ mod tests {
     }
 
     #[test]
-    fn measured_preference_affects_the_number_of_whole_columns() {
-        assert_eq!(layout(1000, 9, 5, 100, 250, 320, None).widths.len(), 4);
-        assert_eq!(layout(1000, 9, 5, 100, 350, 400, None).widths.len(), 3);
-        assert_eq!(layout(210, 9, 5, 100, 300, 400, None).widths, [105, 105]);
+    fn measured_preference_controls_readable_count_within_capacity() {
+        assert_eq!(
+            auto_layout(1000, 9, 5, (100, 250, 320), None).widths.len(),
+            4
+        );
+        assert_eq!(
+            auto_layout(1000, 9, 5, (100, 350, 400), None).widths.len(),
+            3
+        );
+        assert_eq!(
+            auto_layout(210, 9, 5, (100, 300, 400), None).widths,
+            [105, 105]
+        );
     }
 
     #[test]
     fn bias_is_bounded_and_preserves_the_active_list() {
-        assert_eq!(layout(600, 10, 5, 200, 250, 320, Some(0)).first, 3);
-        assert_eq!(layout(600, 10, 5, 200, 250, 320, Some(usize::MAX)).first, 5);
-        assert_eq!(layout(600, 10, 5, 200, 250, 320, Some(4)).first, 4);
+        assert_eq!(auto_layout(600, 10, 5, (200, 250, 320), Some(0)).first, 3);
+        assert_eq!(
+            auto_layout(600, 10, 5, (200, 250, 320), Some(usize::MAX)).first,
+            5
+        );
+        assert_eq!(auto_layout(600, 10, 5, (200, 250, 320), Some(4)).first, 4);
     }
 
     #[test]
     fn narrow_and_extreme_viewports_are_bounded() {
-        assert_eq!(layout(0, 10, 5, 200, 250, 320, None).widths, []);
+        assert_eq!(auto_layout(0, 10, 5, (200, 250, 320), None).widths, []);
         assert_eq!(
-            layout(20, 10, 5, 200, 250, 320, None),
+            auto_layout(20, 10, 5, (200, 250, 320), None),
             Layout {
                 first: 5,
                 widths: vec![20]
             }
         );
         assert_eq!(
-            layout(i32::MAX, usize::MAX, usize::MAX, 200, 250, 320, None),
+            auto_layout(i32::MAX, usize::MAX, usize::MAX, (200, 250, 320), None),
             Layout {
                 first: usize::MAX - 6,
-                widths: vec![320; 6]
+                widths: vec![320, 320, 320, 320, 320, i32::MAX - 1600]
             }
         );
         assert_eq!(
-            layout(i32::MAX, 3, 1, i32::MAX, 1, 1, None).widths,
+            auto_layout(i32::MAX, 3, 1, (i32::MAX, 1, 1), None).widths,
             [i32::MAX]
         );
     }
@@ -350,7 +549,7 @@ mod tests {
                 for width in -1..80 {
                     for min in [1, 7, 13] {
                         for bias in [None, Some(0), Some(active), Some(count)] {
-                            let l = layout(width, count, active, min, 17, 23, bias);
+                            let l = auto_layout(width, count, active, (min, 17, 23), bias);
                             if count == 0 || width <= 0 {
                                 assert!(l.widths.is_empty());
                                 continue;
@@ -359,9 +558,12 @@ mod tests {
                             assert!((1..=MAX_VISIBLE).contains(&n));
                             assert!(l.first <= active && active < l.first + n);
                             assert!(l.first + n <= count);
-                            assert!(l.widths.iter().all(|&w| w >= min.min(width) && w <= 23));
+                            assert!(
+                                l.widths.iter().enumerate().all(|(i, &w)| w >= min.min(width)
+                                    && (i == active - l.first || w <= 23))
+                            );
                             let sum = l.widths.iter().sum::<i32>();
-                            assert_eq!(sum, width.min(n as i32 * 23));
+                            assert_eq!(sum, width);
                             if bias.is_none() && active + 1 < count && n >= 2 {
                                 assert!(active + 1 < l.first + n);
                             }
@@ -370,5 +572,117 @@ mod tests {
                 }
             }
         }
+    }
+    #[test]
+    fn screenshot_short_route_fills_active_surface_without_stretching_passive() {
+        // 1180 px workspace, 6 px dividers, three existing path columns.
+        // The extra space beyond three readable maxima belongs to active.
+        let l = auto_layout(1186, 3, 2, (198, 266, 328), None);
+        assert_eq!(l.first, 0);
+        assert_eq!(l.widths, [328, 328, 530]);
+        assert_eq!(l.widths.iter().sum::<i32>() - 6, 1180);
+        // With deeper ancestry, the same client fits five readable columns.
+        let deep = auto_layout(1186, 10, 9, (198, 266, 328), None);
+        assert_eq!(deep.first, 5);
+        assert_eq!(deep.widths.len(), 5);
+        assert!(deep.widths.iter().all(|&w| (198..=328).contains(&w)));
+    }
+
+    #[test]
+    fn a_whole_additional_path_column_avoids_max_width_remainder() {
+        // Four columns' maxima cover 1000. Five whole columns fit the
+        // minima, so don't hand active an avoidable remainder.
+        let l = auto_layout(1100, 10, 9, (160, 250, 250), None);
+        assert_eq!(l.widths, [220; 5]);
+        assert_eq!(l.first, 5);
+    }
+
+    #[test]
+    fn manual_drag_freezes_count_and_passive_peers_and_active_absorbs_surplus() {
+        let view = Viewport {
+            width: 1186,
+            count: 3,
+            active: 2,
+            bounds: (198, 266, 328),
+            scroll_bias: None,
+            frozen: Some((0, 3)),
+        };
+        let before = layout(view, &[]);
+        let requested = drag_pair(
+            [before.widths[0], before.widths[1]],
+            [false; 2],
+            -100,
+            198,
+            328,
+            Some(before.widths[2] - 198),
+        );
+        assert_eq!(requested, [228, 328]);
+        let after = layout(view, &[Some(requested[0]), Some(requested[1]), None]);
+        assert_eq!(after.widths, [228, 328, 630]);
+        assert_eq!(drag_delta(100, 70, false), -30);
+        assert_eq!(drag_delta(100, 70, true), 30);
+        assert_eq!(
+            drag_pair([250, 250], [false, true], 2000, 198, 328, None),
+            [302, 198]
+        );
+        assert_eq!(
+            drag_pair([250, 250], [false, true], -2000, 198, 328, None),
+            [198, 302]
+        );
+        assert_eq!(
+            drag_pair([198, 198], [false, true], 100, 198, 328, None),
+            [198, 198]
+        );
+
+        let intents = [Some(300), Some(250), None];
+        let narrow = layout(Viewport { width: 600, ..view }, &intents);
+        assert_eq!(narrow.widths.iter().sum::<i32>(), 600);
+        assert!(narrow.first <= 2 && 2 < narrow.first + narrow.widths.len());
+        let restored = layout(view, &intents);
+        assert_eq!(restored.widths[0], 300);
+        assert_eq!(restored.widths[1], 250);
+    }
+
+    #[test]
+    fn capture_stamp_detects_every_owner_or_projection_change() {
+        let s = CaptureStamp {
+            tab: 7,
+            generation: 2,
+            listing: 9,
+            card_width: 1000,
+            dpi: 96,
+            bounds: (198, 328),
+            gap: 6,
+            rtl: false,
+        };
+        for changed in [
+            CaptureStamp { tab: 8, ..s },
+            CaptureStamp { generation: 3, ..s },
+            CaptureStamp { listing: 10, ..s },
+            CaptureStamp {
+                card_width: 999,
+                ..s
+            },
+            CaptureStamp { dpi: 120, ..s },
+            CaptureStamp {
+                bounds: (220, 360),
+                ..s
+            },
+            CaptureStamp { gap: 8, ..s },
+            CaptureStamp { rtl: true, ..s },
+        ] {
+            assert_ne!(s, changed);
+        }
+        let mut widths = ColumnWidths::default();
+        widths.set(r"C:\A", 240);
+        assert_eq!(widths.get(r"c:\A"), Some(240));
+        assert_eq!(widths.get(r"c:\a"), None);
+        for i in 0..MAX_ANCESTORS {
+            widths.set(&format!(r"C:\{i}"), 200);
+        }
+        assert_eq!(widths.0.len(), MAX_ANCESTORS);
+        assert!(widths.get(r"C:\A").is_none());
+        widths.remove(r"c:\0");
+        assert!(widths.get(r"C:\0").is_none());
     }
 }

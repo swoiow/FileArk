@@ -1308,6 +1308,20 @@ pub(crate) unsafe fn apply(app: *mut App) {
     ui::sync_view_buttons(app);
 }
 
+/// The existing listing and view only changed scale/font. Resource reconciliation
+/// invalidates a changed size or quota; keeping the same key preserves bitmaps,
+/// pending work and row identity. Navigation/view changes still use `apply`.
+pub(crate) unsafe fn apply_scale(app: *mut App) {
+    reconcile_images(app);
+    set_control_view(app);
+    let count = nav::source(app).map_or(0, |source| source.len());
+    if (*app).views.slots.len() != count {
+        reset(app, count);
+    }
+    let _ = InvalidateRect(Some((*app).list), None, true);
+    ui::sync_view_buttons(app);
+}
+
 /// Only the Win32 view/spacing; called for a newly created hidden control
 /// without setting up its bitmap resources.
 unsafe fn set_control_view(app: *mut App) {

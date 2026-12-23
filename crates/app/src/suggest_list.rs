@@ -52,8 +52,8 @@ pub(crate) struct Suggest {
     worker: Option<Worker>,
     acc: Option<access::Server>,
     row_h: i32,
-    /// The main window's DPI grown by the text size, when the list opened.
-    dpi: u32,
+    /// Independent geometry and text scale captured when the list opened.
+    scale: crate::layout::DpiScale,
     /// The arrows put a screen reader's focus on a row; typing hands it back to the box.
     on_row: bool,
     /// Where the pointer was when the list opened or last moved over it.
@@ -339,11 +339,9 @@ unsafe fn show(app: *mut App, edit: HWND, mut rows: Vec<Row>, keep: bool) {
     };
     let mut er = RECT::default();
     let _ = GetWindowRect(edit, &mut er);
-    let dpi = theme::text_dpi(match GetDpiForWindow((*app).hwnd) {
-        0 => 96,
-        d => d,
-    });
-    let row_h = row_height(popup, (*app).font, dpi);
+    let scale = theme::window_scale(GetDpiForWindow((*app).hwnd));
+    let dpi = scale.text_dpi();
+    let row_h = row_height(popup, (*app).font, scale.raw()).max(1);
     let work = crate::fit::work_area(&er);
     let fits = |room: i32| ((room - 2) / row_h).max(0) as usize;
     let (want, below, above) = (
@@ -366,7 +364,7 @@ unsafe fn show(app: *mut App, edit: HWND, mut rows: Vec<Row>, keep: bool) {
     let tab = tab_id(app);
     let text = window_text(edit);
     let s = &mut (*app).suggest;
-    (s.row_h, s.dpi, s.edit, s.tab, s.text, s.hot) = (row_h, dpi, edit, tab, text, None);
+    (s.row_h, s.scale, s.edit, s.tab, s.text, s.hot) = (row_h, scale, edit, tab, text, None);
     s.version += 1;
     // A list that opens under a resting pointer highlights nothing until it moves.
     let _ = GetCursorPos(&mut s.pointer);
@@ -645,7 +643,7 @@ unsafe fn paint(app: *mut App, hwnd: HWND) {
     SetBkMode(mem, TRANSPARENT);
     fill(mem, &rc, t.surface);
     let shown = s.list.visible();
-    let pad = sc(8, s.dpi);
+    let pad = sc(8, s.scale.raw());
     for i in shown.clone() {
         let row = row_rect(i - shown.start, cw, s.row_h);
         let selected = s.list.selected() == Some(i);
@@ -655,17 +653,23 @@ unsafe fn paint(app: *mut App, hwnd: HWND) {
             ..row
         };
         if selected {
-            theme::fill_round(mem, &inner, t.selection, theme::pill_radius(s.dpi));
+            theme::fill_round(mem, &inner, t.selection, theme::pill_radius(s.scale.raw()));
         } else if s.hot == Some(i) {
             if t.contrast.is_none() {
                 theme::fill_round(
                     mem,
                     &inner,
                     theme::blend(t.surface, t.text, 0.08),
-                    theme::pill_radius(s.dpi),
+                    theme::pill_radius(s.scale.raw()),
                 );
             }
-            theme::hot_outline(mem, &inner, t, theme::pill_radius(s.dpi), s.dpi);
+            theme::hot_outline(
+                mem,
+                &inner,
+                t,
+                theme::pill_radius(s.scale.raw()),
+                s.scale.raw(),
+            );
         }
         SetTextColor(
             mem,
@@ -697,7 +701,7 @@ unsafe fn paint(app: *mut App, hwnd: HWND) {
         fill(
             mem,
             &RECT {
-                left: cw - 1 - sc(3, s.dpi),
+                left: cw - 1 - sc(3, s.scale.raw()),
                 top,
                 right: cw - 1,
                 bottom,

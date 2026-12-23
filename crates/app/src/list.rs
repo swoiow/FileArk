@@ -3825,16 +3825,27 @@ unsafe fn draw_group(app: *mut App, p: &dual::PaneRef, cd: &NMLVCUSTOMDRAW) -> u
     SetTextColor(dc, COLORREF(t.secondary_text));
     if let Some(folded) = folded {
         let mut glyph = [crate::rtl::glyph(if folded { '\u{E76C}' } else { '\u{E70D}' }) as u16];
-        DrawTextW(
-            dc,
-            &mut glyph,
-            &mut RECT {
-                left: chevron.0,
-                right: chevron.1,
-                ..r
-            },
-            DT_SINGLELINE | DT_VCENTER | DT_CENTER | DT_NOPREFIX,
-        );
+        let mut bounds = RECT {
+            left: chevron.0,
+            right: chevron.1,
+            ..r
+        };
+        if t.contrast.is_some()
+            || !crate::line_icons::draw(
+                dc,
+                glyph[0] as u32,
+                &bounds,
+                12 * tdpi / 96,
+                t.secondary_text,
+            )
+        {
+            DrawTextW(
+                dc,
+                &mut glyph,
+                &mut bounds,
+                DT_SINGLELINE | DT_VCENTER | DT_CENTER | DT_NOPREFIX,
+            );
+        }
     }
     SelectObject(dc, old);
     let _ = DeleteObject(icons.into());
@@ -4560,6 +4571,17 @@ thread_local! {
     static UNDERLINE_FONT: Cell<(isize, isize)> = const { Cell::new((0, 0)) };
 }
 
+/// Derived fonts are owned by this UI thread. Invalidate before an old base font is deleted,
+/// not on a palette-only change: Windows can reuse its numeric HFONT value for a new recipe.
+pub(crate) unsafe fn invalidate_derived_fonts() {
+    for cell in [&HEADER_FONT, &UNDERLINE_FONT] {
+        let (_, owned) = cell.replace((0, 0));
+        if owned != 0 {
+            let _ = DeleteObject(HFONT(owned as *mut c_void).into());
+        }
+    }
+}
+
 /// The 600 weight copy of `font`, made once per font (the list's changes with the DPI, text size and theme).
 pub(crate) unsafe fn semibold(font: HFONT) -> HFONT {
     let (base, bold) = HEADER_FONT.get();
@@ -4577,6 +4599,9 @@ pub(crate) unsafe fn semibold(font: HFONT) -> HFONT {
     }
     lf.lfWeight = 600;
     let made = windows::Win32::Graphics::Gdi::CreateFontIndirectW(&lf);
+    if made.is_invalid() {
+        return font;
+    }
     if bold != 0 {
         let _ = DeleteObject(HFONT(bold as *mut c_void).into());
     }
@@ -5004,8 +5029,9 @@ pub(crate) unsafe extern "system" fn subclass(
             let up = GetMessagePos();
             let mut down = pt;
             let _ = ClientToScreen(hwnd, &mut down);
-            let dragged = (up as i16 as i32 - down.x).abs() > GetSystemMetrics(SM_CXDRAG)
-                || ((up >> 16) as i16 as i32 - down.y).abs() > GetSystemMetrics(SM_CYDRAG);
+            let dragged = (up as i16 as i32 - down.x).abs() > theme::system_metric(hwnd, SM_CXDRAG)
+                || ((up >> 16) as i16 as i32 - down.y).abs()
+                    > theme::system_metric(hwnd, SM_CYDRAG);
             if dragged {
                 return r;
             }
@@ -5223,12 +5249,22 @@ unsafe fn draw_header(app: *mut App, list: HWND, nm: &NMCUSTOMDRAW) -> u32 {
                     right: gl + slot - 4 * dpi / 96 * i32::from(right_aligned),
                     ..r
                 };
-                DrawTextW(
-                    nm.hdc,
-                    &mut glyph,
-                    &mut gr,
-                    DT_SINGLELINE | DT_VCENTER | DT_CENTER | DT_NOPREFIX,
-                );
+                if t.contrast.is_some()
+                    || !crate::line_icons::draw(
+                        nm.hdc,
+                        glyph[0] as u32,
+                        &gr,
+                        10 * dpi / 96,
+                        t.accent,
+                    )
+                {
+                    DrawTextW(
+                        nm.hdc,
+                        &mut glyph,
+                        &mut gr,
+                        DT_SINGLELINE | DT_VCENTER | DT_CENTER | DT_NOPREFIX,
+                    );
+                }
                 SelectObject(nm.hdc, old);
                 let _ = DeleteObject(font.into());
             }
@@ -5239,15 +5275,26 @@ unsafe fn draw_header(app: *mut App, list: HWND, nm: &NMCUSTOMDRAW) -> u32 {
                     left: (r.right - 20 * dpi / 96).max(r.left),
                     ..r
                 };
-                DrawTextW(
-                    nm.hdc,
-                    &mut [g as u16],
-                    &mut RECT {
-                        right: zone.right - 2 * dpi / 96,
-                        ..zone
-                    },
-                    DT_SINGLELINE | DT_VCENTER | DT_CENTER | DT_NOPREFIX,
-                );
+                let mut bounds = RECT {
+                    right: zone.right - 2 * dpi / 96,
+                    ..zone
+                };
+                let ink = if g == '\u{E71C}' && t.contrast.is_none() {
+                    t.accent
+                } else {
+                    t.secondary_text
+                };
+                SetTextColor(nm.hdc, COLORREF(ink));
+                if t.contrast.is_some()
+                    || !crate::line_icons::draw(nm.hdc, g as u32, &bounds, 10 * dpi / 96, ink)
+                {
+                    DrawTextW(
+                        nm.hdc,
+                        &mut [g as u16],
+                        &mut bounds,
+                        DT_SINGLELINE | DT_VCENTER | DT_CENTER | DT_NOPREFIX,
+                    );
+                }
                 SelectObject(nm.hdc, old);
                 let _ = DeleteObject(font.into());
             }

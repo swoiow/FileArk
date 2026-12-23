@@ -373,6 +373,7 @@ fn id(c: C) -> i32 {
     400 + c as i32
 }
 struct State {
+    scale: crate::layout::DpiScale,
     theme: Theme,
     font: HFONT,
     own_font: bool,
@@ -916,8 +917,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             }
             LRESULT(0)
         }
-        WM_DPICHANGED if st.ready => {
-            let frame = (wparam.0 & 0xffff) as u32;
+        WM_DPICHANGED | WM_SETTINGCHANGE if st.ready => {
+            let Some(scale) = theme::scale_event(&mut st.scale, hwnd, msg, wparam) else {
+                return DefWindowProcW(hwnd, msg, wparam, lparam);
+            };
+            let frame = scale.raw();
             let font = theme::ui_font(&st.theme, frame);
             if !font.is_invalid() {
                 for h in st.hs {
@@ -941,17 +945,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 ),
                 STYLE,
                 frame,
-                &*(lparam.0 as *const RECT),
+                &theme::scale_rect(hwnd, msg, lparam),
             );
-            let _ = SetWindowPos(
-                hwnd,
-                None,
-                r.left,
-                r.top,
-                r.right - r.left,
-                r.bottom - r.top,
-                SWP_NOZORDER | SWP_NOACTIVATE,
-            );
+            theme::apply_scale_rect(hwnd, r);
             LRESULT(0)
         }
         WM_ERASEBKGND => {
@@ -965,14 +961,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             let h = HWND(lparam.0 as *mut c_void);
             let field = msg != WM_CTLCOLORSTATIC || h == st.h(C::GroupName);
             SetTextColor(dc, COLORREF(st.theme.text));
-            SetBkColor(
-                dc,
-                COLORREF(if field {
-                    st.theme.background
-                } else {
-                    st.theme.surface
-                }),
-            );
+            SetBkColor(dc, COLORREF(st.theme.surface));
             LRESULT(if field { st.field.0 } else { st.bg.0 } as isize)
         }
         0x0400 => LRESULT((0x534b << 16) | id(C::Apply) as isize), // DM_GETDEFID
@@ -1055,11 +1044,12 @@ pub(crate) unsafe fn edit_settings(owner: HWND, t: &Theme) {
         HFONT(GetStockObject(DEFAULT_GUI_FONT).0)
     };
     let mut st = Box::new(State {
+        scale: theme::window_scale(frame),
         theme: t.clone(),
         font,
         own_font,
         bg: CreateSolidBrush(COLORREF(t.surface)),
-        field: CreateSolidBrush(COLORREF(t.background)),
+        field: CreateSolidBrush(COLORREF(t.surface)),
         hs: [HWND::default(); N],
         ready: false,
         laying_out: false,

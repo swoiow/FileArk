@@ -586,3 +586,33 @@ fn horizontal_name_spacing_uses_density_and_actual_centered_image() {
     assert_eq!(row_name_start(scrolled, 16, 4), 12);
     assert_eq!(spacing(1024, 13.0, 0, Density::Compact).nav_icon_gap, 6);
 }
+
+#[test]
+fn browser_drag_zones_use_the_exact_projected_gaps_in_both_directions() {
+    let card = Rect::from_edges(10, 20, 190, 240);
+    let pitches = [50, 64, 72]; // sum == client width + one 6px trailing gap
+    let ltr = browser_frames(card, &pitches, 6, false);
+    let rtl = browser_frames(card, &pitches, 6, true);
+    let lg = browser_dividers(&ltr);
+    let rg = browser_dividers(&rtl);
+    assert_eq!(lg.len(), 2);
+    assert_eq!(rg.len(), 2);
+    assert_eq!(ltr.first().unwrap().x, card.x);
+    assert_eq!(ltr.last().unwrap().right(), card.right());
+    assert_eq!(rtl.first().unwrap().right(), card.right());
+    assert_eq!(rtl.last().unwrap().x, card.x);
+    for (left, right) in lg.iter().zip(&rg) {
+        assert_eq!(left.w, 6);
+        assert_eq!(right.w, 6);
+        assert_eq!(left.right() + right.x, card.x + card.right());
+        assert_eq!(left.h, card.h);
+    }
+    for (i, gap) in lg.iter().enumerate() {
+        assert_eq!(ltr[i].right(), gap.x);
+        assert_eq!(gap.right(), ltr[i + 1].x);
+    }
+    for (i, gap) in rg.iter().enumerate() {
+        assert_eq!(rtl[i + 1].right(), gap.x);
+        assert_eq!(gap.right(), rtl[i].x);
+    }
+}

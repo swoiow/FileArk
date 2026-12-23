@@ -21,6 +21,8 @@ pub enum ArchiveError {
     PasswordMissing,
     /// The password known for the archive is not its password (forgotten, so the next try asks again).
     PasswordWrong,
+    /// The owner retired before the next member. Completed publications are preserved.
+    Cancelled,
     /// Anything else, as the message to show.
     Failed(String),
 }
@@ -30,6 +32,7 @@ impl std::fmt::Display for ArchiveError {
         match self {
             ArchiveError::PasswordMissing => f.write_str(crate::i18n::tr("err.password_missing")),
             ArchiveError::PasswordWrong => f.write_str(crate::i18n::tr("err.password_wrong")),
+            ArchiveError::Cancelled => f.write_str(crate::i18n::tr("err.archive_cancelled")),
             ArchiveError::Failed(text) => f.write_str(text),
         }
     }
@@ -685,11 +688,17 @@ fn extract_member(
 
 /// The password error, if any, before anything is written: the first encrypted member is test-decrypted (nothing
 /// lands on disk), so a missing or wrong password stops "Extract all" before the plain members before it are out.
-fn check_password(archive: &Path) -> Result<(), ArchiveError> {
+fn check_password(archive: &Path, stop: &dyn Fn() -> bool) -> Result<(), ArchiveError> {
+    if stop() {
+        return Err(ArchiveError::Cancelled);
+    }
     let fail = |e| rar_err(archive, e);
     let mut cur = with_archive(archive, |a| a.open_for_processing()).map_err(fail)?;
     first_volume(cur.volume_info())?;
     while let Some(h) = cur.read_header().map_err(fail)? {
+        if stop() {
+            return Err(ArchiveError::Cancelled);
+        }
         if h.entry().is_encrypted() && h.entry().is_file() {
             h.test().map_err(fail)?;
             return Ok(());
@@ -702,13 +711,24 @@ fn check_password(archive: &Path) -> Result<(), ArchiveError> {
 /// Extracts every ordinary member under `dest_dir`, one fresh stage per member. No user file or reusable
 /// extraction directory is handed to unrar. Refuse redirection records before extraction and publish only
 /// verified regular files with a no-replace rename. Each refused/conflicting member is counted.
-pub fn extract_all(archive: &Path, dest_dir: &Path) -> Result<(), ArchiveError> {
-    check_password(archive)?;
+/// `stop` is checked only at safe member boundaries; an active unrar call is not interrupted.
+pub fn extract_all(
+    archive: &Path,
+    dest_dir: &Path,
+    stop: &dyn Fn() -> bool,
+) -> Result<(), ArchiveError> {
+    check_password(archive, stop)?;
+    if stop() {
+        return Err(ArchiveError::Cancelled);
+    }
     let _root = directory_chain(dest_dir, dest_dir, true)?;
     let fail = |e| rar_err(archive, e);
     let mut cur = with_archive(archive, |a| a.open_for_processing()).map_err(fail)?;
     let mut kept = 0usize;
     while let Some(h) = cur.read_header().map_err(fail)? {
+        if stop() {
+            return Err(ArchiveError::Cancelled);
+        }
         let path = norm(&h.entry().filename);
         let refused = escapes(&path) || rewritten(&h.entry().filename) || h.entry().redir_type != 0;
         if refused {

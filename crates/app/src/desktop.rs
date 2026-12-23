@@ -40,10 +40,6 @@ use windows::Win32::System::Threading::{
     WaitForSingleObject,
 };
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
-use windows::Win32::UI::HiDpi::{
-    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
-    SetProcessDpiAwarenessContext,
-};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState,
     INPUT,
@@ -249,7 +245,7 @@ pub(crate) fn run() -> Result<()> {
         {
             return Ok(());
         }
-        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        crate::theme::enable_per_monitor_v2();
         let _com = ComInit::ole();
         let hinst = GetModuleHandleW(None)?.into();
         RegisterClassW(&WNDCLASSW {
@@ -293,8 +289,6 @@ fn hook_thread() {
     unsafe {
         let hinst = GetModuleHandleW(None).ok().map(Into::into);
         HOOK_THREAD.store(GetCurrentThreadId(), Ordering::SeqCst);
-        DRAG_X.store(GetSystemMetrics(SM_CXDRAG), Ordering::SeqCst);
-        DRAG_Y.store(GetSystemMetrics(SM_CYDRAG), Ordering::SeqCst);
         let Ok(mouse) = SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_hook), hinst, 0) else {
             return;
         };
@@ -362,6 +356,15 @@ unsafe extern "system" fn mouse_hook(code: i32, wparam: WPARAM, lparam: LPARAM) 
                 if desktop::is_desktop_list(h) {
                     LIST.store(h.0 as isize, Ordering::SeqCst);
                     PRESS.store(pack(m.pt), Ordering::SeqCst);
+                    let dpi = crate::theme::point_dpi(m.pt, h);
+                    DRAG_X.store(
+                        windows::Win32::UI::HiDpi::GetSystemMetricsForDpi(SM_CXDRAG, dpi),
+                        Ordering::SeqCst,
+                    );
+                    DRAG_Y.store(
+                        windows::Win32::UI::HiDpi::GetSystemMetricsForDpi(SM_CYDRAG, dpi),
+                        Ordering::SeqCst,
+                    );
                     Some(Event::PressOnList)
                 } else {
                     // A press elsewhere ends one whose release never reached the hook.

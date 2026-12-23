@@ -185,7 +185,8 @@ pub(crate) unsafe fn fileark_menu(
             } else {
                 ("cmd.pin", "menu.more.pin_home", 0x3012)
             };
-            entries.push((key, Entry::new(id, tr(label), 0xE718)));
+            let glyph = if id == 0x3011 { 0xE77A } else { 0xE718 };
+            entries.push((key, Entry::new(id, tr(label), glyph)));
         }
         entries.push(("-", Entry::sep()));
         entries.push((

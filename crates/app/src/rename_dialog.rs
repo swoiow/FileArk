@@ -119,6 +119,7 @@ fn layout(cw: i32, ch: i32, dpi: i32) -> Layout {
 }
 
 struct State {
+    scale: crate::layout::DpiScale,
     theme: Theme,
     fonts: Fonts,
     bg: HBRUSH,
@@ -379,8 +380,8 @@ unsafe fn create_children(hwnd: HWND, st: &mut State) {
         );
     }
     for (msg, c) in [
-        (LVM_SETBKCOLOR, t.background),
-        (LVM_SETTEXTBKCOLOR, t.background),
+        (LVM_SETBKCOLOR, t.surface),
+        (LVM_SETTEXTBKCOLOR, t.surface),
         (LVM_SETTEXTCOLOR, t.text),
     ] {
         SendMessageW(st.list, msg, Some(WPARAM(0)), Some(LPARAM(c as isize)));
@@ -497,7 +498,7 @@ unsafe fn place(hwnd: HWND, st: &State) {
         mv(h, r);
     }
     // Old and new names share most of the width; the problem column takes the rest.
-    let w = l.list.2 - GetSystemMetrics(SM_CXVSCROLL) - 4;
+    let w = l.list.2 - theme::system_metric(hwnd, SM_CXVSCROLL) - 4;
     for (i, part) in [(0, 35), (1, 35), (2, 30)] {
         SendMessageW(
             st.list,
@@ -629,8 +630,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             LRESULT(0)
         }
         // Moved to a monitor of another scale: fonts for it, sized for it inside its work area (WM_SIZE lays out).
-        WM_DPICHANGED => {
-            let frame_dpi = (wparam.0 & 0xFFFF) as u32;
+        WM_DPICHANGED | WM_SETTINGCHANGE => {
+            let Some(scale) = theme::scale_event(&mut st.scale, hwnd, msg, wparam) else {
+                return DefWindowProcW(hwnd, msg, wparam, lparam);
+            };
+            let frame_dpi = scale.raw();
             let fonts = Fonts {
                 ui: theme::ui_font(&st.theme, frame_dpi),
                 glyphs: theme::icon_font(theme::text_dpi(frame_dpi), 16),
@@ -651,17 +655,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 (CLIENT.0 * dpi / 96, CLIENT.1 * dpi / 96),
                 STYLE,
                 frame_dpi,
-                &*(lparam.0 as *const RECT),
+                &theme::scale_rect(hwnd, msg, lparam),
             );
-            let _ = SetWindowPos(
-                hwnd,
-                None,
-                r.left,
-                r.top,
-                r.right - r.left,
-                r.bottom - r.top,
-                SWP_NOZORDER | SWP_NOACTIVATE,
-            );
+            theme::apply_scale_rect(hwnd, r);
             let _ = InvalidateRect(Some(hwnd), None, true);
             LRESULT(0)
         }
@@ -670,7 +666,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             let mut rc = RECT::default();
             let _ = GetClientRect(hwnd, &mut rc);
             FillRect(dc, &rc, st.bg);
-            let radius = theme::chrome_radius(dpi_of(hwnd) as u32);
+            let radius = theme::chrome_radius(GetDpiForWindow(hwnd));
             for (x, y, w, h) in layout_of(hwnd, st).fields {
                 let field = RECT {
                     left: x,
@@ -678,13 +674,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     right: x + w,
                     bottom: y + h,
                 };
-                theme::fill_round(dc, &field, st.theme.background, radius);
+                theme::fill_round(dc, &field, st.theme.surface, radius);
                 theme::field_outline(
                     dc,
                     hwnd,
                     &field,
                     &st.theme,
-                    st.theme.background,
+                    st.theme.surface,
                     radius,
                     GetDpiForWindow(hwnd),
                 );
@@ -704,14 +700,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     st.theme.secondary_text
                 }),
             );
-            SetBkColor(
-                hdc,
-                COLORREF(if in_field {
-                    st.theme.background
-                } else {
-                    st.theme.surface
-                }),
-            );
+            SetBkColor(hdc, COLORREF(st.theme.surface));
             LRESULT(if in_field { st.field.0 } else { st.bg.0 } as isize)
         }
         WM_DRAWITEM => {
@@ -847,13 +836,14 @@ pub(crate) fn run(
         };
         let (items, taken) = read(items);
         let mut st = Box::new(State {
+            scale: theme::window_scale(frame_dpi),
             theme: t.clone(),
             fonts: Fonts {
                 ui,
                 glyphs: theme::icon_font(theme::text_dpi(frame_dpi), 16),
             },
             bg: CreateSolidBrush(COLORREF(t.surface)),
-            field: CreateSolidBrush(COLORREF(t.background)),
+            field: CreateSolidBrush(COLORREF(t.surface)),
             labels: Vec::new(),
             edits: Vec::new(),
             hint: HWND::default(),

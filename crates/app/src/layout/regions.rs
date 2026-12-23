@@ -136,7 +136,10 @@ pub(crate) fn solve(input: &Input) -> Solution {
     let (main_min, with_inspector_min) = if input.hierarchy_view {
         let (column_min, _, _) = browser_column_bounds(f);
         let pad = 2 * s.content_pad;
-        (2 * column_min + pad + 1, 3 * column_min + pad + 2)
+        (
+            2 * column_min + pad + BROWSER_DIVIDER_DIP,
+            3 * column_min + pad + 2 * BROWSER_DIVIDER_DIP,
+        )
     } else {
         (main_min, main_min)
     };

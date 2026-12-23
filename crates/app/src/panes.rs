@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use rexplorer_core::i18n::{tr, trf, trn};
 use rexplorer_core::tree::{self, TreePane};
-use windows::Win32::Graphics::Gdi::ScreenToClient;
+use windows::Win32::Graphics::Gdi::MapWindowPoints;
 use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::UI::Shell::{
     FDTF_SHORTDATE,
@@ -54,6 +54,8 @@ pub(crate) enum Split {
     Preview,
     /// Between the two lists of dual pane.
     Dual,
+    /// Between adjacent visible hierarchy columns.
+    Column(usize),
 }
 
 #[derive(Default)]
@@ -73,6 +75,7 @@ pub(crate) struct Panes {
     /// captured plan and coalesce into the existing relayout timer.
     pub layout_active: bool,
     pub layout_pending: bool,
+    pub applied_metrics: crate::layout::AppliedMetrics,
     /// The left region currently solves as an overlay (window too narrow to dock).
     pub left_overlay: bool,
     /// One transient drawer at a time; persistent pane preferences remain in Session.
@@ -1035,7 +1038,7 @@ pub(crate) unsafe fn on_sidebar_rows(app: *mut App, rows: Box<SidebarRows>) {
 }
 
 const SIDE_OPEN: usize = 1;
-const SIDE_TAB: usize = 2;
+pub(crate) const SIDE_TAB: usize = 2;
 const SIDE_WINDOW: usize = 3;
 const SIDE_PIN: usize = 4;
 const SIDE_REMOVE: usize = 5;
@@ -1045,7 +1048,7 @@ const SIDE_REMOVE: usize = 5;
 fn side_menu(kind: &Kind) -> (Vec<Entry>, Vec<&'static str>) {
     let mut own = vec![
         Entry::new(SIDE_OPEN, tr("tb.action_open"), 0xE8E5),
-        Entry::new(SIDE_TAB, tr("side.open_tab"), 0),
+        Entry::new(SIDE_TAB, tr("side.open_tab"), 0xE8A7),
         Entry::new(SIDE_WINDOW, tr("side.open_window"), 0xE8A7),
     ];
     let mut hide = vec![
@@ -1571,16 +1574,38 @@ unsafe fn split_at(app: *mut App, x: i32, y: i32) -> Option<Split> {
     } else if crate::dual::on(app).is_some_and(|d| hit(&d.split, x, y)) {
         Some(Split::Dual)
     } else {
-        None
+        crate::column_browser::divider_at(app, x, y).map(Split::Column)
     }
+}
+
+/// Splitter hit zones already belong to the workspace plan. Paint just
+/// their central separator, leaving the wider resize target unchanged.
+pub(crate) unsafe fn paint_dividers(
+    app: *mut App,
+    dc: windows::Win32::Graphics::Gdi::HDC,
+    dpi: u32,
+) {
+    let a = &*app;
+    let t = &a.theme;
+    for gap in [a.panes.split_tree, a.panes.split_preview] {
+        theme::paint_divider(dc, gap, true, t, dpi);
+    }
+    if let Some(d) = a.dual.as_ref().filter(|d| d.on) {
+        let r = d.split;
+        theme::paint_divider(dc, r, r.bottom - r.top >= r.right - r.left, t, dpi);
+    }
+    crate::column_browser::paint_dividers(app, dc, dpi);
 }
 
 /// WM_SETCURSOR over the main window's own client area: the resize cursor on a splitter.
 pub(crate) unsafe fn on_set_cursor(app: *mut App) -> bool {
     let mut pt = POINT::default();
     let _ = GetCursorPos(&mut pt);
-    let _ = ScreenToClient((*app).hwnd, &mut pt);
-    if let Some(s) = split_at(app, pt.x, pt.y) {
+    // MapWindowPoints honors mirrored (WS_EX_LAYOUTRTL) client coordinates,
+    // unlike ScreenToClient. Mouse LPARAM and projected hit rects use this
+    // same coordinate space.
+    let _ = MapWindowPoints(None, Some((*app).hwnd), std::slice::from_mut(&mut pt));
+    if let Some(s) = (*app).panes.drag.or_else(|| split_at(app, pt.x, pt.y)) {
         let across = matches!(s, Split::Dual)
             && crate::dual::on(app)
                 .is_some_and(|d| d.split.bottom - d.split.top < d.split.right - d.split.left);
@@ -1599,15 +1624,39 @@ fn point(lparam: LPARAM) -> (i32, i32) {
 pub(crate) unsafe fn on_button_down(app: *mut App, lparam: LPARAM) {
     let (x, y) = point(lparam);
     if let Some(s) = split_at(app, x, y) {
+        if let Split::Column(i) = s
+            && !crate::column_browser::begin_resize(app, i, x)
+        {
+            return;
+        }
         (*app).panes.drag = Some(s);
         SetCapture((*app).hwnd);
     }
 }
 
-pub(crate) unsafe fn on_mouse_move(app: *mut App, lparam: LPARAM) {
-    let a = &mut *app;
-    let Some(split) = a.panes.drag else { return };
+pub(crate) unsafe fn on_button_double_click(app: *mut App, lparam: LPARAM) {
     let (x, y) = point(lparam);
+    if let Some(Split::Column(i)) = split_at(app, x, y)
+        && crate::column_browser::reset_widths(app, i)
+    {
+        ui::layout(app);
+    }
+}
+
+pub(crate) unsafe fn on_mouse_move(app: *mut App, lparam: LPARAM) {
+    let Some(split) = (*app).panes.drag else {
+        return;
+    };
+    let (x, y) = point(lparam);
+    if matches!(split, Split::Column(_)) {
+        match crate::column_browser::resize_to(app, x) {
+            Some(true) => ui::layout(app),
+            Some(false) => {}
+            None => cancel_column_drag(app),
+        }
+        return;
+    }
+    let a = &mut *app;
     let dpi = GetDpiForWindow(a.hwnd) as i32;
     let mut rc = RECT::default();
     let _ = GetClientRect(a.hwnd, &mut rc);
@@ -1622,17 +1671,43 @@ pub(crate) unsafe fn on_mouse_move(app: *mut App, lparam: LPARAM) {
         }
         Split::Preview => a.session.preview_width = clamp_width((rc.right - x) * 96 / dpi),
         Split::Dual => crate::dual::drag_to(app, x, y),
+        Split::Column(_) => unreachable!(),
     }
     ui::layout(app);
 }
 
-/// WM_LBUTTONUP and WM_CAPTURECHANGED end a drag; the new width goes to the session.
+/// End only the transient column capture when its tab/path/geometry changes.
+pub(crate) unsafe fn cancel_column_drag(app: *mut App) {
+    if matches!((*app).panes.drag, Some(Split::Column(_))) {
+        finish_drag(app, false);
+    } else {
+        crate::column_browser::end_resize(app);
+    }
+}
+
+/// WM_LBUTTONUP and WM_CAPTURECHANGED end a drag. Only traditional pane
+/// preferences are persisted; hierarchy widths are tab-local intent.
 pub(crate) unsafe fn end_drag(app: *mut App) {
-    if (*app).panes.drag.take().is_some() {
+    finish_drag(app, true);
+}
+
+unsafe fn finish_drag(app: *mut App, reconcile: bool) {
+    if let Some(split) = (*app).panes.drag.take() {
+        if matches!(split, Split::Column(_)) {
+            crate::column_browser::end_resize(app);
+        }
         if GetCapture() == (*app).hwnd {
             let _ = ReleaseCapture();
         }
-        nav::session_changed(app);
+        if matches!(split, Split::Column(_)) {
+            if reconcile {
+                // Drop capture-only frozen pitches exactly once, outside
+                // the synchronous ReleaseCapture/WM_CAPTURECHANGED chain.
+                SetTimer(Some((*app).hwnd), crate::TIMER_RELAYOUT, 1, None);
+            }
+        } else {
+            nav::session_changed(app);
+        }
     }
 }
 

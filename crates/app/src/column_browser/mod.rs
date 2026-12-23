@@ -1,6 +1,8 @@
 //! Column workspace: one authoritative native file list, read-only previews for
 //! adjacent directories. Promoting a column uses nav's existing load/history.
 mod model;
+pub(crate) use model::ColumnWidths;
+use model::same_path;
 mod native;
 mod scan;
 
@@ -91,6 +93,36 @@ struct PendingMenu {
     expires: Instant,
 }
 
+/// One projected viewport, shared by divider paint, hit-testing and
+/// the resize gesture. Pitches include their trailing separator.
+struct Projection {
+    first: usize,
+    widths: Vec<i32>,
+    dividers: Vec<crate::layout::Rect>,
+    card_width: i32,
+    dpi: u32,
+    min: i32,
+    max: i32,
+    gap: i32,
+    rtl: bool,
+}
+
+struct Resize {
+    // Keep the captured allocation alive; its pointer cannot be reused.
+    _tab: Arc<AtomicU64>,
+    stamp: model::CaptureStamp,
+    first: usize,
+    visible: usize,
+    divider: usize,
+    paths: [String; 2],
+    previous: [Option<i32>; 2],
+    initial: [i32; 2],
+    frozen_widths: Vec<i32>,
+    outside_active_room: Option<i32>,
+    active: [bool; 2],
+    start_x: i32,
+}
+
 #[derive(Default)]
 pub(crate) struct State {
     key: Option<Key>,
@@ -108,14 +140,8 @@ pub(crate) struct State {
     laying_out: bool,
     recomputing: bool,
     pending_menu: Option<PendingMenu>,
-}
-
-fn same_path(a: &str, b: &str) -> bool {
-    // Paths below a drive root can be case-sensitive. Do not conflate them.
-    match (a.as_bytes().first(), b.as_bytes().first()) {
-        (Some(a0), Some(b0)) => a0.eq_ignore_ascii_case(b0) && a.get(1..) == b.get(1..),
-        _ => a == b,
-    }
+    projected: Option<Projection>,
+    resize: Option<Resize>,
 }
 
 fn child_of(parent: &str, child: &str) -> bool {
@@ -228,6 +254,7 @@ unsafe fn arm_poll(app: *mut App, delay: u32) {
 }
 
 unsafe fn clear(app: *mut App) {
+    crate::panes::cancel_column_drag(app);
     stop_poll(app);
     {
         let s = &mut (*app).column_browser;
@@ -239,6 +266,8 @@ unsafe fn clear(app: *mut App) {
         s.first = 0;
         s.visible = 0;
         s.bias = None;
+        s.projected = None;
+        s.resize = None;
     }
     native::Native::hide(native_ptr(app));
 }
@@ -387,6 +416,8 @@ impl State {
     /// Keep only matching bounded previews across one listing's selection
     /// changes. A reload/navigation/options change retires the old epoch.
     fn set_key(&mut self, key: Key) {
+        self.projected = None;
+        self.resize = None;
         let same_listing = self.key.as_ref().is_some_and(|old| {
             old.listing == key.listing && old.path == key.path && old.options == key.options
         });
@@ -534,6 +565,7 @@ pub(crate) unsafe fn on_timer(app: *mut App) {
     };
     (*app).column_browser.child_dirty = false;
     if (*app).column_browser.key.as_ref() != Some(&key) {
+        crate::panes::cancel_column_drag(app);
         (*app).column_browser.set_key(key);
         crate::ui::layout(app);
     }
@@ -553,6 +585,8 @@ pub(crate) unsafe fn place(app: *mut App, card: RECT, metrics: crate::layout::Me
         return card;
     }
     let Some((listing, path)) = current_location(app).filter(|_| ready(app)) else {
+        (*app).column_browser.projected = None;
+        crate::panes::cancel_column_drag(app);
         native::Native::hide(native_ptr(app));
         return card;
     };
@@ -562,25 +596,77 @@ pub(crate) unsafe fn place(app: *mut App, card: RECT, metrics: crate::layout::Me
         .as_ref()
         .is_some_and(|k| k.listing == listing && k.path == path)
     {
+        (*app).column_browser.projected = None;
+        crate::panes::cancel_column_drag(app);
         native::Native::hide(native_ptr(app));
         schedule(app);
         return card;
     }
     let (min, pref, max, gap) = crate::layout::browser_constraints(metrics);
     let width = (card.right - card.left).max(0);
+    let rtl = rexplorer_core::i18n::is_rtl();
+    let (manual, frozen) = {
+        let a = &*app;
+        let s = &a.column_browser;
+        let tab = a.tabs.get(a.active);
+        let scale = crate::layout::DpiScale::new(metrics.dpi, 100);
+        let mut manual = s
+            .columns
+            .iter()
+            .map(|c| {
+                tab.and_then(|t| t.column_widths.get(&c.path))
+                    .map(|dip| scale.geometry_round(dip).saturating_add(gap))
+            })
+            .collect::<Vec<_>>();
+        let frozen = s.resize.as_ref().filter(|r| {
+            tab.is_some_and(|t| {
+                r.stamp
+                    == model::CaptureStamp {
+                        tab: Arc::as_ptr(&t.latest) as usize,
+                        generation: t.latest.load(Ordering::Relaxed),
+                        listing,
+                        card_width: width,
+                        dpi: metrics.dpi,
+                        bounds: (min, max),
+                        gap,
+                        rtl,
+                    }
+            })
+        });
+        if let Some(r) = frozen {
+            // Freeze the other passive pitches only during capture: moving
+            // one boundary must not shift unrelated upstream ancestors.
+            for (j, &pitch) in r.frozen_widths.iter().enumerate() {
+                let i = r.first + j;
+                if let Some(intent) = manual.get_mut(i) {
+                    if i == s.active && r.outside_active_room.is_some() {
+                        // Active owns the residual after the requested pair.
+                        *intent = None;
+                    } else if j != r.divider && j != r.divider + 1 && i != s.active {
+                        *intent = Some(pitch.min(max));
+                    }
+                }
+            }
+        }
+        (manual, frozen.map(|r| (r.first, r.visible)))
+    };
+    if frozen.is_none() && (*app).column_browser.resize.is_some() {
+        crate::panes::cancel_column_drag(app);
+    }
     let (active, cols) = {
         let s = &mut (*app).column_browser;
-        // All model widths include one trailing separator; give back the
-        // final separator at the workspace edge. Actual column widths
-        // remain at their semantic floor whenever multiple columns fit.
+        // Pitches include one trailing separator; the last separator is
+        // returned to the usable workspace. Explicit widths stay DIP intents.
         let l = model::layout(
-            width.saturating_add(gap),
-            s.columns.len(),
-            s.active,
-            min,
-            pref,
-            max,
-            s.bias,
+            model::Viewport {
+                width: width.saturating_add(gap),
+                count: s.columns.len(),
+                active: s.active,
+                bounds: (min, pref, max),
+                scroll_bias: s.bias,
+                frozen,
+            },
+            &manual,
         );
         s.first = l.first;
         s.visible = l.widths.len();
@@ -592,13 +678,23 @@ pub(crate) unsafe fn place(app: *mut App, card: RECT, metrics: crate::layout::Me
             }
         }
         s.retire_obsolete(true);
-        let rtl = rexplorer_core::i18n::is_rtl();
         let frames = crate::layout::browser_frames(
             crate::layout::Rect::from_edges(card.left, card.top, card.right, card.bottom),
             &l.widths,
             gap,
             rtl,
         );
+        s.projected = Some(Projection {
+            first: l.first,
+            widths: l.widths,
+            dividers: crate::layout::browser_dividers(&frames),
+            card_width: width,
+            dpi: metrics.dpi,
+            min,
+            max,
+            gap,
+            rtl,
+        });
         let mut active = card;
         let mut passive = Vec::new();
         for (offset, frame) in frames.into_iter().enumerate() {
@@ -630,10 +726,214 @@ pub(crate) unsafe fn place(app: *mut App, card: RECT, metrics: crate::layout::Me
     let theme = (*app).theme.clone();
     (*app).column_browser.laying_out = true;
     let row_height = crate::views::active_row_px(app);
+    let passive_count = cols.len();
     native::Native::sync(native_ptr(app), parent, cols, font, &theme, row_height);
     (*app).column_browser.laying_out = false;
+    // Allocation failure is not a partial viewport. If a passive HWND
+    // couldn't be created, fall back to one usable active list for this pass.
+    if (*app).column_browser.native.visible_frames().len() != passive_count {
+        crate::panes::cancel_column_drag(app);
+        native::Native::hide(native_ptr(app));
+        let s = &mut (*app).column_browser;
+        s.projected = None;
+        s.first = s.active;
+        s.visible = 1;
+        s.retire_obsolete(true);
+        return card;
+    }
     start_next(app);
     active
+}
+
+/// Paint the one actual set of inter-column gap rectangles. Divider hit
+/// testing below consumes these same rectangles (logical order, also RTL).
+pub(crate) unsafe fn paint_dividers(
+    app: *mut App,
+    dc: windows::Win32::Graphics::Gdi::HDC,
+    dpi: u32,
+) {
+    let a = &*app;
+    if let Some(p) = &a.column_browser.projected {
+        for &gap in &p.dividers {
+            crate::theme::paint_divider(dc, crate::ui::native_rect(gap), true, &a.theme, dpi);
+        }
+    }
+}
+
+pub(crate) unsafe fn divider_at(app: *mut App, x: i32, y: i32) -> Option<usize> {
+    let a = &*app;
+    let s = &a.column_browser;
+    let tab = a.tabs.get(a.active)?;
+    if !tab.column_browser
+        || tab.loading.is_some()
+        || tab.column_transition.is_some()
+        || s.laying_out
+        || s.recomputing
+        || !matches!(tab.source.as_ref(), Some(Source::Shell(l)) if s.key.as_ref().is_some_and(|k| k.listing == l.id))
+    {
+        return None;
+    }
+    let p = s.projected.as_ref()?;
+    p.dividers
+        .iter()
+        .position(|r| x >= r.x && x < r.right() && y >= r.y && y < r.bottom())
+}
+
+/// Capture a divider's original widths and stable tab/listing/route. No
+/// list receives a synthetic press, so a resize can never promote a folder
+/// or start a file drag.
+pub(crate) unsafe fn begin_resize(app: *mut App, divider: usize, x: i32) -> bool {
+    if !ready(app) {
+        return false;
+    }
+    let a = &mut *app;
+    let s = &mut a.column_browser;
+    let Some(p) = s.projected.as_ref() else {
+        return false;
+    };
+    let Some(key) = s.key.as_ref() else {
+        return false;
+    };
+    let Some(tab) = a.tabs.get(a.active) else {
+        return false;
+    };
+    if !matches!(tab.source.as_ref(), Some(Source::Shell(l)) if l.id == key.listing) {
+        return false;
+    }
+    let Some(&left) = p.widths.get(divider) else {
+        return false;
+    };
+    let Some(&right) = p.widths.get(divider + 1) else {
+        return false;
+    };
+    let i = p.first + divider;
+    let Some(l) = s.columns.get(i) else {
+        return false;
+    };
+    let Some(r) = s.columns.get(i + 1) else {
+        return false;
+    };
+    s.resize = Some(Resize {
+        _tab: tab.latest.clone(),
+        stamp: model::CaptureStamp {
+            tab: Arc::as_ptr(&tab.latest) as usize,
+            generation: tab.latest.load(Ordering::Relaxed),
+            listing: key.listing,
+            card_width: p.card_width,
+            dpi: p.dpi,
+            bounds: (p.min, p.max),
+            gap: p.gap,
+            rtl: p.rtl,
+        },
+        first: p.first,
+        visible: p.widths.len(),
+        divider,
+        previous: [tab.column_widths.get(&l.path), tab.column_widths.get(&r.path)],
+        paths: [l.path.clone(), r.path.clone()],
+        initial: [left, right],
+        frozen_widths: p.widths.clone(),
+        outside_active_room: (i != s.active && i + 1 != s.active)
+            .then(|| p.widths[s.active - p.first].saturating_sub(p.min)),
+        active: [i == s.active, i + 1 == s.active],
+        start_x: x,
+    });
+    true
+}
+
+/// Apply a bounded pair width adjustment, preserving the captured interval
+/// and other passive slots during the gesture. Only requested DIP reading widths
+/// enter the tab (never extra elastic active-surface width or physical px).
+/// None means the capture is no longer valid; Some says whether intent changed.
+pub(crate) unsafe fn resize_to(app: *mut App, x: i32) -> Option<bool> {
+    let a = &mut *app;
+    let s = &a.column_browser;
+    let r = s.resize.as_ref()?;
+    let tab = a.tabs.get_mut(a.active)?;
+    let p = s.projected.as_ref()?;
+    let i = p.first + r.divider;
+    let stamp = model::CaptureStamp {
+        tab: Arc::as_ptr(&tab.latest) as usize,
+        generation: tab.latest.load(Ordering::Relaxed),
+        listing: s.key.as_ref()?.listing,
+        card_width: p.card_width,
+        dpi: p.dpi,
+        bounds: (p.min, p.max),
+        gap: p.gap,
+        rtl: p.rtl,
+    };
+    if !tab.column_browser
+        || tab.loading.is_some()
+        || r.stamp != stamp
+        || !matches!(tab.source.as_ref(), Some(Source::Shell(l)) if l.id == stamp.listing)
+        || p.first != r.first
+        || p.widths.len() != r.visible
+        || s.columns.get(i).is_none_or(|c| c.path != r.paths[0])
+        || s.columns.get(i + 1).is_none_or(|c| c.path != r.paths[1])
+    {
+        return None;
+    }
+    let widths = model::drag_pair(
+        r.initial,
+        r.active,
+        model::drag_delta(r.start_x, x, stamp.rtl),
+        stamp.bounds.0,
+        stamp.bounds.1,
+        r.outside_active_room,
+    );
+    // Returning to the press location (or clamping on an immovable divider)
+    // restores Auto/explicit identity rather than storing a spurious manual.
+    let desired = if widths == r.initial {
+        r.previous
+    } else {
+        widths.map(|pitch| {
+            let px = (pitch.min(stamp.bounds.1) - stamp.gap).max(1);
+            let dpi = i64::from(stamp.dpi.max(1));
+            Some(((i64::from(px) * 96 + dpi / 2) / dpi) as i32)
+        })
+    };
+    let mut changed = false;
+    for (path, width) in r.paths.iter().zip(desired) {
+        if tab.column_widths.get(path) != width {
+            changed = true;
+            if let Some(dip) = width {
+                tab.column_widths.set(path, dip);
+            } else {
+                tab.column_widths.remove(path);
+            }
+        }
+    }
+    Some(changed)
+}
+
+pub(crate) unsafe fn end_resize(app: *mut App) {
+    (*app).column_browser.resize = None;
+}
+
+/// Double click a divider to return its adjacent columns to Auto.
+pub(crate) unsafe fn reset_widths(app: *mut App, divider: usize) -> bool {
+    if !ready(app) {
+        return false;
+    }
+    let a = &mut *app;
+    let s = &a.column_browser;
+    let Some(p) = s.projected.as_ref() else {
+        return false;
+    };
+    if divider >= p.dividers.len() {
+        return false;
+    }
+    let Some(tab) = a.tabs.get_mut(a.active) else {
+        return false;
+    };
+    if !matches!(tab.source.as_ref(), Some(Source::Shell(l)) if s.key.as_ref().is_some_and(|k| k.listing == l.id))
+    {
+        return false;
+    }
+    let i = p.first + divider;
+    for c in s.columns.iter().skip(i).take(2) {
+        tab.column_widths.remove(&c.path);
+    }
+    true
 }
 
 unsafe fn rebuild_list(app: *mut App) {
@@ -854,6 +1154,9 @@ pub(crate) unsafe fn scroll(app: *mut App, towards_end: bool) -> bool {
         return false;
     }
     let s = &mut (*app).column_browser;
+    if s.resize.is_some() {
+        return true;
+    }
     if s.visible == 0 || s.columns.is_empty() {
         return true;
     }

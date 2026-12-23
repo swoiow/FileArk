@@ -94,9 +94,9 @@ pub const HM_SELECT_NAMED: u32 = WM_APP + 0x53;
 /// it is empty or "Stored locally"; wparam 0xFFFF: the table below its header; -1 past the last tile. Client
 /// coordinates packed as four i16: left | top << 16 | right << 32 | bottom << 48.
 pub const HM_RECT: u32 = WM_APP + 0x54;
-/// wparam = generation << 32 | slot, lparam = HBITMAP (ours once received).
+/// Mailbox notification; the generation includes content and icon pixel dimensions.
 const HM_ICON: u32 = WM_APP + 0x50;
-/// The icons HM_ICON announces: (listing generation, slot, bitmap the receiver owns).
+/// The icons HM_ICON announces: (resource generation, slot, bitmap the receiver owns).
 static ICONS: crate::mailbox::Mailbox<(u64, usize, HBITMAP)> = crate::mailbox::Mailbox::new();
 /// Coalesces the repaints HM_ICON asks for.
 const ICON_TIMER: usize = 1;
@@ -768,7 +768,8 @@ fn from_pills(n: usize, tiles: usize, per_row: usize, key: VIRTUAL_KEY) -> Optio
 // ---- window -------------------------------------------------------------------------------------------
 
 struct Fonts {
-    dpi: u32,
+    /// Raw monitor DPI and independent Windows text scale; glyphs depend on raw DPI.
+    scale: (u32, u32),
     title: HFONT,
     bold: HFONT,
     glyph: HFONT,
@@ -782,7 +783,11 @@ impl Fonts {
                 let _ = unsafe { DeleteObject(f.into()) };
             }
         }
-        self.dpi = 0;
+        self.scale = (0, 0);
+        self.title = HFONT::default();
+        self.bold = HFONT::default();
+        self.glyph = HFONT::default();
+        self.small_glyph = HFONT::default();
     }
 }
 
@@ -795,6 +800,8 @@ struct State {
     shown: Vec<usize>,
     /// Per slot (the tiles, then every row, shown or not); owned.
     icons: Vec<Option<HBITMAP>>,
+    /// Actual requested physical tile/row sizes, not effective text DPI.
+    icon_sizes: (i32, i32),
     /// ICON_TIMER is armed.
     icon_timer: bool,
     /// Per entry.
@@ -819,7 +826,7 @@ struct State {
     /// The UI font from WM_SETFONT; not owned.
     font: HFONT,
     fonts: Fonts,
-    /// Bumped by each `set_content`; icon deliveries for older content are dropped.
+    /// Bumped by content replacement and a change in icon pixel dimensions.
     generation: Arc<AtomicU64>,
     edit: HWND,
     edit_entry: usize,
@@ -906,6 +913,7 @@ pub fn create(parent: HWND, id: usize) -> Result<HWND> {
             sort: None,
             shown: Vec::new(),
             icons: Vec::new(),
+            icon_sizes: (0, 0),
             icon_timer: false,
             selected: Vec::new(),
             focus: None,
@@ -922,7 +930,7 @@ pub fn create(parent: HWND, id: usize) -> Result<HWND> {
             theme: Theme::light(),
             font: HFONT::default(),
             fonts: Fonts {
-                dpi: 0,
+                scale: (0, 0),
                 title: HFONT::default(),
                 bold: HFONT::default(),
                 glyph: HFONT::default(),
@@ -956,8 +964,10 @@ pub fn create(parent: HWND, id: usize) -> Result<HWND> {
 pub fn set_theme(hwnd: HWND, t: &Theme) {
     unsafe {
         if let Some(s) = state(hwnd) {
+            if s.theme.font != t.font || s.theme.font_size != t.font_size {
+                s.fonts.delete(); // font recipe changed, not merely the palette
+            }
             s.theme = t.clone();
-            s.fonts.delete(); // the title fonts follow the theme's face
             if !s.edit_brush.is_invalid() {
                 let _ = DeleteObject(s.edit_brush.into());
                 s.edit_brush = HBRUSH::default();
@@ -979,16 +989,22 @@ pub fn set_content(hwnd: HWND, mut content: Content) {
         // A press or a pending rename names an entry position, which may now hold another item.
         s.press = None;
         cancel_rename(hwnd, s);
+        let sizes = home_icon_sizes(GetDpiForWindow(hwnd));
         let mut old: HashMap<(bool, String), HBITMAP> = HashMap::new();
         let n_old = s.content.tiles.len();
+        let keep_size = s.icon_sizes == sizes;
         for (slot, icon) in std::mem::take(&mut s.icons).into_iter().enumerate() {
-            if let (Some(bmp), Some(entry)) = (icon, s.slot_entry(slot))
-                && let Some(prev) = old.insert((slot < n_old, entry.key.clone()), bmp)
-            {
-                let _ = DeleteObject(prev.into());
+            let Some(bmp) = icon else { continue };
+            if keep_size && let Some(entry) = s.slot_entry(slot) {
+                if let Some(prev) = old.insert((slot < n_old, entry.key.clone()), bmp) {
+                    let _ = DeleteObject(prev.into());
+                }
+            } else {
+                let _ = DeleteObject(bmp.into());
             }
         }
         s.content = content;
+        s.icon_sizes = sizes;
         let n_tiles = s.content.tiles.len();
         let slots = n_tiles + s.content.rows.len();
         s.icons = (0..slots)
@@ -1003,47 +1019,77 @@ pub fn set_content(hwnd: HWND, mut content: Content) {
         if !IsWindowVisible(hwnd).as_bool() {
             s.scroll = 0;
         }
-        let generation = s.generation.fetch_add(1, Ordering::SeqCst) + 1;
-        let dpi = GetDpiForWindow(hwnd);
-        let wanted: Vec<(usize, Pidl, i32)> = (0..slots)
-            .filter(|&slot| s.icons[slot].is_none())
-            .filter_map(|slot| {
-                s.slot_entry(slot).map(|x| {
-                    (
-                        slot,
-                        x.abs.clone(),
-                        scale(if slot < n_tiles { 40 } else { 20 }, dpi),
-                    )
-                })
-            })
-            .collect();
-        if !wanted.is_empty() {
-            let (latest, target) = (s.generation.clone(), hwnd.0 as isize);
-            std::thread::spawn(move || {
-                let _com = ComInit::mta();
-                for (slot, abs, size) in wanted {
-                    if latest.load(Ordering::SeqCst) != generation {
-                        return;
-                    }
-                    let Ok(bmp) = images::icon(&abs, size) else {
-                        continue;
-                    };
-                    images::premultiply(bmp);
-                    // WM_NCDESTROY bumps the generation before its drain: an icon queued after that comes back here.
-                    if let Err((_, _, bmp)) =
-                        ICONS.post_while(target, HM_ICON, (generation, slot, bmp), || {
-                            latest.load(Ordering::SeqCst) == generation
-                        })
-                    {
-                        let _ = DeleteObject(bmp.into());
-                    }
-                }
-            });
-        }
+        load_icons(hwnd, s);
         sync_scroll(hwnd, s);
         let _ = InvalidateRect(Some(hwnd), None, false);
         access::event(EVENT_OBJECT_REORDER, hwnd, None);
     }
+}
+
+/// The same physical sizes feed the bitmap request and its retention/invalidation key.
+fn home_icon_sizes(dpi: u32) -> (i32, i32) {
+    let dpi = if dpi == 0 { 96 } else { dpi };
+    (scale(40, dpi), scale(20, dpi))
+}
+
+/// A new content or size epoch retires all queued bitmaps before any new work is published.
+unsafe fn load_icons(hwnd: HWND, s: &State) {
+    let generation = s.generation.fetch_add(1, Ordering::SeqCst) + 1;
+    while let Some((_, _, bmp)) = ICONS.take(hwnd) {
+        let _ = DeleteObject(bmp.into());
+    }
+    let n_tiles = s.content.tiles.len();
+    let wanted: Vec<(usize, Pidl, i32)> = (0..s.icons.len())
+        .filter(|&slot| s.icons[slot].is_none())
+        .filter_map(|slot| {
+            s.slot_entry(slot).map(|entry| {
+                let size = if slot < n_tiles {
+                    s.icon_sizes.0
+                } else {
+                    s.icon_sizes.1
+                };
+                (slot, entry.abs.clone(), size)
+            })
+        })
+        .collect();
+    if wanted.is_empty() {
+        return;
+    }
+    let (latest, target) = (s.generation.clone(), hwnd.0 as isize);
+    std::thread::spawn(move || {
+        let _com = ComInit::mta();
+        for (slot, abs, size) in wanted {
+            if latest.load(Ordering::SeqCst) != generation {
+                return;
+            }
+            let Ok(bmp) = images::icon(&abs, size) else {
+                continue;
+            };
+            images::premultiply(bmp);
+            if let Err((_, _, bmp)) =
+                ICONS.post_while(target, HM_ICON, (generation, slot, bmp), || {
+                    latest.load(Ordering::SeqCst) == generation
+                })
+            {
+                let _ = DeleteObject(bmp.into());
+            }
+        }
+    });
+}
+
+/// A scale transition changes resource dimensions without replacing the content or selection.
+unsafe fn refresh_icon_sizes(hwnd: HWND, s: &mut State) {
+    let sizes = home_icon_sizes(GetDpiForWindow(hwnd));
+    if s.icon_sizes == sizes {
+        return;
+    }
+    s.icon_sizes = sizes;
+    for icon in &mut s.icons {
+        if let Some(bmp) = icon.take() {
+            let _ = DeleteObject(bmp.into());
+        }
+    }
+    load_icons(hwnd, s);
 }
 
 /// Selects the entries of the listing items `indices`, focusing `focus`'s; no notification.
@@ -1359,13 +1405,14 @@ unsafe fn ui_font(s: &State) -> HFONT {
 }
 
 unsafe fn ensure_fonts(s: &mut State, dpi: u32) {
-    // Keyed on the text DPI: a text size change rebuilds the fonts too.
-    if s.fonts.dpi == theme::text_dpi(dpi) {
+    // Equal effective text DPI can still require different raw-DPI glyph fonts.
+    let scale = (dpi, theme::text_scale());
+    if s.fonts.scale == scale {
         return;
     }
     s.fonts.delete();
     s.fonts = Fonts {
-        dpi: theme::text_dpi(dpi),
+        scale,
         title: theme::header_font(&s.theme, dpi, s.theme.font_size + 3),
         bold: theme::header_font(&s.theme, dpi, s.theme.font_size),
         glyph: theme::icon_font(dpi, 12),
@@ -1756,6 +1803,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         WM_ERASEBKGND => return LRESULT(1),
         WM_SETFONT => {
             s.font = HFONT(wparam.0 as *mut c_void);
+            refresh_icon_sizes(hwnd, s);
             // A new text size or DPI changes the page height without a WM_SIZE.
             sync_scroll(hwnd, s);
             let _ = InvalidateRect(Some(hwnd), None, false);
@@ -1784,6 +1832,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             return LRESULT(0);
         }
         WM_SIZE | WM_DPICHANGED_AFTERPARENT => {
+            refresh_icon_sizes(hwnd, s);
             sync_scroll(hwnd, s);
             let _ = InvalidateRect(Some(hwnd), None, false);
         }
@@ -1903,8 +1952,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 let (x, y) = (lparam.0 as i16 as i32, (lparam.0 >> 16) as i16 as i32);
                 // MK_LBUTTON or MK_RBUTTON: the button is still down (a right drag gets the shell's Copy / Move menu).
                 if wparam.0 & 3 != 0
-                    && ((x - px).abs() > GetSystemMetrics(SM_CXDRAG)
-                        || (y - py).abs() > GetSystemMetrics(SM_CYDRAG))
+                    && ((x - px).abs() > theme::system_metric(hwnd, SM_CXDRAG)
+                        || (y - py).abs() > theme::system_metric(hwnd, SM_CYDRAG))
                 {
                     s.press = None;
                     cancel_rename(hwnd, s);
@@ -2321,15 +2370,13 @@ unsafe fn paint(hwnd: HWND, s: &mut State) {
     let title = dy(l.title);
     SetTextColor(dc, COLORREF(t.text));
     SelectObject(dc, s.fonts.glyph.into());
-    text(
-        dc,
-        "\u{E70D}",
-        RECT {
-            right: title.left + sc(20),
-            ..title
-        },
-        one,
-    );
+    let chevron = RECT {
+        right: title.left + sc(20),
+        ..title
+    };
+    if t.contrast.is_some() || !crate::line_icons::draw(dc, 0xE70D, &chevron, sc(16), t.text) {
+        text(dc, "\u{E70D}", chevron, one);
+    }
     SelectObject(dc, s.fonts.title.into());
     text(
         dc,
@@ -2389,7 +2436,11 @@ unsafe fn paint(hwnd: HWND, s: &mut State) {
         text(dc, &e.subtitle, sub, one);
         if e.pinned {
             SelectObject(dc, s.fonts.small_glyph.into());
-            text(dc, "\u{E718}", pin, one | DT_CENTER);
+            if t.contrast.is_some()
+                || !crate::line_icons::draw(dc, 0xE718, &pin, sc(10), sel(t.secondary_text))
+            {
+                text(dc, "\u{E718}", pin, one | DT_CENTER);
+            }
         }
     }
 
@@ -2468,16 +2519,17 @@ unsafe fn paint(hwnd: HWND, s: &mut State) {
         );
         if let Some((_, desc)) = sorted {
             SelectObject(dc, s.fonts.small_glyph.into());
-            text(
-                dc,
-                if desc { "\u{E70D}" } else { "\u{E70E}" },
-                RECT {
-                    left: col_right(c) - arrow,
-                    right: col_right(c),
-                    ..header
-                },
-                one,
-            );
+            let mark = RECT {
+                left: col_right(c) - arrow,
+                right: col_right(c),
+                ..header
+            };
+            let glyph = if desc { 0xE70D } else { 0xE70E };
+            if t.contrast.is_some()
+                || !crate::line_icons::draw(dc, glyph, &mark, sc(10), t.secondary_text)
+            {
+                text(dc, if desc { "\u{E70D}" } else { "\u{E70E}" }, mark, one);
+            }
             SelectObject(dc, ui.into());
         }
     }

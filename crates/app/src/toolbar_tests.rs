@@ -739,3 +739,47 @@ fn nth_button_skips_separators_and_spacer() {
         [Some(0), Some(2), Some(4), None]
     );
 }
+
+#[test]
+fn grouped_controls_have_neutral_chrome_and_checked_precedence() {
+    for t in [Theme::light(), Theme::dark()] {
+        let normal = button_fill(&t, true, false, true, false, false);
+        assert_eq!(normal, None);
+        let checked = button_fill(&t, true, true, true, false, false);
+        assert_eq!(checked, Some(theme::hover_on(&t, t.background)));
+        assert_ne!(checked, Some(t.selection));
+        assert_eq!(checked_marker(&t, true), t.text);
+        for pressed in [false, true] {
+            assert_eq!(button_fill(&t, true, true, true, pressed, true), checked);
+        }
+        assert_eq!(button_fill(&t, true, false, false, false, true), None);
+        assert_eq!(
+            button_fill(&t, false, true, true, false, false),
+            Some(t.selection)
+        );
+        let hover = button_fill(&t, true, false, true, false, true);
+        assert_eq!(hover, Some(theme::hover_on(&t, t.background)));
+    }
+}
+
+#[test]
+fn grouped_controls_keep_system_high_contrast_selection() {
+    let mut t = Theme::dark();
+    let highlight_text = 0x00_00_FF;
+    t.contrast = Some(rexplorer_core::settings::Contrast {
+        highlight_text,
+        hot: 0,
+        gray: 0,
+        button_face: 0,
+        button_text: 0,
+    });
+    assert_eq!(
+        button_fill(&t, true, true, true, false, true),
+        Some(t.selection)
+    );
+    assert_eq!(checked_marker(&t, true), highlight_text);
+    assert_eq!(
+        button_fill(&t, true, false, true, true, true),
+        Some(t.selection)
+    );
+}

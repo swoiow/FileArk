@@ -88,6 +88,7 @@ fn layout(cw: i32, ch: i32, dpi: i32) -> Layout {
 }
 
 struct State {
+    scale: crate::layout::DpiScale,
     app: *mut App,
     theme: rexplorer_core::settings::Theme,
     fonts: Fonts,
@@ -475,7 +476,7 @@ unsafe fn place(hwnd: HWND, st: &State) {
         mv(h, r);
     }
     // The name and the action share a third; where it goes (or why not) takes the rest.
-    let w = l.list.2 - GetSystemMetrics(SM_CXVSCROLL) - 4;
+    let w = l.list.2 - theme::system_metric(hwnd, SM_CXVSCROLL) - 4;
     for (i, part) in [(0, 15), (1, 30), (2, 55)] {
         SendMessageW(
             st.list,
@@ -571,8 +572,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             LRESULT(0)
         }
         // Moved to a monitor of another scale: fonts for it, sized for it inside its work area (WM_SIZE lays out).
-        WM_DPICHANGED => {
-            let frame_dpi = (wparam.0 & 0xFFFF) as u32;
+        WM_DPICHANGED | WM_SETTINGCHANGE => {
+            let Some(scale) = theme::scale_event(&mut st.scale, hwnd, msg, wparam) else {
+                return DefWindowProcW(hwnd, msg, wparam, lparam);
+            };
+            let frame_dpi = scale.raw();
             let fonts = Fonts {
                 ui: theme::ui_font(&st.theme, frame_dpi),
                 glyphs: theme::icon_font(theme::text_dpi(frame_dpi), 16),
@@ -593,17 +597,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 (CLIENT.0 * dpi / 96, CLIENT.1 * dpi / 96),
                 STYLE,
                 frame_dpi,
-                &*(lparam.0 as *const RECT),
+                &theme::scale_rect(hwnd, msg, lparam),
             );
-            let _ = SetWindowPos(
-                hwnd,
-                None,
-                r.left,
-                r.top,
-                r.right - r.left,
-                r.bottom - r.top,
-                SWP_NOZORDER | SWP_NOACTIVATE,
-            );
+            theme::apply_scale_rect(hwnd, r);
             let _ = InvalidateRect(Some(hwnd), None, true);
             LRESULT(0)
         }
@@ -741,6 +737,7 @@ unsafe fn run(app: *mut App, why: Option<&'static str>) -> Option<Direction> {
     };
     let roots = crate::compare_view::roots(app);
     let mut st = Box::new(State {
+        scale: theme::window_scale(frame_dpi),
         app,
         theme: t.clone(),
         fonts: Fonts {

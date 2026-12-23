@@ -38,6 +38,8 @@ const STYLE: WINDOW_STYLE =
     WINDOW_STYLE(WS_POPUP.0 | WS_CAPTION.0 | WS_SYSMENU.0 | WS_THICKFRAME.0);
 
 struct State {
+    scale: crate::layout::DpiScale,
+    custom_checks: bool,
     theme: Theme,
     font: HFONT,
     bg: HBRUSH,
@@ -117,8 +119,33 @@ unsafe fn place(hwnd: HWND, st: &State) {
     );
 }
 
+unsafe fn sync_checks(st: &mut State) {
+    if !st.custom_checks && st.scale.text_percent() <= 100 {
+        return;
+    }
+    let checks = crate::ui::check_images(&st.theme, st.scale.text_dpi() as i32, false);
+    if checks.is_invalid() {
+        return; // keep the prior image list and every checked row
+    }
+    let list = st.list;
+    st.custom_checks = true;
+    let old = HIMAGELIST(
+        SendMessageW(
+            list,
+            LVM_SETIMAGELIST,
+            Some(WPARAM(LVSIL_STATE as usize)),
+            Some(LPARAM(checks.0)),
+        )
+        .0,
+    );
+    if !old.is_invalid() && old != checks {
+        let _ = ImageList_Destroy(Some(old));
+    }
+}
+
 unsafe fn create_children(hwnd: HWND, st: &mut State, rows: &[Row]) {
     let hinst = GetModuleHandleW(None).map(Into::into).unwrap_or_default();
+    let font = st.font;
     let mk = |class: PCWSTR, text: &HSTRING, style: u32, id: i32| {
         let h = CreateWindowExW(
             WINDOW_EX_STYLE(0),
@@ -138,7 +165,7 @@ unsafe fn create_children(hwnd: HWND, st: &mut State, rows: &[Row]) {
         SendMessageW(
             h,
             WM_SETFONT,
-            Some(WPARAM(st.font.0 as usize)),
+            Some(WPARAM(font.0 as usize)),
             Some(LPARAM(1)),
         );
         h
@@ -174,24 +201,10 @@ unsafe fn create_children(hwnd: HWND, st: &mut State, rows: &[Row]) {
     if t.contrast.is_none() {
         theme::apply_control(st.list, t);
     }
-    // The system's check boxes keep their size at a larger text size: ours grow with it (and so does their click zone).
-    if theme::text_scale() > 100 {
-        let checks = crate::ui::check_images(t, dpi_of(st.list), false);
-        if !checks.is_invalid() {
-            let auto = HIMAGELIST(
-                SendMessageW(
-                    st.list,
-                    LVM_SETIMAGELIST,
-                    Some(WPARAM(LVSIL_STATE as usize)),
-                    Some(LPARAM(checks.0)),
-                )
-                .0,
-            );
-            if !auto.is_invalid() && auto != checks {
-                let _ = ImageList_Destroy(Some(auto));
-            }
-        }
-    }
+    // The system's checkbox slot is retained at ordinary text size. Once
+    // accessibility requires a custom slot, its replacement follows scale.
+    sync_checks(st);
+    let t = &st.theme;
     for (msg, c) in [
         (LVM_SETBKCOLOR, t.background),
         (LVM_SETTEXTBKCOLOR, t.background),
@@ -327,24 +340,33 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             };
             LRESULT(0)
         }
-        WM_DPICHANGED => {
-            let frame_dpi = (wparam.0 & 0xFFFF) as u32;
+        WM_DPICHANGED | WM_SETTINGCHANGE => {
+            let Some(scale) = theme::scale_event(&mut st.scale, hwnd, msg, wparam) else {
+                return DefWindowProcW(hwnd, msg, wparam, lparam);
+            };
+            let frame_dpi = scale.raw();
             let f = theme::ui_font(&st.theme, frame_dpi);
             for h in [st.hint, st.list, st.ok, st.cancel] {
                 SendMessageW(h, WM_SETFONT, Some(WPARAM(f.0 as usize)), Some(LPARAM(1)));
             }
             let old = std::mem::replace(&mut st.font, f);
             let _ = DeleteObject(old.into());
-            let r = &*(lparam.0 as *const RECT);
-            let _ = SetWindowPos(
-                hwnd,
-                None,
-                r.left,
-                r.top,
-                r.right - r.left,
-                r.bottom - r.top,
-                SWP_NOZORDER | SWP_NOACTIVATE,
-            );
+            if !st.list.0.is_null() {
+                sync_checks(st);
+            }
+            let suggested = theme::scale_rect(hwnd, msg, lparam);
+            let r = if msg == WM_SETTINGCHANGE {
+                let dpi = scale.text_dpi() as i32;
+                crate::fit::window_rect(
+                    (CLIENT.0 * dpi / 96, CLIENT.1 * dpi / 96),
+                    STYLE,
+                    frame_dpi,
+                    &suggested,
+                )
+            } else {
+                crate::fit::inside(suggested, crate::fit::work_area(&suggested))
+            };
+            theme::apply_scale_rect(hwnd, r);
             LRESULT(0)
         }
         WM_ERASEBKGND => {
@@ -426,6 +448,8 @@ pub(crate) fn run(parent: HWND, t: &Theme, rows: &[Row]) -> Option<Vec<u32>> {
             font
         };
         let mut st = Box::new(State {
+            scale: theme::window_scale(frame_dpi),
+            custom_checks: false,
             theme: t.clone(),
             font,
             bg: CreateSolidBrush(COLORREF(t.surface)),

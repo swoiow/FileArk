@@ -326,6 +326,8 @@ pub(crate) struct Tab {
     pub forget_view: bool,
     /// Explicit, tab-local workspace presentation. Never stored as a native View.
     pub column_browser: bool,
+    /// Transient manual widths of path columns; never written to session/folder settings.
+    pub(crate) column_widths: crate::column_browser::ColumnWidths,
     /// View choice on a non-folder source, never a profile or folder default.
     pub transient_view: Option<views::View>,
     /// A passive-column promotion selects exactly once on its own load.
@@ -686,7 +688,7 @@ unsafe fn navigate_with_pick(
             );
             return;
         }
-        let _ = ENUM_DONE.post(
+        let _ = ENUM_DONE.post_while(
             hwnd,
             WM_ENUM_DONE,
             Box::new(EnumDone {
@@ -695,6 +697,7 @@ unsafe fn navigate_with_pick(
                 result,
                 gone,
             }),
+            || !superseded() && !crate::jobs::closing(),
         );
     });
     Some(generation)
@@ -885,7 +888,7 @@ fn load(
                 password: match err {
                     ArchiveError::PasswordMissing => Some(false),
                     ArchiveError::PasswordWrong => Some(true),
-                    ArchiveError::Failed(_) => None,
+                    ArchiveError::Cancelled | ArchiveError::Failed(_) => None,
                 },
                 err: Error::new(E_FAIL, err.to_string()),
             }
@@ -3386,6 +3389,7 @@ pub(crate) unsafe fn new_tab_no_reuse(
         deleted: None,
         forget_view: false,
         column_browser: false,
+        column_widths: Default::default(),
         transient_view: None,
         column_pick: None,
         column_transition: None,

@@ -156,7 +156,7 @@ fn dos_names_and_dotted_steps_never_land_anywhere() {
     );
     let names: Vec<String> = list(&rar).unwrap().into_iter().map(|e| e.path).collect();
     let out = dir.join("out").join("deep");
-    let all = extract_all(&rar, &out);
+    let all = extract_all(&rar, &out, &|| false);
     let one = ["a/.. /.. /evil1.txt", "CON", "COM1.jpg", "notes.txt."]
         .map(|n| extract(&rar, n, &out.join("one")).is_err());
     let written = tree(&dir.join("out"));
@@ -193,7 +193,7 @@ fn link_entries_are_never_left_behind() {
     );
     std::fs::write(dir.join("outside.txt"), b"mine").unwrap();
     let out = dir.join("out").join("deep");
-    let all = extract_all(&rar, &out);
+    let all = extract_all(&rar, &out, &|| false);
     let one = extract(&rar, "usafe", &out.join("one"));
     let written = tree(&dir.join("out"));
     let outside = std::fs::read(dir.join("outside.txt")).unwrap();
@@ -241,16 +241,16 @@ fn encrypted_members_ask_for_the_password_and_take_only_the_right_one() {
     let names: Vec<String> = list(&rar).unwrap().into_iter().map(|e| e.path).collect();
     let plain = extract(&rar, "readme.txt", &dir.join("a")).map(|p| std::fs::read(p).unwrap());
     let missing = extract(&rar, "secret.txt", &dir.join("b"));
-    let all_missing = extract_all(&rar, &dir.join("none"));
+    let all_missing = extract_all(&rar, &dir.join("none"), &|| false);
     set_password(&rar, pw("not it"));
-    let all_wrong = extract_all(&rar, &dir.join("none"));
+    let all_wrong = extract_all(&rar, &dir.join("none"), &|| false);
     let none_written = !dir.join("none").join("readme.txt").exists();
     set_password(&rar, pw("not it"));
     let wrong = extract(&rar, "secret.txt", &dir.join("c"));
     let after_wrong = extract(&rar, "secret.txt", &dir.join("d"));
     set_password(&rar, pw("rexplorer-pw"));
     let right = extract(&rar, "secret.txt", &dir.join("e")).map(|p| std::fs::read(p).unwrap());
-    let all = extract_all(&rar, &dir.join("all"));
+    let all = extract_all(&rar, &dir.join("all"), &|| false);
     let all_secret = std::fs::read(dir.join("all").join("secret.txt"));
     forget_password(&rar);
     let forgotten = extract(&rar, "secret.txt", &dir.join("f"));
@@ -363,7 +363,7 @@ fn multi_volume_set_lists_and_extracts_across_volumes() {
         .map(|e| (e.path, e.size))
         .collect();
     files.sort();
-    let x = extract_all(&rar, &dir.join("out"));
+    let x = extract_all(&rar, &dir.join("out"), &|| false);
     let written: Vec<Option<u64>> = files
         .iter()
         .map(|(p, _)| std::fs::metadata(dir.join("out").join(p)).ok().map(|m| m.len()))
@@ -387,7 +387,10 @@ fn multi_volume_set_lists_and_extracts_across_volumes() {
 fn multi_volume_middle_or_missing_volume_fails_clearly() {
     let dir = multivol("mv-bad", None);
     let middle = dir.join("set.part2.rar");
-    let (l, x) = (list(&middle), extract_all(&middle, &dir.join("o1")));
+    let (l, x) = (
+        list(&middle),
+        extract_all(&middle, &dir.join("o1"), &|| false),
+    );
     let wrote = dir.join("o1").exists();
     let _ = std::fs::remove_dir_all(&dir);
     let want = crate::i18n::tr("err.rar_middle_volume");
@@ -401,7 +404,7 @@ fn multi_volume_middle_or_missing_volume_fails_clearly() {
             .unwrap();
     let dir = multivol("mv-gap", Some("set.part2.rar"));
     let rar = dir.join("set.part1.rar");
-    let (l, x) = (list(&rar), extract_all(&rar, &dir.join("out")));
+    let (l, x) = (list(&rar), extract_all(&rar, &dir.join("out"), &|| false));
     let left: Vec<(String, u64)> = tree(&dir.join("out"))
         .into_iter()
         .filter_map(|(p, _)| {
@@ -477,7 +480,7 @@ fn hard_link_and_copy_members_reach_no_other_file() {
     let out = dir.join("out");
     std::fs::create_dir_all(&out).unwrap();
     std::fs::write(out.join("mine.txt"), b"mine").unwrap();
-    let kept = extract_all(&all, &out);
+    let kept = extract_all(&all, &out, &|| false);
     let written = tree(&out);
     let singles = ["mine.txt", "ok.txt"].map(|n| single_file(&out.join(n)));
     let _ = std::fs::remove_dir_all(&dir);
@@ -544,11 +547,11 @@ fn extract_all_never_replaces_or_escapes() {
     // A file already at the target keeps its content, and the call says so.
     std::fs::create_dir_all(out.join("docs")).unwrap();
     std::fs::write(out.join("docs").join("a.txt"), "mine").unwrap();
-    let kept = extract_all(&fixture(&dir), &out);
+    let kept = extract_all(&fixture(&dir), &out, &|| false);
     let mine = std::fs::read_to_string(out.join("docs").join("a.txt"));
     // An entry that climbs out of the target is not written anywhere, and the call says so.
     let evil = fixture_named(&dir.join("evil"), "../escaped.txt");
-    let escaped = extract_all(&evil, &out.join("deep"));
+    let escaped = extract_all(&evil, &out.join("deep"), &|| false);
     let outside = out.join("escaped.txt").exists() || dir.join("evil").join("escaped.txt").exists();
     let _ = std::fs::remove_dir_all(&dir);
     assert!(kept.is_err());
@@ -576,7 +579,7 @@ fn extracted_files_inherit_the_zone_stream() {
     let stream = |p: &Path| format!("{}:Zone.Identifier", p.display());
     std::fs::write(stream(&rar), "[ZoneTransfer]\r\nZoneId=3\r\n").unwrap();
     let one = extract(&rar, "docs\\a.txt", &dir.join("one")).unwrap();
-    extract_all(&rar, &dir.join("all")).unwrap();
+    extract_all(&rar, &dir.join("all"), &|| false).unwrap();
     let z1 = std::fs::read_to_string(stream(&one));
     let z2 = std::fs::read_to_string(stream(&dir.join("all").join("docs").join("a.txt")));
     let _ = std::fs::remove_dir_all(&dir);
@@ -597,7 +600,7 @@ fn members_written_before_a_failure_keep_the_zone_stream() {
     let rar = dir.join("set.part1.rar");
     let stream = |p: &Path| format!("{}:Zone.Identifier", p.display());
     std::fs::write(stream(&rar), "[ZoneTransfer]\r\nZoneId=3\r\n").unwrap();
-    let x = extract_all(&rar, &dir.join("out"));
+    let x = extract_all(&rar, &dir.join("out"), &|| false);
     let left: Vec<(String, bool)> = tree(&dir.join("out"))
         .into_iter()
         .map(|(p, _)| dir.join("out").join(p))
@@ -637,7 +640,7 @@ fn a_name_unrar_writes_elsewhere_never_replaces_a_file() {
         std::fs::write(out.join(f), b"mine").unwrap();
     }
     let names: Vec<String> = list(&rar).unwrap().into_iter().map(|e| e.path).collect();
-    let all = extract_all(&rar, &out);
+    let all = extract_all(&rar, &out, &|| false);
     let one = extract(&rar, "srv\\share\\mine.txt", &dir.join("one"));
     let kept = ["mine.txt", "lead.txt"].map(|f| std::fs::read(out.join(f)).unwrap());
     let written = tree(&out);
@@ -722,7 +725,7 @@ fn junction_below_the_chosen_root_is_refused_but_the_root_chain_resolves() {
     std::fs::create_dir_all(&out).unwrap();
     let junction = out.join("docs");
     mklink(&junction, &outside);
-    let result = extract_all(&rar, &out);
+    let result = extract_all(&rar, &out, &|| false);
     assert_eq!(
         result.unwrap_err().to_string(),
         crate::i18n::trf("err.extract_kept", &[("count", &1)])
@@ -766,7 +769,7 @@ fn junction_below_the_chosen_root_is_refused_but_the_root_chain_resolves() {
         cached_file(&chosen, &landed, 4),
         "the root chain may resolve"
     );
-    extract_all(&rar, &chosen.join("nested")).unwrap();
+    extract_all(&rar, &chosen.join("nested"), &|| false).unwrap();
     assert_eq!(
         std::fs::read(chosen_target.join("nested").join("ok.txt")).unwrap(),
         b"good",
@@ -843,4 +846,30 @@ fn cache_names_cannot_alias_unrars_fallback() {
         Some(root.join("report_.txt")),
         "explicit extract may use the known fallback spelling, but cache keys may not"
     );
+}
+
+#[test]
+fn extraction_retirement_preserves_publication_and_skips_later_members() {
+    let dir = tmp("cancel-between-members");
+    let rar = rar_of(
+        &dir,
+        &[M::File("first.txt", b"complete"), M::File("second.txt", b"not started")],
+    );
+    let dest = dir.join("out");
+    let result = extract_all(&rar, &dest, &|| dest.join("first.txt").is_file());
+    assert_eq!(result, Err(ArchiveError::Cancelled));
+    assert_eq!(std::fs::read(dest.join("first.txt")).unwrap(), b"complete");
+    assert!(!dest.join("second.txt").exists());
+    assert_eq!(
+        std::fs::read_dir(&dest).unwrap().count(),
+        1,
+        "no partial stage"
+    );
+    let later = dir.join("not-created");
+    assert_eq!(
+        extract_all(&rar, &later, &|| true),
+        Err(ArchiveError::Cancelled)
+    );
+    assert!(!later.exists());
+    let _ = std::fs::remove_dir_all(&dir);
 }

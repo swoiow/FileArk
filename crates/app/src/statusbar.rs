@@ -499,22 +499,30 @@ unsafe fn paint(hwnd: HWND, st: &State) {
                     0,
                 );
             }
-            SetTextColor(
-                mem,
-                COLORREF(if on {
-                    crate::theme::on_selection(&st.theme, st.theme.text)
-                } else {
-                    st.theme.secondary_text
-                }),
-            );
+            let ink = if on {
+                crate::theme::checked_ink(&st.theme)
+            } else {
+                st.theme.secondary_text
+            };
+            SetTextColor(mem, COLORREF(ink));
             let mut gr = *r;
-            let g = String::from_utf16_lossy(&[glyph]);
-            crate::theme::draw_text(
-                mem,
-                &g,
-                &mut gr,
-                DT_SINGLELINE | DT_VCENTER | DT_CENTER | DT_NOPREFIX,
-            );
+            if st.theme.contrast.is_some()
+                || !crate::line_icons::draw(
+                    mem,
+                    glyph as u32,
+                    &gr,
+                    scale(crate::theme::glyph_px() - 2, dpi),
+                    ink,
+                )
+            {
+                let g = String::from_utf16_lossy(&[glyph]);
+                crate::theme::draw_text(
+                    mem,
+                    &g,
+                    &mut gr,
+                    DT_SINGLELINE | DT_VCENTER | DT_CENTER | DT_NOPREFIX,
+                );
+            }
         }
         SelectObject(mem, font);
         let _ = DeleteObject(glyphs.into());

@@ -202,7 +202,7 @@ impl ArchiveListing {
     }
 
     pub fn extract_all_to(&self, dest: &Path) -> Result<(), ArchiveError> {
-        archive::extract_all(&self.archive, dest)
+        archive::extract_all(&self.archive, dest, &|| false)
     }
 
     /// `picked` rows extracted under `show_dir` for a drag out: a file as itself, a directory with every file below

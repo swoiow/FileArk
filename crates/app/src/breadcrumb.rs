@@ -925,7 +925,12 @@ unsafe fn paint(hwnd: HWND, st: &mut State) {
             crate::theme::draw_text(mem, &st.crumbs[first + k], &mut cr, flags | DT_END_ELLIPSIS);
             SelectObject(mem, glyph.into());
             SetTextColor(mem, COLORREF(chevron_color));
-            DrawTextW(mem, &mut wide(&chevron), &mut kr, flags);
+            let glyph_id = crate::rtl::glyph('\u{E76C}') as u32;
+            if st.contrast.is_some()
+                || !crate::line_icons::draw(mem, glyph_id, &kr, s(12), chevron_color)
+            {
+                DrawTextW(mem, &mut wide(&chevron), &mut kr, flags);
+            }
         }
 
         if st.focused

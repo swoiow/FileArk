@@ -104,6 +104,11 @@ fn new_slowest(ms: usize) -> bool {
     ms > SLOWEST.fetch_max(ms, Relaxed)
 }
 
+/// Stops posting to a retiring window; the observing thread is detached.
+pub(crate) fn stop() {
+    MAIN.store(0, Relaxed);
+}
+
 /// Starts the watchdog thread for `hwnd`; it ends when the window is gone.
 pub(crate) fn spawn(hwnd: HWND) {
     let h = hwnd.0 as isize;
@@ -111,11 +116,11 @@ pub(crate) fn spawn(hwnd: HWND) {
     std::thread::spawn(move || {
         let hwnd = HWND(h as *mut c_void);
         let (mut stall, mut last) = (Stall::default(), Instant::now());
-        loop {
+        while MAIN.load(Relaxed) == h {
             // During a hang these queue up (one a second) and drain at once when the thread answers again.
             let _ = unsafe { PostMessageW(Some(hwnd), WM_HEARTBEAT, WPARAM(0), LPARAM(0)) };
             std::thread::sleep(TICK);
-            if !unsafe { IsWindow(Some(hwnd)) }.as_bool() {
+            if MAIN.load(Relaxed) != h || !unsafe { IsWindow(Some(hwnd)) }.as_bool() {
                 return;
             }
             let now = Instant::now();

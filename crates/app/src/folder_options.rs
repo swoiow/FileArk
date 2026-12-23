@@ -393,14 +393,7 @@ unsafe fn text_width(dc: HDC, font: HFONT, s: &str) -> i32 {
 
 /// Colors of a field and its frame on the page.
 fn field_colors(t: &Theme) -> (u32, u32) {
-    (
-        if t.contrast.is_some() {
-            t.text
-        } else {
-            theme::blend(t.surface, t.text, 0.3)
-        },
-        t.background,
-    )
+    (theme::field_edge(t), t.surface)
 }
 
 pub(crate) struct Fonts {
@@ -523,6 +516,7 @@ unsafe fn label_layout(
 }
 
 struct State {
+    scale: crate::layout::DpiScale,
     app: *mut App,
     /// Folder this modal was opened from; IPC may change the active source.
     folder_target: Option<String>,
@@ -783,10 +777,10 @@ unsafe fn place(hwnd: HWND, st: &State) {
                 y + (hh - eh.min(hh)) / 2,
                 (w - s(16)).max(1),
                 eh.min(hh),
-                true,
+                false,
             ),
-            Kind::Combo => MoveWindow(h, x, y, w, hh + DROP_ROWS * s(COMBO_ROW), true),
-            _ => MoveWindow(h, x, y, w, hh, true),
+            Kind::Combo => MoveWindow(h, x, y, w, hh + DROP_ROWS * s(COMBO_ROW), false),
+            _ => MoveWindow(h, x, y, w, hh, false),
         };
         let mut r = RECT::default();
         let _ = GetWindowRect(h, &mut r);
@@ -804,7 +798,7 @@ unsafe fn place(hwnd: HWND, st: &State) {
         } else {
             Some(CreateRectRgn(left, top, right, bottom))
         };
-        if SetWindowRgn(h, region, true) == 0
+        if SetWindowRgn(h, region, false) == 0
             && let Some(region) = region.filter(|r| !r.is_invalid())
         {
             let _ = DeleteObject(region.into());
@@ -830,7 +824,7 @@ unsafe fn place(hwnd: HWND, st: &State) {
             g.nav.top + i as i32 * g.category_h,
             g.nav.right - g.nav.left,
             g.category_h,
-            true,
+            false,
         );
         let _ = ShowWindow(h, if g.wide { SW_SHOW } else { SW_HIDE });
         let _ = InvalidateRect(Some(h), None, false);
@@ -842,12 +836,21 @@ unsafe fn place(hwnd: HWND, st: &State) {
         r.top,
         r.right - r.left,
         r.bottom - r.top + PAGES.len() as i32 * g.category_h,
-        true,
+        false,
     );
     let _ = ShowWindow(st.selector, if g.wide { SW_HIDE } else { SW_SHOW });
     for (h, (x, y, w, height)) in [st.ok, st.cancel, st.apply].into_iter().zip(g.buttons) {
-        let _ = MoveWindow(h, x, y, w, height, true);
+        let _ = MoveWindow(h, x, y, w, height, false);
     }
+    // Child rectangles and regions now agree. Repaint exposed parent pixels
+    // and every visible child together instead of synchronously drawing each
+    // overlapping old/new button rectangle during a resize.
+    let _ = RedrawWindow(
+        Some(hwnd),
+        None,
+        None,
+        RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_ERASE,
+    );
 }
 
 unsafe fn create_children(hwnd: HWND, st: &mut State) {
@@ -858,7 +861,7 @@ unsafe fn create_children(hwnd: HWND, st: &mut State) {
             WINDOW_EX_STYLE(0),
             class,
             &HSTRING::from(text),
-            WS_CHILD | WINDOW_STYLE(style),
+            WS_CHILD | WS_CLIPSIBLINGS | WINDOW_STYLE(style),
             0,
             0,
             0,
@@ -886,7 +889,7 @@ unsafe fn create_children(hwnd: HWND, st: &mut State) {
             ID_CATEGORY_FIRST + i as i32,
             std::ptr::null(),
         );
-        let _ = SetWindowSubclass(st.categories[i], Some(category_subclass), 0xF019, 0);
+        let _ = SetWindowSubclass(st.categories[i], Some(owner_button_subclass), 0xF019, 0);
     }
     st.selector = mk(
         w!("COMBOBOX"),
@@ -953,6 +956,9 @@ unsafe fn create_children(hwnd: HWND, st: &mut State) {
             }
             _ => HWND::default(),
         };
+        if ctl.kind == Kind::Push {
+            let _ = SetWindowSubclass(st.hw[i], Some(owner_button_subclass), 0xF019, 0);
+        }
     }
     st.ok = mk(
         w!("BUTTON"),
@@ -976,6 +982,7 @@ unsafe fn create_children(hwnd: HWND, st: &mut State) {
         std::ptr::null(),
     );
     for h in [st.ok, st.cancel, st.apply] {
+        let _ = SetWindowSubclass(h, Some(owner_button_subclass), 0xF019, 0);
         let _ = ShowWindow(h, SW_SHOW);
     }
     // The views of a folder type come from the folder the dialog was opened on: Home, a search or an archive has none.
@@ -1368,10 +1375,10 @@ unsafe fn apply(st: &mut State, hwnd: HWND) {
     sync_actions(st);
 }
 
-/// Dialog accent pills: OK is the accent, the rest sit on a background-colored field with a frame.
-const CATEGORY_HOT: PCWSTR = w!("RexSettingsCategoryHot");
+/// Native buttons own input/accessibility; the Settings painter owns their entire face.
+const BUTTON_HOT: PCWSTR = w!("RexSettingsButtonHot");
 
-unsafe extern "system" fn category_subclass(
+unsafe extern "system" fn owner_button_subclass(
     hwnd: HWND,
     msg: u32,
     wparam: WPARAM,
@@ -1380,8 +1387,11 @@ unsafe extern "system" fn category_subclass(
     _data: usize,
 ) -> LRESULT {
     match msg {
+        // WM_DRAWITEM fills the complete button; do not permit a separate
+        // native erase to cover part of that face on focus or size changes.
+        WM_ERASEBKGND => return LRESULT(1),
         WM_MOUSEMOVE => {
-            if GetPropW(hwnd, CATEGORY_HOT).0.is_null() {
+            if GetPropW(hwnd, BUTTON_HOT).0.is_null() {
                 let mut tme = TRACKMOUSEEVENT {
                     cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
                     dwFlags: TME_LEAVE,
@@ -1391,7 +1401,7 @@ unsafe extern "system" fn category_subclass(
                 if TrackMouseEvent(&mut tme).is_ok() {
                     let _ = SetPropW(
                         hwnd,
-                        CATEGORY_HOT,
+                        BUTTON_HOT,
                         Some(windows::Win32::Foundation::HANDLE(
                             std::ptr::dangling_mut::<c_void>(),
                         )),
@@ -1400,16 +1410,19 @@ unsafe extern "system" fn category_subclass(
                 }
             }
         }
-        windows::Win32::UI::Controls::WM_MOUSELEAVE | WM_SHOWWINDOW
-            if msg != WM_SHOWWINDOW || wparam.0 == 0 =>
+        windows::Win32::UI::Controls::WM_MOUSELEAVE | WM_SHOWWINDOW | WM_ENABLE
+            if msg == windows::Win32::UI::Controls::WM_MOUSELEAVE || wparam.0 == 0 =>
         {
-            let _ = RemovePropW(hwnd, CATEGORY_HOT);
+            let _ = RemovePropW(hwnd, BUTTON_HOT);
             let _ = InvalidateRect(Some(hwnd), None, false);
         }
         WM_NCDESTROY => {
-            let _ = RemovePropW(hwnd, CATEGORY_HOT);
-            let _ =
-                windows::Win32::UI::Shell::RemoveWindowSubclass(hwnd, Some(category_subclass), id);
+            let _ = RemovePropW(hwnd, BUTTON_HOT);
+            let _ = windows::Win32::UI::Shell::RemoveWindowSubclass(
+                hwnd,
+                Some(owner_button_subclass),
+                id,
+            );
         }
         _ => {}
     }
@@ -1448,7 +1461,7 @@ unsafe fn draw_push(st: &State, di: &DRAWITEMSTRUCT) {
         solid(dc, &r, t.background);
         let display_dpi = GetDpiForWindow(di.hwndItem);
         let mut inner = crate::ui::row_highlight_rect(r, r, display_dpi, false);
-        let hot = !GetPropW(di.hwndItem, CATEGORY_HOT).0.is_null();
+        let hot = !GetPropW(di.hwndItem, BUTTON_HOT).0.is_null();
         let fill = theme::row_fill(t, t.background, current, hot, None);
         theme::paint_row_fill(dc, &inner, t, t.background, fill, current, hot, display_dpi);
         let focused = di.itemState.0 & ODS_FOCUS.0 != 0 && di.itemState.0 & 0x0200 == 0;
@@ -1479,18 +1492,16 @@ unsafe fn draw_push(st: &State, di: &DRAWITEMSTRUCT) {
     }
     let primary = id == IDOK.0;
     let disabled = di.itemState.0 & ODS_DISABLED.0 != 0;
-    let outside = if CTLS[at(id)].id == id {
-        t.surface
-    } else {
-        t.background
-    };
-    let pressed = di.itemState.0 & ODS_SELECTED.0 != 0;
+    let outside = button_outside(t, id);
+    let hot = !disabled && !GetPropW(di.hwndItem, BUTTON_HOT).0.is_null();
+    let pressed = !disabled && di.itemState.0 & ODS_SELECTED.0 != 0;
     // The keyboard focus shows once the keyboard is in use (ODS_NOFOCUSRECT clear).
     let focus =
         di.itemState.0 & ODS_FOCUS.0 != 0 && di.itemState.0 & 0x0200 /* ODS_NOFOCUSRECT */ == 0;
-    let radius = theme::pill_radius(dpi as u32);
+    let display_dpi = GetDpiForWindow(di.hwndItem);
+    let radius = theme::pill_radius(display_dpi);
     let (border, fill) = if primary && !disabled {
-        let a = theme::primary_fill(t, false, pressed);
+        let a = theme::primary_fill(t, hot, pressed);
         (a, a)
     } else {
         (
@@ -1500,9 +1511,11 @@ unsafe fn draw_push(st: &State, di: &DRAWITEMSTRUCT) {
                 theme::field_edge(t)
             },
             if pressed {
-                theme::pressed(t)
+                theme::pressed_on(t, outside)
+            } else if hot {
+                theme::hover_on(t, outside)
             } else {
-                t.background
+                outside
             },
         )
     };
@@ -1519,12 +1532,15 @@ unsafe fn draw_push(st: &State, di: &DRAWITEMSTRUCT) {
         ..r
     };
     if let Some(c) = theme::contrast_button(dc, &inner, t, pressed, focus, disabled, radius) {
+        if hot && !pressed {
+            theme::hot_outline(dc, &inner, t, radius, display_dpi);
+        }
         push_text(dc, st.fonts.ui, c, &label, r, dpi);
         return;
     }
     field(dc, &di.rcItem, border, fill, radius);
     if focus && primary && !disabled {
-        let k = (2 * dpi / 96).max(1);
+        let k = (2 * display_dpi as i32 / 96).max(1);
         theme::outline_round(
             dc,
             &RECT {
@@ -1538,7 +1554,7 @@ unsafe fn draw_push(st: &State, di: &DRAWITEMSTRUCT) {
             k,
         );
     } else if focus {
-        theme::focus_ring(dc, &inner, t, fill, radius, dpi as u32);
+        theme::focus_ring(dc, &inner, t, fill, radius, display_dpi);
     }
     let color = if primary && !disabled {
         theme::on_accent(t)
@@ -1606,12 +1622,44 @@ unsafe fn draw_combo(st: &State, di: &DRAWITEMSTRUCT) {
     );
 }
 
-unsafe fn draw_item(st: &State, di: &DRAWITEMSTRUCT) {
-    if di.CtlType == ODT_COMBOBOX {
-        draw_combo(st, di);
+fn button_outside(t: &Theme, id: i32) -> u32 {
+    if CTLS.iter().any(|c| c.id == id && c.id >= 0) {
+        t.surface
     } else {
-        draw_push(st, di);
+        t.background
     }
+}
+
+/// Limit all owner-draw operations to the supplied item's logical rectangle,
+/// retain the system's existing clip (including clipped scrolling controls)
+/// and never return a changed font, brush, text mode or clipping region.
+unsafe fn with_item_clip(dc: HDC, r: RECT, draw: impl FnOnce()) -> bool {
+    if r.right <= r.left || r.bottom <= r.top {
+        return true;
+    }
+    let saved = SaveDC(dc);
+    if saved == 0 {
+        return false;
+    }
+    let clip = IntersectClipRect(dc, r.left, r.top, r.right, r.bottom);
+    if matches!(clip, SIMPLEREGION | COMPLEXREGION) {
+        draw();
+    }
+    let _ = RestoreDC(dc, saved);
+    matches!(clip, NULLREGION | SIMPLEREGION | COMPLEXREGION)
+}
+
+unsafe fn draw_item(st: &State, di: &DRAWITEMSTRUCT) -> bool {
+    if di.CtlType != ODT_COMBOBOX && di.CtlType != windows::Win32::UI::Controls::ODT_BUTTON {
+        return false;
+    }
+    with_item_clip(di.hDC, di.rcItem, || {
+        if di.CtlType == ODT_COMBOBOX {
+            draw_combo(st, di);
+        } else {
+            draw_push(st, di);
+        }
+    })
 }
 
 /// Paints the check box or radio button of control `i` whole, in place of the system's drawing.
@@ -1641,7 +1689,7 @@ unsafe fn draw_check(st: &State, i: usize, cd: &NMCUSTOMDRAW) {
 }
 
 unsafe fn paint_background(hwnd: HWND, dc: HDC, st: &State) {
-    let (t, dpi) = (&st.theme, dpi_of(hwnd));
+    let t = &st.theme;
     let mut client = RECT::default();
     let _ = GetClientRect(hwnd, &mut client);
     solid(dc, &client, t.background);
@@ -1676,7 +1724,13 @@ unsafe fn paint_background(hwnd: HWND, dc: HDC, st: &State) {
             }
             Kind::Edit => {
                 let (border, fill) = field_colors(t);
-                field(dc, &r, border, fill, theme::chrome_radius(dpi as u32));
+                field(
+                    dc,
+                    &r,
+                    border,
+                    fill,
+                    theme::chrome_radius(GetDpiForWindow(hwnd)),
+                );
             }
             _ => {}
         }
@@ -1743,54 +1797,54 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             }
             LRESULT(0)
         }
-        // The Windows text size changed while Settings is open: the main window rescales behind the modal, and
-        // this dialog's own fonts and row geometry follow the same scale instead of mixing old fonts with the
-        // new text_scale() on the next resize. Broadcast order between top-level windows is unspecified, so
-        // refresh the scale here too (idempotent).
-        WM_SETTINGCHANGE => {
-            if theme::refresh_text_scale() {
-                let dpi = GetDpiForWindow(hwnd);
-                rebuild_fonts(st, dpi);
-                if !st.ok.0.is_null() && !st.laying_out {
-                    fit_page(hwnd, st);
-                    place(hwnd, st);
-                }
-                let _ = InvalidateRect(Some(hwnd), None, true);
+        WM_DPICHANGED | WM_SETTINGCHANGE => {
+            let Some(scale) = theme::scale_event(&mut st.scale, hwnd, msg, wparam) else {
+                return DefWindowProcW(hwnd, msg, wparam, lparam);
+            };
+            rebuild_fonts(st, scale.raw());
+            if msg == WM_DPICHANGED {
+                let suggested = theme::scale_rect(hwnd, msg, lparam);
+                let r = crate::fit::inside(suggested, crate::fit::work_area(&suggested));
+                theme::apply_scale_rect(hwnd, r);
+            } else {
+                SendMessageW(hwnd, WM_SIZE, None, None);
             }
-            DefWindowProcW(hwnd, msg, wparam, lparam)
-        }
-        // Moved to a monitor of another scale: sized for it again, inside its work area (WM_SIZE lays the controls
-        // out again).
-        WM_DPICHANGED => {
-            let dpi = (wparam.0 & 0xFFFF) as u32;
-            rebuild_fonts(st, dpi);
-            let suggested = &*(lparam.0 as *const RECT);
-            let r = crate::fit::inside(*suggested, crate::fit::work_area(suggested));
-            let _ = SetWindowPos(
-                hwnd,
-                None,
-                r.left,
-                r.top,
-                r.right - r.left,
-                r.bottom - r.top,
-                SWP_NOZORDER | SWP_NOACTIVATE,
-            );
             let _ = InvalidateRect(Some(hwnd), None, true);
             LRESULT(0)
         }
-        WM_ERASEBKGND => {
+        WM_ERASEBKGND => LRESULT(1),
+        WM_PAINT => {
+            let mut ps = PAINTSTRUCT::default();
+            let dc = BeginPaint(hwnd, &mut ps);
+            paint_background(hwnd, dc, st);
+            let _ = EndPaint(hwnd, &ps);
+            LRESULT(0)
+        }
+        WM_PRINTCLIENT => {
             paint_background(hwnd, HDC(wparam.0 as *mut c_void), st);
-            LRESULT(1)
+            LRESULT(0)
+        }
+        WM_CTLCOLORBTN => {
+            let dc = HDC(wparam.0 as *mut c_void);
+            let id = GetDlgCtrlID(HWND(lparam.0 as *mut c_void));
+            let outside = button_outside(&st.theme, id);
+            SetTextColor(dc, COLORREF(st.theme.text));
+            SetBkColor(dc, COLORREF(outside));
+            SetDCBrushColor(dc, COLORREF(outside));
+            LRESULT(GetStockObject(DC_BRUSH).0 as isize)
         }
         WM_CTLCOLOREDIT | WM_CTLCOLORLISTBOX | WM_CTLCOLORSTATIC => {
             let hdc = HDC(wparam.0 as *mut c_void);
             SetTextColor(hdc, COLORREF(st.theme.text));
-            SetBkColor(hdc, COLORREF(st.theme.background));
+            SetBkColor(hdc, COLORREF(st.theme.surface));
             LRESULT(st.field.0 as isize)
         }
         WM_DRAWITEM => {
-            draw_item(st, &*(lparam.0 as *const DRAWITEMSTRUCT));
-            LRESULT(1)
+            if lparam.0 != 0 && draw_item(st, &*(lparam.0 as *const DRAWITEMSTRUCT)) {
+                LRESULT(1)
+            } else {
+                DefWindowProcW(hwnd, msg, wparam, lparam)
+            }
         }
         WM_NOTIFY => {
             let hdr = &*(lparam.0 as *const NMHDR);
@@ -2061,12 +2115,13 @@ unsafe fn dialog(app: *mut App, page: usize) {
     .then(|| p.start.clone());
     let folder_target = folder_view(app).map(|(key, ..)| key);
     let mut st = Box::new(State {
+        scale: theme::window_scale(GetDpiForWindow(parent)),
         app,
         folder_target,
         theme: t.clone(),
         fonts: Fonts { ui, glyphs },
         own_ui: ui,
-        field: CreateSolidBrush(COLORREF(t.background)),
+        field: CreateSolidBrush(COLORREF(t.surface)),
         hw: vec![HWND::default(); CTLS.len()],
         on: vec![false; CTLS.len()],
         categories: [HWND::default(); PAGES.len()],

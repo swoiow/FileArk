@@ -132,6 +132,7 @@ fn display_chord(a: &ACCEL) -> String {
 }
 
 struct State {
+    scale: crate::layout::DpiScale,
     theme: Theme,
     font: HFONT,
     brush: HBRUSH,
@@ -294,9 +295,12 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
             LRESULT(0)
         }
         0x0400 => LRESULT((0x534b << 16) | IDOK.0 as isize),
-        WM_DPICHANGED => {
-            let dpi = (wparam.0 & 0xffff) as u32;
-            let rect = *(lparam.0 as *const RECT);
+        WM_DPICHANGED | WM_SETTINGCHANGE => {
+            let Some(scale) = theme::scale_event(&mut (*st).scale, hwnd, msg, wparam) else {
+                return DefWindowProcW(hwnd, msg, wparam, lparam);
+            };
+            let dpi = scale.raw();
+            let rect = theme::scale_rect(hwnd, msg, lparam);
             let old = (*st).font;
             let t = (*st).theme.clone();
             (*st).font = theme::ui_font(&t, dpi);
@@ -309,30 +313,14 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
                 );
             }
             let _ = DeleteObject(old.into());
-            let _ = SetWindowPos(
-                hwnd,
-                None,
-                rect.left,
-                rect.top,
-                rect.right - rect.left,
-                rect.bottom - rect.top,
-                SWP_NOZORDER | SWP_NOACTIVATE,
-            );
-            fit(hwnd, st);
+            theme::apply_scale_rect(hwnd, crate::fit::inside(rect, crate::fit::work_area(&rect)));
             LRESULT(0)
         }
         WM_CTLCOLORSTATIC | WM_CTLCOLORLISTBOX | WM_CTLCOLOREDIT => {
             let dc = HDC(wparam.0 as *mut c_void);
             let field = msg != WM_CTLCOLORSTATIC;
             SetTextColor(dc, COLORREF((*st).theme.text));
-            SetBkColor(
-                dc,
-                COLORREF(if field {
-                    (*st).theme.surface
-                } else {
-                    (*st).theme.background
-                }),
-            );
+            SetBkColor(dc, COLORREF((*st).theme.surface));
             LRESULT(if field { (*st).field.0 } else { (*st).brush.0 } as isize)
         }
         WM_ERASEBKGND => {
@@ -409,9 +397,10 @@ pub(crate) unsafe fn edit(owner: HWND, t: &Theme) {
     let dpi = GetDpiForWindow(owner).max(96);
     let base = Settings::load().keys;
     let mut st = Box::new(State {
+        scale: theme::window_scale(dpi),
         theme: t.clone(),
         font: theme::ui_font(t, dpi),
-        brush: CreateSolidBrush(COLORREF(t.background)),
+        brush: CreateSolidBrush(COLORREF(t.surface)),
         field: CreateSolidBrush(COLORREF(t.surface)),
         draft: base.clone(),
         base,

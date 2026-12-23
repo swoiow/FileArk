@@ -56,12 +56,7 @@ use windows::Win32::System::Ole::IDropTarget;
 use windows::Win32::System::SystemServices::SFGAO_CANRENAME;
 use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::Controls::*;
-use windows::Win32::UI::HiDpi::{
-    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
-    GetDpiForWindow,
-    SetProcessDpiAwarenessContext,
-    SystemParametersInfoForDpi,
-};
+use windows::Win32::UI::HiDpi::{GetDpiForWindow, SystemParametersInfoForDpi};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState,
     SetFocus,
@@ -303,6 +298,7 @@ thread_local! {
     static PLACING: Cell<bool> = const { Cell::new(false) };
     static DRAG: RefCell<Option<DragStart>> = const { RefCell::new(None) };
     static FONT: Cell<isize> = const { Cell::new(0) };
+    static FONT_SCALE: Cell<Option<crate::layout::DpiScale>> = const { Cell::new(None) };
     /// Ctrl+Z / Ctrl+Y here: this process has no file list, so it keeps its own log.
     static UNDO: RefCell<undo::Log> = RefCell::new(undo::Log::default());
     /// When Send to > Compressed folder ran here: the next reloads select and rename its zip (not recorded for undo).
@@ -377,7 +373,7 @@ pub(crate) fn run() -> Result<()> {
         if GetLastError() == ERROR_ALREADY_EXISTS {
             return Ok(());
         }
-        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        crate::theme::enable_per_monitor_v2();
         let _com = ComInit::ole();
         let _ = InitCommonControlsEx(&INITCOMMONCONTROLSEX {
             dwSize: size_of::<INITCOMMONCONTROLSEX>() as u32,
@@ -516,6 +512,7 @@ unsafe fn set_font(hwnd: HWND, list: HWND) {
         Some(WPARAM(font.0 as usize)),
         Some(LPARAM(1)),
     );
+    FONT_SCALE.set(Some(crate::theme::window_scale(GetDpiForWindow(hwnd))));
     let old = FONT.replace(font.0 as isize);
     if old != 0 {
         let _ = DeleteObject(HFONT(old as *mut _).into());
@@ -1260,7 +1257,7 @@ unsafe fn menu_for(hwnd: HWND, list: HWND, lparam: LPARAM) {
                 .enabled(crate::commands::clipboard_has_files()),
             Entry::new(ARRANGE_NAME, tr("desk.arrange_name"), 0xE8CB),
             Entry::sep(),
-            Entry::new(CLOSE, tr("desk.close_icons"), 0xE711),
+            Entry::new(CLOSE, tr("desk.close_icons"), 0xE8BB),
             Entry::sep(),
         ]
     } else {
@@ -1342,6 +1339,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         WM_SETTINGCHANGE | WM_SYSCOLORCHANGE => {
             if let Some(list) = desk(|d| d.list) {
                 set_text_color(list);
+                if msg == WM_SETTINGCHANGE {
+                    crate::theme::refresh_text_scale();
+                    let scale = crate::theme::window_scale(GetDpiForWindow(hwnd));
+                    if FONT_SCALE.get() != Some(scale) {
+                        set_font(hwnd, list);
+                    }
+                }
                 let _ = InvalidateRect(Some(list), None, true);
             }
             DefWindowProcW(hwnd, msg, wparam, lparam)

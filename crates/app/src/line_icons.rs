@@ -1,321 +1,15 @@
-//! Original, normalized outline geometry for FileArk's Mac-inspired command chrome.
-//! File and folder icons, provider bitmaps and the native shell menu are not replaced.
-//!
-//! Icon semantics, one group per meaning; `segments` below is arranged in this order:
-//! 1. command bar (功能区) — the main toolbar functions, in bar order;
-//! 2. navigation — back/forward/up/refresh, open, new tab;
-//! 3. file operations beyond the bar — context-menu verbs;
-//! 4. system and information — terminal, properties;
-//! 5. state and marks — pin/unpin.
-//!
-//! Glyphs with no line geometry stay on the Segoe font fallback by design: grid view
-//! (0xF0E2, command bar and status bar), connect (0xE968), the elevated shield
-//! (0xEA18), search (0xE721), chevron left/right and up (0xE76B/0xE76C/0xE70E),
-//! tab close (0xE8BB), cloud marks (0xE753/0xEC61, views.rs) and the settings
-//! check/radio marks (0xE73E/0xECCA/0xECCB, folder_options.rs). Shell bitmap icons
-//! (files, folders, sidebar places, desktop) are a separate system: core/icons.rs,
-//! row_icons.rs, desktop_icons.rs — not semantic glyphs, not grouped here.
-use windows::Win32::Foundation::{COLORREF, POINT, RECT};
+//! FileArk's original 16-unit command outlines, shared by every app-owned
+//! glyph surface. The Segoe codepoint remains the native/high-contrast
+//! fallback; Shell/file/provider bitmaps, UAC shield, cloud marks and
+//! system check/radio-state glyphs never enter this registry.
+
+mod geometry;
+use std::cell::RefCell;
+use std::collections::VecDeque;
+
+use geometry::{Segment, segments};
+use windows::Win32::Foundation::RECT;
 use windows::Win32::Graphics::Gdi::*;
-
-// Each line occupies a 16-unit square (with optical 2-unit insets). The existing
-// Segoe semantic glyph is the bridge, not an asset dependency. Unmapped glyphs fall back.
-type Segment = [i32; 4];
-
-fn segments(glyph: u32) -> Option<&'static [Segment]> {
-    Some(match glyph {
-        // Group 1 — command bar (功能区): the main toolbar functions, in bar order (commands.rs).
-        0xE710 => &[[3, 8, 13, 8], [8, 3, 8, 13]], // new
-        0xE8C6 => &[
-            // cut
-            [3, 3, 6, 3],
-            [6, 3, 6, 6],
-            [6, 6, 3, 6],
-            [3, 6, 3, 3],
-            [3, 10, 6, 10],
-            [6, 10, 6, 13],
-            [6, 13, 3, 13],
-            [3, 13, 3, 10],
-            [6, 6, 13, 13],
-            [6, 10, 13, 3],
-        ],
-        0xE8C8 => &[
-            // copy
-            [5, 2, 13, 2],
-            [13, 2, 13, 10],
-            [13, 10, 11, 10],
-            [5, 2, 5, 4],
-            [3, 5, 10, 5],
-            [10, 5, 10, 13],
-            [10, 13, 3, 13],
-            [3, 13, 3, 5],
-        ],
-        0xE77F => &[
-            // paste
-            [5, 3, 3, 3],
-            [3, 3, 3, 14],
-            [3, 14, 13, 14],
-            [13, 14, 13, 3],
-            [13, 3, 11, 3],
-            [5, 2, 11, 2],
-            [11, 2, 11, 5],
-            [11, 5, 5, 5],
-            [5, 5, 5, 2],
-            [6, 8, 10, 8],
-            [6, 11, 10, 11],
-        ],
-        0xE8AC | 0xE70F => &[
-            // rename / edit address
-            [3, 10, 11, 2],
-            [11, 2, 14, 5],
-            [14, 5, 6, 13],
-            [6, 13, 2, 14],
-            [2, 14, 3, 10],
-            [9, 4, 12, 7],
-        ],
-        0xE72D => &[
-            // share
-            [8, 10, 8, 2],
-            [8, 2, 5, 5],
-            [8, 2, 11, 5],
-            [5, 7, 3, 7],
-            [3, 7, 3, 14],
-            [3, 14, 13, 14],
-            [13, 14, 13, 7],
-            [13, 7, 11, 7],
-        ],
-        0xE74D => &[
-            // delete
-            [2, 4, 14, 4],
-            [5, 2, 11, 2],
-            [11, 2, 11, 4],
-            [4, 4, 5, 14],
-            [5, 14, 11, 14],
-            [11, 14, 12, 4],
-            [7, 6, 7, 12],
-            [9, 6, 9, 12],
-        ],
-        0xE8CB => &[
-            // sort
-            [4, 3, 4, 13],
-            [4, 13, 2, 10],
-            [4, 13, 6, 10],
-            [8, 4, 14, 4],
-            [8, 7, 12, 7],
-            [8, 10, 10, 10],
-        ],
-        0xE8A9 | 0xE8FD => &[
-            // view menu / details
-            [2, 3, 14, 3],
-            [14, 3, 14, 13],
-            [14, 13, 2, 13],
-            [2, 13, 2, 3],
-            [2, 6, 14, 6],
-            [2, 9, 14, 9],
-            [6, 3, 6, 13],
-        ],
-        0xE945 => &[
-            // auto view
-            [8, 2, 9, 6],
-            [9, 6, 13, 8],
-            [13, 8, 9, 9],
-            [9, 9, 8, 14],
-            [8, 14, 7, 9],
-            [7, 9, 3, 8],
-            [3, 8, 7, 6],
-            [7, 6, 8, 2],
-        ],
-        0xE90C => &[
-            // column browser: three equal columns, not Preview's side pane
-            [2, 3, 14, 3],
-            [14, 3, 14, 13],
-            [14, 13, 2, 13],
-            [2, 13, 2, 3],
-            [6, 3, 6, 13],
-            [10, 3, 10, 13],
-        ],
-        0xE713 | 0xE71C => &[
-            // view settings / search options, column filter
-            [3, 4, 13, 4],
-            [6, 2, 6, 6],
-            [3, 8, 13, 8],
-            [10, 6, 10, 10],
-            [3, 12, 13, 12],
-            [6, 10, 6, 14],
-        ],
-        0xE712 => &[[3, 8, 4, 8], [7, 8, 8, 8], [11, 8, 12, 8]], // more
-        0xE7B3 | 0xE8A7 => {
-            // preview / open in new window or tab (shared pane geometry)
-            &[[2, 3, 14, 3], [14, 3, 14, 13], [14, 13, 2, 13], [2, 13, 2, 3], [10, 3, 10, 13]]
-        }
-        // Group 2 — navigation: move through folders, tabs and loads (ui.rs nav bar, menus).
-        0xE72B => &[[13, 8, 3, 8], [3, 8, 7, 4], [3, 8, 7, 12]], // back
-        0xE72A => &[[3, 8, 13, 8], [13, 8, 9, 4], [13, 8, 9, 12]], // forward
-        0xE74A => &[[8, 13, 8, 3], [8, 3, 4, 7], [8, 3, 12, 7]], // up
-        0xE72C => &[
-            // refresh
-            [13, 7, 12, 4],
-            [12, 4, 9, 2],
-            [9, 2, 5, 3],
-            [5, 3, 2, 6],
-            [2, 6, 2, 10],
-            [2, 10, 5, 13],
-            [5, 13, 10, 13],
-            [10, 13, 13, 10],
-            [13, 2, 13, 7],
-            [13, 7, 8, 7],
-        ],
-        0xE711 => &[[4, 4, 12, 12], [12, 4, 4, 12]], // stop load / close
-        0xE70D => &[[3, 6, 8, 11], [8, 11, 13, 6]],  // chevron down (dropdown, unfold, sort desc)
-        0xE8E5 => &[
-            // open
-            [2, 5, 6, 5],
-            [6, 5, 7, 7],
-            [7, 7, 14, 7],
-            [14, 7, 12, 13],
-            [12, 13, 2, 13],
-            [2, 13, 2, 5],
-            [3, 5, 3, 3],
-            [3, 3, 8, 3],
-            [8, 3, 10, 5],
-            [10, 5, 13, 5],
-        ],
-        0xE7B7 => &[
-            // open file location
-            [2, 5, 6, 5],
-            [6, 5, 8, 7],
-            [8, 7, 14, 7],
-            [14, 7, 14, 13],
-            [14, 13, 2, 13],
-            [2, 13, 2, 5],
-            [8, 3, 13, 3],
-            [13, 3, 13, 6],
-            [13, 3, 10, 6],
-        ],
-        0x10003 => &[
-            // open in new tab (menu_glyph)
-            [2, 3, 14, 3],
-            [14, 3, 14, 13],
-            [14, 13, 2, 13],
-            [2, 13, 2, 3],
-            [2, 6, 14, 6],
-            [8, 7, 8, 12],
-            [5, 9, 11, 9],
-        ],
-        // Group 3 — file operations beyond the bar: context-menu verbs (context_menu/list_provider.rs).
-        0xE8F4 => &[
-            // new folder
-            [2, 4, 6, 4],
-            [6, 4, 8, 6],
-            [8, 6, 14, 6],
-            [14, 6, 14, 13],
-            [14, 13, 2, 13],
-            [2, 13, 2, 4],
-            [6, 10, 10, 10],
-            [8, 8, 8, 12],
-        ],
-        0xE8B0 | 0xE8AB => &[
-            // copy / move to other pane
-            [2, 3, 7, 3],
-            [7, 3, 7, 13],
-            [7, 13, 2, 13],
-            [2, 13, 2, 3],
-            [10, 3, 14, 3],
-            [14, 3, 14, 13],
-            [14, 13, 10, 13],
-            [5, 8, 12, 8],
-            [12, 8, 10, 6],
-            [12, 8, 10, 10],
-        ],
-        0x10001 => &[
-            // copy path (menu_glyph)
-            [2, 5, 6, 5],
-            [6, 5, 8, 7],
-            [8, 7, 14, 7],
-            [14, 7, 14, 13],
-            [14, 13, 2, 13],
-            [2, 13, 2, 5],
-            [5, 10, 11, 10],
-        ],
-        0x10002 => &[[6, 2, 4, 14], [12, 2, 10, 14], [3, 6, 13, 6], [2, 10, 12, 10]], // copy SHA-256 (menu_glyph)
-        0x10004 => &[
-            // paste shortcut / link (menu_glyph)
-            [3, 2, 9, 2],
-            [9, 2, 13, 6],
-            [13, 6, 13, 14],
-            [13, 14, 3, 14],
-            [3, 14, 3, 2],
-            [9, 2, 9, 6],
-            [9, 6, 13, 6],
-            [5, 11, 10, 8],
-            [10, 8, 7, 8],
-            [10, 8, 10, 11],
-        ],
-        0xE777 => &[
-            // restore all (recycle bin)
-            [13, 7, 12, 4],
-            [12, 4, 8, 2],
-            [8, 2, 4, 4],
-            [4, 4, 2, 8],
-            [2, 8, 4, 12],
-            [4, 12, 8, 14],
-            [8, 14, 12, 12],
-            [13, 2, 13, 7],
-            [13, 7, 8, 7],
-            [8, 5, 8, 9],
-            [8, 9, 11, 9],
-        ],
-        0xE8EC | 0xE894 => &[
-            // tags / remove tags
-            [2, 3, 8, 3],
-            [8, 3, 14, 9],
-            [14, 9, 9, 14],
-            [9, 14, 2, 7],
-            [2, 7, 2, 3],
-            [4, 5, 5, 5],
-        ],
-        // Group 4 — system and information.
-        0xE756 => &[
-            // terminal
-            [2, 3, 14, 3],
-            [14, 3, 14, 13],
-            [14, 13, 2, 13],
-            [2, 13, 2, 3],
-            [4, 6, 7, 8],
-            [7, 8, 4, 10],
-            [9, 10, 12, 10],
-        ],
-        0xE946 => &[
-            // properties
-            [8, 2, 11, 3],
-            [11, 3, 13, 5],
-            [13, 5, 14, 8],
-            [14, 8, 13, 11],
-            [13, 11, 11, 13],
-            [11, 13, 8, 14],
-            [8, 14, 5, 13],
-            [5, 13, 3, 11],
-            [3, 11, 2, 8],
-            [2, 8, 3, 5],
-            [3, 5, 5, 3],
-            [5, 3, 8, 2],
-            [8, 7, 8, 11],
-            [8, 5, 8, 6],
-        ],
-        // Group 5 — state and marks.
-        0xE718 | 0xE77A => &[
-            // pin / unpin (one geometry; direction is the label's)
-            [5, 2, 11, 2],
-            [11, 2, 10, 6],
-            [10, 6, 13, 9],
-            [13, 9, 3, 9],
-            [3, 9, 6, 6],
-            [6, 6, 5, 2],
-            [8, 9, 8, 14],
-        ],
-        _ => return None,
-    })
-}
 
 /// Disambiguate FileArk commands that previously shared the same copy glyph. IDs
 /// are meaningful only alongside their expected original glyph (other providers reuse numbers).
@@ -323,142 +17,405 @@ pub(crate) fn menu_glyph(id: usize, glyph: u16) -> u32 {
     match (id, glyph) {
         (i, 0xE8C8) if i == crate::CMD_COPY_PATH as usize => 0x10001,
         (i, 0xE8C8) if i == crate::CMD_COPY_SHA256 as usize => 0x10002,
-        (i, 0xE8A7) if i == crate::list::OPEN_TAB => 0x10003,
+        (i, 0xE8A7)
+            if i == crate::list::OPEN_TAB
+                || i == crate::panes::SIDE_TAB
+                || i == crate::CMD_OPEN_TAB as usize =>
+        {
+            0x10003
+        }
+        (i, 0xE8AC) if i == crate::CMD_RENAME_SEVERAL as usize => 0x10005,
         (i, 0xE77F) if i == crate::CMD_PASTE_SHORTCUT as usize => 0x10004,
         _ => glyph as u32,
     }
 }
 
-/// Supersampled, round-cap line coverage for a short-lived premultiplied
-/// BGRA menu bitmap. No font/DC/GDI pen, cache or temporary surface is needed.
-pub(crate) fn raster_menu(glyph: u32, side: i32, pixels: &mut [u8], color: u32) -> bool {
-    let Some(lines) = segments(glyph) else {
-        return false;
+/// Round 1.25-DIP strokes in a normalized 16-unit square. A shared
+/// supersampled mask avoids rounding subpixel geometry differently in the
+/// native menu bitmap and the painted toolbar/status/other command glyphs.
+const STROKE_RADIUS: f32 = 1.25 / 2.0;
+const MAX_SIDE: i32 = 128;
+const MASK_BUDGET: usize = 96 * 1024;
+const MAX_MASKS: usize = 128;
+
+fn near(px: f32, py: f32, &[a, b, c, d]: &Segment) -> bool {
+    let (dx, dy) = (c - a, d - b);
+    let length2 = dx * dx + dy * dy;
+    let t = if length2 > 0.0 {
+        (((px - a) * dx + (py - b) * dy) / length2).clamp(0.0, 1.0)
+    } else {
+        0.0
     };
-    if !(10..=64).contains(&side) || pixels.len() != (side * side * 4) as usize {
-        return false;
-    }
-    let scale = 16.0 / side as f32;
-    let (r, g, b) = (color & 255, color >> 8 & 255, color >> 16 & 255);
-    // A 1.25-DIP optical stroke with consistent rounded endpoints.
-    let radius = 0.625f32;
-    let near = |px: f32, py: f32, line: &Segment| {
-        let [a, b, c, d] = line.map(|v| v as f32);
-        if px < a.min(c) - radius
-            || px > a.max(c) + radius
-            || py < b.min(d) - radius
-            || py > b.max(d) + radius
-        {
-            return false;
-        }
-        let (dx, dy) = (c - a, d - b);
-        let length2 = dx * dx + dy * dy;
-        let t = if length2 > 0.0 {
-            (((px - a) * dx + (py - b) * dy) / length2).clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
-        let (ex, ey) = (px - a - t * dx, py - b - t * dy);
-        ex * ex + ey * ey <= radius * radius
-    };
-    for y in 0..side {
-        for x in 0..side {
-            let mut n = 0u32;
-            for j in 0..4 {
-                for i in 0..4 {
-                    let px = (x as f32 + (i as f32 + 0.5) / 4.0) * scale;
-                    let py = (y as f32 + (j as f32 + 0.5) / 4.0) * scale;
-                    if lines.iter().any(|line| near(px, py, line)) {
-                        n += 1;
+    let (ex, ey) = (px - a - t * dx, py - b - t * dy);
+    ex * ex + ey * ey <= STROKE_RADIUS * STROKE_RADIUS
+}
+
+/// Union of round-capped line segments at 4x4 samples/pixel. A line only
+/// visits its expanded bounding box; bit union prevents dark overlaps at
+/// joins (including arcs). The cache retains only the resulting alpha mask.
+fn coverage(lines: &[Segment], side: i32) -> Vec<u8> {
+    let s = side as f32 / 16.0;
+    let mut samples = vec![0u16; (side * side) as usize];
+    for &[a, b, c, d] in lines {
+        let x0 = ((a.min(c) - STROKE_RADIUS) * s).floor() as i32;
+        let y0 = ((b.min(d) - STROKE_RADIUS) * s).floor() as i32;
+        let x1 = ((a.max(c) + STROKE_RADIUS) * s).ceil() as i32;
+        let y1 = ((b.max(d) + STROKE_RADIUS) * s).ceil() as i32;
+        for y in y0.max(0)..y1.min(side) {
+            for x in x0.max(0)..x1.min(side) {
+                let bits = &mut samples[(y * side + x) as usize];
+                if *bits == u16::MAX {
+                    continue;
+                }
+                for j in 0..4 {
+                    for i in 0..4 {
+                        let bit = 1 << (j * 4 + i);
+                        if *bits & bit != 0 {
+                            continue;
+                        }
+                        let px = (x as f32 + (i as f32 + 0.5) / 4.0) / s;
+                        let py = (y as f32 + (j as f32 + 0.5) / 4.0) / s;
+                        if near(px, py, &[a, b, c, d]) {
+                            *bits |= bit;
+                        }
                     }
                 }
             }
-            let a = (n * 255 + 8) / 16;
-            let at = ((y * side + x) * 4) as usize;
-            pixels[at..at + 4].copy_from_slice(&[
-                (b * a / 255) as u8,
-                (g * a / 255) as u8,
-                (r * a / 255) as u8,
-                a as u8,
-            ]);
         }
     }
-    true
+    samples
+        .into_iter()
+        .map(|bits| ((bits.count_ones() * 255 + 8) / 16) as u8)
+        .collect()
 }
 
-/// Draws a bounded outline directly into the destination DC. No icon asset or GDI handle is
-/// retained; the menu's existing short-lived DIB/alpha conversion also uses this geometry.
-/// The caller keeps font/native fallbacks for small/extreme sizes, high contrast and unmapped icons.
-pub(crate) unsafe fn draw(dc: HDC, glyph: u32, bounds: &RECT, px: i32, color: u32) -> bool {
+struct Mask {
+    key: (u32, i32),
+    alpha: Vec<u8>,
+}
+
+#[derive(Default)]
+struct Masks {
+    used: usize,
+    entries: VecDeque<Mask>,
+}
+
+impl Masks {
+    fn get(&mut self, glyph: u32, side: i32, lines: &[Segment]) -> Option<&[u8]> {
+        let key = (glyph, side);
+        let entry = if let Some(i) = self.entries.iter().position(|e| e.key == key)
+            && let Some(entry) = self.entries.remove(i)
+        {
+            entry
+        } else {
+            let alpha = coverage(lines, side);
+            self.used += alpha.len();
+            while self.entries.len() >= MAX_MASKS || self.used > MASK_BUDGET {
+                let Some(old) = self.entries.pop_front() else {
+                    break;
+                };
+                self.used -= old.alpha.len();
+            }
+            Mask { key, alpha }
+        };
+        self.entries.push_back(entry);
+        self.entries.back().map(|entry| entry.alpha.as_slice())
+    }
+}
+
+thread_local! {
+    // UI-thread-only CPU masks, <96 KiB of alpha data; no retained HBITMAP,
+    // DC, theme color or DPI-dependent native resource is carried across paint.
+    static MASKS: RefCell<Masks> = RefCell::new(Masks::default());
+}
+
+/// Premultiplied BGRA, with an explicit row stride so the scratch DIB can
+/// reuse one larger surface without copying/colorizing a temporary bitmap.
+fn raster_strided(glyph: u32, side: i32, pixels: &mut [u8], stride: usize, color: u32) -> bool {
     let Some(lines) = segments(glyph) else {
         return false;
     };
+    if !(10..=MAX_SIDE).contains(&side) {
+        return false;
+    }
+    let width = side as usize * 4;
+    let needed = (side as usize - 1).saturating_mul(stride).saturating_add(width);
+    if stride < width || pixels.len() < needed {
+        return false;
+    }
+    let (r, g, b) = (color & 255, (color >> 8) & 255, (color >> 16) & 255);
+    MASKS
+        .try_with(|cell| {
+            let Ok(mut masks) = cell.try_borrow_mut() else {
+                return false;
+            };
+            let Some(alpha) = masks.get(glyph, side, lines) else {
+                return false;
+            };
+            for (y, scan) in alpha.chunks_exact(side as usize).enumerate() {
+                let row = &mut pixels[y * stride..y * stride + width];
+                for (pixel, &a) in row.as_chunks_mut::<4>().0.iter_mut().zip(scan) {
+                    let n = a as u32;
+                    *pixel = [(b * n / 255) as u8, (g * n / 255) as u8, (r * n / 255) as u8, a];
+                }
+            }
+            true
+        })
+        .unwrap_or(false)
+}
+
+/// Exact-size native menu HBITMAP (owned by the popup).
+pub(crate) fn raster_menu(glyph: u32, side: i32, pixels: &mut [u8], color: u32) -> bool {
+    if !(10..=MAX_SIDE).contains(&side) || pixels.len() != (side * side * 4) as usize {
+        return false;
+    }
+    raster_strided(glyph, side, pixels, side as usize * 4, color)
+}
+
+struct Scratch {
+    dc: HDC,
+    bitmap: HBITMAP,
+    old: HGDIOBJ,
+    bits: *mut u8,
+}
+
+impl Scratch {
+    unsafe fn new() -> Option<Self> {
+        let (bitmap, bits) = crate::views::dib(MAX_SIDE, MAX_SIDE)?;
+        let dc = CreateCompatibleDC(None);
+        if dc.is_invalid() {
+            let _ = DeleteObject(bitmap.into());
+            return None;
+        }
+        let old = SelectObject(dc, bitmap.into());
+        if old.is_invalid() {
+            let _ = DeleteDC(dc);
+            let _ = DeleteObject(bitmap.into());
+            return None;
+        }
+        Some(Self {
+            dc,
+            bitmap,
+            old,
+            bits,
+        })
+    }
+
+    unsafe fn render(
+        &mut self,
+        dc: HDC,
+        glyph: u32,
+        x: i32,
+        y: i32,
+        side: i32,
+        color: u32,
+    ) -> bool {
+        // Finish any pending GDI read of the DIB before directly writing its storage.
+        let _ = GdiFlush();
+        let layout = GetLayout(dc);
+        if layout == u32::MAX || SetLayout(self.dc, DC_LAYOUT(layout)) == u32::MAX {
+            return false;
+        }
+        // Both DCs use the same layout. A mirrored source DC starts at the
+        // right edge of its bitmap: put the pixels there, in physical
+        // left-to-right order, so copying preserves the caller's already
+        // selected semantic glyph direction, not a second mirror.
+        let offset = if layout & LAYOUT_RTL.0 != 0 {
+            MAX_SIDE - side
+        } else {
+            0
+        };
+        let pixels = std::slice::from_raw_parts_mut(self.bits, (MAX_SIDE * MAX_SIDE * 4) as usize);
+        let row_start = (offset * 4) as usize;
+        if !raster_strided(
+            glyph,
+            side,
+            &mut pixels[row_start..],
+            MAX_SIDE as usize * 4,
+            color,
+        ) {
+            return false;
+        }
+        AlphaBlend(
+            dc,
+            x,
+            y,
+            side,
+            side,
+            self.dc,
+            0,
+            0,
+            side,
+            side,
+            BLENDFUNCTION {
+                BlendOp: AC_SRC_OVER as u8,
+                BlendFlags: 0,
+                SourceConstantAlpha: 255,
+                AlphaFormat: AC_SRC_ALPHA as u8,
+            },
+        )
+        .as_bool()
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = GdiFlush();
+            SelectObject(self.dc, self.old);
+            let _ = DeleteDC(self.dc);
+            let _ = DeleteObject(self.bitmap.into());
+        }
+    }
+}
+
+thread_local! {
+    // One 64-KiB source surface and DC per UI thread, reused at every glyph
+    // size; never a per-icon native cache. The thread owns all selected GDI
+    // objects and drops them after its last paint.
+    static SCRATCH: RefCell<Option<Scratch>> = const { RefCell::new(None) };
+}
+
+/// Composites the same geometry/stroke as the native menu. If scratch
+/// initialization, an exotic DC layout, or a nested paint fails, the caller
+/// still has the native font fallback and no partially retained handles.
+pub(crate) unsafe fn draw(dc: HDC, glyph: u32, bounds: &RECT, px: i32, color: u32) -> bool {
     let side = px.min(bounds.right - bounds.left).min(bounds.bottom - bounds.top);
-    if !(10..=128).contains(&side) {
+    if !(10..=MAX_SIDE).contains(&side) || segments(glyph).is_none() {
         return false;
     }
     let x = bounds.left + (bounds.right - bounds.left - side) / 2;
     let y = bounds.top + (bounds.bottom - bounds.top - side) / 2;
-    let point = |a: i32, b: i32| POINT {
-        x: x + (a * side + 8) / 16,
-        y: y + (b * side + 8) / 16,
-    };
-    let pen = CreatePen(PS_SOLID, ((side + 8) / 16).max(1), COLORREF(color));
-    if pen.is_invalid() {
-        return false;
-    }
-    let old = SelectObject(dc, pen.into());
-    if old.is_invalid() {
-        let _ = DeleteObject(pen.into());
-        return false;
-    }
-    for &[a, b, c, d] in lines {
-        let pts = [point(a, b), point(c, d)];
-        let _ = Polyline(dc, &pts);
-    }
-    let _ = SelectObject(dc, old);
-    let _ = DeleteObject(pen.into());
-    true
+    SCRATCH
+        .try_with(|cell| {
+            let Ok(mut scratch) = cell.try_borrow_mut() else {
+                return false;
+            };
+            if scratch.is_none() {
+                *scratch = Scratch::new();
+            }
+            scratch.as_mut().is_some_and(|s| s.render(dc, glyph, x, y, side, color))
+        })
+        .unwrap_or(false)
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Approved app-owned visual roles (rename/address share a shape; copy
+    // address reuses Copy). Native state/security glyphs stay unmapped.
+    const GLYPHS: &[u32] = &[
+        0xE710, 0xE8C6, 0xE8C8, 0xE77F, 0xE8AC, 0xE70F, 0xE72D, 0xE74D, 0xE8CB, 0xE8A9, 0xE945,
+        0xE8FD, 0xF0E2, 0xE90C, 0xE713, 0xE71C, 0xE712, 0xE7B3, 0xE72B, 0xE72A, 0xE74A, 0xE72C,
+        0xE711, 0xE70D, 0xE76B, 0xE76C, 0xE70E, 0xE8E5, 0xE7B7, 0x10003, 0xE8A7, 0xE721, 0xE8BB,
+        0xE8F4, 0xE8B0, 0xE8AB, 0x10001, 0x10002, 0x10004, 0xE777, 0xE8EC, 0xE894, 0x10005, 0xE756,
+        0xE968, 0xE946, 0xE718, 0xE77A,
+    ];
+
     #[test]
     fn geometry_is_bounded_and_falls_back() {
-        for g in [
-            0xE72B, 0xE72A, 0xE74A, 0xE70D, 0xE710, 0xE711, 0xE72C, 0xE8C8, 0xE8C6, 0xE77F, 0xE8AC,
-            0xE74D, 0xE72D, 0xE8CB, 0xE8A9, 0xE8FD, 0xE7B3, 0xE8A7, 0xE90C, 0xE8E5, 0xE8F4, 0xE946,
-            0xE756, 0xE712, 0xE713, 0xE71C, 0xE945,
-        ] {
+        for &g in GLYPHS {
             let lines = segments(g).unwrap();
-            assert!(!lines.is_empty() && lines.len() <= 16);
-            assert!(lines.iter().flatten().all(|v| (2..=14).contains(v)));
+            assert!(!lines.is_empty() && lines.len() <= 100, "{g:x}");
+            assert!(
+                lines.iter().flatten().all(|v| (1.0..=15.0).contains(v)),
+                "{g:x}"
+            );
         }
-        assert!(segments(0).is_none());
-        assert!(segments(0xEA18).is_none()); // elevated shield remains the Windows glyph
+        for g in [0, 0xEA18, 0xE753, 0xEC61, 0xE73E, 0xECCA, 0xECCB] {
+            assert!(segments(g).is_none(), "{g:x}");
+        }
     }
+
+    fn rendered(glyph: u32, side: i32) -> Vec<u8> {
+        let mut image = vec![0; (side * side * 4) as usize];
+        assert!(raster_menu(glyph, side, &mut image, 0x123456));
+        image
+    }
+
     #[test]
-    fn menu_raster_has_premultiplied_antialias_and_distinct_commands() {
-        for side in [16, 20, 32] {
-            let mut image = vec![0; (side * side * 4) as usize];
-            assert!(raster_menu(0xE8AC, side, &mut image, 0x123456));
-            assert!(image.as_chunks::<4>().0.iter().any(|p| p[3] > 0 && p[3] < 255));
-            assert!(image.as_chunks::<4>().0.iter().all(|p| p[..3].iter().all(|v| *v <= p[3])));
-            assert_eq!(&image[..4], &[0; 4]);
+    fn important_distinct_roles_never_share_a_mask() {
+        for side in [16, 20, 24, 32] {
+            for pair in [
+                (0xF0E2, 0xE90C),
+                (0xE90C, 0xE7B3),
+                (0xE7B3, 0xE8A7),
+                (0xE8A7, 0x10003),
+                (0xE713, 0xE71C),
+                (0xE8C6, 0xE8C8),
+                (0xE8B0, 0xE8AB),
+                (0xE8EC, 0xE894),
+                (0xE718, 0xE77A),
+                (0xE756, 0xE968),
+                (0xE8AC, 0x10005),
+                (0xE8A9, 0xE8FD),
+                (0xE711, 0xE8BB),
+            ] {
+                assert_ne!(
+                    rendered(pair.0, side),
+                    rendered(pair.1, side),
+                    "{pair:x?} / {side}"
+                );
+            }
         }
         assert_eq!(menu_glyph(crate::CMD_COPY_PATH as usize, 0xE8C8), 0x10001);
         assert_eq!(menu_glyph(crate::CMD_COPY_SHA256 as usize, 0xE8C8), 0x10002);
         assert_eq!(
+            menu_glyph(crate::CMD_RENAME_SEVERAL as usize, 0xE8AC),
+            0x10005
+        );
+        assert_eq!(
             menu_glyph(crate::CMD_PASTE_SHORTCUT as usize, 0xE77F),
             0x10004
         );
-        let mut bitmaps = [vec![0; 16 * 16 * 4], vec![0; 16 * 16 * 4], vec![0; 16 * 16 * 4]];
-        for (im, id) in bitmaps.iter_mut().zip([0xE8C8, 0x10001, 0x10002]) {
-            assert!(raster_menu(id, 16, im, 0x00FFFFFF));
+        assert_eq!(menu_glyph(crate::list::OPEN_TAB, 0xE8A7), 0x10003);
+        assert_eq!(menu_glyph(crate::panes::SIDE_TAB, 0xE8A7), 0x10003);
+    }
+
+    #[test]
+    fn scratch_rows_match_the_menu_bitmap_and_do_not_touch_other_pixels() {
+        let side = 24;
+        let expected = rendered(0xE8AC, side);
+        let stride = MAX_SIDE as usize * 4;
+        let total = stride * MAX_SIDE as usize;
+        for offset in [0, (MAX_SIDE - side) as usize * 4] {
+            let mut scratch = vec![0xAB; total];
+            assert!(raster_strided(
+                0xE8AC,
+                side,
+                &mut scratch[offset..],
+                stride,
+                0x123456
+            ));
+            for y in 0..side as usize {
+                let start = y * stride + offset;
+                let width = side as usize * 4;
+                assert_eq!(
+                    &scratch[start..start + width],
+                    &expected[y * width..(y + 1) * width]
+                );
+                assert!(scratch[y * stride..start].iter().all(|&v| v == 0xAB));
+                assert!(scratch[start + width..(y + 1) * stride].iter().all(|&v| v == 0xAB));
+            }
+            assert!(scratch[side as usize * stride..].iter().all(|&v| v == 0xAB));
         }
-        assert_ne!(bitmaps[0], bitmaps[1]);
-        assert_ne!(bitmaps[1], bitmaps[2]);
-        assert_ne!(bitmaps[0], bitmaps[2]);
+    }
+
+    #[test]
+    fn mask_is_premultiplied_and_cache_is_bounded() {
+        let mut masks = Masks::default();
+        for side in [16, 20, 24, 32, 40, 64, 128] {
+            for &g in GLYPHS {
+                let image = rendered(g, side);
+                let pixels = image.as_chunks::<4>().0;
+                assert!(pixels.iter().any(|p| p[3] > 0 && p[3] < 255));
+                assert!(pixels.iter().all(|p| p[..3].iter().all(|v| *v <= p[3])));
+                assert_eq!(&image[..4], &[0; 4]);
+                let _ = masks.get(g, side, segments(g).unwrap());
+                assert!(masks.used <= MASK_BUDGET && masks.entries.len() <= MAX_MASKS);
+            }
+        }
+        let img = rendered(0xF0E2, 16);
+        assert_eq!(img, rendered(0xF0E2, 16));
     }
 }

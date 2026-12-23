@@ -280,6 +280,7 @@ fn leaving_search_results_keeps_them_for_back() {
         selected: vec![r"C:\x\needle.txt".into()],
         forget_view: false,
         column_browser: false,
+        column_widths: Default::default(),
         transient_view: None,
         column_pick: None,
         column_transition: None,

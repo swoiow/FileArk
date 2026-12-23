@@ -878,20 +878,22 @@ unsafe fn paint(hwnd: HWND, s: &mut State) {
             };
             lr.right = (pr.left - gap / 2).max(lr.left);
             SelectObject(dc, s.pin_font.into());
-            SetTextColor(
-                dc,
-                COLORREF(if s.selected == Some(i) {
-                    theme::on_selection(t, t.secondary_text)
-                } else {
-                    t.secondary_text
-                }),
-            );
-            DrawTextW(
-                dc,
-                &mut [0xE718],
-                &mut pr,
-                DT_SINGLELINE | DT_VCENTER | DT_CENTER | DT_NOPREFIX,
-            );
+            let ink = if s.selected == Some(i) {
+                theme::on_selection(t, t.secondary_text)
+            } else {
+                t.secondary_text
+            };
+            SetTextColor(dc, COLORREF(ink));
+            if t.contrast.is_some()
+                || !crate::line_icons::draw(dc, 0xE718, &pr, scale(10, tdpi), ink)
+            {
+                DrawTextW(
+                    dc,
+                    &mut [0xE718],
+                    &mut pr,
+                    DT_SINGLELINE | DT_VCENTER | DT_CENTER | DT_NOPREFIX,
+                );
+            }
             SelectObject(dc, font.into());
         }
         SetTextColor(

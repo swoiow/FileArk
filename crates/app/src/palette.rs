@@ -146,7 +146,7 @@ struct State {
     theme: rexplorer_core::settings::Theme,
     brush: HBRUSH,
     id: usize,
-    dpi: u32,
+    scale: crate::layout::DpiScale,
     /// The popup's width: `WIDTH` at `dpi`, or the work area's where that is narrower.
     width: i32,
     picked: Option<String>,
@@ -184,10 +184,8 @@ pub fn open(
             RegisterClassW(&wc);
         });
         // The popup is all text: its whole geometry follows the Windows text size.
-        let dpi = theme::text_dpi(match GetDpiForWindow(parent) {
-            0 => 96,
-            d => d,
-        });
+        let scale = theme::window_scale(GetDpiForWindow(parent));
+        let dpi = scale.text_dpi();
         let mut model = Model::new(candidates);
         let mut pr = RECT::default();
         GetWindowRect(parent, &mut pr)?;
@@ -217,7 +215,7 @@ pub fn open(
             theme: t.clone(),
             brush: CreateSolidBrush(COLORREF(t.surface)),
             id,
-            dpi,
+            scale,
             width: wd,
             picked: None,
             tracking: false,
@@ -241,7 +239,7 @@ pub fn open(
             Some(hinst),
             Some(st as *const c_void),
         )?;
-        theme::round_corners(hwnd, theme::card_radius(dpi));
+        theme::round_corners(hwnd, theme::card_radius(scale.raw()));
         let _ = ShowWindow(hwnd, SW_SHOWNA);
         let _ = SetFocus(Some((*st).edit));
         // The top result, read as it is when typing changes it: NVDA no longer finds it through the list's accFocus.
@@ -340,7 +338,7 @@ unsafe fn confirm(hwnd: HWND, st: *mut State) {
 }
 
 unsafe fn refresh(hwnd: HWND, st: *mut State) {
-    let h = height_for((*st).model.results().len(), (*st).dpi);
+    let h = height_for((*st).model.results().len(), (*st).scale.text_dpi());
     let _ = SetWindowPos(
         hwnd,
         None,
@@ -350,12 +348,12 @@ unsafe fn refresh(hwnd: HWND, st: *mut State) {
         h,
         SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
     );
-    theme::round_corners(hwnd, theme::card_radius((*st).dpi));
+    theme::round_corners(hwnd, theme::card_radius((*st).scale.raw()));
     let _ = InvalidateRect(Some(hwnd), None, false);
 }
 
 unsafe fn on_create(hwnd: HWND, st: *mut State) -> bool {
-    let dpi = (*st).dpi;
+    let dpi = (*st).scale.text_dpi();
     // In its field: 8 out, 12 in, the magnifier's 20 px slot and 8 before the text; one line high, centred.
     let [field, _] = field_parts((*st).width, dpi);
     let eh = (*st).theme.font_size * dpi as i32 / 72 * 4 / 3 + sc(4, dpi);
@@ -474,7 +472,7 @@ unsafe fn acc_tree(hwnd: HWND, st: *mut State, t: &mut access::Tree) {
                 } else {
                     0
                 },
-            rect: row_rect(i, rc.right, s.dpi),
+            rect: row_rect(i, rc.right, s.scale.text_dpi()),
             action: tr("tb.action_open"),
             ..Default::default()
         });
@@ -490,7 +488,7 @@ fn detail(c: &Candidate) -> Option<String> {
 /// Result row under the mouse position packed in `lparam`.
 unsafe fn row_under(st: *mut State, lparam: LPARAM) -> Option<usize> {
     let y = (lparam.0 >> 16) as i16 as i32;
-    row_at(y, (*st).model.results().len(), (*st).dpi)
+    row_at(y, (*st).model.results().len(), (*st).scale.text_dpi())
 }
 
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
@@ -652,7 +650,7 @@ unsafe fn paint(hwnd: HWND, st: *mut State) {
 
     fill(mem, &rc, bg);
     // The search field: a rounded edge at the corner radius, 2 px in the focus colour (typing is always here), the magnifier.
-    let [field, lens] = field_parts(cw, s.dpi);
+    let [field, lens] = field_parts(cw, s.scale.text_dpi());
     theme::outline_round(
         mem,
         &RECT {
@@ -661,40 +659,39 @@ unsafe fn paint(hwnd: HWND, st: *mut State) {
             ..field
         },
         theme::focus_color(&s.theme, bg),
-        theme::chrome_radius(s.dpi),
-        sc(2, s.dpi).max(1),
+        theme::chrome_radius(s.scale.raw()),
+        s.scale.geometry_round(2).max(1),
     );
-    let glyphs = theme::icon_font(s.dpi, theme::glyph_px());
+    let glyphs = theme::icon_font(s.scale.raw(), theme::glyph_px_at(s.scale.text_percent()));
     SelectObject(mem, glyphs.into());
     SetTextColor(mem, COLORREF(secondary));
-    theme::draw_text(
-        mem,
-        "\u{E721}",
-        &mut lens.clone(),
-        DT_SINGLELINE | DT_VCENTER | DT_CENTER | DT_NOPREFIX,
-    );
+    if s.theme.contrast.is_some()
+        || !crate::line_icons::draw(
+            mem,
+            0xE721,
+            &lens,
+            sc(theme::glyph_px(), s.scale.raw()),
+            secondary,
+        )
+    {
+        theme::draw_text(
+            mem,
+            "\u{E721}",
+            &mut lens.clone(),
+            DT_SINGLELINE | DT_VCENTER | DT_CENTER | DT_NOPREFIX,
+        );
+    }
     SelectObject(mem, font);
     let _ = DeleteObject(glyphs.into());
-    // Rows: 8 px in from the popup, text 12 in from the row, the selection marked by a stripe besides its fill.
-    let pad = sc(TEXT_X, s.dpi);
+    // Rows keep their existing hit geometry; selected command uses one
+    // flat highlight with the shared 2/1 DIP inset, never a side stripe.
+    let pad = sc(TEXT_X, s.scale.text_dpi());
     for (i, &ci) in s.model.results().iter().enumerate() {
-        let row = row_rect(i, cw, s.dpi);
+        let row = row_rect(i, cw, s.scale.text_dpi());
         let selected = i == s.model.selected();
         if selected {
-            theme::fill_round(mem, &row, sel, theme::pill_radius(s.dpi));
-            let h = sc(16, s.dpi);
-            let top = row.top + (row.bottom - row.top - h) / 2;
-            theme::fill_round(
-                mem,
-                &RECT {
-                    left: row.left + sc(3, s.dpi),
-                    top,
-                    right: row.left + sc(6, s.dpi),
-                    bottom: top + h,
-                },
-                theme::on_selection(&s.theme, s.theme.accent),
-                0,
-            );
+            let highlight = crate::ui::row_highlight_rect(row, row, s.scale.raw(), false);
+            theme::fill_round(mem, &highlight, sel, 0);
         }
         let c = &s.model.cands[ci];
         let flags = DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX;
@@ -719,8 +716,8 @@ unsafe fn paint(hwnd: HWND, st: *mut State) {
         };
         SetTextColor(mem, COLORREF(if selected { on_sel } else { text }));
         theme::draw_text(mem, &c.text, &mut name, flags | DT_END_ELLIPSIS);
-        let left = pad + name_w + sc(12, s.dpi);
-        if let Some(target) = target.filter(|_| cw - pad - left >= sc(64, s.dpi)) {
+        let left = pad + name_w + sc(12, s.scale.text_dpi());
+        if let Some(target) = target.filter(|_| cw - pad - left >= sc(64, s.scale.text_dpi())) {
             let room = cw - pad - left;
             let fitted = crate::list::fit_path(&target, |t: &str| {
                 let w: Vec<u16> = t.encode_utf16().collect();
@@ -754,7 +751,7 @@ unsafe fn paint(hwnd: HWND, st: *mut State) {
                 ..rc
             },
             text,
-            theme::card_radius(s.dpi),
+            theme::card_radius(s.scale.raw()),
             1,
         );
     }

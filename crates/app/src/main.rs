@@ -30,6 +30,7 @@ mod folder_options;
 mod home;
 #[allow(dead_code)] // parts of the API are for later steps
 mod instance;
+mod jobs;
 mod keys;
 mod layout;
 mod line_icons;
@@ -90,11 +91,7 @@ use windows::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_DIRECTORY, FILE_FLAGS_A
 use windows::Win32::System::Diagnostics::Debug::MessageBeep;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Controls::*;
-use windows::Win32::UI::HiDpi::{
-    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
-    GetDpiForWindow,
-    SetProcessDpiAwarenessContext,
-};
+use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::Shell::{
     DefSubclassProc,
@@ -646,7 +643,7 @@ fn main() -> Result<()> {
     }
 
     unsafe {
-        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        crate::theme::enable_per_monitor_v2();
         let _com = ComInit::ole();
         // Before the first window: a copy the shell runs on a thread of its own for us holds the process (`linger`).
         let process_ref = rexplorer_core::process_ref::hold();
@@ -693,7 +690,7 @@ fn main() -> Result<()> {
         let hinst: HINSTANCE = GetModuleHandleW(None)?.into();
         let class = w!("RexplorerMain");
         let wc = WNDCLASSW {
-            style: CS_HREDRAW | CS_VREDRAW,
+            style: CS_HREDRAW | CS_VREDRAW | CS_DBLCLKS,
             lpfnWndProc: Some(wndproc),
             hInstance: hinst,
             hCursor: LoadCursorW(None, IDC_ARROW)?,
@@ -880,22 +877,51 @@ fn main() -> Result<()> {
                 (*app).rename_intent = None;
             }
         }
-        // The window is gone: a rexplorer started from now on opens its own. A copy the shell still runs for this
-        // process keeps it (and its dialog) until it ends; a reference nothing lets go of, at most a minute after the
-        // last window of the process closed. Sign-out never gets here (WM_ENDSESSION ends the process).
+        // Keep COM initialized and pump its STA until accepted jobs reach a safe
+        // terminal state and real shell copies finish. A leaked reference with
+        // no window still has the existing finite idle allowance.
+        jobs::begin_close();
+        // The window pump has exited; derived list fonts are no longer borrowed by paint.
+        list::invalidate_derived_fonts();
         drop(_instance);
-        sftp_view::shutdown();
-        let waited = rexplorer_core::process_ref::linger(process_ref, LINGER_IDLE);
-        if waited >= Duration::from_secs(1) {
+        let began = Instant::now();
+        let mut last_report = began;
+        let mut remote_aborted = false;
+        let report = rexplorer_core::process_ref::linger(process_ref, LINGER_IDLE, || {
+            if !remote_aborted
+                && (jobs::count(jobs::Kind::Sftp) == 0 || began.elapsed() >= Duration::from_secs(3))
+            {
+                sftp_view::abort_sessions();
+                remote_aborted = true;
+            }
+            if last_report.elapsed() >= Duration::from_secs(5) {
+                crash::log(&format!(
+                    "exit: draining {} shell_refs={}",
+                    jobs::summary(),
+                    rexplorer_core::process_ref::others()
+                ));
+                last_report = Instant::now();
+            }
+            jobs::active()
+        });
+        if !remote_aborted {
+            sftp_view::abort_sessions();
+        }
+        // Clipboard/drag/drop copies can still need these files during
+        // the drain. Cleanup before it would race real shell work.
+        sftp_view::cleanup_fetched();
+        archive_view::cleanup_dir(&archive_view::session_dir());
+        rexplorer_core::archive::forget_passwords();
+        if report.elapsed >= Duration::from_secs(1) || report.shell_refs_remaining != 0 {
             crash::log(&format!(
-                "exit: waited {} s for the shell's work after the window closed",
-                waited.as_secs()
+                "exit: drain finished in {} ms; idle_shell_refs={}",
+                report.elapsed.as_millis(),
+                report.shell_refs_remaining
             ));
         }
     }
-    // Last, after every teardown main does (COM above): until then a crash keeps its record.
+    // Last, after safe operation drain and COM teardown: until then a crash keeps its record.
     crash::finish();
-    source::wait_for_jobs();
     Ok(())
 }
 
@@ -1169,7 +1195,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 SetTimer(Some(hwnd), TIMER_RELAYOUT, 50, None);
                 return LRESULT(0);
             }
-            WM_SETFOCUS | WM_APPCOMMAND | WM_COPYDATA | WM_LBUTTONDOWN | WM_CONTEXTMENU => {
+            WM_SETFOCUS | WM_APPCOMMAND | WM_COPYDATA | WM_LBUTTONDOWN | WM_LBUTTONDBLCLK
+            | WM_CONTEXTMENU => {
                 return LRESULT(0);
             }
             WM_NOTIFY if !rexplorer_core::access::own_send(hwnd, WM_NOTIFY, lparam) => {}
@@ -1320,15 +1347,22 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             let setting = (msg == WM_SETTINGCHANGE && lparam.0 != 0)
                 .then(|| PCWSTR(lparam.0 as *const u16).to_string().ok())
                 .flatten();
+            // Update the shared value before any theme/font/layout work.
+            // Compare with this window's own applied scale, not the last reader.
+            if msg == WM_SETTINGCHANGE {
+                theme::refresh_text_scale();
+            }
+            let scale = theme::window_scale(GetDpiForWindow(hwnd));
+            let text_changed = (*app).panes.applied_metrics.needs(scale);
             if theme::is_color_change(msg, wparam.0, setting.as_deref()) {
                 suggest_list::close(app);
                 ui::refresh_theme(app);
             }
-            // Text size has no setting name of its own here: re-read it on every broadcast (one registry read).
-            if msg == WM_SETTINGCHANGE && theme::refresh_text_scale() {
-                ui::rescale(app);
-                // Windows then moves the bars once more with the frame change it queued for them before, at their old
-                // sizes (async SWP_FRAMECHANGED, #24): lay them out again after that.
+            if text_changed {
+                if (*app).panes.applied_metrics.needs(scale) {
+                    ui::rescale(app);
+                }
+                // Windows can subsequently apply an asynchronous frame resize.
                 SetTimer(Some(hwnd), TIMER_RELAYOUT, 250, None);
             }
             if msg == WM_SYSCOLORCHANGE {
@@ -1351,7 +1385,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         }
         // Worker results: each message stands for one payload in a mailbox; the message itself carries none.
         WM_ENUM_DONE => {
-            if let Some(d) = nav::ENUM_DONE.take(hwnd) {
+            if let Some(d) = nav::ENUM_DONE.take(hwnd)
+                && !jobs::closing()
+            {
                 nav::on_enum_done(app, d);
             }
         }
@@ -1423,22 +1459,29 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             }
         }
         source::WM_WORKER_ERROR => {
-            if let Some(e) = source::WORKER_ERROR.take(hwnd) {
+            if let Some(e) = source::WORKER_ERROR.take(hwnd)
+                && !jobs::closing()
+            {
                 message(hwnd, &e);
             }
         }
         dual::WM_SYNC_DONE => {
-            if let Some(d) = dual::SYNC_DONE.take(hwnd) {
+            if let Some(d) = dual::SYNC_DONE.take(hwnd)
+                && !jobs::closing()
+            {
                 dual::on_sync_done(app, d);
             }
         }
         sftp_view::WM_SFTP_COPIED => {
-            if let Some(paths) = sftp_view::COPIED.take(hwnd) {
+            if let Some(paths) = sftp_view::COPIED.take(hwnd)
+                && !jobs::closing()
+            {
                 sftp_view::on_copied(hwnd, paths);
             }
         }
         sftp_view::WM_SFTP_CHANGED => {
             if let Some(url) = sftp_view::CHANGED.take(hwnd)
+                && !jobs::closing()
                 && sftp_view::mark_changed(app, &url)
                 && !(*app).change_armed
             {
@@ -1452,7 +1495,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         }
         compare_view::WM_COMPARE_CHECK => compare_view::on_check(app, wparam.0),
         source::WM_ARCHIVE_PASSWORD => {
-            if let Some(a) = source::ARCHIVE_PASSWORD.take(hwnd) {
+            if let Some(a) = source::ARCHIVE_PASSWORD.take(hwnd)
+                && !jobs::closing()
+            {
                 source::on_archive_password(app, a);
             }
         }
@@ -1491,6 +1536,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             return DefWindowProcW(hwnd, msg, wparam, lparam);
         }
         WM_LBUTTONDOWN => panes::on_button_down(app, lparam),
+        WM_LBUTTONDBLCLK => panes::on_button_double_click(app, lparam),
         WM_MOUSEMOVE => panes::on_mouse_move(app, lparam),
         WM_LBUTTONUP | WM_CAPTURECHANGED => panes::end_drag(app),
         WM_SHELL_CHANGE => {
@@ -1574,7 +1620,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         }
         WM_DPICHANGED => {
             suggest_list::close(app);
-            let r = &*(lparam.0 as *const RECT);
+            let r = *(lparam.0 as *const RECT);
+            // SetWindowPos synchronously sends WM_SIZE. Suppress the old-font
+            // projection until the new monitor's metrics have been installed.
+            let was_transitioning = (*app).panes.applied_metrics.transitioning;
+            (*app).panes.applied_metrics.transitioning = true;
             let _ = SetWindowPos(
                 hwnd,
                 None,
@@ -1584,7 +1634,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 r.bottom - r.top,
                 SWP_NOZORDER | SWP_NOACTIVATE,
             );
-            ui::rescale(app);
+            (*app).panes.applied_metrics.transitioning = was_transitioning;
+            if !was_transitioning {
+                ui::rescale(app);
+            }
         }
         // A restart for an update (Restart Manager) closes the app after this: the session is saved first.
         WM_QUERYENDSESSION => {
@@ -1603,6 +1656,14 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         }
         WM_DESTROY => {
             let _op = watchdog::op("close the window (save placement and session)");
+            // Retire owner-window work before any teardown pumps messages.
+            jobs::begin_close();
+            watchdog::stop();
+            // A pending navigation must not launch a credential dialog
+            // for a window that is already being destroyed.
+            for t in &(*app).tabs {
+                t.latest.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }
             // A copy to the other pane stops before its next item; what it did stays.
             dual::SYNC_STOP.store(true, std::sync::atomic::Ordering::SeqCst);
             nav::flush_columns(app);
@@ -1630,8 +1691,6 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             column_browser::destroy(app);
             views::destroy(app);
             panes::end_remote(app);
-            archive_view::cleanup_dir(&archive_view::session_dir());
-            rexplorer_core::archive::forget_passwords();
             (*app).panes.tree = None;
             // Workers that finish later fail to post and queue nothing.
             UPDATE_FOUND.forget(hwnd);

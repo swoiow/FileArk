@@ -261,6 +261,7 @@ pub struct Choice<'a> {
 }
 
 struct State {
+    scale: crate::layout::DpiScale,
     theme: Theme,
     font: HFONT,
     /// The dialog's own font (the same as `font`), deleted when it closes or a DPI change replaces it.
@@ -272,6 +273,7 @@ struct State {
     choice: HWND,
     changed: Option<unsafe fn(usize, &[HWND])>,
     labels: Vec<HWND>,
+    label_keys: Vec<&'static str>,
     metrics: Metrics,
     edits: Vec<HWND>,
     ok: HWND,
@@ -709,18 +711,14 @@ pub(crate) unsafe fn draw_pill(t: &Theme, font: HFONT, text: &str, di: &DRAWITEM
             }
             theme::on_accent(t)
         }
-        // Secondary: the background fill (pressed darker), a field edge, the text.
+        // Secondary: the actual form surface (pressed darker), a field edge, the text.
         None => {
-            theme::fill_round(
-                dc,
-                &di.rcItem,
-                if pressed {
-                    theme::pressed(t)
-                } else {
-                    t.background
-                },
-                radius,
-            );
+            let fill = if pressed {
+                theme::pressed_on(t, t.surface)
+            } else {
+                t.surface
+            };
+            theme::fill_round(dc, &di.rcItem, fill, radius);
             theme::outline_round(
                 dc,
                 &inner,
@@ -733,14 +731,7 @@ pub(crate) unsafe fn draw_pill(t: &Theme, font: HFONT, text: &str, di: &DRAWITEM
                 1,
             );
             if focus {
-                theme::focus_ring(
-                    dc,
-                    &inner,
-                    t,
-                    t.background,
-                    radius,
-                    GetDpiForWindow(di.hwndItem),
-                );
+                theme::focus_ring(dc, &inner, t, fill, radius, GetDpiForWindow(di.hwndItem));
             }
             if disabled {
                 theme::disabled_ink(t)
@@ -791,9 +782,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         }
         // Moved to a monitor of another scale: sized for it again, inside its work area (WM_SIZE lays the controls
         // out again).
-        WM_DPICHANGED => {
+        WM_DPICHANGED | WM_SETTINGCHANGE => {
             // The font is sized for the previous monitor: make one for this one.
-            let frame_dpi = (wparam.0 & 0xFFFF) as u32;
+            let Some(scale) = theme::scale_event(&mut st.scale, hwnd, msg, wparam) else {
+                return DefWindowProcW(hwnd, msg, wparam, lparam);
+            };
+            let frame_dpi = scale.raw();
             let f = theme::ui_font(&st.theme, frame_dpi);
             for h in st
                 .labels
@@ -808,30 +802,15 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             if !st.own.is_invalid() {
                 let _ = DeleteObject(st.own.into());
             }
-            let scale = |n: i32| n * frame_dpi as i32 / st.metrics.dpi.max(1);
-            st.metrics = Metrics {
-                dpi: frame_dpi as i32,
-                row: theme::band(32, 10, frame_dpi),
-                label: scale(st.metrics.label),
-                field: scale(st.metrics.field),
-                button: scale(st.metrics.button),
-            };
+            st.metrics = Metrics::measure(frame_dpi, f, st.label_keys.iter().copied(), &st.ok_text);
             (st.own, st.font) = (f, f);
             let r = crate::fit::window_rect(
                 content(hwnd, st),
                 STYLE,
                 frame_dpi,
-                &*(lparam.0 as *const RECT),
+                &theme::scale_rect(hwnd, msg, lparam),
             );
-            let _ = SetWindowPos(
-                hwnd,
-                None,
-                r.left,
-                r.top,
-                r.right - r.left,
-                r.bottom - r.top,
-                SWP_NOZORDER | SWP_NOACTIVATE,
-            );
+            theme::apply_scale_rect(hwnd, r);
             let _ = InvalidateRect(Some(hwnd), None, true);
             LRESULT(0)
         }
@@ -984,6 +963,7 @@ fn form_with(parent: HWND, t: &Theme, f: &Form, choice: Option<&Choice>) -> Opti
             font
         };
         let mut st = Box::new(State {
+            scale: theme::window_scale(frame_dpi),
             theme: t.clone(),
             font,
             own: font,
@@ -992,6 +972,7 @@ fn form_with(parent: HWND, t: &Theme, f: &Form, choice: Option<&Choice>) -> Opti
             choice: HWND::default(),
             changed: None,
             labels: Vec::new(),
+            label_keys: f.labels.iter().copied().chain(choice.as_ref().map(|c| c.label)).collect(),
             metrics: Metrics::measure(
                 frame_dpi,
                 font,

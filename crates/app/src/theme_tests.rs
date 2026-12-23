@@ -850,3 +850,39 @@ fn unified_row_fill_respects_state_precedence_and_actual_surface() {
         );
     }
 }
+
+#[test]
+fn divider_is_paint_only_centered_and_bounded_in_gap() {
+    let gap = RECT {
+        left: 10,
+        top: 20,
+        right: 18,
+        bottom: 100,
+    };
+    let line = divider_line(gap, true, 2).unwrap();
+    assert_eq!(
+        (line.left, line.top, line.right, line.bottom),
+        (13, 20, 15, 100)
+    );
+    let gap = RECT {
+        left: 0,
+        top: 30,
+        right: 100,
+        bottom: 31,
+    };
+    let line = divider_line(gap, false, 2).unwrap();
+    assert_eq!(
+        (line.left, line.top, line.right, line.bottom),
+        (0, 30, 100, 31)
+    );
+    assert!(divider_line(RECT::default(), true, 1).is_none());
+}
+
+#[test]
+fn checked_command_uses_accessible_selected_ink() {
+    for mut t in [Theme::light(), Theme::dark()] {
+        assert!(contrast_ratio(checked_ink(&t), t.selection) >= 4.5);
+        t.accent = t.selection;
+        assert_eq!(checked_ink(&t), t.text);
+    }
+}

@@ -792,8 +792,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 if let (true, Some((from, px, py))) = (wparam.0 & 1 != 0, (*s).press) {
                     let (x, y) = (lparam.0 as i16 as i32, (lparam.0 >> 16) as i16 as i32);
                     if !(*s).dragging {
-                        (*s).dragging = (x - px).abs() > GetSystemMetrics(SM_CXDRAG)
-                            || (y - py).abs() > GetSystemMetrics(SM_CYDRAG);
+                        (*s).dragging = (x - px).abs() > theme::system_metric(hwnd, SM_CXDRAG)
+                            || (y - py).abs() > theme::system_metric(hwnd, SM_CYDRAG);
                     }
                     if (*s).dragging {
                         let len = (*s).titles.len();
@@ -1015,10 +1015,8 @@ unsafe fn draw(dc: HDC, s: &State, lay: &TabLayout, dpi: u32, cw: i32, ch: i32) 
         s.font
     };
     let bold = if s.bold.is_invalid() { font } else { s.bold };
-    let glyphs = icon_font(
-        dc,
-        scale(if theme::text_scale() > 100 { 14 } else { 12 }, dpi),
-    );
+    let glyph_px = scale(if theme::text_scale() > 100 { 14 } else { 12 }, dpi);
+    let glyphs = icon_font(dc, glyph_px);
     let pad = scale(12, dpi);
     let radius = theme::pill_radius(dpi);
     let m = scale(4, dpi);
@@ -1069,7 +1067,10 @@ unsafe fn draw(dc: HDC, s: &State, lay: &TabLayout, dpi: u32, cw: i32, ch: i32) 
         if is_active || hovered {
             SelectObject(dc, glyphs.into());
             let mut cr = c;
-            text(dc, "\u{E8BB}", &mut cr, glyph_fmt);
+            let ink = if is_active { t.text } else { t.secondary_text };
+            if t.contrast.is_some() || !crate::line_icons::draw(dc, 0xE8BB, &cr, glyph_px, ink) {
+                text(dc, "\u{E8BB}", &mut cr, glyph_fmt);
+            }
         }
         SelectObject(dc, old);
     }
@@ -1095,7 +1096,11 @@ unsafe fn draw(dc: HDC, s: &State, lay: &TabLayout, dpi: u32, cw: i32, ch: i32) 
         }
         SetTextColor(dc, COLORREF(t.secondary_text));
         let mut nr = r;
-        text(dc, &glyph.to_string(), &mut nr, glyph_fmt);
+        if t.contrast.is_some()
+            || !crate::line_icons::draw(dc, glyph as u32, &nr, glyph_px, t.secondary_text)
+        {
+            text(dc, &glyph.to_string(), &mut nr, glyph_fmt);
+        }
     }
     SelectObject(dc, old);
     let _ = DeleteObject(glyphs.into());

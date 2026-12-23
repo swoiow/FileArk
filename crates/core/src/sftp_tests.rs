@@ -981,6 +981,21 @@ fn the_abort_flag_ends_a_blocked_write_from_another_thread() {
     drop((sr, sw));
 }
 
+#[test]
+fn an_aborted_session_never_starts_another_fast_request() {
+    let requests = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let seen = requests.clone();
+    let mut s = fake(Box::new(move |_, id, _| {
+        seen.fetch_add(1, Ordering::SeqCst);
+        status(id, FX_OK)
+    }));
+    s.abort_flag().store(true, Ordering::SeqCst);
+    let e = s.mkdir("/must-not-exist").unwrap_err();
+    assert_eq!(e.kind(), io::ErrorKind::Interrupted);
+    assert!(s.is_dead());
+    assert_eq!(requests.load(Ordering::SeqCst), 0);
+}
+
 /// U11-15: rexplorer's own allow-list, not ssh's check, keeps shell and option characters out of `-l`.
 #[test]
 fn user_names_and_hosts_pass_an_allow_list() {

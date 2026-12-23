@@ -779,22 +779,34 @@ pub(crate) unsafe fn run_job(app: *mut App, steps: Vec<undo::Step>, sync: bool) 
         note(app, tr("sync.busy"));
         return false;
     }
+    let Some(running) = crate::jobs::start(crate::jobs::Kind::Sync) else {
+        return false;
+    };
     SYNCING.store(true, Ordering::SeqCst);
     SYNC_STOP.store(false, Ordering::SeqCst);
     let hwnd = (*app).hwnd.0 as isize;
-    let running = source::job_started();
     // The copy engine's dialogs take an owner on another thread (R9); the window thread never waits on them.
-    std::thread::spawn(move || {
+    let started = std::thread::Builder::new().name("dual-job".into()).spawn(move || {
         let _running = running;
         let _com = ComInit::sta();
         let (ops, report) = undo::run_sync(HWND(hwnd as *mut c_void), &steps, Some(&SYNC_STOP));
         if SYNC_DONE
-            .post(hwnd, WM_SYNC_DONE, Box::new(SyncDone { ops, report, sync }))
+            .post_while(
+                hwnd,
+                WM_SYNC_DONE,
+                Box::new(SyncDone { ops, report, sync }),
+                || !crate::jobs::closing(),
+            )
             .is_err()
         {
             SYNCING.store(false, Ordering::SeqCst);
         }
     });
+    if let Err(e) = started {
+        SYNCING.store(false, Ordering::SeqCst);
+        source::post_worker_error(hwnd, "dual-start", e.to_string());
+        return false;
+    }
     true
 }
 

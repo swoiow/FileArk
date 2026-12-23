@@ -6,7 +6,7 @@
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
 use rexplorer_core::archive::Password;
@@ -22,7 +22,7 @@ use windows::Win32::UI::Shell::{
 
 use super::*;
 use crate::nav::{Crumb, Loaded, Target, source};
-use crate::source::{Source, WM_WORKER_ERROR, WORKER_ERROR};
+use crate::source::Source;
 
 /// One server's session, shared by every tab that shows it; ssh ends when the last of them goes.
 pub(crate) type Conn = Arc<Mutex<Session>>;
@@ -50,10 +50,6 @@ static LOGINS: Logins = Logins {
     busy: Mutex::new(Vec::new()),
     done: std::sync::Condvar::new(),
 };
-/// The window closed: transfers stop at their next chunk, and no login starts.
-static CLOSING: AtomicBool = AtomicBool::new(false);
-/// SFTP jobs still running.
-static RUNNING: AtomicUsize = AtomicUsize::new(0);
 
 fn lock(c: &Conn) -> std::sync::MutexGuard<'_, Session> {
     c.lock().unwrap_or_else(|e| e.into_inner())
@@ -121,25 +117,32 @@ fn live(key: &str) -> Option<Conn> {
     (!dead).then_some(found)
 }
 
-/// After the window closed, before the process ends: running transfers stop at their next chunk (a remote `.part` is
-/// removed as on Cancel); what is still running after 3 s, a request the server does not answer, is ended with its
-/// session, and ssh with everything it started. No rexplorer or ssh.exe outlives the window by more than that.
-pub(crate) fn shutdown() {
-    CLOSING.store(true, Ordering::SeqCst);
-    let until = std::time::Instant::now() + std::time::Duration::from_secs(3);
-    while RUNNING.load(Ordering::SeqCst) > 0 && std::time::Instant::now() < until {
-        std::thread::sleep(std::time::Duration::from_millis(50));
-    }
-    for (_, w, abort) in SERVERS.lock().unwrap_or_else(|e| e.into_inner()).iter() {
-        abort.store(true, Ordering::SeqCst);
-        // An idle session (no request to see the flag) ends here; a busy one ends through the flag.
-        if let Some(c) = w.upgrade()
-            && let Ok(mut s) = c.try_lock()
-        {
-            s.end();
+/// Stop the owned ssh sessions after the cooperative grace period.
+/// The flag is independent of the session mutex and ends a stalled request.
+/// Idle sessions are ended off the STA; a drop of this process closes their
+/// non-inheritable KILL_ON_JOB_CLOSE objects even if that worker is still waiting.
+pub(crate) fn abort_sessions() {
+    let idle_candidates: Vec<_> = {
+        let all = SERVERS.lock().unwrap_or_else(|e| e.into_inner());
+        all.iter()
+            .filter_map(|(_, w, abort)| {
+                abort.store(true, Ordering::SeqCst);
+                w.upgrade()
+            })
+            .collect()
+    };
+    let _ = std::thread::Builder::new().name("sftp-close".into()).spawn(move || {
+        for conn in idle_candidates {
+            if let Ok(mut session) = conn.try_lock() {
+                session.end();
+            }
         }
-    }
-    // What this run fetched goes with it (a file another program still holds open stays).
+    });
+}
+
+/// Only after accepted jobs and shell copies drain: fetched local copies
+/// may be source files of a drop or a clipboard paste.
+pub(crate) fn cleanup_fetched() {
     if let Some(Ok(dir)) = FETCHED.get() {
         drop(HELD.lock().unwrap_or_else(|e| e.into_inner()).take());
         let _ = std::fs::remove_dir_all(dir);
@@ -153,7 +156,7 @@ static FETCHED: std::sync::OnceLock<std::result::Result<PathBuf, String>> =
 static HELD: Mutex<Option<std::fs::File>> = Mutex::new(None);
 
 /// This run's folder for what is fetched from a server to open, show or copy: made fresh under a name nobody can make
-/// first, for this user alone (`item::private_dir`) even where accounts share %TEMP%. Removed by `shutdown`; one a
+/// first, for this user alone (`item::private_dir`) even where accounts share %TEMP%. Removed by `cleanup_fetched`; one a
 /// killed rexplorer left, by `install::cleanup_old`.
 fn fetch_root() -> std::io::Result<PathBuf> {
     use std::hash::BuildHasher;
@@ -314,16 +317,16 @@ fn format_time(secs: u32) -> String {
 /// The live session for `addr`'s server, else a new one (ssh asks for what it needs meanwhile).
 fn conn(addr: &Address, stop: &dyn Fn() -> bool) -> std::result::Result<Conn, JobError> {
     let key = addr.server();
-    let stop = || stop() || CLOSING.load(Ordering::SeqCst);
+    let stop = || stop() || crate::jobs::closing();
     let cancelled =
         || std::io::Error::new(std::io::ErrorKind::Interrupted, tr("err.sftp_cancelled"));
     let _turn = LOGINS.enter(&key, &stop).ok_or_else(cancelled)?;
+    if stop() {
+        return Err(cancelled().into());
+    }
     // Another worker may have logged in while this one waited.
     if let Some(c) = live(&key) {
         return Ok(c);
-    }
-    if stop() {
-        return Err(cancelled().into());
     }
     // The address names no password, ever: this line is safe in the log.
     crash::log(&format!("sftp: connect {key}"));
@@ -342,9 +345,10 @@ fn conn(addr: &Address, stop: &dyn Fn() -> bool) -> std::result::Result<Conn, Jo
     // The dead session a tab still holds goes too: else it is found first, and every load logs in again.
     all.retain(|(k, w, _)| *k != key && w.strong_count() > 0);
     all.push((key, Arc::downgrade(&c), abort.clone()));
-    // Closed while this login went on: `shutdown` did not see this session.
-    if CLOSING.load(Ordering::SeqCst) {
+    // Closed while this login went on: the shutdown scan did not see this session.
+    if crate::jobs::closing() {
         abort.store(true, Ordering::SeqCst);
+        return Err(cancelled().into());
     }
     Ok(c)
 }
@@ -431,33 +435,24 @@ fn job(
     changed: Option<String>,
     f: impl FnOnce() -> std::result::Result<(), JobError> + Send + 'static,
 ) {
-    struct Running;
-    impl Drop for Running {
-        fn drop(&mut self) {
-            RUNNING.fetch_sub(1, Ordering::SeqCst);
-            crate::source::JOBS.fetch_sub(1, Ordering::SeqCst);
-        }
-    }
-    crate::source::JOBS.fetch_add(1, Ordering::SeqCst);
-    RUNNING.fetch_add(1, Ordering::SeqCst);
+    let Some(running) = crate::jobs::start(crate::jobs::Kind::Sftp) else {
+        return;
+    };
     let hwnd = hwnd.0 as isize;
-    std::thread::spawn(move || {
-        let _running = Running;
+    let started = std::thread::Builder::new().name("sftp-job".into()).spawn(move || {
+        let _running = running;
         let _com = ComInit::sta();
         let r = f();
         if let Some(url) = changed {
-            let _ = CHANGED.post(hwnd, WM_SFTP_CHANGED, url);
+            let _ = CHANGED.post_while(hwnd, WM_SFTP_CHANGED, url, || !crate::jobs::closing());
         }
         if let Err(e) = r.filter_err() {
-            // The window closed: a box with no owner would keep rexplorer running after it. Said in the log instead.
-            if CLOSING.load(Ordering::SeqCst) {
-                return crash::log(&format!("sftp: after the window closed: {e}"));
-            }
-            if let Err(text) = WORKER_ERROR.post(hwnd, WM_WORKER_ERROR, e.to_string()) {
-                unsafe { message(HWND::default(), &text) };
-            }
+            crate::source::post_worker_error(hwnd, "sftp", e.to_string());
         }
     });
+    if let Err(e) = started {
+        crate::source::post_worker_error(hwnd, "sftp-start", e.to_string());
+    }
 }
 
 trait Quiet {
@@ -509,6 +504,7 @@ impl Bar {
     fn set(&self, done: u64, total: u64) {
         unsafe {
             if self.shown.get().is_none()
+                && !crate::jobs::closing()
                 && self.born.elapsed() >= std::time::Duration::from_secs(1)
             {
                 let _ = self.d.SetTitle(&HSTRING::from(self.title.as_str()));
@@ -522,7 +518,7 @@ impl Bar {
             }
             let _ = self.d.SetProgress64(done, total.max(done).max(1));
             if (self.shown.get().is_some() && self.d.HasUserCancelled().as_bool())
-                || CLOSING.load(Ordering::SeqCst)
+                || crate::jobs::closing()
             {
                 self.cancel.store(true, Ordering::Relaxed);
             }
@@ -541,7 +537,7 @@ impl Drop for Bar {
 
 /// What stops a transfer: its progress window's Cancel, else (no window) the main window closing.
 fn cancel_of(bar: Option<&Bar>) -> &AtomicBool {
-    bar.map_or(&CLOSING, |b| &b.cancel)
+    bar.map_or(crate::jobs::closing_flag(), |b| &b.cancel)
 }
 
 /// Downloads file `remote` as `dest_dir\<name>` through a `.part` file, so a cut-short copy never has the real name.
@@ -662,7 +658,9 @@ pub(crate) unsafe fn preview(
             );
             // Quiet: a row merely selected does not open a message box when its preview cannot be fetched.
             job((*app).hwnd, None, move || {
-                if fetch(&c, &remote, &e, &dir, crate::archive_view::MEMBER_MAX, None).is_ok() {
+                if fetch(&c, &remote, &e, &dir, crate::archive_view::MEMBER_MAX, None).is_ok()
+                    && !crate::jobs::closing()
+                {
                     let _ = PostMessageW(
                         Some(HWND(hwnd as *mut c_void)),
                         WM_TIMER,
@@ -848,7 +846,7 @@ unsafe fn copy_out(app: *mut App) {
             }
         }
         drop(bar);
-        let _ = COPIED.post(owner, WM_SFTP_COPIED, paths);
+        let _ = COPIED.post_while(owner, WM_SFTP_COPIED, paths, || !crate::jobs::closing());
         if left_out > 0 {
             return Err(
                 std::io::Error::other(trf("err.sftp_left_out", &[("count", &left_out)])).into(),
@@ -1070,7 +1068,7 @@ unsafe fn delete(app: *mut App) {
                 &c,
                 &sftp::join(&dir, &e.name),
                 e.dir && !e.link,
-                &CLOSING,
+                crate::jobs::closing_flag(),
                 0,
             )?;
         }
@@ -1114,7 +1112,7 @@ fn free_name(base: &str, rows: &[Entry]) -> String {
 pub(crate) fn askpass() -> i32 {
     use rexplorer_core::sftp::Prompt;
     unsafe {
-        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        crate::theme::enable_per_monitor_v2();
     }
     let prompt = std::env::args_os()
         .nth(1)

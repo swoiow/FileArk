@@ -295,6 +295,10 @@ pub(crate) fn header_required_width(
         }
 }
 
+/// Actual drag hit zone between hierarchy columns; the renderer paints one
+/// central separator. It is a raw-DPI geometry role, not a row/label token.
+pub(crate) const BROWSER_DIVIDER_DIP: i32 = 6;
+
 /// Name-only hierarchy columns share one text-based width contract.
 // Renderer consumes these logical bounds; no screen-class breakpoints.
 pub(crate) fn browser_column_bounds(font_em: f32) -> (i32, i32, i32) {

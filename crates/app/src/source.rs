@@ -816,8 +816,14 @@ pub(crate) static ARCHIVE_PASSWORD: Mailbox<Box<(PathBuf, bool, ArchiveJob)>> = 
 /// Runs `job` on a worker; an error goes back to window `hwnd` as a message box, a missing or wrong password as
 /// WM_ARCHIVE_PASSWORD.
 pub(crate) fn run_job(hwnd: isize, archive: PathBuf, job: ArchiveJob) {
-    let running = job_started();
-    std::thread::spawn(move || {
+    let kind = match &job {
+        ArchiveJob::Open(_) => crate::jobs::Kind::ArchiveOpen,
+        ArchiveJob::Extract(_) => crate::jobs::Kind::ArchiveExtract,
+    };
+    let Some(running) = crate::jobs::start(kind) else {
+        return;
+    };
+    let started = std::thread::Builder::new().name("archive-job".into()).spawn(move || {
         let _running = running;
         let _com = ComInit::sta();
         let r: std::result::Result<(), archive_view::Error> = match &job {
@@ -826,18 +832,29 @@ pub(crate) fn run_job(hwnd: isize, archive: PathBuf, job: ArchiveJob) {
                 .and_then(|l| l.extract_for_open(e))
                 .and_then(|p| instance::open_default_app(&p).map_err(archive_view::Error::from)),
             ArchiveJob::Extract(dest) => {
-                archive::extract_all(&archive, dest).map_err(archive_view::Error::from)
+                archive::extract_all(&archive, dest, &crate::jobs::closing)
+                    .map_err(archive_view::Error::from)
             }
         };
         let Err(err) = r else { return };
+        if matches!(
+            &err,
+            archive_view::Error::Archive(archive::ArchiveError::Cancelled)
+        ) {
+            return;
+        }
         let wrong = match &err {
             archive_view::Error::Archive(archive::ArchiveError::PasswordMissing) => Some(false),
             archive_view::Error::Archive(archive::ArchiveError::PasswordWrong) => Some(true),
             _ => None,
         };
         if let Some(wrong) = wrong {
-            let _ =
-                ARCHIVE_PASSWORD.post(hwnd, WM_ARCHIVE_PASSWORD, Box::new((archive, wrong, job)));
+            let _ = ARCHIVE_PASSWORD.post_while(
+                hwnd,
+                WM_ARCHIVE_PASSWORD,
+                Box::new((archive, wrong, job)),
+                || !crate::jobs::closing(),
+            );
             return;
         }
         let text = match &job {
@@ -847,35 +864,25 @@ pub(crate) fn run_job(hwnd: isize, archive: PathBuf, job: ArchiveJob) {
                 &[("name", &archive.display()), ("error", &err)],
             ),
         };
-        // The window can be gone by now (`wait_for_jobs`): the error still shows, with no owner.
-        if let Err(text) = WORKER_ERROR.post(hwnd, WM_WORKER_ERROR, text) {
-            unsafe { crate::message(HWND::default(), &text) };
-        }
+        post_worker_error(hwnd, "archive", text);
     });
-}
-
-/// Jobs still running (archive jobs, copies to the other pane, SFTP transfers).
-pub(crate) static JOBS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-
-/// Counts a job in `JOBS` until it is dropped, on the job's thread.
-pub(crate) struct Running(());
-
-impl Drop for Running {
-    fn drop(&mut self) {
-        JOBS.fetch_sub(1, Ordering::SeqCst);
+    if let Err(e) = started {
+        post_worker_error(hwnd, "archive-start", e.to_string());
     }
 }
 
-pub(crate) fn job_started() -> Running {
-    JOBS.fetch_add(1, Ordering::SeqCst);
-    Running(())
-}
-
-/// Called after the window closed, before the process ends: a job stopped midway leaves a member cut short, and the
-/// next "Extract all" keeps that file as one that was already there.
-pub(crate) fn wait_for_jobs() {
-    while JOBS.load(Ordering::SeqCst) > 0 {
-        std::thread::sleep(std::time::Duration::from_millis(50));
+/// No job may open an ownerless error dialog. A late error can otherwise
+/// hold the operation guard indefinitely after the owner window is gone.
+pub(crate) fn post_worker_error(hwnd: isize, kind: &'static str, text: String) {
+    if crate::jobs::closing()
+        || WORKER_ERROR
+            .post_while(hwnd, WM_WORKER_ERROR, text, || !crate::jobs::closing())
+            .is_err()
+    {
+        // Error text may carry user paths or remote names; diagnose only the owner/type.
+        crash::log(&format!(
+            "job: {kind} error could not reach the owner window"
+        ));
     }
 }
 

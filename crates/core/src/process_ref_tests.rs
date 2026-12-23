@@ -17,7 +17,9 @@ fn the_process_waits_for_every_reference_and_not_for_ever() {
             <IUnknown as windows::core::Interface>::from_raw(raw as *mut std::ffi::c_void)
         });
     });
-    let waited = linger(Some(own), Duration::from_secs(10));
+    let report = linger(Some(own), Duration::from_secs(10), || false);
+    let waited = report.elapsed;
+    assert_eq!(report.shell_refs_remaining, 0);
     held.join().unwrap();
     assert!(
         waited >= Duration::from_millis(250) && waited < Duration::from_secs(2),
@@ -29,7 +31,9 @@ fn the_process_waits_for_every_reference_and_not_for_ever() {
     let leaked = unsafe { windows::Win32::UI::Shell::SHGetInstanceExplorer() }
         .expect("the reference is set");
     // The windows of tests running beside this one do not count here.
-    let waited = linger_while(Some(own), Duration::from_millis(400), || false);
+    let report = linger_while(Some(own), Duration::from_millis(400), || false, || false);
+    let waited = report.elapsed;
+    assert_eq!(report.shell_refs_remaining, 1);
     assert!(
         waited >= Duration::from_millis(400) && waited < Duration::from_secs(2),
         "{waited:?}"
@@ -40,14 +44,46 @@ fn the_process_waits_for_every_reference_and_not_for_ever() {
     let leaked = unsafe { windows::Win32::UI::Shell::SHGetInstanceExplorer() }
         .expect("the reference is set");
     let start = Instant::now();
-    let waited = linger_while(Some(own), Duration::from_millis(200), || {
-        start.elapsed() < Duration::from_millis(400)
-    });
+    let waited = linger_while(
+        Some(own),
+        Duration::from_millis(200),
+        || start.elapsed() < Duration::from_millis(400),
+        || false,
+    )
+    .elapsed;
     assert!(
         waited >= Duration::from_millis(400) && waited < Duration::from_secs(2),
         "{waited:?}"
     );
     drop(leaked);
     // Nothing held: no wait at all.
-    assert_eq!(linger(None, Duration::from_secs(10)), Duration::ZERO);
+    let report = linger(None, Duration::from_secs(10), || false);
+    assert!(report.elapsed < Duration::from_millis(100));
+    assert_eq!(report.shell_refs_remaining, 0);
+
+    // A known application job still owns the process even with no shell reference.
+    let start = Instant::now();
+    let report = linger_while(
+        None,
+        Duration::from_millis(10),
+        || false,
+        || start.elapsed() < Duration::from_millis(300),
+    );
+    assert!(report.elapsed >= Duration::from_millis(300));
+    assert_eq!(report.shell_refs_remaining, 0);
+}
+
+#[test]
+fn only_unknown_invisible_shell_references_expire() {
+    let idle = Duration::from_secs(60);
+    assert!(!drain_pending(false, 0, Duration::ZERO, idle));
+    assert!(!drain_pending(false, 1, idle, idle));
+    assert!(drain_pending(
+        false,
+        1,
+        idle - Duration::from_millis(1),
+        idle
+    ));
+    assert!(drain_pending(true, 0, idle * 2, idle));
+    assert!(drain_pending(true, 1, idle * 2, idle));
 }

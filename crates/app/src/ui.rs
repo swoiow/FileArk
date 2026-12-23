@@ -623,6 +623,8 @@ pub(crate) unsafe fn refresh_theme(app: *mut App) {
         return;
     }
     let font_changed = theme.font != (*app).theme.font || theme.font_size != (*app).theme.font_size;
+    palette::close((*app).palette);
+    (*app).palette = HWND::default();
     let brushes = theme::Brushes::new(&theme);
     // The class brush first: the old brushes are deleted when they are replaced below.
     SetClassLongPtrW(
@@ -639,7 +641,6 @@ pub(crate) unsafe fn refresh_theme(app: *mut App) {
         rescale(app);
     } else {
         sync_list_style(app);
-        apply_font(app);
         layout(app);
     }
     let _ = RedrawWindow(
@@ -652,16 +653,29 @@ pub(crate) unsafe fn refresh_theme(app: *mut App) {
 
 /// (Re)creates the UI font for the window's current DPI.
 pub(crate) unsafe fn apply_font(app: *mut App) {
-    let font = theme::ui_font(&(*app).theme, GetDpiForWindow((*app).hwnd));
-    let a = &*app;
-    // The two glyph toolbars take it for their tooltips.
-    for h in [
-        a.list, a.addr, a.search, a.strip, a.crumbs, a.status, a.sidebar, a.cmdbar, a.home,
-        a.usage, a.nav, a.tools,
-    ]
-    .into_iter()
-    .chain(a.dual.as_ref().map(|d| d.list))
-    {
+    let was_transitioning = (*app).panes.applied_metrics.transitioning;
+    (*app).panes.applied_metrics.transitioning = true;
+    let (scale, style, controls) = {
+        let a = &*app;
+        (
+            theme::window_scale(GetDpiForWindow(a.hwnd)),
+            a.theme.clone(),
+            [
+                a.list, a.addr, a.search, a.strip, a.crumbs, a.status, a.sidebar, a.cmdbar, a.home,
+                a.usage, a.nav, a.tools,
+            ]
+            .into_iter()
+            .chain(a.dual.as_ref().map(|d| d.list))
+            .collect::<Vec<_>>(),
+        )
+    };
+    // The palette borrows this font. Close it before deleting that font;
+    // address/search suggestions are also projected at their captured scale.
+    palette::close((*app).palette);
+    (*app).palette = HWND::default();
+    suggest_list::close(app);
+    let font = theme::ui_font(&style, scale.raw());
+    for h in controls {
         SendMessageW(
             h,
             WM_SETFONT,
@@ -669,11 +683,14 @@ pub(crate) unsafe fn apply_font(app: *mut App) {
             Some(LPARAM(1)),
         );
     }
-    if !(*app).font.is_invalid() {
-        let _ = DeleteObject((*app).font.into());
+    list::invalidate_derived_fonts();
+    let old = std::mem::replace(&mut (*app).font, font);
+    if !old.is_invalid() {
+        let _ = DeleteObject(old.into());
     }
-    (*app).font = font;
     panes::set_preview_fonts(app);
+    (*app).panes.applied_metrics.record(scale, &style.font, style.font_size);
+    (*app).panes.applied_metrics.transitioning = was_transitioning;
 }
 
 /// After a DPI change (WM_DPICHANGED), a Windows text size change, or a theme font change
@@ -681,6 +698,11 @@ pub(crate) unsafe fn apply_font(app: *mut App) {
 /// repaint for the children whose size did not change.
 pub(crate) unsafe fn rescale(app: *mut App) {
     use windows::Win32::Graphics::Gdi::{RDW_ALLCHILDREN, RDW_ERASE, RDW_INVALIDATE, RedrawWindow};
+    if (*app).panes.applied_metrics.transitioning {
+        (*app).panes.layout_pending = true;
+        return;
+    }
+    (*app).panes.applied_metrics.transitioning = true;
     apply_font(app);
     sync_list_style(app);
     let rescale_list = |app: *mut App| {
@@ -689,7 +711,7 @@ pub(crate) unsafe fn rescale(app: *mut App) {
             nav::set_columns(app, &s.columns());
             nav::apply_layout(app);
         }
-        views::apply(app);
+        views::apply_scale(app);
         list::refresh_group_band(app);
     };
     rescale_list(app);
@@ -697,7 +719,14 @@ pub(crate) unsafe fn rescale(app: *mut App) {
     crate::dual::lend(app, rescale_list);
     // Sidebar icons are made for one display scale.
     panes::refresh_sidebar(app);
-    layout(app);
+    (*app).panes.applied_metrics.transitioning = false;
+    // Another broadcast may have arrived during a native font/list call.
+    // Let the existing relayout timer process it, rather than recurse.
+    if window_metrics_stale(app) {
+        SetTimer(Some((*app).hwnd), crate::TIMER_RELAYOUT, 1, None);
+    } else {
+        layout(app);
+    }
     let _ = RedrawWindow(
         Some((*app).hwnd),
         None,
@@ -726,10 +755,27 @@ pub(crate) fn row_highlight_rect(bounds: RECT, clip: RECT, dpi: u32, tile: bool)
     ))
 }
 
+unsafe fn window_metrics_stale(app: *mut App) -> bool {
+    let a = &*app;
+    a.panes.applied_metrics.needs_font(
+        theme::window_scale(GetDpiForWindow(a.hwnd)),
+        &a.theme.font,
+        a.theme.font_size,
+    )
+}
+
 /// Coalesce layout requests that arrive while native projection pumps messages.
 pub(crate) unsafe fn layout(app: *mut App) {
-    if (*app).panes.layout_active {
+    // WM_SIZE may arrive before WM_CREATE has installed the first font.
+    if (*app).font.is_invalid() {
+        return;
+    }
+    if (*app).panes.applied_metrics.transitioning || (*app).panes.layout_active {
         (*app).panes.layout_pending = true;
+        return;
+    }
+    if window_metrics_stale(app) {
+        rescale(app);
         return;
     }
     (*app).panes.layout_active = true;
@@ -747,10 +793,16 @@ unsafe fn layout_once(app: *mut App) {
     // listing generation, not a borrowed source or mere tab index.
     let stamp = |app: *mut App| {
         let a = &*app;
+        let mut client = RECT::default();
+        let _ = GetClientRect(a.hwnd, &mut client);
+        let scale = theme::window_scale(GetDpiForWindow(a.hwnd));
         (
             a.active,
             a.list,
             a.views.view,
+            scale,
+            a.panes.applied_metrics.epoch(),
+            client,
             a.tabs.get(a.active).map(|t| {
                 (
                     std::sync::Arc::as_ptr(&t.latest),
@@ -1043,6 +1095,7 @@ pub(crate) unsafe fn paint(app: *mut App) {
     let dc = BeginPaint(hwnd, &mut ps);
     let t = &(*app).theme;
     FillRect(dc, &ps.rcPaint, (*app).brushes.background);
+    crate::panes::paint_dividers(app, dc, GetDpiForWindow(hwnd));
     crate::dual::paint(app, dc);
     paint_title(app, dc);
     let f = (*app).search_field;
@@ -1081,13 +1134,17 @@ pub(crate) unsafe fn paint(app: *mut App) {
             right: f.left + scale(28, dpi),
             ..f
         };
-        let mut g: Vec<u16> = "\u{E721}".encode_utf16().collect();
-        DrawTextW(
-            dc,
-            &mut g,
-            &mut r,
-            DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
-        );
+        if t.contrast.is_some()
+            || !crate::line_icons::draw(dc, 0xE721, &r, scale(16, dpi), t.secondary_text)
+        {
+            let mut g: Vec<u16> = "\u{E721}".encode_utf16().collect();
+            DrawTextW(
+                dc,
+                &mut g,
+                &mut r,
+                DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+            );
+        }
         SelectObject(dc, old);
         let _ = DeleteObject(glyphs.into());
     }

@@ -1,6 +1,6 @@
 //! Row of glyph buttons (Segoe Fluent Icons), window class "RexToolbar".
 //! A click sends WM_COMMAND(cmd) to the parent; each button has a tooltip. Buttons put in a group with
-//! `set_group` share one pill-shaped segment; a gap separates a group from its neighbours.
+//! `set_group` share spacing but no separate surface; a gap separates a group from its neighbours.
 //! `set_label` gives a button a text label right of its glyph (in the font set with WM_SETFONT) and optionally a
 //! dropdown chevron. The entries `SEPARATOR` (a thin vertical line) and `SPACER` (takes the width left over, so
 //! the buttons after it sit at the right edge) are not buttons.
@@ -45,7 +45,7 @@ struct Button {
     cmd: u16,
     tip: Vec<u16>,
     enabled: bool,
-    /// Drawn filled with the selection color (the active view).
+    /// A checked command; grouped view buttons use a neutral checked cue.
     checked: bool,
     group: Option<usize>,
     /// Text right of the glyph; empty for a glyph-only button.
@@ -641,6 +641,41 @@ unsafe fn update_tool_rects(hwnd: HWND, s: &State) {
     }
 }
 
+/// A group is spacing only. A grouped view's checked state is neutral ink
+/// and a subtle tint of the actual chrome, not a separate accent surface.
+fn button_fill(
+    t: &Theme,
+    grouped: bool,
+    checked: bool,
+    enabled: bool,
+    pressed: bool,
+    hovered: bool,
+) -> Option<u32> {
+    if checked {
+        return Some(if grouped && t.contrast.is_none() {
+            theme::hover_on(t, t.background)
+        } else {
+            t.selection
+        });
+    }
+    if enabled && hovered {
+        return Some(if pressed {
+            theme::pressed_on(t, t.background)
+        } else {
+            theme::hover_on(t, t.background)
+        });
+    }
+    None
+}
+
+fn checked_marker(t: &Theme, grouped: bool) -> u32 {
+    if grouped && t.contrast.is_none() {
+        t.text
+    } else {
+        theme::on_selection(t, t.accent)
+    }
+}
+
 unsafe fn paint(hwnd: HWND, s: &mut State) {
     let mut ps = PAINTSTRUCT::default();
     let wdc = BeginPaint(hwnd, &mut ps);
@@ -688,26 +723,8 @@ unsafe fn paint(hwnd: HWND, s: &mut State) {
     let old_font = SelectObject(dc, s.font.into());
     let radius = theme::chrome_radius(dpi);
     let (inner, m) = (radius, scale(1, dpi).max(1));
-    // Each group's segment: one surface pill around its buttons.
-    for g in 0..s.groups {
-        let members: Vec<RECT> = (0..s.buttons.len())
-            .filter(|&i| s.buttons[i].group == Some(g))
-            .map(rect)
-            .collect();
-        if let (Some(a), Some(z)) = (members.first(), members.last()) {
-            theme::fill_round(
-                dc,
-                &RECT {
-                    left: a.left,
-                    top: 0,
-                    right: z.right,
-                    bottom: ch,
-                },
-                t.surface,
-                radius,
-            );
-        }
-    }
+    // Groups retain their layout gaps and target geometry; they share the
+    // toolbar background rather than introducing a separate surface pill.
     let ui_font = if s.ui_font.is_invalid() {
         HFONT(GetStockObject(DEFAULT_GUI_FONT).0)
     } else {
@@ -736,32 +753,12 @@ unsafe fn paint(hwnd: HWND, s: &mut State) {
             let _ = DeleteObject(line.into());
             continue;
         }
-        let fill = match (b.enabled, s.pressed == Some(i), s.hover == Some(i)) {
-            (true, true, true) => Some(theme::pressed_on(
-                t,
-                if b.group.is_some() {
-                    t.surface
-                } else {
-                    t.background
-                },
-            )),
-            (true, _, true) => Some(theme::hover_on(
-                t,
-                if b.group.is_some() {
-                    t.surface
-                } else {
-                    t.background
-                },
-            )),
-            _ if b.checked => Some(t.selection),
-            _ => None,
-        };
-        // Inside a segment the fill is inset on every side; a lone button's fill is the whole pill.
-        let (my, rad) = if b.group.is_some() {
-            (m, inner)
-        } else {
-            (0, radius)
-        };
+        let grouped = b.group.is_some();
+        let pressed = s.pressed == Some(i);
+        let hovered = s.hover == Some(i);
+        let fill = button_fill(t, grouped, b.checked, b.enabled, pressed, hovered);
+        // Retain the existing group inset and hit geometry, independent of paint.
+        let (my, rad) = if grouped { (m, inner) } else { (0, radius) };
         let fr = RECT {
             left: r.left + m,
             top: r.top + my,
@@ -770,11 +767,12 @@ unsafe fn paint(hwnd: HWND, s: &mut State) {
         };
         if let Some(c) = fill {
             theme::fill_round(dc, &fr, c, rad);
-            if b.enabled && s.hover == Some(i) && s.pressed != Some(i) {
+            if b.enabled && !b.checked && s.hover == Some(i) && s.pressed != Some(i) {
                 theme::hot_outline(dc, &fr, t, rad, dpi);
             }
         }
-        // A checked toggle retains a one-DIP accent marker while hovered/pressed.
+        // The existing one-DIP marker keeps the checked state recognizable
+        // independently of its fill; never add a second hover background.
         if b.checked {
             let inset = scale(12, dpi).min((fr.right - fr.left) / 5);
             let bar = RECT {
@@ -783,24 +781,19 @@ unsafe fn paint(hwnd: HWND, s: &mut State) {
                 right: fr.right - inset,
                 bottom: fr.bottom,
             };
-            theme::fill_round(dc, &bar, theme::on_selection(t, t.accent), 0);
+            theme::fill_round(dc, &bar, checked_marker(t, grouped), 0);
         }
         if s.focused && s.focus == i && b.is_item() {
-            ring = Some((
-                fr,
-                rad,
-                fill.unwrap_or(if b.group.is_some() {
-                    t.surface
-                } else {
-                    t.background
-                }),
-            ));
+            ring = Some((fr, rad, fill.unwrap_or(t.background)));
         }
-        let lit = fill == Some(t.selection); // glyph on a selection fill (pressed is selection too in contrast)
+        // Selection ink follows semantics, not an accidental color equality
+        // in a custom theme. The neutral group uses normal text/glyph ink.
+        let lit = (b.checked && (!grouped || t.contrast.is_some()))
+            || (b.enabled && pressed && hovered && t.contrast.is_some());
         let text = match t.contrast {
             Some(c) if !b.enabled => c.gray,
             _ if !b.enabled => theme::disabled_ink(t),
-            _ if lit => theme::on_selection(t, t.text),
+            _ if lit => theme::checked_ink(t),
             _ => t.text,
         };
         SetTextColor(dc, COLORREF(text));

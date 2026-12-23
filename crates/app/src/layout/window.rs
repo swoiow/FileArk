@@ -15,21 +15,20 @@ pub(crate) struct Metrics {
 
 impl Metrics {
     pub(crate) fn dip(self, pixels: i32) -> i32 {
-        (i64::from(pixels.max(0)) * 96 / i64::from(self.dpi.max(1))) as i32
+        DpiScale::new(self.dpi, 100).dip_floor(pixels)
     }
 
     pub(crate) fn dip_min(self, pixels: i32) -> i32 {
-        let dpi = i64::from(self.dpi.max(1));
-        ((i64::from(pixels.max(0)) * 96 + dpi - 1) / dpi) as i32
+        DpiScale::new(self.dpi, 100).dip_ceil(pixels)
     }
 
     pub(crate) fn px(self, dip: i32) -> i32 {
-        (i64::from(dip.max(0)) * i64::from(self.dpi.max(1)) / 96) as i32
+        DpiScale::new(self.dpi, 100).geometry_floor(dip)
     }
 
     pub(crate) fn row_px(self, density: Density) -> i32 {
         let s = spacing(0, self.font_em, self.dip_min(self.line_px), density);
-        ((i64::from(s.row_height) * i64::from(self.dpi.max(1)) + 48) / 96) as i32
+        DpiScale::new(self.dpi, 100).geometry_round(s.row_height)
     }
 }
 
@@ -400,7 +399,7 @@ pub(crate) fn dual_plan(card: Rect, m: Metrics, text_dpi: u32, gap: i32, ratio: 
 pub(crate) fn browser_constraints(m: Metrics) -> (i32, i32, i32, i32) {
     let (min, preferred, max) = browser_column_bounds(m.font_em);
     let to_px = |v: i32| ((i64::from(v) * i64::from(m.dpi.max(1)) + 95) / 96) as i32;
-    let gap = ((m.dpi.max(1) as i32 + 48) / 96).max(1);
+    let gap = DpiScale::new(m.dpi, 100).geometry_round(BROWSER_DIVIDER_DIP).max(1);
     (
         to_px(min) + gap,
         to_px(preferred) + gap,
@@ -425,6 +424,26 @@ pub(crate) fn browser_frames(card: Rect, pitches: &[i32], gap: i32, rtl: bool) -
                 bounds
             };
             Rect::from_edges(x0, card.y, x1, card.bottom())
+        })
+        .collect()
+}
+
+/// Physical inter-column hit rectangles in logical path order (also RTL).
+pub(crate) fn browser_dividers(frames: &[Rect]) -> Vec<Rect> {
+    frames
+        .windows(2)
+        .map(|pair| {
+            let (left, right) = if pair[0].x <= pair[1].x {
+                (pair[0], pair[1])
+            } else {
+                (pair[1], pair[0])
+            };
+            Rect::from_edges(
+                left.right(),
+                left.y.max(right.y),
+                right.x,
+                left.bottom().min(right.bottom()),
+            )
         })
         .collect()
 }
