@@ -1,6 +1,7 @@
 //! Primary list/search provider. Only a semantically eligible action is exposed; rendering is independent
-//! of the Shell provider and native menu handlers are loaded only on explicit request.
+//! of the Shell provider. The collapsed route defers native menu handlers until requested.
 use rexplorer_core::i18n::tr;
+use rexplorer_core::settings::TerminalKind;
 
 use crate::list::{
     MAX_TABS,
@@ -21,6 +22,88 @@ use crate::nav::{self, listing, source};
 use crate::source::Source;
 use crate::ui::Entry;
 use crate::*;
+
+/// Distinguish Filebox's configured terminal from a separate Windows Shell
+/// extension (which may also offer its own Open in Terminal command).
+pub(crate) fn terminal_entry(kind: TerminalKind) -> Entry {
+    let name = if kind == TerminalKind::Auto {
+        "Filebox"
+    } else {
+        crate::terminal::name(kind)
+    };
+    Entry::new(
+        CMD_TERMINAL as usize,
+        &format!("{} ({name})", tr("tb.terminal")),
+        0xE756,
+    )
+}
+
+/// Both presentation modes use the same semantic context identifiers.
+pub(crate) fn menu_context(
+    home: bool,
+    search: bool,
+    on_item: bool,
+    all_folders: bool,
+    count: usize,
+) -> &'static str {
+    if home {
+        "context.home"
+    } else if search {
+        if on_item {
+            "context.search"
+        } else {
+            "context.search.background"
+        }
+    } else if !on_item {
+        "context.folder.background"
+    } else {
+        match (all_folders, count == 1) {
+            (true, true) => "context.folder.single",
+            (true, false) => "context.folder.multi",
+            (false, true) => "context.file.single",
+            (false, false) => "context.file.multi",
+        }
+    }
+}
+
+/// Classify the preset independently of whether a particular provider can
+/// open a folder. Both modes use the same cheap enumeration facts.
+pub(crate) unsafe fn selected_folders(
+    app: *mut App,
+    on_item: bool,
+    rows: &[usize],
+    home: bool,
+    home_has_openable_folders: bool,
+) -> bool {
+    on_item
+        && !rows.is_empty()
+        && rows.len() <= 64
+        && match source(app) {
+            Some(Source::Shell(l)) if !home => {
+                rows.iter().all(|&i| l.cached_folder(i) == Some(true))
+            }
+            Some(Source::Search(s)) => {
+                rows.iter().all(|&i| s.rows.get(i).is_some_and(|r| r.is_folder))
+            }
+            Some(Source::Shell(_)) => home_has_openable_folders,
+            _ => false,
+        }
+}
+
+/// Background targets the opened folder, never an accidentally retained selection.
+pub(crate) unsafe fn pin_background(app: *mut App, snapshot: &crate::context_menu::Snapshot) {
+    let folder = listing(app).map(|l| l.folder.pidl.clone());
+    let menu = folder.and_then(|pidl| {
+        let (parent, item) = ShellFolder::split_pidl(&pidl)?;
+        ContextMenu::for_items(&parent, &[&item], (*app).hwnd).ok()
+    });
+    if let Some(m) = menu
+        && snapshot.current(app)
+        && m.invoke_verb((*app).hwnd, "pintohome", false).is_ok()
+    {
+        panes::sidebar_changed(app);
+    }
+}
 
 /// FileArk-first: the popup is drawn from eligible actions, not from a shell handler's HMENU.
 /// Shell COM context menu creation is deferred to an explicit Windows menu action.
@@ -49,39 +132,10 @@ pub(crate) unsafe fn fileark_menu(
     if !snapshot.current(app) {
         return;
     }
-    let all_folders = on_item
-        && !rows.is_empty()
-        && rows.len() <= 64
-        && match source(app) {
-            Some(Source::Shell(l)) if !home => {
-                rows.iter().all(|&i| l.cached_folder(i) == Some(true))
-            }
-            Some(Source::Search(s)) => {
-                rows.iter().all(|&i| s.rows.get(i).is_some_and(|r| r.is_folder))
-            }
-            Some(Source::Shell(_)) => !home_opens.is_empty(),
-            _ => false,
-        };
+    let all_folders = selected_folders(app, on_item, &rows, home, !home_opens.is_empty());
     let has_files = local
         && listing(app).is_some_and(|l| rows.iter().any(|&i| l.cached_folder(i) == Some(false)));
-    let context = if home {
-        "context.home"
-    } else if search {
-        if on_item {
-            "context.search"
-        } else {
-            "context.search.background"
-        }
-    } else if !on_item {
-        "context.folder.background"
-    } else {
-        match (all_folders, rows.len() == 1) {
-            (true, true) => "context.folder.single",
-            (true, false) => "context.folder.multi",
-            (false, true) => "context.file.single",
-            (false, false) => "context.file.multi",
-        }
-    };
+    let context = menu_context(home, search, on_item, all_folders, rows.len());
     let mut entries: Vec<(&'static str, Entry)> = Vec::new();
     let entry = |id: u16, key, icon| Entry::new(id as usize, tr(key), icon);
     if on_item {
@@ -224,7 +278,7 @@ pub(crate) unsafe fn fileark_menu(
                 entry(CMD_PASTE_SHORTCUT, "menu.list.paste_shortcut", 0xE77F).enabled(clipboard),
             ));
             entries.push(("cmd.pin", entry(CMD_PIN, "menu.more.pin_home", 0xE718)));
-            entries.push(("cmd.terminal", entry(CMD_TERMINAL, "tb.terminal", 0xE756)));
+            entries.push(("cmd.terminal", terminal_entry((*app).profile.terminal)));
         }
         if bin_has_items(app) {
             entries.push((
@@ -311,20 +365,7 @@ pub(crate) unsafe fn fileark_menu(
                 let _ = MessageBeep(MB_OK);
             }
         }
-        id if id == CMD_PIN as usize && !on_item => {
-            // Background targets the opened folder, never a selection left over from a prior gesture.
-            let folder = listing(app).map(|l| l.folder.pidl.clone());
-            let menu = folder.and_then(|pidl| {
-                let (parent, item) = ShellFolder::split_pidl(&pidl)?;
-                ContextMenu::for_items(&parent, &[&item], (*app).hwnd).ok()
-            });
-            if let Some(m) = menu
-                && snapshot.current(app)
-                && m.invoke_verb((*app).hwnd, "pintohome", false).is_ok()
-            {
-                panes::sidebar_changed(app);
-            }
-        }
+        id if id == CMD_PIN as usize && !on_item => pin_background(app, snapshot),
         id => on_command(app, id as u16),
     }
 }

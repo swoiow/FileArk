@@ -1836,7 +1836,7 @@ unsafe fn show_source(app: *mut App, mode: Show) {
     // All uses of the old source/item references are finished before
     // measuring Shell cells, whose providers can pump messages.
     if crate::column_browser::enabled(app) {
-        size_column_browser_list(list);
+        crate::column_browser::fit_name_column(list);
     } else {
         crate::column_layout::apply(app, list, (*app).active, false, None);
     }
@@ -2785,7 +2785,7 @@ pub(crate) unsafe fn selection_layout(app: *mut App) -> Vec<(u32, i32)> {
 /// Puts the listing's remembered widths and order on the header (after set_columns).
 pub(crate) unsafe fn apply_layout(app: *mut App) {
     if crate::column_browser::enabled(app) {
-        size_column_browser_list((*app).list);
+        crate::column_browser::fit_name_column((*app).list);
         return;
     }
     let Some(l) = listing(app).filter(|l| !l.layout.is_empty()) else {
@@ -2816,29 +2816,11 @@ pub(crate) unsafe fn apply_layout(app: *mut App) {
 /// stay fixed while automatic slots recalculate on window/scale changes.
 pub(crate) unsafe fn resize_defaults(app: *mut App, list: HWND, tab: usize) {
     if list == (*app).list && tab == (*app).active && crate::column_browser::enabled(app) {
-        size_column_browser_list(list);
+        crate::column_browser::fit_name_column(list);
         return;
     }
     crate::views::resize_grid(app, list);
     crate::column_layout::apply(app, list, tab, false, None);
-}
-
-/// The single native Name slot fills its own client viewport, reserving
-/// space for a vertical scrollbar even before the items are populated.
-unsafe fn size_column_browser_list(list: HWND) {
-    let mut rc = RECT::default();
-    let _ = GetClientRect(list, &mut rc);
-    let scrollbar = if GetWindowLongW(list, GWL_STYLE) as u32 & WS_VSCROLL.0 == 0 {
-        windows::Win32::UI::HiDpi::GetSystemMetricsForDpi(SM_CXVSCROLL, GetDpiForWindow(list))
-    } else {
-        0
-    };
-    SendMessageW(
-        list,
-        LVM_SETCOLUMNWIDTH,
-        Some(WPARAM(0)),
-        Some(LPARAM((rc.right - scrollbar).max(1) as isize)),
-    );
 }
 
 pub(crate) unsafe fn set_columns(app: *mut App, columns: &[Column]) {
@@ -2900,7 +2882,7 @@ pub(crate) unsafe fn set_columns(app: *mut App, columns: &[Column]) {
     }
     list::set_sort_arrow(app);
     if column {
-        size_column_browser_list(list);
+        crate::column_browser::fit_name_column(list);
     }
 }
 

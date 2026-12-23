@@ -208,6 +208,8 @@ fn save_then_load() {
         single_click: true,
         restore_tabs: true,
         win_e_window: true,
+        collapse_windows_menu: true,
+        terminal: TerminalKind::Bash,
         tab_reuse: "focus".into(),
         diag_log: true,
         search_delay_ms: 400,
@@ -800,6 +802,52 @@ fn folder_options_persists_all_serialized_changes_once() {
     assert_eq!(changes["diag_log"], "true");
     assert_eq!(changes["expand_to_folder"], "");
     assert!(new.changed_keys(&new).is_empty());
+}
+
+#[test]
+fn terminal_and_windows_menu_preferences_have_typed_defaults_and_round_trip() {
+    let old = Profile::default_profile();
+    assert!(!old.collapse_windows_menu);
+    assert_eq!(old.terminal, TerminalKind::Auto);
+    let absent = Profile::from_section("default", &[]);
+    assert!(!absent.collapse_windows_menu);
+    assert_eq!(absent.terminal, TerminalKind::Auto);
+
+    for (key, terminal) in [
+        ("auto", TerminalKind::Auto),
+        ("bash", TerminalKind::Bash),
+        ("powershell", TerminalKind::PowerShell),
+        ("cmd", TerminalKind::Cmd),
+        ("wt", TerminalKind::WindowsTerminal),
+    ] {
+        let fields = vec![
+            ("collapse_windows_menu".into(), "true".into()),
+            ("terminal".into(), key.to_ascii_uppercase()),
+        ];
+        let mut p = Profile::from_section("default", &fields);
+        assert!(p.collapse_windows_menu);
+        assert_eq!(p.terminal, terminal);
+        assert_eq!(terminal.key(), key);
+        assert_eq!(Profile::from_section("default", &p.to_section().1), p);
+        let changes: std::collections::BTreeMap<_, _> = p.changed_keys(&old).into_iter().collect();
+        assert_eq!(changes["collapse_windows_menu"], "true");
+        assert_eq!(
+            changes.get("terminal").map(String::as_str),
+            (terminal != TerminalKind::Auto).then_some(key)
+        );
+        p.collapse_windows_menu = false;
+        p.terminal = TerminalKind::Auto;
+        assert_eq!(p, old);
+    }
+    let invalid = Profile::from_section(
+        "default",
+        &[
+            ("terminal".into(), "C:\\untrusted.exe".into()),
+            ("collapse_windows_menu".into(), "junk".into()),
+        ],
+    );
+    assert_eq!(invalid.terminal, TerminalKind::Auto);
+    assert!(!invalid.collapse_windows_menu);
 }
 
 #[test]

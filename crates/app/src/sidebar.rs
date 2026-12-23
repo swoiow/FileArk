@@ -332,7 +332,7 @@ pub fn set_theme(hwnd: HWND, t: &Theme) {
         if let Some(s) = state(hwnd) {
             s.theme = t.clone();
             s.header_dpi = 0; // the header font follows the theme's face
-            theme::apply_control(hwnd, t); // the scroll bar's
+            theme::apply_scroll_control(hwnd, t, t.background, false); // the scroll bar's
             let _ = InvalidateRect(Some(hwnd), None, false);
         }
     }

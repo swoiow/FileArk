@@ -12,6 +12,7 @@ mod columns;
 mod density;
 mod dpi;
 mod regions;
+mod scrollbar;
 mod spacing;
 mod window;
 
@@ -19,6 +20,7 @@ pub(crate) use columns::*;
 pub(crate) use density::*;
 pub(crate) use dpi::*;
 pub(crate) use regions::*;
+pub(crate) use scrollbar::*;
 pub(crate) use spacing::*;
 pub(crate) use window::*;
 

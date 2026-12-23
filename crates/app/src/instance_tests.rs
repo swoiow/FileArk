@@ -1,23 +1,6 @@
 use super::*;
 
 #[test]
-fn terminal_params_escape_semicolons_and_refuse_quotes() {
-    assert_eq!(wt_params(r"C:\a b").as_deref(), Some(r#"-d "C:\a b""#));
-    assert_eq!(
-        wt_params(r"C:\a;calc").as_deref(),
-        Some(r#"-d "C:\a\;calc""#),
-        "a ; would start a second command"
-    );
-    assert_eq!(
-        wt_params(r"C:\").as_deref(),
-        Some(r#"-d "C:\\""#),
-        "the root keeps its closing quote"
-    );
-    assert_eq!(wt_params(r#"C:\a" ; calc"#), None);
-    assert_eq!(wt_params("C:\\a\nb"), None);
-}
-
-#[test]
 fn claim_is_exclusive() {
     // A group of its own: the real one is taken whenever a rexplorer window is open on this PC.
     let group = 0x7E57_0000 | std::process::id() as usize;

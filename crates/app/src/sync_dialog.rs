@@ -372,7 +372,7 @@ unsafe fn create_children(hwnd: HWND, st: &mut State, roots: Option<[String; 2]>
     );
     // A contrast theme keeps the system's look.
     if t.contrast.is_none() {
-        theme::apply_control(st.list, t);
+        theme::apply_scroll_control(st.list, t, t.surface, false);
         let header = HWND(SendMessageW(st.list, LVM_GETHEADER, None, None).0 as *mut c_void);
         let _ = SetWindowTheme(
             header,
@@ -793,7 +793,7 @@ unsafe fn run(app: *mut App, why: Option<&'static str>) -> Option<Direction> {
         Ok(hwnd) => {
             // A contrast theme keeps the system's caption and frame.
             if t.contrast.is_none() {
-                theme::apply_control(hwnd, &t); // its scroll bars, when it has them
+                theme::apply_scroll_control(hwnd, &t, t.background, false); // its scroll bars, when it has them
                 let dark = t.dark as i32;
                 let _ = DwmSetWindowAttribute(
                     hwnd,

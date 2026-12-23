@@ -972,7 +972,7 @@ pub fn set_theme(hwnd: HWND, t: &Theme) {
                 let _ = DeleteObject(s.edit_brush.into());
                 s.edit_brush = HBRUSH::default();
             }
-            theme::apply_control(hwnd, t); // the scroll bar
+            theme::apply_scroll_control(hwnd, t, t.surface, true); // the scroll bar
             let _ = InvalidateRect(Some(hwnd), None, false);
         }
     }

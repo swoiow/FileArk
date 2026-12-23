@@ -116,28 +116,62 @@ fn a_window_writes_only_what_it_changed_over_what_the_others_wrote() {
     );
 }
 
+/// These tests check the disk merge/rollback/refusal contract, not the
+/// production lock's two-second timeout. All test fixtures share the same
+/// user-wide Windows writer mutex even though their directories are distinct.
+/// Wait for ownership before the actual save; a recursive acquisition on
+/// this thread is immediate. Retry only lock contention, never a read/write.
+fn fixture_transaction(
+    dir: &Path,
+) -> Result<rexplorer_core::settings::Transaction, rexplorer_core::settings::SettingsError> {
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        match rexplorer_core::settings::transaction(dir) {
+            Err(e) if e.kind() == std::io::ErrorKind::TimedOut && Instant::now() < deadline => {
+                continue;
+            }
+            result => return result,
+        }
+    }
+}
+
+fn save_fixture_folders(p: &Path, s: &mut Session) -> Result<(), FolderSaveError> {
+    if s.touched.is_empty() && !s.cleared {
+        return save_folders_to(p, s);
+    }
+    let dir = p.parent().ok_or(FolderSaveError::MissingParent)?;
+    let _fixture_guard = fixture_transaction(dir).map_err(FolderSaveError::Lock)?;
+    save_folders_to(p, s)
+}
+
+fn save_fixture_session(
+    p: &Path,
+    s: &Session,
+) -> Result<(), rexplorer_core::settings::SettingsError> {
+    let _fixture_guard = fixture_transaction(p.parent().expect("test fixture directory"))?;
+    save_to(p, s)
+}
+
 #[test]
 fn save_folders_rereads_the_file_and_skips_when_nothing_changed() {
     let fixture =
         crate::test_temp::TestDir::new_in(&std::env::temp_dir(), "session-merge").unwrap();
     let dir = fixture.path();
     let p = dir.join("folders.txt");
-    std::fs::write(
-        &p,
-        format_folders(
-            &[("C:\\other".to_string(), fv("tiles", (0, false), None, &[]))],
-            &[],
-        ),
-    )
-    .unwrap();
+    let original = format_folders(
+        &[("C:\\other".to_string(), fv("tiles", (0, false), None, &[]))],
+        &[],
+    );
+    std::fs::write(&p, &original).unwrap();
     let mut s = Session::default();
-    assert!(save_folders_to(&p, &mut s));
-    assert!(
-        std::fs::read_to_string(&p).unwrap().contains("C:\\other"),
+    save_folders_to(&p, &mut s).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(&p).unwrap(),
+        original,
         "nothing touched, nothing written"
     );
     s.remember("C:\\mine", fv("list", (0, false), None, &[]));
-    assert!(save_folders_to(&p, &mut s));
+    save_fixture_folders(&p, &mut s).unwrap();
     let back = parse_folders(&std::fs::read_to_string(&p).unwrap()).0;
     assert_eq!(
         back.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>(),
@@ -153,12 +187,19 @@ fn save_folders_rereads_the_file_and_skips_when_nothing_changed() {
     let damaged = b"\xff\xfe junk";
     std::fs::write(&p, damaged).unwrap();
     let mut s = Session::default();
+    // No pending edits: even a damaged file is left alone, without a read.
+    save_folders_to(&p, &mut s).unwrap();
+    assert_eq!(std::fs::read(&p).unwrap().as_slice(), damaged);
     s.remember("ftp://u:pw@h/x", fv("icons", (0, false), None, &[]));
     s.remember("C:\\mine", fv("list", (0, false), None, &[]));
     let pending = s.touched.clone();
     let remembered = s.folders.clone();
     for _ in 0..2 {
-        assert!(!save_folders_to(&p, &mut s));
+        let error = save_fixture_folders(&p, &mut s).unwrap_err();
+        assert!(
+            matches!(&error, FolderSaveError::Read(e) if e.kind() == std::io::ErrorKind::InvalidData),
+            "unexpected save error: {error:?}"
+        );
         assert_eq!(std::fs::read(&p).unwrap().as_slice(), damaged);
         assert_eq!(s.touched, pending);
         assert_eq!(s.folders, remembered);
@@ -167,8 +208,8 @@ fn save_folders_rereads_the_file_and_skips_when_nothing_changed() {
     // Once the user replaces the damaged file with a valid empty store,
     // retrying persists the local edit, but never the FTP password.
     std::fs::write(&p, format_folders(&[], &[])).unwrap();
-    assert!(save_folders_to(&p, &mut s));
-    assert!(save_folders_to(&p, &mut s));
+    save_fixture_folders(&p, &mut s).unwrap();
+    save_fixture_folders(&p, &mut s).unwrap();
     let text = std::fs::read_to_string(&p).unwrap();
     let (back, _) = parse_folders(&text);
     assert_eq!(back.len(), 1, "{text}");
@@ -395,7 +436,7 @@ fn missing_file_is_default_and_save_load_equal() {
     let dir = fixture.path();
     let p = dir.join("session.txt");
     assert_eq!(load_from(&p), Session::default());
-    save_to(&p, &sample()).unwrap();
+    save_fixture_session(&p, &sample()).unwrap();
     assert_eq!(load_from(&p), sample());
 }
 
@@ -784,7 +825,7 @@ fn density_schema_migrations_keep_v1_and_refuse_future_writes() {
             ..fv("icons", (0, false), None, &[])
         },
     );
-    save_folders_to(&path, &mut session);
+    save_fixture_folders(&path, &mut session).unwrap();
     let v2 = std::fs::read_to_string(&path).unwrap();
     assert!(v2.starts_with("format=2\n"));
     assert_eq!(
@@ -797,7 +838,8 @@ fn density_schema_migrations_keep_v1_and_refuse_future_writes() {
     let future = v2.replace("format=2", "format=9");
     std::fs::write(&path, &future).unwrap();
     session.remember("C:\\third", fv("list", (0, false), None, &[]));
-    save_folders_to(&path, &mut session);
+    let error = save_fixture_folders(&path, &mut session).unwrap_err();
+    assert!(matches!(error, FolderSaveError::FutureFormat), "{error:?}");
     assert_eq!(std::fs::read_to_string(&path).unwrap(), future);
 }
 
@@ -816,7 +858,7 @@ fn a_stale_or_damaged_v1_backup_rotates_instead_of_being_trusted() {
     std::fs::write(&path, first).unwrap();
     let mut session = Session::default();
     session.remember("C:\\new", fv("icons", (0, false), None, &[]));
-    save_folders_to(&path, &mut session);
+    save_fixture_folders(&path, &mut session).unwrap();
     assert!(std::fs::read_to_string(&path).unwrap().starts_with("format=2\n"));
     assert_eq!(std::fs::read_to_string(&backup).unwrap(), first);
     assert!(!rotated.exists(), "a matching backup needs no rotation");
@@ -825,7 +867,7 @@ fn a_stale_or_damaged_v1_backup_rotates_instead_of_being_trusted() {
     let second = "format=1\ndetails\t0\t0\t-\t0:300\tC:\\second\n";
     std::fs::write(&path, second).unwrap();
     session.remember("C:\\again", fv("list", (0, false), None, &[]));
-    save_folders_to(&path, &mut session);
+    save_fixture_folders(&path, &mut session).unwrap();
     let v2 = std::fs::read_to_string(&path).unwrap();
     assert!(v2.starts_with("format=2\n"), "{v2}");
     assert!(
@@ -858,7 +900,7 @@ fn a_stale_or_damaged_v1_backup_rotates_instead_of_being_trusted() {
         std::fs::write(&backup, damaged).unwrap();
         let mut session = Session::default();
         session.remember("C:\\new", fv("icons", (0, false), None, &[]));
-        save_folders_to(&path, &mut session);
+        save_fixture_folders(&path, &mut session).unwrap();
         assert!(
             std::fs::read_to_string(&path).unwrap().starts_with("format=2\n"),
             "{tag}: migration still happens, with a real backup"
@@ -884,7 +926,8 @@ fn oversized_session_and_folders_are_not_replaced_by_defaults() {
     let too_many = "tab=C:\\path\n".repeat(MAX_SESSION_TABS + 1);
     std::fs::write(&session_path, &too_many).unwrap();
     assert!(load_from(&session_path).tabs.is_empty());
-    assert!(save_to(&session_path, &Session::default()).is_err());
+    let error = save_fixture_session(&session_path, &Session::default()).unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::InvalidData, "{error:?}");
     assert_eq!(std::fs::read_to_string(&session_path).unwrap(), too_many);
 
     let folder_path = fixture.path().join("folders.txt");
@@ -893,7 +936,11 @@ fn oversized_session_and_folders_are_not_replaced_by_defaults() {
     drop(file);
     let mut s = Session::default();
     s.remember("C:\\test", fv("icons", (0, false), None, &[]));
-    assert!(!save_folders_to(&folder_path, &mut s));
+    let error = save_fixture_folders(&folder_path, &mut s).unwrap_err();
+    assert!(
+        matches!(&error, FolderSaveError::Read(e) if e.kind() == std::io::ErrorKind::FileTooLarge),
+        "unexpected save error: {error:?}"
+    );
     assert_eq!(
         std::fs::metadata(&folder_path).unwrap().len(),
         MAX_FOLDERS_BYTES as u64 + 1

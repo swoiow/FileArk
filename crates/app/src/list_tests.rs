@@ -1034,3 +1034,27 @@ fn comparison_tint_yields_to_any_visible_row_interaction() {
         );
     }
 }
+
+#[test]
+fn native_override_detection_includes_configured_groups() {
+    let mut group = Entry::new(0, "Tools", 0);
+    group.sub.push(Entry::new(CMD_RUN_AS as usize, "Run as", 0));
+    group.sub.push(Entry::new(CMD_TERMINAL as usize, "Terminal", 0));
+    let entries = [Entry::sep(), group];
+    assert!(contains_own_command(&entries, CMD_RUN_AS as usize));
+    assert!(contains_own_command(&entries, CMD_TERMINAL as usize));
+    assert!(!contains_own_command(&entries, CMD_PASTE as usize));
+}
+
+#[test]
+fn menu_route_pref_does_not_grant_virtual_provider_or_override_shift_mouse() {
+    use crate::context_menu::{MenuRoute, menu_route};
+    for collapse in [false, true] {
+        for shift_mouse in [false, true] {
+            assert_eq!(menu_route(false, collapse, shift_mouse), MenuRoute::Own);
+        }
+        assert_eq!(menu_route(true, collapse, true), MenuRoute::Extended);
+    }
+    assert_eq!(menu_route(true, false, false), MenuRoute::Expanded);
+    assert_eq!(menu_route(true, true, false), MenuRoute::Own);
+}

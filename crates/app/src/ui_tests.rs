@@ -395,3 +395,98 @@ fn file_state_images_are_owned_reused_and_detached() {
         DestroyWindow(host).unwrap();
     }
 }
+
+#[test]
+fn filebox_menu_bitmap_minimum_does_not_change_native_command_or_check_state() {
+    use std::ffi::c_void;
+
+    use windows::Win32::Graphics::Gdi::{BITMAP, DeleteObject, GetObjectW};
+    use windows::Win32::UI::WindowsAndMessaging::*;
+
+    use super::{Entry, build_menu_with_geometry};
+    unsafe {
+        let entries = [
+            Entry::new(1, "First", 0xE72C),
+            Entry {
+                checked: true,
+                ..Entry::new(2, "Checked", 0)
+            },
+            Entry::sep(),
+            Entry::submenu("Submenu", 0, &[(1, "Child".into())], &[1], 10),
+            Entry::new(3, "Disabled", 0).enabled(false),
+        ];
+        let mut bitmaps = Vec::new();
+        let g = crate::layout::menu_bitmap_geometry(120, 20, true);
+        let menu = build_menu_with_geometry(&entries, &mut bitmaps, g, 120, true, &mut None);
+        assert_eq!(GetMenuItemCount(Some(menu)), 5);
+        let info = |m, pos| {
+            let mut i = MENUITEMINFOW {
+                cbSize: size_of::<MENUITEMINFOW>() as u32,
+                fMask: MIIM_BITMAP | MIIM_ID | MIIM_STATE | MIIM_FTYPE,
+                ..Default::default()
+            };
+            GetMenuItemInfoW(m, pos, true, &mut i).unwrap();
+            i
+        };
+        let first = info(menu, 0);
+        let checked = info(menu, 1);
+        let sep = info(menu, 2);
+        let sub = info(menu, 3);
+        let disabled = info(menu, 4);
+        let child = info(GetSubMenu(menu, 3), 0);
+        let own = rexplorer_core::menu::OWN_FIRST;
+        assert_eq!(first.wID, own + 1);
+        assert_eq!(checked.wID, own + 2);
+        assert_eq!(disabled.wID, own + 3);
+        assert_eq!(child.wID, own + 11);
+        assert!(checked.fState.contains(MFS_CHECKED));
+        assert!(child.fState.contains(MFS_CHECKED));
+        // InsertMenuW uses legacy MF_GRAYED (0x01), while MFS_GRAYED is
+        // a composite 0x03 mask. Compare the real native state before and
+        // after attaching the bitmap, rather than requiring both bits.
+        let reference = CreatePopupMenu().unwrap();
+        InsertMenuW(
+            reference,
+            0,
+            MF_BYPOSITION | MF_STRING | MF_GRAYED,
+            (own + 3) as usize,
+            windows::core::w!("Disabled"),
+        )
+        .unwrap();
+        let native_disabled = info(reference, 0).fState.0 & MFS_DISABLED.0;
+        DestroyMenu(reference).unwrap();
+        assert_ne!(native_disabled, 0, "native reference must be disabled");
+        assert_eq!(disabled.fState.0 & MFS_DISABLED.0, native_disabled);
+        assert_eq!(first.fState.0 & MFS_DISABLED.0, 0);
+        assert!(sep.fType.contains(MFT_SEPARATOR));
+        assert!(sep.hbmpItem.is_invalid());
+        assert_ne!(first.hbmpItem, checked.hbmpItem);
+        assert_eq!(checked.hbmpItem, sub.hbmpItem);
+        assert_eq!(checked.hbmpItem, disabled.hbmpItem);
+        assert_eq!(checked.hbmpItem, child.hbmpItem);
+        assert_eq!(bitmaps.len(), 2);
+        for b in &bitmaps {
+            let mut bitmap = BITMAP::default();
+            assert_ne!(
+                GetObjectW(
+                    (*b).into(),
+                    size_of::<BITMAP>() as i32,
+                    Some(&mut bitmap as *mut _ as *mut c_void)
+                ),
+                0
+            );
+            assert_eq!((bitmap.bmWidth, bitmap.bmHeight), (g.icon, g.height));
+            let bytes = std::slice::from_raw_parts(
+                bitmap.bmBits as *const u8,
+                (g.icon * g.height * 4) as usize,
+            );
+            let pad = (g.top * g.icon * 4) as usize;
+            assert!(bytes[..pad].iter().all(|&v| v == 0));
+            assert!(bytes[pad + (g.icon * g.icon * 4) as usize..].iter().all(|&v| v == 0));
+        }
+        DestroyMenu(menu).unwrap();
+        for b in bitmaps {
+            let _ = DeleteObject(b.into());
+        }
+    }
+}

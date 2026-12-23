@@ -1098,7 +1098,7 @@ pub(crate) unsafe fn edit_settings(owner: HWND, t: &Theme) {
         Some(&mut *st as *mut State as *const c_void),
     ) {
         if create(hwnd, &mut st) {
-            theme::apply_control(hwnd, t);
+            theme::apply_scroll_control(hwnd, t, t.background, false);
             layout(hwnd, &mut *st);
             let was_enabled = IsWindowEnabled(owner).as_bool();
             if was_enabled {

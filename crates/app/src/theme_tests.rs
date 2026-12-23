@@ -731,7 +731,7 @@ fn apply_does_not_panic() {
         let _ = SetWindowTheme(list, w!(""), w!(""));
         for t in [contrast_theme(Theme::light()), Theme::light(), Theme::dark()] {
             apply_window(parent, &t);
-            apply_list(list, &t);
+            apply_list(list, &t, true);
             // Restore the real native ListView theme even after it was
             // previously disabled; scrollbar styling belongs to the HWND.
             if t.contrast.is_none() && theme_available {

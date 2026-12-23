@@ -390,59 +390,96 @@ fn only_what_the_shell_calls_a_folder_opens() {
 
 #[test]
 fn every_call_that_starts_something_is_a_known_one() {
-    // Navigation reaches the shell only through ShellFolder (the gate above); what starts a program or hands a name
-    // to Explorer is listed here, each with what it is given. A new one fails this test until it is judged.
+    // Navigation reaches the shell only through ShellFolder (the gate above).
+    // Inventory Shell execution, direct process construction and Explorer
+    // delegation together. The terminal migration must not escape the gate
+    // merely by switching from ShellExecute to Command::new.
     let known: &[(&str, &str, usize)] = &[
-        ("app/src/address_run.rs", "shell_open(", 1), // what the user typed, by classify's rules; one caller
-        ("app/src/instance.rs", "ShellExecute", 2), // the terminal by its full path; a file extracted from an archive
-        ("app/src/main.rs", "ShellExecute", 1),     // the fixed release page
-        ("app/src/main.rs", "open_in_explorer(", 2), // the tab shown (Ctrl+Shift+E); --recover after ShellFolder::parse
-        ("app/src/main.rs", "run_explorer(", 1), // --recover with no place: Explorer's own start
-        ("app/src/source.rs", "open_in_explorer(", 1), // a loaded place the embedded view could not show
-        ("core/src/browser.rs", "BrowseToIDList(", 1), // a loaded place (Source::Browser)
-        ("core/src/fallback.rs", "ShellExecute", 2),   // open_in_explorer and shell_open themselves
-        ("core/src/fallback.rs", "run_explorer(", 1), // an `/idlist` command line, rebuilt by cli::forward_of
-        ("core/src/fallback.rs", "shell_open(", 1), // a command line that is one link alone (cli::forward_of)
+        ("app/src/address_run.rs", "shell_open(", 1), // typed target, by classify's rules
+        ("app/src/desktop.rs", "Command::new(", 1),   // current Filebox executable
+        ("app/src/instance.rs", "Command::new(", 1), // current executable, validated new-window args
+        ("app/src/instance.rs", "ShellExecute", 1),  // file extracted from an archive
+        ("app/src/main.rs", "ShellExecute", 1),      // fixed release page
+        ("app/src/main.rs", "open_in_explorer(", 2), // displayed tab and --recover validated place
+        ("app/src/main.rs", "run_explorer(", 1),     // --recover without a place
+        ("app/src/setup.rs", "Command::new(", 1),    // installed Filebox executable
+        ("app/src/source.rs", "open_in_explorer(", 1), // loaded place the embedded view could not show
+        ("app/src/terminal.rs", "Command::new(", 2), // verified canonical executable, cwd and fixed shell args
+        ("app/src/terminal.rs", "ShellExecute", 1), // verified WT app-execution alias and escaped directory
+        ("app/src/ui.rs", "Command::new(", 2),      // registered/installed Filebox desktop helper
+        ("core/src/browser.rs", "BrowseToIDList(", 1), // loaded place (Source::Browser)
+        ("core/src/crash.rs", "CreateProcessW(", 1), // previously built own recovery command line
+        ("core/src/elevation.rs", "CreateProcessWithTokenW(", 1), // current exe with shell user's token
+        ("core/src/fallback.rs", "CreateProcessW(", 1), // Explorer executable and forwarded parameters
+        ("core/src/fallback.rs", "ShellExecute", 2), // open_in_explorer and shell_open themselves
+        ("core/src/fallback.rs", "run_explorer(", 1), // /idlist command line rebuilt by cli::forward_of
+        ("core/src/fallback.rs", "shell_open(", 1),   // one link alone (cli::forward_of)
+        ("core/src/sftp.rs", "Command::new(", 1), // Windows OpenSSH path, typed SFTP connection args
+        ("core/src/update.rs", "CreateProcessW(", 1), // downloaded, verified Filebox installer
     ];
     let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().to_path_buf();
     let mut found = Vec::new();
+    // Include nested production modules so moving an implementation into
+    // a subdirectory does not silently remove it from the source inventory.
+    fn visit(path: &std::path::Path, files: &mut Vec<std::path::PathBuf>) {
+        for entry in std::fs::read_dir(path).unwrap() {
+            let entry = entry.unwrap();
+            let kind = entry.file_type().unwrap();
+            if kind.is_dir() {
+                visit(&entry.path(), files);
+            } else if kind.is_file()
+                && entry.path().extension().is_some_and(|x| x == "rs")
+                && !entry.file_name().to_string_lossy().ends_with("_tests.rs")
+            {
+                files.push(entry.path());
+            }
+        }
+    }
+    let mut files = Vec::new();
     for dir in ["app/src", "core/src"] {
-        for entry in std::fs::read_dir(crates.join(dir)).unwrap().flatten().filter(|e| {
-            e.path().extension().is_some_and(|x| x == "rs")
-                && !e.file_name().to_string_lossy().ends_with("_tests.rs")
-        }) {
-            let text = std::fs::read_to_string(entry.path()).unwrap();
-            let code = text.split("mod tests {").next().unwrap_or("");
-            let name = format!("{dir}/{}", entry.file_name().to_string_lossy());
-            for word in [
-                "ShellExecute",
-                "open_in_explorer(",
-                "run_explorer(",
-                "BrowseToIDList(",
-                "shell_open(",
-            ] {
-                let calls = code
-                    .lines()
-                    .map(str::trim_start)
-                    .filter(|l| {
-                        !l.starts_with("//")
-                            && !l.starts_with("use ")
-                            && !l.starts_with("pub fn")
-                            && !l.starts_with("fn ")
-                    })
-                    .map(|l| {
-                        l.matches(word)
-                            .filter(|_| {
-                                word.ends_with('(')
-                                    || l.contains(&format!("{word}W("))
-                                    || l.contains(&format!("{word}ExW("))
-                            })
-                            .count()
-                    })
-                    .sum::<usize>();
-                if calls > 0 {
-                    found.push((name.clone(), word, calls));
-                }
+        visit(&crates.join(dir), &mut files);
+    }
+    for file in files {
+        let text = std::fs::read_to_string(&file).unwrap();
+        let code = text.split("mod tests {").next().unwrap_or("");
+        let name = file.strip_prefix(&crates).unwrap().to_string_lossy().replace('\\', "/");
+        for word in [
+            "ShellExecute",
+            "Command::new(",
+            "CreateProcessW(",
+            "CreateProcessA(",
+            "CreateProcessAsUserW(",
+            "CreateProcessAsUserA(",
+            "CreateProcessWithLogonW(",
+            "CreateProcessWithTokenW(",
+            "open_in_explorer(",
+            "run_explorer(",
+            "BrowseToIDList(",
+            "shell_open(",
+        ] {
+            let calls = code
+                .lines()
+                .map(str::trim_start)
+                .filter(|l| {
+                    !l.starts_with("//")
+                        && !l.starts_with("use ")
+                        && !l.starts_with("pub fn")
+                        && !l.starts_with("fn ")
+                })
+                .map(|l| {
+                    l.matches(word)
+                        .filter(|_| {
+                            word.ends_with('(')
+                                || l.contains(&format!("{word}W("))
+                                || l.contains(&format!("{word}A("))
+                                || l.contains(&format!("{word}ExW("))
+                                || l.contains(&format!("{word}ExA("))
+                        })
+                        .count()
+                })
+                .sum::<usize>();
+            if calls > 0 {
+                found.push((name.clone(), word, calls));
             }
         }
     }

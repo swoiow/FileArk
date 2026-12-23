@@ -8,7 +8,7 @@ use std::sync::Once;
 use std::sync::atomic::Ordering;
 
 use rexplorer_core::i18n::tr as loc;
-use rexplorer_core::settings::{HOME_START, Theme};
+use rexplorer_core::settings::{HOME_START, TerminalKind, Theme};
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, SIZE, WPARAM};
 use windows::Win32::Graphics::Dwm::{
     DWMWA_BORDER_COLOR,
@@ -98,6 +98,8 @@ const ID_CATEGORY_FIRST: i32 = 160; // + page, six pages
 const ID_RADIUS_0: i32 = 170;
 const ID_RADIUS_3: i32 = 171;
 const ID_RADIUS_6: i32 = 172;
+const ID_COLLAPSE_WINDOWS_MENU: i32 = 173;
+const ID_TERMINAL: i32 = 174;
 const GENERAL: usize = 0;
 const APPEARANCE: usize = 1;
 const VIEWS: usize = 2;
@@ -115,6 +117,14 @@ const DEFAULT_VIEWS: [(views::View, &str); 9] = [
     (views::View::Thumbnails, "menu.view.thumbnails"),
     (views::View::Tiles, "menu.view.tiles"),
     (views::View::Content, "menu.view.content"),
+];
+
+const TERMINALS: [(TerminalKind, &str); 5] = [
+    (TerminalKind::Auto, "fo.terminal_auto"),
+    (TerminalKind::Bash, "fo.terminal_bash"),
+    (TerminalKind::PowerShell, "fo.terminal_powershell"),
+    (TerminalKind::Cmd, "fo.terminal_cmd"),
+    (TerminalKind::WindowsTerminal, "fo.terminal_wt"),
 ];
 
 const PAGES: [&str; 6] = [
@@ -177,6 +187,10 @@ const CTLS: &[Ctl] = &[
     c(GENERAL, Kind::Check, ID_RESTORE_TABS, "fo.restore_tabs", 0),
     c(GENERAL, Kind::Check, ID_WIN_E_WINDOW, "fo.win_e_window", 0),
     c(GENERAL, Kind::Check, ID_TAB_REUSE, "fo.tab_reuse", 0),
+    c(GENERAL, Kind::Header, -1, "fo.terminal_section", 0),
+    c(GENERAL, Kind::Label, -1, "fo.terminal", 0),
+    c(GENERAL, Kind::Combo, ID_TERMINAL, "", 0),
+    c(GENERAL, Kind::Hint, -1, "fo.terminal_hint", 0),
     c(GENERAL, Kind::Header, -1, "fo.click_items", 0),
     c(GENERAL, Kind::Radio(1), ID_SINGLE, "fo.single_click", 0),
     c(
@@ -298,12 +312,33 @@ const CTLS: &[Ctl] = &[
     c(VIEWS, Kind::Push, ID_RESET_FOLDERS, "fo.reset_folders", 0),
     c(VIEWS, Kind::Push, ID_RESTORE + 2, "fo.restore_defaults", 0),
     c(CONTEXT_MENU, Kind::Header, -1, "fo.page_context_menu", 0),
+    c(
+        CONTEXT_MENU,
+        Kind::Check,
+        ID_COLLAPSE_WINDOWS_MENU,
+        "fo.collapse_windows_menu",
+        0,
+    ),
+    c(
+        CONTEXT_MENU,
+        Kind::Hint,
+        -1,
+        "fo.collapse_windows_menu_hint",
+        0,
+    ),
     c(CONTEXT_MENU, Kind::Hint, -1, "fo.editor_scope", 0),
     c(
         CONTEXT_MENU,
         Kind::Push,
         ID_MENU_EDITOR,
         "fo.edit_context_menu",
+        0,
+    ),
+    c(
+        CONTEXT_MENU,
+        Kind::Push,
+        ID_RESTORE + 3,
+        "fo.restore_defaults",
         0,
     ),
     c(SHORTCUTS, Kind::Header, -1, "fo.page_shortcuts", 0),
@@ -1098,6 +1133,18 @@ unsafe fn load(st: &mut State, p: &Profile, page: Option<usize>) {
             Some(WPARAM(0)),
             Some(LPARAM(COMBO_ROW as isize * dpi / 96)),
         );
+        let combo = st.hw[at(ID_TERMINAL)];
+        SendMessageW(combo, CB_RESETCONTENT, None, None);
+        for (_, label) in TERMINALS {
+            SendMessageW(
+                combo,
+                CB_ADDSTRING,
+                None,
+                Some(LPARAM(HSTRING::from(loc(label)).as_ptr() as isize)),
+            );
+        }
+        let selected = TERMINALS.iter().position(|(kind, _)| *kind == p.terminal).unwrap_or(0);
+        SendMessageW(combo, CB_SETCURSEL, Some(WPARAM(selected)), None);
     }
     if want(APPEARANCE) {
         let theme = if page.is_some() {
@@ -1158,6 +1205,7 @@ unsafe fn load(st: &mut State, p: &Profile, page: Option<usize>) {
         (ID_CLOUD, p.show_cloud_files),
         (ID_RESTORE_TABS, p.restore_tabs),
         (ID_WIN_E_WINDOW, p.win_e_window),
+        (ID_COLLAPSE_WINDOWS_MENU, p.collapse_windows_menu),
         (ID_UPDATES, p.check_updates),
         (ID_HIDDEN_SHOW, p.show_hidden),
         (ID_HIDDEN_HIDE, !p.show_hidden),
@@ -1261,6 +1309,11 @@ unsafe fn profile_of(st: &State, base: &Profile) -> Profile {
         show_cloud_files: get_on(st, ID_CLOUD),
         restore_tabs: get_on(st, ID_RESTORE_TABS),
         win_e_window: get_on(st, ID_WIN_E_WINDOW),
+        collapse_windows_menu: get_on(st, ID_COLLAPSE_WINDOWS_MENU),
+        terminal: {
+            let sel = SendMessageW(st.hw[at(ID_TERMINAL)], CB_GETCURSEL, None, None).0;
+            TERMINALS.get(sel as usize).map_or(base.terminal, |(kind, _)| *kind)
+        },
         check_updates: get_on(st, ID_UPDATES),
         show_hidden: get_on(st, ID_HIDDEN_SHOW),
         show_extensions: !get_on(st, ID_EXT),
@@ -1947,7 +2000,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     mark_dirty(st);
                     let _ = InvalidateRect(Some(hwnd), None, true);
                 }
-                ID_START | ID_THEME | ID_LANGUAGE | ID_DEFAULT_VIEW if code == 1 /* CBN_SELCHANGE */ => mark_dirty(st),
+                ID_START | ID_THEME | ID_LANGUAGE | ID_DEFAULT_VIEW | ID_TERMINAL if code == 1 /* CBN_SELCHANGE */ => mark_dirty(st),
                 ID_SEARCH_DELAY | ID_HOVER_DELAY if code == 0x0300 /* EN_CHANGE */ => mark_dirty(st),
                 // Owner-drawn buttons report the second click of a double click as BN_DOUBLECLICKED (5).
                 _ if CTLS[i].id == id && (code == 0 || code == 5) => {
@@ -2170,7 +2223,7 @@ unsafe fn dialog(app: *mut App, page: usize) {
     if let Ok(hwnd) = created {
         // A contrast theme keeps the system's caption and frame.
         if t.contrast.is_none() {
-            theme::apply_control(hwnd, &t); // its scroll bars, when it has them
+            theme::apply_scroll_control(hwnd, &t, t.background, false); // its scroll bars, when it has them
             let dark = t.dark as i32;
             let _ = DwmSetWindowAttribute(
                 hwnd,

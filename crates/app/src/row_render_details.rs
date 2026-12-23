@@ -102,11 +102,8 @@ pub(super) unsafe fn draw(
         return false;
     };
     // Native and model must agree, or a partial manual row could hide a cell.
-    let projected = if list == (*app).list && crate::column_browser::enabled(app) {
-        1
-    } else {
-        src_count
-    };
+    let hierarchy = list == (*app).list && crate::column_browser::enabled(app);
+    let projected = if hierarchy { 1 } else { src_count };
     if n <= 0 || n as usize != projected || n > 512 {
         return false;
     }
@@ -342,6 +339,13 @@ pub(super) unsafe fn draw(
         text,
     } in cells
     {
+        // In the hierarchy's single Name cell, fit the extension to the
+        // *visible* client, not a pre-scrollbar header width. Preserve regular
+        // Details' horizontal scrolling (its logical column retains its width).
+        if hierarchy && sub == 0 {
+            bounds.left = bounds.left.max(visible.left);
+            bounds.right = bounds.right.min(visible.right - pad / 2);
+        }
         let room = bounds.right - bounds.left;
         if room <= 0 {
             continue;

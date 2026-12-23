@@ -620,6 +620,40 @@ pub fn valid_corner_radius(dip: u32) -> u32 {
     }
 }
 
+/// How Filebox's Open terminal command launches a local folder.
+/// Auto preserves the existing Windows Terminal → Command Prompt preference.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TerminalKind {
+    #[default]
+    Auto,
+    Bash,
+    PowerShell,
+    Cmd,
+    WindowsTerminal,
+}
+
+impl TerminalKind {
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Bash => "bash",
+            Self::PowerShell => "powershell",
+            Self::Cmd => "cmd",
+            Self::WindowsTerminal => "wt",
+        }
+    }
+
+    pub fn parse(value: &str) -> Self {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "bash" => Self::Bash,
+            "powershell" => Self::PowerShell,
+            "cmd" => Self::Cmd,
+            "wt" => Self::WindowsTerminal,
+            _ => Self::Auto,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Profile {
     pub name: String,
@@ -637,6 +671,11 @@ pub struct Profile {
     pub restore_tabs: bool,
     /// Win+E, the taskbar icon and Start open a new window while one is open, as Explorer does; off: a tab.
     pub win_e_window: bool,
+    /// When true, open Filebox's compact/preset menu first, with Windows
+    /// commands behind its explicit Windows menu entry.
+    pub collapse_windows_menu: bool,
+    /// Terminal used for every Filebox Open terminal command.
+    pub terminal: TerminalKind,
     /// "off" or "focus": opening a folder that already has a tab focuses that tab instead of opening a
     /// duplicate. Shell-namespace roots (This PC, Home, Desktop) merge either way.
     pub tab_reuse: String,
@@ -704,6 +743,8 @@ impl Profile {
             single_click: false,
             restore_tabs: false,
             win_e_window: false,
+            collapse_windows_menu: false,
+            terminal: TerminalKind::Auto,
             tab_reuse: "off".into(),
             diag_log: false,
             search_delay_ms: 250,
@@ -752,6 +793,11 @@ impl Profile {
             ("single_click".to_string(), self.single_click.to_string()),
             ("restore_tabs".to_string(), self.restore_tabs.to_string()),
             ("win_e_window".to_string(), self.win_e_window.to_string()),
+            (
+                "collapse_windows_menu".to_string(),
+                self.collapse_windows_menu.to_string(),
+            ),
+            ("terminal".to_string(), self.terminal.key().to_string()),
             ("tab_reuse".to_string(), self.tab_reuse.clone()),
             ("diag_log".to_string(), self.diag_log.to_string()),
             (
@@ -868,6 +914,10 @@ impl Profile {
                 "single_click" => p.single_click = parse_bool(v).unwrap_or(p.single_click),
                 "restore_tabs" => p.restore_tabs = parse_bool(v).unwrap_or(p.restore_tabs),
                 "win_e_window" => p.win_e_window = parse_bool(v).unwrap_or(p.win_e_window),
+                "collapse_windows_menu" => {
+                    p.collapse_windows_menu = parse_bool(v).unwrap_or(p.collapse_windows_menu)
+                }
+                "terminal" => p.terminal = TerminalKind::parse(v),
                 "tab_reuse" => {
                     p.tab_reuse = if v.trim().eq_ignore_ascii_case("focus") {
                         "focus"

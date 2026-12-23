@@ -472,7 +472,7 @@ unsafe fn turn_on_with(app: *mut App, other: Option<usize>) -> bool {
     let Some(list) = (*app).dual.as_ref().map(|d| d.list) else {
         return false;
     };
-    theme::apply_list(list, &(*app).theme);
+    theme::apply_list(list, &(*app).theme, true);
     ui::sync_list_style_of(app, list);
     SendMessageW(
         list,

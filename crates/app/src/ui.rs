@@ -575,9 +575,9 @@ pub(crate) unsafe fn apply_theme(app: *mut App) {
     theme::set_menu_theme(t.dark);
     theme::set_menu_line_icons(t.contrast.is_none());
     theme::apply_window((*app).hwnd, t);
-    theme::apply_list((*app).list, t);
+    theme::apply_list((*app).list, t, true);
     if let Some(l) = crate::dual::other_list(app) {
-        theme::apply_list(l, t);
+        theme::apply_list(l, t, true);
     }
     theme::apply_control((*app).addr, t);
     theme::apply_control((*app).search, t);
@@ -593,7 +593,7 @@ pub(crate) unsafe fn apply_theme(app: *mut App) {
     preview_pane::set_theme((*app).panes.preview, t);
     // The preview's text Edit (its scroll bar) follows the theme too.
     if let Ok(edit) = FindWindowExW(Some((*app).panes.preview), None, WC_EDITW, PCWSTR::null()) {
-        theme::apply_control(edit, t);
+        theme::apply_scroll_control(edit, t, t.surface, false);
     }
     panes::theme_tree(app);
 }
@@ -1394,21 +1394,62 @@ pub(crate) unsafe fn build_menu(
     entries: &[Entry],
     bitmaps: &mut Vec<HBITMAP>,
 ) -> HMENU {
+    let dpi = GetDpiForWindow(owner);
+    let geometry = crate::layout::menu_bitmap_geometry(dpi, 0, false);
+    build_menu_with_geometry(
+        entries,
+        bitmaps,
+        geometry,
+        dpi,
+        theme::menu_line_icons(),
+        &mut None,
+    )
+}
+
+unsafe fn build_menu_with_geometry(
+    entries: &[Entry],
+    bitmaps: &mut Vec<HBITMAP>,
+    geometry: crate::layout::MenuBitmapGeometry,
+    dpi: u32,
+    line_icons: bool,
+    spacer: &mut Option<HBITMAP>,
+) -> HMENU {
     let Ok(menu) = CreatePopupMenu() else {
         return HMENU::default();
     };
-    insert_entries(owner, menu, entries, bitmaps);
+    insert_entries_with_geometry(menu, entries, bitmaps, geometry, dpi, line_icons, spacer);
     menu
 }
 
-/// `build_menu`'s entries at the top of an existing `menu`.
+/// `build_menu`'s entries at the top of an existing, potentially mixed Shell menu.
 pub(crate) unsafe fn insert_entries(
     owner: HWND,
     menu: HMENU,
     entries: &[Entry],
     bitmaps: &mut Vec<HBITMAP>,
 ) {
-    let line_icons = theme::menu_line_icons();
+    let dpi = GetDpiForWindow(owner);
+    let geometry = crate::layout::menu_bitmap_geometry(dpi, 0, false);
+    insert_entries_with_geometry(
+        menu,
+        entries,
+        bitmaps,
+        geometry,
+        dpi,
+        theme::menu_line_icons(),
+        &mut None,
+    );
+}
+
+unsafe fn insert_entries_with_geometry(
+    menu: HMENU,
+    entries: &[Entry],
+    bitmaps: &mut Vec<HBITMAP>,
+    geometry: crate::layout::MenuBitmapGeometry,
+    dpi: u32,
+    line_icons: bool,
+    spacer: &mut Option<HBITMAP>,
+) {
     for (pos, e) in entries.iter().enumerate() {
         let at = pos as u32;
         if e.id == 0 && e.sub.is_empty() {
@@ -1419,17 +1460,45 @@ pub(crate) unsafe fn insert_entries(
         let mut flags = MF_STRING
             | if e.enabled { MF_ENABLED } else { MF_GRAYED }
             | if e.checked { MF_CHECKED } else { MF_UNCHECKED };
-        let id = if e.sub.is_empty() {
-            rexplorer_core::menu::OWN_FIRST as usize + e.id
+        let submenu = if e.sub.is_empty() {
+            None
         } else {
             flags |= MF_POPUP;
-            build_menu(owner, &e.sub, bitmaps).0 as usize
+            Some(build_menu_with_geometry(
+                &e.sub, bitmaps, geometry, dpi, line_icons, spacer,
+            ))
         };
-        let _ = InsertMenuW(menu, at, MF_BYPOSITION | flags, id, PCWSTR(text.as_ptr()));
-        if e.glyph != 0
-            && let Some(b) = glyph_bitmap(owner, e.id, e.glyph, line_icons)
-        {
-            bitmaps.push(b);
+        let id = submenu.map_or(rexplorer_core::menu::OWN_FIRST as usize + e.id, |m| {
+            m.0 as usize
+        });
+        if InsertMenuW(menu, at, MF_BYPOSITION | flags, id, PCWSTR(text.as_ptr())).is_err() {
+            if let Some(submenu) = submenu {
+                let _ = DestroyMenu(submenu);
+            }
+            continue;
+        }
+        let bitmap = if e.glyph != 0 {
+            glyph_at(
+                e.glyph,
+                crate::line_icons::menu_glyph(e.id, e.glyph),
+                dpi,
+                line_icons,
+                geometry,
+            )
+            .inspect(|&b| bitmaps.push(b))
+        } else if geometry.height > geometry.icon {
+            // All ordinary rows share the same minimum-height request,
+            // including a checked item or one without its own icon.
+            if spacer.is_none() {
+                *spacer = views::dib(geometry.icon, geometry.height)
+                    .map(|(b, _)| b)
+                    .inspect(|&b| bitmaps.push(b));
+            }
+            *spacer
+        } else {
+            None
+        };
+        if let Some(b) = bitmap {
             let mii = MENUITEMINFOW {
                 cbSize: size_of::<MENUITEMINFOW>() as u32,
                 fMask: MIIM_BITMAP,
@@ -1441,8 +1510,51 @@ pub(crate) unsafe fn insert_entries(
     }
 }
 
+/// Measure the system's menu font, not Filebox's content font. USER32 will
+/// still grow each native row for its own text metrics and accessibility.
+unsafe fn menu_line_height(dpi: u32) -> i32 {
+    use windows::Win32::Graphics::Gdi::{CreateFontIndirectW, GetTextMetricsW, TEXTMETRICW};
+    use windows::Win32::UI::HiDpi::SystemParametersInfoForDpi;
+    let mut ncm = NONCLIENTMETRICSW {
+        cbSize: size_of::<NONCLIENTMETRICSW>() as u32,
+        ..Default::default()
+    };
+    if SystemParametersInfoForDpi(
+        SPI_GETNONCLIENTMETRICS.0,
+        ncm.cbSize,
+        Some(&mut ncm as *mut _ as *mut c_void),
+        0,
+        dpi,
+    )
+    .is_err()
+    {
+        return 0;
+    }
+    let font = CreateFontIndirectW(&ncm.lfMenuFont);
+    if font.is_invalid() {
+        return 0;
+    }
+    let dc = CreateCompatibleDC(None);
+    if dc.is_invalid() {
+        let _ = DeleteObject(font.into());
+        return 0;
+    }
+    let old = SelectObject(dc, font.into());
+    let mut tm = TEXTMETRICW::default();
+    let line = if GetTextMetricsW(dc, &mut tm).as_bool() {
+        tm.tmHeight + tm.tmExternalLeading
+    } else {
+        0
+    };
+    SelectObject(dc, old);
+    let _ = DeleteDC(dc);
+    let _ = DeleteObject(font.into());
+    line
+}
+
 /// Shows `entries` as a popup at screen point (x, y) and returns the picked entry's id (None when dismissed).
-/// For pages whose background menu is all our own (Home, the future Desktop).
+/// This menu contains only Filebox commands. The mixed Shell path above keeps
+/// native bitmap sizing; high contrast also keeps native spacing.
 pub(crate) unsafe fn pick_entries(
     app: *mut App,
     entries: &[Entry],
@@ -1450,8 +1562,23 @@ pub(crate) unsafe fn pick_entries(
     y: i32,
 ) -> Option<usize> {
     let mut bitmaps = Vec::new();
-    let menu = build_menu((*app).hwnd, entries, &mut bitmaps);
-    let picked = track(menu, (*app).hwnd, x, y);
+    let owner = (*app).hwnd;
+    let dpi = theme::point_dpi(POINT { x, y }, owner);
+    let padded = !theme::high_contrast_on();
+    let geometry = crate::layout::menu_bitmap_geometry(
+        dpi,
+        if padded { menu_line_height(dpi) } else { 0 },
+        padded,
+    );
+    let menu = build_menu_with_geometry(
+        entries,
+        &mut bitmaps,
+        geometry,
+        dpi,
+        theme::menu_line_icons(),
+        &mut None,
+    );
+    let picked = track(menu, owner, x, y);
     let _ = DestroyMenu(menu);
     for b in bitmaps {
         let _ = DeleteObject(b.into());
@@ -1459,30 +1586,29 @@ pub(crate) unsafe fn pick_entries(
     picked.checked_sub(rexplorer_core::menu::OWN_FIRST as usize)
 }
 
-unsafe fn glyph_bitmap(owner: HWND, id: usize, glyph: u16, line_icons: bool) -> Option<HBITMAP> {
-    glyph_at(
-        glyph,
-        crate::line_icons::menu_glyph(id, glyph),
-        GetDpiForWindow(owner),
-        line_icons,
-    )
-}
-
-/// A 16 px (at 96 DPI) premultiplied ARGB bitmap of `glyph` in the menu text color, for a menu item. The glyph
-/// is drawn white on black and that gray becomes the alpha, since GDI text leaves a DIB's alpha untouched.
-unsafe fn glyph_at(glyph: u16, line: u32, dpi: u32, line_icons: bool) -> Option<HBITMAP> {
-    let size = (16 * dpi.clamp(48, 768) / 96) as i32;
-    let (bmp, bits) = views::dib(size, size)?;
+/// A 16 DIP glyph centered in an optionally padded native menu bitmap.
+/// Draw only within the original icon square; the padding stays transparent.
+unsafe fn glyph_at(
+    glyph: u16,
+    line: u32,
+    dpi: u32,
+    line_icons: bool,
+    geometry: crate::layout::MenuBitmapGeometry,
+) -> Option<HBITMAP> {
+    let size = geometry.icon;
+    let (bmp, bits) = views::dib(size, geometry.height)?;
     let color = if theme::menus_dark() {
         0x00FF_FFFF
     } else {
         GetSysColor(COLOR_MENUTEXT)
     };
+    let icon_bytes = (size * size * 4) as usize;
+    let icon_bits = bits.add((geometry.top * size * 4) as usize);
     if line_icons
         && crate::line_icons::raster_menu(
             line,
             size,
-            std::slice::from_raw_parts_mut(bits, (size * size * 4) as usize),
+            std::slice::from_raw_parts_mut(icon_bits, icon_bytes),
             color,
         )
     {
@@ -1497,15 +1623,20 @@ unsafe fn glyph_at(glyph: u16, line: u32, dpi: u32, line_icons: bool) -> Option<
     let mut text = [glyph];
     let mut r = RECT {
         left: 0,
-        top: 0,
+        top: geometry.top,
         right: size,
-        bottom: size,
+        bottom: geometry.top + size,
     };
+    let flags = DT_CENTER | DT_VCENTER | DT_SINGLELINE;
     DrawTextW(
         dc,
         &mut text,
         &mut r,
-        DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP,
+        if geometry.height == size {
+            flags | DT_NOCLIP
+        } else {
+            flags
+        },
     );
     let _ = GdiFlush();
     SelectObject(dc, old_font);
@@ -1514,7 +1645,7 @@ unsafe fn glyph_at(glyph: u16, line: u32, dpi: u32, line_icons: bool) -> Option<
     let _ = DeleteDC(dc);
     // Font fallback uses the same menu text color as the outline renderer.
     let (cr, cg, cb) = (color & 0xFF, (color >> 8) & 0xFF, (color >> 16) & 0xFF);
-    let px = std::slice::from_raw_parts_mut(bits, (size * size * 4) as usize);
+    let px = std::slice::from_raw_parts_mut(icon_bits, icon_bytes);
     for p in px.as_chunks_mut::<4>().0 {
         let a = p[0].max(p[1]).max(p[2]) as u32;
         p[0] = (cb * a / 255) as u8;
@@ -2395,11 +2526,20 @@ pub(crate) unsafe fn open_terminal(app: *mut App) {
         let _ = MessageBeep(MB_OK);
         return;
     };
-    // The click returns at once; ShellExecute on an app alias (wt.exe) can take a while.
+    let kind = (*app).profile.terminal;
+    let hwnd = (*app).hwnd.0 as isize;
+    // Snapshot the chosen profile and folder; activation can be slow.
     std::thread::spawn(move || {
         let _com = ComInit::sta();
-        if instance::open_terminal(std::path::Path::new(&p)).is_err() {
-            let _ = MessageBeep(MB_OK);
+        if let Err(error) = crate::terminal::open(std::path::Path::new(&p), kind) {
+            crate::source::post_worker_error(
+                hwnd,
+                "terminal",
+                trf(
+                    "err.open",
+                    &[("name", &crate::terminal::name(kind)), ("error", &error)],
+                ),
+            );
         }
     });
 }

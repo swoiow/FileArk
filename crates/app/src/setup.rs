@@ -521,7 +521,7 @@ pub(crate) unsafe fn run() -> InstallOutcome {
     };
     // A contrast theme keeps the system's caption and frame.
     if t.contrast.is_none() {
-        theme::apply_control(hwnd, &t); // its scroll bars, when it has them
+        theme::apply_scroll_control(hwnd, &t, t.background, false); // its scroll bars, when it has them
         let dark = t.dark as i32;
         let _ = DwmSetWindowAttribute(
             hwnd,

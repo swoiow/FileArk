@@ -459,56 +459,87 @@ pub fn save(s: &mut Session) {
     let _ = save_folders(s);
 }
 
+/// A failure identifies the exact persistence stage instead of silently
+/// collapsing a lock timeout, a bad file, and a failed atomic publish.
+#[derive(Debug)]
+enum FolderSaveError {
+    MissingParent,
+    Lock(rexplorer_core::settings::SettingsError),
+    Read(rexplorer_core::settings::SettingsError),
+    FutureFormat,
+    RollbackBackup,
+    Budget,
+    Directory(std::io::Error),
+    Publish(rexplorer_core::settings::SettingsError),
+}
+
+impl FolderSaveError {
+    // No file names or paths in the operational log.
+    fn diagnostic(&self) -> (&'static str, Option<std::io::ErrorKind>) {
+        match self {
+            Self::MissingParent => ("missing-parent", None),
+            Self::Lock(e) => ("lock", Some(e.kind())),
+            Self::Read(e) => ("read", Some(e.kind())),
+            Self::FutureFormat => ("future-format", None),
+            Self::RollbackBackup => ("rollback-backup", None),
+            Self::Budget => ("budget", None),
+            Self::Directory(e) => ("directory", Some(e.kind())),
+            Self::Publish(e) => ("publish", Some(e.kind())),
+        }
+    }
+}
+
 /// Writes folders.txt as read again now (other windows write it too) with this window's changes over it, and takes
 /// the result as this window's. Nothing changed, nothing written; a file that cannot be read is not written over.
 pub fn save_folders(s: &mut Session) -> bool {
-    save_folders_to(&folders_path(), s)
+    match save_folders_to(&folders_path(), s) {
+        Ok(()) => true,
+        Err(error) => {
+            let (stage, kind) = error.diagnostic();
+            rexplorer_core::diag::event("folders-save", format!("stage={stage} kind={kind:?}"));
+            false
+        }
+    }
 }
 
-fn save_folders_to(p: &Path, s: &mut Session) -> bool {
+fn save_folders_to(p: &Path, s: &mut Session) -> Result<(), FolderSaveError> {
     if s.touched.is_empty() && !s.cleared {
-        return true;
+        return Ok(());
     }
-    let Some(dir) = p.parent() else { return false };
-    let Ok(_transaction) = rexplorer_core::settings::transaction(dir) else {
-        return false;
-    };
+    let dir = p.parent().ok_or(FolderSaveError::MissingParent)?;
+    let _transaction = rexplorer_core::settings::transaction(dir).map_err(FolderSaveError::Lock)?;
     let (disk, extra) = match rexplorer_core::settings::read_limited(p, MAX_FOLDERS_BYTES) {
         Ok(t) => {
             let (disk, extra) = parse_folders(&t);
             // Do not downgrade a future file. Before the first v2 write keep
             // the exact v1 bytes for explicit rollback to older binaries.
             if !extra.is_empty() {
-                return false;
+                return Err(FolderSaveError::FutureFormat);
             }
             if !t.lines().any(|l| {
                 l.strip_prefix("format=").and_then(|v| v.parse::<u32>().ok())
                     == Some(FOLDERS_FORMAT)
             }) && !keep_folders_v1(p, t.as_bytes())
             {
-                return false;
+                return Err(FolderSaveError::RollbackBackup);
             }
             (disk, extra)
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Default::default(),
-        Err(_) => return false,
+        Err(e) => return Err(FolderSaveError::Read(e)),
     };
     let merged = merge_folders(disk, &s.folders, &s.touched, s.cleared);
-    if let Some(dir) = p.parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
     let text = format_folders(&merged, &extra);
     if text.len() > MAX_FOLDERS_BYTES || text.lines().any(|line| line.len() > MAX_LINE) {
-        return false;
+        return Err(FolderSaveError::Budget);
     }
-    if rexplorer_core::settings::write_atomic(p, text).is_ok() {
-        // A folder the file cannot hold stays this window's for the session, as before it was written.
-        s.touched.retain(|k| !writable(k));
-        (s.folders, s.folders_extra, s.cleared) = (Arc::new(merged), extra, false);
-        true
-    } else {
-        false
-    }
+    std::fs::create_dir_all(dir).map_err(FolderSaveError::Directory)?;
+    rexplorer_core::settings::write_atomic(p, text).map_err(FolderSaveError::Publish)?;
+    // Publish succeeded: only now adopt the merged state and clear committed edits.
+    // A folder the file cannot hold stays this window's for the session.
+    s.touched.retain(|k| !writable(k));
+    (s.folders, s.folders_extra, s.cleared) = (Arc::new(merged), extra, false);
+    Ok(())
 }
 
 /// The previous user-data format is kept before any v2 write. An existing

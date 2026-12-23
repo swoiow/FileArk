@@ -664,8 +664,8 @@ pub(crate) fn run(
                 create_children(hwnd, &mut st);
                 // A contrast theme keeps the system's caption, frame and scroll bars.
                 if t.contrast.is_none() {
-                    theme::apply_control(hwnd, t); // its scroll bars, when it has them
-                    theme::apply_control(st.note, t);
+                    theme::apply_scroll_control(hwnd, t, t.background, false); // its scroll bars, when it has them
+                    theme::apply_scroll_control(st.note, t, t.surface, false);
                     let dark = t.dark as i32;
                     let _ = DwmSetWindowAttribute(
                         hwnd,

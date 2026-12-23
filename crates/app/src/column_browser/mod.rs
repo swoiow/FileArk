@@ -4,6 +4,7 @@ mod model;
 pub(crate) use model::ColumnWidths;
 use model::same_path;
 mod native;
+pub(crate) use native::fit_name_column;
 mod scan;
 
 use std::ptr::addr_of_mut;

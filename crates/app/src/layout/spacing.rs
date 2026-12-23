@@ -142,3 +142,39 @@ pub(crate) fn row_name_start(icon: Rect, image_width: i32, gap_px: i32) -> i32 {
 pub(crate) fn image_origin(start: i32, span: i32, image_size: i32) -> i32 {
     start + (span - image_size) / 2
 }
+
+/// Native popup icons keep their original width and shape. A taller
+/// transparent canvas is only a minimum-height request to USER32; the system
+/// still measures labels, checkmarks, separators and submenu arrows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct MenuBitmapGeometry {
+    pub icon: i32,
+    pub height: i32,
+    pub top: i32,
+}
+
+pub(crate) fn menu_bitmap_geometry(
+    dpi: u32,
+    measured_line_px: i32,
+    padded: bool,
+) -> MenuBitmapGeometry {
+    let scale = DpiScale::new(dpi, 100);
+    let scale = DpiScale::new(scale.raw().clamp(48, 768), 100);
+    let icon = if padded {
+        scale.geometry_round(16)
+    } else {
+        scale.geometry_floor(16)
+    };
+    let height = if padded {
+        // Bound the bitmap allocation even for an abnormal native menu font.
+        // USER32 remains responsible for larger label bounds.
+        icon.max(measured_line_px.clamp(0, scale.geometry_round(64))) + 2 * scale.geometry_round(3)
+    } else {
+        icon
+    };
+    MenuBitmapGeometry {
+        icon,
+        height,
+        top: (height - icon) / 2,
+    }
+}

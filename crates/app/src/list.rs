@@ -1686,14 +1686,27 @@ pub(crate) unsafe fn show_menu(app: *mut App, on_item: bool, at: Option<POINT>) 
     let Some(snapshot) = crate::context_menu::Snapshot::capture(app, on_item) else {
         return;
     };
-    // Shift+F10 is the normal FileArk keyboard menu; only Shift + mouse selects the extended native provider.
-    if at.is_none() && GetKeyState(VK_SHIFT.0 as i32) < 0 {
-        return native_menu(app, on_item, pt, &snapshot, true);
+    // Shift+F10 follows the normal preference; only Shift + mouse requests
+    // extended Shell verbs. A missing provider may fall back to the own menu.
+    match crate::context_menu::menu_route(
+        true,
+        (*app).profile.collapse_windows_menu,
+        at.is_none() && GetKeyState(VK_SHIFT.0 as i32) < 0,
+    ) {
+        crate::context_menu::MenuRoute::Extended => native_menu(app, on_item, pt, &snapshot, true),
+        crate::context_menu::MenuRoute::Expanded => {
+            if !native_menu_inner(app, on_item, pt, &snapshot, false, true) && snapshot.current(app)
+            {
+                crate::context_menu::list_provider::fileark_menu(app, on_item, pt, &snapshot);
+            }
+        }
+        crate::context_menu::MenuRoute::Own => {
+            crate::context_menu::list_provider::fileark_menu(app, on_item, pt, &snapshot)
+        }
     }
-    crate::context_menu::list_provider::fileark_menu(app, on_item, pt, &snapshot);
 }
 
-/// Explicit native provider, with FileArk's existing overrides, undo and Shell message handling.
+/// Explicit native provider, with Filebox's existing overrides, undo and Shell message handling.
 pub(crate) unsafe fn native_menu(
     app: *mut App,
     on_item: bool,
@@ -1701,8 +1714,21 @@ pub(crate) unsafe fn native_menu(
     snapshot: &crate::context_menu::Snapshot,
     extended: bool,
 ) {
+    let _ = native_menu_inner(app, on_item, pt, snapshot, extended, false);
+}
+
+/// True once a native provider was acquired (even if the user cancels);
+/// false only when creation fails, so the default route can fall back.
+unsafe fn native_menu_inner(
+    app: *mut App,
+    on_item: bool,
+    pt: POINT,
+    snapshot: &crate::context_menu::Snapshot,
+    extended: bool,
+    expanded: bool,
+) -> bool {
     if !snapshot.current(app) {
-        return;
+        return true;
     }
     let hwnd = (*app).hwnd;
     let sel = snapshot.indices();
@@ -1719,37 +1745,81 @@ pub(crate) unsafe fn native_menu(
     } else {
         None
     };
-    let Some(mut menu) = menu else { return };
+    let Some(mut menu) = menu else { return false };
+    if !snapshot.current(app) {
+        return true;
+    }
     let home = listing(app).is_some_and(nav::is_home);
-    // A folder's own tab and window: the sidebar's entries and functions; the shell's would start explorer.exe.
+    let search = matches!(source(app), Some(Source::Search(_)));
+    let local = listing(app).is_some_and(|l| {
+        !nav::is_home(l)
+            && ui::is_fs_path(&l.folder.parsing_name)
+            && !rexplorer_core::menu::in_recycle_bin(&l.folder.parsing_name)
+    });
+    // The native mode still only offers one window, or up to MAX_TABS
+    // openable folders. Resolve owned names before the menu pumps messages.
     let opens = if on_item {
         folder_targets(app, &sel)
     } else {
         Vec::new()
     };
     let (tab_entry, window_entry) = folder_entries(opens.len());
+    let location = if on_item {
+        location_target(app, &sel, home)
+    } else {
+        None
+    };
+    if !snapshot.current(app) {
+        return true;
+    }
+    let context = crate::context_menu::list_provider::menu_context(
+        home,
+        search,
+        on_item,
+        crate::context_menu::list_provider::selected_folders(app, on_item, &sel, home, tab_entry),
+        sel.len(),
+    );
+    let mut own: Vec<(&'static str, Entry)> = Vec::new();
+    if expanded && window_entry {
+        // A folder's normal Open should continue in Filebox, not launch Explorer.
+        own.push((
+            "cmd.enter",
+            Entry::new(CMD_ENTER as usize, tr("tb.action_open"), 0xE8E5),
+        ));
+    }
+    let mut add_open = |key, id, label, glyph| {
+        if expanded {
+            own.push((key, Entry::new(id, label, glyph)));
+        } else {
+            menu.add_after_open(id, label);
+        }
+    };
     if tab_entry {
-        menu.add_after_open(OPEN_TAB, tr("side.open_tab"));
+        add_open("cmd.open_tab", OPEN_TAB, tr("side.open_tab"), 0xE8A7);
     }
     if window_entry {
-        menu.add_after_open(OPEN_WINDOW, tr("side.open_window"));
+        add_open(
+            "cmd.new_window",
+            OPEN_WINDOW,
+            tr("side.open_window"),
+            0xE8A7,
+        );
+    }
+    if location.is_some() {
+        add_open(
+            "cmd.open_location",
+            OPEN_LOCATION,
+            tr("menu.list.open_location"),
+            0xE7B7,
+        );
     }
     if on_item {
         for verb in ["opennewtab", "opennewwindow", "opennewprocess"] {
             menu.hide_verb(verb);
         }
     }
-    let location = if on_item {
-        location_target(app, &sel, home)
-    } else {
-        None
-    };
-    if location.is_some() {
-        menu.add_after_open(OPEN_LOCATION, tr("menu.list.open_location"));
-    }
     let folders = listing(app)
         .is_some_and(|l| sel.iter().filter_map(|&i| l.items.get(i)).any(|i| i.is_folder()));
-    // On Home a selection with a pinned folder offers Unpin; frequent folders offer Pin.
     let pinned = home
         && listing(app).is_some_and(|l| {
             let tiles = l.home.as_ref().map_or(&[][..], |c| &c.tiles[..]);
@@ -1759,84 +1829,159 @@ pub(crate) unsafe fn native_menu(
                 .filter_map(|&i| l.items.get(i))
                 .any(|i| i.is_folder() && pinned_key(&i.parsing_name()))
         });
-    // Pinning applies to the current folder (background) or to selected folders of a shell listing.
-    // Our own entry above the shell's in the list's context menu; Unpin on the Home page's folders.
     let pin = if pinned {
-        Entry::new(CMD_PIN as usize, tr("menu.list.unpin_home"), 0xE77A)
+        (
+            "cmd.unpin",
+            Entry::new(CMD_PIN as usize, tr("menu.list.unpin_home"), 0xE77A),
+        )
     } else {
-        Entry::new(
-            CMD_PIN as usize,
-            &ui::hinted("menu.more.pin_home", "Ctrl+D"),
-            0xE718,
+        (
+            "cmd.pin",
+            Entry::new(
+                CMD_PIN as usize,
+                &ui::hinted("menu.more.pin_home", "Ctrl+D"),
+                0xE718,
+            ),
         )
     };
-    let mut own: Vec<Entry> = match (home, on_item) {
-        (true, true) if folders => vec![pin],
-        (true, _) => Vec::new(),
-        (false, true) if listing(app).is_some() && folders => vec![pin],
-        _ => Vec::new(),
-    };
+    if (on_item && folders) || (expanded && !on_item && local) {
+        own.push(pin);
+    }
     if on_item && several_to_rename(app).is_some() {
-        own.push(Entry::new(
-            CMD_RENAME_SEVERAL as usize,
-            &ui::hinted("menu.list.rename_several", "Shift+F2"),
-            0xE8AC,
+        own.push((
+            "cmd.rename_several",
+            Entry::new(
+                CMD_RENAME_SEVERAL as usize,
+                &ui::hinted("menu.list.rename_several", "Shift+F2"),
+                0xE8AC,
+            ),
         ));
     }
+    if expanded && on_item && (local || search) {
+        own.push((
+            "cmd.copy_path",
+            Entry::new(CMD_COPY_PATH as usize, tr("menu.list.copy_path"), 0xE8C8),
+        ));
+        if snapshot.has_other()
+            && dual::other_tab(app).and_then(|t| nav::listing_of(app, t)).is_some_and(|l| {
+                !nav::is_home(l)
+                    && ui::is_fs_path(&l.folder.parsing_name)
+                    && !rexplorer_core::menu::in_recycle_bin(&l.folder.parsing_name)
+            })
+        {
+            own.extend([
+                (
+                    "cmd.copy_to_other",
+                    Entry::new(
+                        CMD_COPY_TO_OTHER as usize,
+                        tr("menu.more.copy_to_other"),
+                        0xE8B0,
+                    ),
+                ),
+                (
+                    "cmd.move_to_other",
+                    Entry::new(
+                        CMD_MOVE_TO_OTHER as usize,
+                        tr("menu.more.move_to_other"),
+                        0xE8AB,
+                    ),
+                ),
+            ]);
+        }
+    }
     if on_item && !home && crate::own_cols::can_copy(app) {
-        own.push(Entry::new(
-            CMD_COPY_SHA256 as usize,
-            tr("menu.list.copy_sha256"),
-            0xE8C8,
+        own.push((
+            "cmd.copy_sha256",
+            Entry::new(
+                CMD_COPY_SHA256 as usize,
+                tr("menu.list.copy_sha256"),
+                0xE8C8,
+            ),
         ));
     }
     if on_item && !home && crate::tags::selection(app).is_some() {
-        own.push(Entry::new(
-            CMD_TAGS as usize,
-            &ui::hinted("menu.list.tags", "Ctrl+Shift+T"),
-            0xE8EC,
+        own.push((
+            "cmd.tags",
+            Entry::new(CMD_TAGS as usize, tr("menu.list.tags"), 0xE8EC),
         ));
         if crate::tags::can_remove(app) {
-            own.push(Entry::new(
-                CMD_REMOVE_TAGS as usize,
-                tr("menu.list.remove_tags"),
-                0xE894,
+            own.push((
+                "cmd.remove_tags",
+                Entry::new(
+                    CMD_REMOVE_TAGS as usize,
+                    tr("menu.list.remove_tags"),
+                    0xE894,
+                ),
             ));
         }
     }
-    // The background menu starts as Explorer's does: View, Sort by | Refresh, Paste (and our pin), then the shell's.
-    if !on_item && !home && listing(app).is_some() {
+    // Native background menus retain Filebox's view/sort/refresh and clipboard
+    // overrides. Search uses its native destination for Paste/New, not an
+    // accidental selection in the results. Terminal uses Filebox's chosen app.
+    if !on_item && !home && (listing(app).is_some() || expanded && search) {
         let (ve, vc) = commands::view_entries(app);
         let (se, sc) = commands::sort_entries(app);
-        own.splice(
-            0..0,
-            [
+        let mut background = Vec::new();
+        if !ve.is_empty() {
+            background.push((
+                "dynamic.view",
                 Entry::submenu(tr("menu.list.view"), 0xE8A9, &ve, &vc, VIEW_BASE),
+            ));
+        }
+        if !se.is_empty() {
+            background.push((
+                "dynamic.sort",
                 Entry::submenu(tr("menu.list.sort_by"), 0xE8CB, &se, &sc, SORT_BASE),
-                Entry::sep(),
+            ));
+        }
+        background.extend([
+            ("-", Entry::sep()),
+            (
+                "cmd.refresh",
                 Entry::new(
                     CMD_REFRESH as usize,
                     &ui::hinted("menu.list.refresh", "F5"),
                     0xE72C,
                 ),
-                Entry::new(
-                    CMD_PASTE as usize,
-                    &ui::hinted("menu.list.paste", "Ctrl+V"),
-                    0xE77F,
-                )
-                .enabled(commands::clipboard_has_files()),
-                Entry::new(
-                    CMD_PASTE_SHORTCUT as usize,
-                    tr("menu.list.paste_shortcut"),
-                    0,
-                )
-                .enabled(commands::clipboard_has_files()),
-            ],
-        );
-        menu.hide_verb("paste");
-        menu.hide_verb("pastelink");
+            ),
+        ]);
+        if listing(app).is_some() {
+            let clipboard = commands::clipboard_has_files();
+            background.extend([
+                (
+                    "cmd.paste",
+                    Entry::new(
+                        CMD_PASTE as usize,
+                        &ui::hinted("menu.list.paste", "Ctrl+V"),
+                        0xE77F,
+                    )
+                    .enabled(clipboard),
+                ),
+                (
+                    "cmd.paste_shortcut",
+                    Entry::new(
+                        CMD_PASTE_SHORTCUT as usize,
+                        tr("menu.list.paste_shortcut"),
+                        0,
+                    )
+                    .enabled(clipboard),
+                ),
+            ]);
+        }
+        if local {
+            if expanded {
+                background.push((
+                    "cmd.new_folder",
+                    Entry::new(CMD_NEW_FOLDER as usize, tr("menu.new.folder"), 0xE8F4),
+                ));
+            }
+            background.push((
+                "cmd.terminal",
+                crate::context_menu::list_provider::terminal_entry((*app).profile.terminal),
+            ));
+        }
+        own.splice(0..0, background);
     }
-    // A program: Explorer's "Run as administrator" (the shell's runas verb) as our entry, with its shield.
     if on_item
         && !home
         && let [i] = sel[..]
@@ -1846,28 +1991,50 @@ pub(crate) unsafe fn native_menu(
     {
         own.insert(
             0,
-            Entry::new(
-                CMD_RUN_AS as usize,
-                &ui::hinted("menu.list.run_as_admin", "Ctrl+Shift+Enter"),
-                0xEA18,
+            (
+                "cmd.run_as_admin",
+                Entry::new(
+                    CMD_RUN_AS as usize,
+                    &ui::hinted("menu.list.run_as_admin", "Ctrl+Shift+Enter"),
+                    0xEA18,
+                ),
             ),
         );
-        menu.hide_verb("runas");
     }
-    // Our pin entry stands for the shell's own, which would show the same words twice.
-    if own.iter().any(|e| e.id == CMD_PIN as usize) {
-        menu.hide_verb(if pinned { "unpinfromhome" } else { "pintohome" });
-    }
-    // The bin's background menu holds Empty and Properties; Restore all items is ours, unless the shell lists one.
     if !on_item && bin_has_items(app) && !menu.has_verb("undelete") {
-        own.push(Entry::new(
-            CMD_RESTORE_ALL as usize,
-            tr("menu.more.restore_all"),
-            0xE777,
+        own.push((
+            "cmd.restore_all",
+            Entry::new(
+                CMD_RESTORE_ALL as usize,
+                tr("menu.more.restore_all"),
+                0xE777,
+            ),
         ));
+    }
+    let mut own: Vec<Entry> = if expanded {
+        crate::context_menu::arrange(context, own)
+    } else {
+        own.into_iter().map(|(_, e)| e).collect()
+    };
+    // A preset may hide an own entry or nest it in a group. Suppress the
+    // equivalent Shell verb only if its replacement is actually present.
+    for (id, verb) in [
+        (CMD_ENTER, "open"),
+        (CMD_ENTER, "explore"),
+        (CMD_PASTE, "paste"),
+        (CMD_PASTE_SHORTCUT, "pastelink"),
+        (CMD_RUN_AS, "runas"),
+        (CMD_PIN, if pinned { "unpinfromhome" } else { "pintohome" }),
+    ] {
+        if contains_own_command(&own, id as usize) {
+            menu.hide_verb(verb);
+        }
     }
     if !own.is_empty() {
         own.push(Entry::sep());
+    }
+    if !snapshot.current(app) {
+        return true;
     }
     // The shell's Paste runs inside show_in, into the one selected folder or the background's folder (for
     // Search, the searched folder): what it may create is read now, while the names are still free. The
@@ -1909,7 +2076,7 @@ pub(crate) unsafe fn native_menu(
         &own,
         pt,
         extended,
-        || snapshot.current(app),
+        || dual::command_gate(app, false) && snapshot.current(app),
         || crate::context_menu::clipboard_sequence() == paste_seq,
     );
     match picked {
@@ -1931,7 +2098,7 @@ pub(crate) unsafe fn native_menu(
                 instance::open_new_window(p);
             }
         }
-        Ok(Picked::Own(_)) if home && snapshot.current(app) => {
+        Ok(Picked::Own(id)) if home && id == CMD_PIN as usize && snapshot.current(app) => {
             verb_on_selection(
                 app,
                 if pinned { "unpinfromhome" } else { "pintohome" },
@@ -1939,6 +2106,14 @@ pub(crate) unsafe fn native_menu(
             );
             panes::sidebar_changed(app);
             SetTimer(Some(hwnd), TIMER_REFRESH, 300, None);
+        }
+        Ok(Picked::Own(id)) if id == CMD_ENTER as usize && snapshot.current(app) => {
+            if let Some(i) = snapshot.one() {
+                source::activate(app, i);
+            }
+        }
+        Ok(Picked::Own(id)) if id == CMD_PIN as usize && !on_item && snapshot.current(app) => {
+            crate::context_menu::list_provider::pin_background(app, snapshot);
         }
         Ok(Picked::Own(id)) if snapshot.current(app) && id >= SORT_BASE => {
             commands::pick_sort(app, id - SORT_BASE)
@@ -1979,6 +2154,17 @@ pub(crate) unsafe fn native_menu(
         }
         _ => {}
     }
+    true
+}
+
+fn contains_own_command(entries: &[Entry], id: usize) -> bool {
+    entries.iter().any(|e| {
+        if e.sub.is_empty() {
+            e.id == id
+        } else {
+            contains_own_command(&e.sub, id)
+        }
+    })
 }
 
 /// Shows the shell's `menu` with `own` entries above it at `pt` and runs a shell command picked. The menu stays in

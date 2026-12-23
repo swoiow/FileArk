@@ -616,3 +616,18 @@ fn browser_drag_zones_use_the_exact_projected_gaps_in_both_directions() {
         assert_eq!(gap.right(), rtl[i].x);
     }
 }
+
+#[test]
+fn context_menu_bitmap_spacing_uses_raw_dpi_and_measured_menu_lines() {
+    for (dpi, icon, height) in
+        [(0, 16, 22), (96, 16, 22), (120, 20, 28), (144, 24, 34), (192, 32, 44)]
+    {
+        let g = menu_bitmap_geometry(dpi, 0, true);
+        assert_eq!((g.icon, g.height), (icon, height));
+        assert_eq!(g.top * 2 + g.icon, g.height);
+        let native = menu_bitmap_geometry(dpi, 40, false);
+        assert_eq!((native.icon, native.height, native.top), (icon, icon, 0));
+    }
+    assert_eq!(menu_bitmap_geometry(120, 44, true).height, 52);
+    assert_eq!(menu_bitmap_geometry(96, i32::MAX, true).height, 70);
+}

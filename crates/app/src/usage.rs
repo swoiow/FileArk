@@ -739,7 +739,7 @@ pub(crate) fn set_theme(hwnd: HWND, t: &Theme) {
     unsafe {
         if let Some(s) = state(hwnd) {
             s.theme = t.clone();
-            theme::apply_control(hwnd, t); // the scroll bar
+            theme::apply_scroll_control(hwnd, t, t.surface, false); // the scroll bar
             let _ = InvalidateRect(Some(hwnd), None, false);
         }
     }

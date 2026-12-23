@@ -532,6 +532,33 @@ unsafe fn create(parent: HWND, icons: Option<GenericIcons>, pending: Pending) ->
     Some(Slot { host, list, state })
 }
 
+/// The actual client already excludes visible non-client bars. Set the sole
+/// Name column from that measurement, then repeat only if native layout changed
+/// it (e.g. a vertical bar appears as the item count settles). Never subtract
+/// the scrollbar again or preserve an invisible bar's width as a phantom gap.
+pub(crate) unsafe fn fit_name_column(list: HWND) {
+    for _ in 0..3 {
+        let mut client = RECT::default();
+        if GetClientRect(list, &mut client).is_err() {
+            return;
+        }
+        let width = (client.right - client.left).max(1);
+        if SendMessageW(list, LVM_GETCOLUMNWIDTH, Some(WPARAM(0)), None).0 as i32 == width {
+            return;
+        }
+        if SendMessageW(
+            list,
+            LVM_SETCOLUMNWIDTH,
+            Some(WPARAM(0)),
+            Some(LPARAM(width as isize)),
+        )
+        .0 == 0
+        {
+            return;
+        }
+    }
+}
+
 impl Native {
     /// All notification callbacks use only the slot state, and the state
     /// borrow is dropped before sending a window message.
@@ -666,7 +693,7 @@ impl Native {
             );
             let _ = SetWindowPos(list, None, 0, 0, w, h, SWP_NOACTIVATE | SWP_NOZORDER);
             if changed_theme {
-                theme::apply_list(list, t);
+                theme::apply_list(list, t, false);
                 for (msg, c) in [
                     (LVM_SETBKCOLOR, t.surface),
                     (LVM_SETTEXTBKCOLOR, t.surface),
@@ -706,16 +733,8 @@ impl Native {
                     })),
                 );
             }
-            // Client width excludes the native vertical scroll bar; keep
-            // one field fitting this client, including after item count changes.
-            let mut client = RECT::default();
-            let _ = GetClientRect(list, &mut client);
-            SendMessageW(
-                list,
-                LVM_SETCOLUMNWIDTH,
-                Some(WPARAM(0)),
-                Some(LPARAM((client.right - client.left).max(1) as isize)),
-            );
+            // Active and passive columns consume the same measured client.
+            fit_name_column(list);
             if changed_marker || changed_rows || new_binding || changed_font || changed_theme {
                 let _ = InvalidateRect(Some(list), None, true);
             }
@@ -791,6 +810,72 @@ impl Native {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn name_column_tracks_native_client_after_count_and_resize() {
+        unsafe {
+            let icc = INITCOMMONCONTROLSEX {
+                dwSize: size_of::<INITCOMMONCONTROLSEX>() as u32,
+                dwICC: ICC_LISTVIEW_CLASSES,
+            };
+            let _ = InitCommonControlsEx(&icc);
+            let parent = CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                w!("STATIC"),
+                PCWSTR::null(),
+                WS_OVERLAPPEDWINDOW,
+                0,
+                0,
+                640,
+                480,
+                None,
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+            let list = CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                WC_LISTVIEWW,
+                PCWSTR::null(),
+                WS_CHILD | WS_VISIBLE | WINDOW_STYLE(LVS_REPORT | LVS_OWNERDATA),
+                0,
+                0,
+                300,
+                200,
+                Some(parent),
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+            let col = LVCOLUMNW {
+                mask: LVCF_WIDTH,
+                cx: 50,
+                ..Default::default()
+            };
+            assert_eq!(
+                SendMessageW(
+                    list,
+                    LVM_INSERTCOLUMNW,
+                    Some(WPARAM(0)),
+                    Some(LPARAM(&col as *const _ as isize))
+                )
+                .0,
+                0
+            );
+            for (count, width) in [(0, 300), (1000, 300), (1000, 220), (1, 220)] {
+                SendMessageW(list, LVM_SETITEMCOUNT, Some(WPARAM(count)), None);
+                MoveWindow(list, 0, 0, width, 200, true).unwrap();
+                fit_name_column(list);
+                let mut client = RECT::default();
+                GetClientRect(list, &mut client).unwrap();
+                let name = SendMessageW(list, LVM_GETCOLUMNWIDTH, Some(WPARAM(0)), None).0 as i32;
+                assert_eq!(name, (client.right - client.left).max(1));
+            }
+            DestroyWindow(parent).unwrap();
+        }
+    }
+
     #[test]
     fn padded_failure_is_not_a_valid_size_and_retries_after_backoff() {
         use std::time::{Duration, Instant};

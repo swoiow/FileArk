@@ -1,5 +1,5 @@
 //! FileArk menus: stable semantic IDs, validated layout, and an owned invocation snapshot.
-//! Native shell menus remain an explicit provider; menu arrangement never grants capabilities.
+//! Native shell menus remain a separate provider; menu arrangement never grants capabilities.
 pub(crate) mod list_provider;
 mod preset;
 mod settings_editor;
@@ -13,6 +13,30 @@ use windows::Win32::System::DataExchange::GetClipboardSequenceNumber;
 use crate::source::{self, Source};
 use crate::ui::Entry;
 use crate::{App, HWND, LPARAM, LVM_GETNEXTITEM, LVNI_FOCUSED, SendMessageW, WPARAM};
+
+/// Shell availability is a property of the provider, not of the preference.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum MenuRoute {
+    Own,
+    Expanded,
+    Extended,
+}
+
+pub(crate) fn menu_route(
+    shell_available: bool,
+    collapse_windows_menu: bool,
+    shift_mouse: bool,
+) -> MenuRoute {
+    if !shell_available {
+        MenuRoute::Own
+    } else if shift_mouse {
+        MenuRoute::Extended
+    } else if collapse_windows_menu {
+        MenuRoute::Own
+    } else {
+        MenuRoute::Expanded
+    }
+}
 
 type Contribution = (&'static str, Entry);
 const MAX_CONFIG_BYTES: u64 = 64 * 1024;

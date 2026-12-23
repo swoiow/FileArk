@@ -44,6 +44,17 @@ fn each_preference_has_one_control_and_every_category_has_a_form() {
     }
     assert_eq!(CTLS[at(ID_DENSITY_COMPACT)].page, VIEWS);
     assert_eq!(CTLS[at(ID_MENU_EDITOR)].page, CONTEXT_MENU);
+    assert_eq!(CTLS[at(ID_COLLAPSE_WINDOWS_MENU)].page, CONTEXT_MENU);
+    assert!(CTLS[at(ID_COLLAPSE_WINDOWS_MENU)].kind == Kind::Check);
+    assert_eq!(CTLS[at(ID_TERMINAL)].page, GENERAL);
+    assert!(CTLS[at(ID_TERMINAL)].kind == Kind::Combo);
+    assert_eq!(TERMINALS.len(), 5);
+    assert_eq!(TERMINALS[0].0, TerminalKind::Auto);
+    for (_, label) in TERMINALS {
+        for lang in [None, Some(ES), Some(AR), Some(ZH)] {
+            assert!(!Table::new(lang).get(label).is_empty());
+        }
+    }
     assert_eq!(CTLS[at(ID_SHORTCUT_EDITOR)].page, SHORTCUTS);
     assert_eq!(CTLS[at(ID_CONFIG)].page, ADVANCED);
 }

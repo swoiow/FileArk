@@ -235,8 +235,18 @@ pub fn apply_control(hwnd: HWND, t: &Theme) {
     let _ = unsafe { SetWindowTheme(hwnd, name, None) };
 }
 
-pub fn apply_list(list: HWND, t: &Theme) {
-    // Keep the native themed ListView, in particular both nonclient scrollbars.
+/// Owned scrolling surfaces share the same visual adapter, never Shell HWNDs.
+pub fn apply_scroll_control(hwnd: HWND, t: &Theme, surface: u32, card: bool) {
+    if t.contrast.is_some() {
+        let _ = unsafe { SetWindowTheme(hwnd, PCWSTR::null(), PCWSTR::null()) };
+    } else {
+        apply_control(hwnd, t);
+    }
+    crate::scrollbar::apply(hwnd, t, surface, card);
+}
+
+pub fn apply_list(list: HWND, t: &Theme, card: bool) {
+    // Native ListView selection, input and scrolling remain authoritative.
     // FileArk owns highlighted item drawing via CDRF_SKIPDEFAULT, not HWND theming.
     if t.contrast.is_some() {
         let _ = unsafe { SetWindowTheme(list, PCWSTR::null(), PCWSTR::null()) };
@@ -268,6 +278,7 @@ pub fn apply_list(list: HWND, t: &Theme) {
         }
         let _ = InvalidateRect(Some(list), None, true);
     }
+    crate::scrollbar::apply(list, t, t.surface, card);
 }
 
 /// The main window's Edits (address, search) sit on surface-colored fields.

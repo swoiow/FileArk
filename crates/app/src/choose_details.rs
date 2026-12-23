@@ -199,7 +199,7 @@ unsafe fn create_children(hwnd: HWND, st: &mut State, rows: &[Row]) {
     // A well in the background color, as the fields of the other dialogs; the control's own theme for the check boxes
     // and scroll bars, except under a contrast theme, which keeps the system's.
     if t.contrast.is_none() {
-        theme::apply_control(st.list, t);
+        theme::apply_scroll_control(st.list, t, t.surface, false);
     }
     // The system's checkbox slot is retained at ordinary text size. Once
     // accessibility requires a custom slot, its replacement follows scale.

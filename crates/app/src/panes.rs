@@ -1159,36 +1159,40 @@ pub(crate) unsafe fn sidebar_menu(app: *mut App, index: usize, at: Option<POINT>
             (id, e)
         })
         .collect();
-    // Bookmark/frequent rows are navigation shortcuts, not files. Only Place entries may use a full
-    // native provider (e.g. drive Eject/Disconnect); the existing native hidden-verb policy still applies.
-    if matches!(kind, Kind::Place) {
+    // Bookmark/frequent rows are navigation shortcuts, not files. Only Place
+    // entries can use the full native provider, and its hidden-verb policy
+    // always applies. Shift+F10 follows the ordinary profile preference.
+    use crate::context_menu::{MenuRoute, menu_route};
+    let is_place = matches!(kind, Kind::Place);
+    let route = menu_route(
+        is_place,
+        (*app).profile.collapse_windows_menu,
+        at.is_none() && GetKeyState(VK_SHIFT.0 as i32) < 0,
+    );
+    if is_place && route == MenuRoute::Own {
         items.push(("-", Entry::sep()));
         items.push((
             "cmd.windows_menu",
             Entry::new(WINDOWS, tr("menu.list.windows_menu"), 0),
         ));
     }
-    let own = crate::context_menu::arrange("context.sidebar", items);
-    let extended =
-        at.is_none() && GetKeyState(VK_SHIFT.0 as i32) < 0 && matches!(kind, Kind::Place);
-    let picked = if extended {
-        Some(WINDOWS)
-    } else {
+    let mut own = crate::context_menu::arrange("context.sidebar", items);
+    let picked = if route == MenuRoute::Own {
         ui::pick_entries(app, &own, pt.x, pt.y)
+    } else {
+        Some(WINDOWS)
     };
     if !valid() {
         return;
     }
-    let picked = if picked == Some(WINDOWS) && matches!(kind, Kind::Place) {
+    let picked = if picked == Some(WINDOWS) && is_place {
         let (_, hide) = side_menu(&kind);
         let alive = answers(&target);
         if !valid() {
             return;
         }
-        // The expensive remote probe and undo preparation are only for the explicitly requested provider.
-        // The clipboard sequence is taken before planning the transfer from it: a clipboard changed
-        // while the native menu is open cancels its Paste (and Paste shortcut) pick instead of pasting
-        // other files under this plan's undo record; other picks are not cancelled by it.
+        // The clipboard sequence is taken before planning the transfer: a
+        // change while the native menu is open cancels its Paste pick.
         let paste_seq = crate::context_menu::clipboard_sequence();
         let paste_pairs = if alive && ui::is_fs_path(&target) && commands::clipboard_has_files() {
             list::plan_transfer(&rexplorer_core::dragdrop::clipboard_paths(), &target)
@@ -1203,18 +1207,41 @@ pub(crate) unsafe fn sidebar_menu(app: *mut App, index: usize, at: Option<POINT>
             for verb in hide {
                 menu.hide_verb(verb);
             }
-            if let Ok(Picked::Invoked(verb)) =
-                list::track_menu_checked(app, menu, &[], pt, extended, valid, || {
-                    crate::context_menu::clipboard_sequence() == paste_seq
-                })
-            {
-                if verb.eq_ignore_ascii_case("paste") {
-                    (*app).undo.record(rexplorer_core::undo::Op::Transfer(paste_pairs));
+            // In expanded mode Filebox's arranged navigation commands are in
+            // the same HMENU. Explicit Windows and Shift keep the old path.
+            let own = if route == MenuRoute::Expanded {
+                if !own.is_empty() {
+                    own.push(Entry::sep());
                 }
-                sidebar_changed(app);
+                &own[..]
+            } else {
+                &[][..]
+            };
+            match list::track_menu_checked(
+                app,
+                menu,
+                own,
+                pt,
+                route == MenuRoute::Extended,
+                valid,
+                || crate::context_menu::clipboard_sequence() == paste_seq,
+            ) {
+                Ok(Picked::Own(id)) => Some(id),
+                Ok(Picked::Invoked(verb)) => {
+                    if verb.eq_ignore_ascii_case("paste") {
+                        (*app).undo.record(rexplorer_core::undo::Op::Transfer(paste_pairs));
+                    }
+                    sidebar_changed(app);
+                    None
+                }
+                _ => None,
             }
+        } else if route == MenuRoute::Expanded && valid() {
+            // Native provider creation can fail for drives and offline shares.
+            ui::pick_entries(app, &own, pt.x, pt.y)
+        } else {
+            None
         }
-        None
     } else {
         picked
     };

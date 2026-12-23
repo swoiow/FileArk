@@ -274,46 +274,6 @@ pub fn receive(lparam: LPARAM) -> Option<String> {
     }
 }
 
-fn exec(file: &HSTRING, params: &HSTRING, dir: &HSTRING) -> bool {
-    unsafe { ShellExecuteW(None, w!("open"), file, params, dir, SW_SHOWNORMAL).0 as isize > 32 }
-}
-
-/// Windows Terminal's arguments for a tab in `dir`. It splits its command line on every unescaped `;`, so each one is
-/// escaped; a quote or a control character cannot be passed safely and gives None.
-fn wt_params(dir: &str) -> Option<String> {
-    if dir.chars().any(|c| c == '"' || c.is_control()) {
-        return None;
-    }
-    // A trailing backslash would escape the closing quote (`"C:\"` reads as `C:"`).
-    let bs = if dir.ends_with('\\') { "\\" } else { "" };
-    Some(format!("-d \"{}{bs}\"", dir.replace(';', "\\;")))
-}
-
-pub fn open_terminal(dir: &Path) -> Result<()> {
-    let params = dir
-        .to_str()
-        .filter(|_| dir.is_dir())
-        .and_then(wt_params)
-        .ok_or_else(|| Error::from(E_FAIL))?;
-    let d = HSTRING::from(dir.as_os_str());
-    // Absolute paths: ShellExecute resolves a bare name against the working directory (the browsed folder) first.
-    // The Store alias is a reparse point `is_file` cannot follow.
-    let alias = std::env::var_os("LOCALAPPDATA")
-        .map(|l| Path::new(&l).join(r"Microsoft\WindowsApps\wt.exe"))
-        .filter(|a| a.symlink_metadata().is_ok());
-    if alias.is_some_and(|exe| exec(&HSTRING::from(exe.as_os_str()), &HSTRING::from(params), &d)) {
-        return Ok(());
-    }
-    let cmd_exe =
-        Path::new(&std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into()))
-            .join(r"System32\cmd.exe");
-    if exec(&HSTRING::from(cmd_exe.as_os_str()), &HSTRING::new(), &d) {
-        Ok(())
-    } else {
-        Err(Error::from(E_FAIL))
-    }
-}
-
 pub fn open_default_app(path: &Path) -> Result<()> {
     let p = HSTRING::from(path.display().to_string());
     let r = unsafe {

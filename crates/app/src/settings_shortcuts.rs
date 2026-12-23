@@ -434,7 +434,7 @@ pub(crate) unsafe fn edit(owner: HWND, t: &Theme) {
         Some((&mut *st as *mut State).cast::<c_void>()),
     );
     if let Ok(hwnd) = window {
-        theme::apply_control(hwnd, t);
+        theme::apply_scroll_control(hwnd, t, t.background, false);
         let make = |class: PCWSTR, label: &str, flags: u32, id: usize| -> HWND {
             CreateWindowExW(
                 WINDOW_EX_STYLE(0),
