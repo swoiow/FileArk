@@ -713,8 +713,9 @@ unsafe fn activate_v6() -> (windows::Win32::Foundation::HANDLE, usize) {
         CreateActCtxW,
     };
     let path = std::env::temp_dir().join(format!(
-        "rexplorer-cc6-test-{}.manifest",
-        std::process::id()
+        "rexplorer-cc6-test-{}-{:?}.manifest",
+        std::process::id(),
+        std::thread::current().id()
     ));
     std::fs::write(
         &path,
@@ -1022,6 +1023,248 @@ fn list_hover_belongs_to_the_pointer_not_the_active_pane() {
 fn custom_row_paint_never_requests_a_second_native_layer() {
     assert_eq!(owner_draw_result(true), CDRF_SKIPDEFAULT);
     assert_eq!(owner_draw_result(false), CDRF_DODEFAULT);
+}
+
+#[test]
+fn every_icon_grid_uses_one_content_painter_before_and_after_selection() {
+    use views::View;
+    for view in [View::Medium, View::Icons, View::Thumbnails, View::ExtraLarge] {
+        assert!(owns_row_content(view, false), "{view:?}: ordinary");
+        assert!(
+            owns_row_content(view, true),
+            "{view:?}: checked, hovered, focused"
+        );
+    }
+    for view in [View::Details, View::Small, View::List] {
+        assert!(owns_row_content(view, false));
+        assert!(owns_row_content(view, true));
+    }
+    for view in [View::Tiles, View::Content] {
+        assert!(!owns_row_content(view, false));
+        assert!(owns_row_content(view, true));
+    }
+}
+
+unsafe extern "system" fn grid_check_parent(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    if msg == WM_NOTIFY && (*(lparam.0 as *const NMHDR)).code == LVN_GETDISPINFOW {
+        let di = &mut *(lparam.0 as *mut NMLVDISPINFOW);
+        if di.item.mask.contains(LVIF_TEXT) {
+            copy_text("Local Disk (C:)", di.item.pszText, di.item.cchTextMax);
+        }
+        if di.item.mask.contains(LVIF_IMAGE) {
+            di.item.iImage = 0;
+        }
+        if di.item.mask.contains(LVIF_STATE) && di.item.stateMask.0 & LVIS_STATEIMAGEMASK.0 != 0 {
+            let selected = SendMessageW(
+                di.hdr.hwndFrom,
+                LVM_GETITEMSTATE,
+                Some(WPARAM(di.item.iItem as usize)),
+                Some(LPARAM(LVIS_SELECTED.0 as isize)),
+            )
+            .0 != 0;
+            di.item.state = LIST_VIEW_ITEM_STATE_FLAGS(
+                (di.item.state.0 & !LVIS_STATEIMAGEMASK.0) | file_state_mask(selected),
+            );
+        }
+        return LRESULT(0);
+    }
+    DefWindowProcW(hwnd, msg, wparam, lparam)
+}
+
+/// Actual Common Controls 6 owner-data geometry, not a mock fixed width.
+/// Both selection states are projected by the same image_origin calculation
+/// as draw_row_icon; the state images stay attached for the whole transition.
+#[test]
+fn native_grid_icon_center_survives_checked_and_unchecked() {
+    use windows::Win32::System::ApplicationInstallationAndServicing::{
+        DeactivateActCtx,
+        ReleaseActCtx,
+    };
+    unsafe {
+        let (ctx, cookie) = activate_v6();
+        let hinst = GetModuleHandleW(None).unwrap().into();
+        let class = w!("FileboxGridCheckTest");
+        RegisterClassW(&WNDCLASSW {
+            lpfnWndProc: Some(grid_check_parent),
+            hInstance: hinst,
+            lpszClassName: class,
+            ..Default::default()
+        });
+        let parent = CreateWindowExW(
+            WINDOW_EX_STYLE(0),
+            class,
+            PCWSTR::null(),
+            WS_OVERLAPPEDWINDOW,
+            0,
+            0,
+            600,
+            480,
+            None,
+            None,
+            Some(hinst),
+            None,
+        )
+        .unwrap();
+        let list = CreateWindowExW(
+            WINDOW_EX_STYLE(0),
+            WC_LISTVIEWW,
+            PCWSTR::null(),
+            WS_CHILD | WS_VISIBLE | WINDOW_STYLE(LVS_ICON | LVS_OWNERDATA | LVS_SHAREIMAGELISTS),
+            0,
+            0,
+            600,
+            480,
+            Some(parent),
+            None,
+            Some(hinst),
+            None,
+        )
+        .unwrap();
+        assert_eq!(file_state_mask(false), 1 << 12);
+        assert_eq!(file_state_mask(true), 2 << 12);
+        SendMessageW(
+            list,
+            LVM_SETCALLBACKMASK,
+            Some(WPARAM(LVIS_STATEIMAGEMASK.0 as usize)),
+            None,
+        );
+        let geometry = |list: HWND, width: i32, height: i32| {
+            let mut r = RECT {
+                left: LVIR_ICON as i32,
+                ..Default::default()
+            };
+            assert_ne!(
+                SendMessageW(
+                    list,
+                    LVM_GETITEMRECT,
+                    Some(WPARAM(0)),
+                    Some(LPARAM(&mut r as *mut _ as isize))
+                )
+                .0,
+                0,
+            );
+            (
+                crate::layout::image_origin(r.left, r.right - r.left, width) + width / 2,
+                crate::layout::image_origin(r.top, r.bottom - r.top, height) + height / 2,
+            )
+        };
+        for (dpi, dip) in [(96, 48), (96, 96), (144, 48), (144, 96), (192, 48), (192, 96)] {
+            let expected = dip * dpi / 96;
+            let normal = ImageList_Create(expected, expected, ILC_COLOR32, 1, 1);
+            assert!(!normal.is_invalid());
+            assert!(ImageList_SetImageCount(normal, 1).as_bool());
+            let checks = ui::check_images(&Theme::light(), dpi, true);
+            assert!(!checks.is_invalid());
+            SendMessageW(
+                list,
+                LVM_SETIMAGELIST,
+                Some(WPARAM(LVSIL_NORMAL as usize)),
+                Some(LPARAM(normal.0)),
+            );
+            SendMessageW(
+                list,
+                LVM_SETIMAGELIST,
+                Some(WPARAM(LVSIL_STATE as usize)),
+                Some(LPARAM(checks.0)),
+            );
+            let (mut w, mut h) = (0, 0);
+            assert!(ImageList_GetIconSize(normal, Some(&mut w), Some(&mut h)).as_bool());
+            let (mut check_w, mut check_h) = (0, 0);
+            assert!(
+                ImageList_GetIconSize(checks, Some(&mut check_w), Some(&mut check_h)).as_bool()
+            );
+            assert_eq!(
+                (check_w, check_h),
+                (
+                    crate::layout::LIST_CHECK_SLOT_DIP * dpi / 96,
+                    crate::layout::LIST_CHECK_SLOT_DIP * dpi / 96
+                )
+            );
+            let (cx, cy) = crate::layout::icon_pitch(
+                600,
+                crate::layout::Metrics {
+                    dpi: dpi as u32,
+                    font_em: 13.0,
+                    line_px: 18 * dpi / 96,
+                },
+                dpi as u32,
+                dip,
+                crate::layout::Density::Compact,
+            );
+            SendMessageW(
+                list,
+                LVM_SETICONSPACING,
+                Some(WPARAM(0)),
+                Some(LPARAM(((cy as isize) << 16) | cx as isize)),
+            );
+            SendMessageW(list, LVM_SETITEMCOUNT, Some(WPARAM(1)), None);
+            let off = LIST_VIEW_ITEM_STATE_FLAGS(0);
+            let selected = || {
+                SendMessageW(
+                    list,
+                    LVM_GETITEMSTATE,
+                    Some(WPARAM(0)),
+                    Some(LPARAM(LVIS_SELECTED.0 as isize)),
+                )
+                .0 != 0
+            };
+            set_item_state(
+                list,
+                0,
+                off,
+                LIST_VIEW_ITEM_STATE_FLAGS(LVIS_SELECTED.0 | LVIS_FOCUSED.0),
+            );
+            assert!(!selected());
+            let before = geometry(list, w, h);
+            set_item_state(
+                list,
+                0,
+                LIST_VIEW_ITEM_STATE_FLAGS(LVIS_SELECTED.0 | LVIS_FOCUSED.0),
+                LIST_VIEW_ITEM_STATE_FLAGS(LVIS_SELECTED.0 | LVIS_FOCUSED.0),
+            );
+            assert!(selected());
+            assert_eq!(
+                geometry(list, w, h),
+                before,
+                "select at {dpi} DPI, {dip} DIP"
+            );
+            set_item_state(
+                list,
+                0,
+                off,
+                LIST_VIEW_ITEM_STATE_FLAGS(LVIS_SELECTED.0 | LVIS_FOCUSED.0),
+            );
+            assert!(!selected());
+            assert_eq!(
+                geometry(list, w, h),
+                before,
+                "clear at {dpi} DPI, {dip} DIP"
+            );
+            SendMessageW(list, LVM_SETITEMCOUNT, Some(WPARAM(0)), None);
+            SendMessageW(
+                list,
+                LVM_SETIMAGELIST,
+                Some(WPARAM(LVSIL_NORMAL as usize)),
+                Some(LPARAM(0)),
+            );
+            SendMessageW(
+                list,
+                LVM_SETIMAGELIST,
+                Some(WPARAM(LVSIL_STATE as usize)),
+                Some(LPARAM(0)),
+            );
+            let _ = ImageList_Destroy(Some(normal));
+            let _ = ImageList_Destroy(Some(checks));
+        }
+        let _ = DestroyWindow(parent);
+        let _ = DeactivateActCtx(0, cookie);
+        ReleaseActCtx(ctx);
+    }
 }
 
 #[test]

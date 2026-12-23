@@ -275,6 +275,7 @@ fn a_load_turns_slow_after_a_second_and_is_told_once() {
     let mut l = Loading {
         name: "x".into(),
         parsing: r"\\h\x".into(),
+        reuse: true,
         since: Instant::now(),
         history: History::Push,
         said: false,

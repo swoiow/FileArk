@@ -1138,11 +1138,16 @@ unsafe fn open_startup_tabs(app: *mut App, args: &cli::Args) {
     ) && !saved.is_empty()
     {
         let active = (*app).session.active;
-        for name in saved {
-            // Restore never merges: the saved tabs are the user's state, duplicates included.
-            nav::new_tab_no_reuse(app, nav::Target::Name(name), false, None);
-        }
-        nav::switch_tab(app, active.min((*app).tabs.len() - 1));
+        let split = (*app).session.split;
+        let (saved, routes) = crate::tab_reuse::restore_plan(saved);
+        let actual = saved
+            .into_iter()
+            .map(|name| nav::open_tab(app, nav::Target::Name(name), false, None))
+            .collect::<Vec<_>>();
+        let resolve = |i: usize| routes.get(i).and_then(|&j| actual.get(j)).copied();
+        let active = resolve(active).unwrap_or(0);
+        (*app).session.split = split.and_then(resolve).filter(|&t| t != active);
+        nav::switch_tab(app, active);
         return nav::apply_search(app, args);
     }
     // The saved tabs are not reopened: dual pane still comes back (`dual::start`) on the tabs opened now, except in a
@@ -1401,6 +1406,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         }
         // Worker results: each message stands for one payload in a mailbox; the message itself carries none.
         WM_ENUM_DONE => {
+            // A canonical collision can close a tab or switch panes.
+            // Keep the mailbox payload until the outer dual handler returns.
+            if (*app).depth > 1 && dual::on(app).is_some() {
+                dual::defer(app, msg, wparam, lparam);
+                return LRESULT(0);
+            }
             if let Some(d) = nav::ENUM_DONE.take(hwnd)
                 && !jobs::closing()
             {
@@ -1586,6 +1597,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             match wparam.0 {
                 column_browser::TIMER => column_browser::on_timer(app),
                 column_browser::SCAN_TIMER => column_browser::on_scan_timer(app),
+                column_layout::TIMER => column_layout::on_timer(app),
                 TIMER_REFRESH => nav::refresh(app),
                 TIMER_CHANGE => {
                     // The other pane's folder too: a change there (a copy into it) shows without a tab switch.

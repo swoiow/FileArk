@@ -5,7 +5,28 @@ use super::*;
 pub(crate) const LIST_CHECK_SLOT_DIP: i32 = 16;
 pub(crate) const LIST_CHECK_GLYPH_DIP: i32 = 12;
 
+/// Small file images and Details text padding are geometry roles. The
+/// checkbox slot uses its actual attached image-list width separately.
+pub(crate) const SMALL_ICON_DIP: i32 = 16;
 pub(crate) const HEADER_PAD_DIP: i32 = 6;
+
+pub(crate) fn small_icon_px(dpi: u32) -> i32 {
+    DpiScale::new(dpi, 100).geometry_floor(SMALL_ICON_DIP).max(1)
+}
+
+pub(crate) fn details_text_pad_px(dpi: u32) -> i32 {
+    DpiScale::new(dpi, 100).geometry_floor(HEADER_PAD_DIP).max(2)
+}
+
+pub(crate) fn details_name_trailing_pad_px(dpi: u32) -> i32 {
+    details_text_pad_px(dpi) / 2
+}
+
+/// Name's reserved chrome before text when the native row is not yet
+/// measurable. Both icon and attached checkbox widths are physical pixels.
+pub(crate) fn details_name_lead_px(dpi: u32, icon: i32, check: i32, gap: i32) -> i32 {
+    DpiScale::new(dpi, 100).geometry_floor(HEADER_PAD_DIP) + icon.max(0) + check.max(0) + gap.max(0)
+}
 pub(crate) const HEADER_SORT_SLOT_DIP: i32 = 14;
 pub(crate) const HEADER_FILTER_SLOT_DIP: i32 = 20;
 pub(crate) const HEADER_FILTER_MIN_DIP: i32 = 48;

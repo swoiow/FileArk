@@ -588,7 +588,7 @@ impl Native {
         if n > 0 {
             // The native ListView adds one pixel to the image height, as
             // active Details does. Clamp defensive allocation dimensions.
-            let w = (16 * GetDpiForWindow(parent) as i32 / 96).clamp(16, 256);
+            let w = crate::layout::small_icon_px(GetDpiForWindow(parent)).min(256);
             let h = (row_height.saturating_sub(1)).clamp(w, 512);
             let requested = (w, h);
             if needs_padded_icons(

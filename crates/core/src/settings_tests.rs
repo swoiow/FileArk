@@ -212,7 +212,6 @@ fn save_then_load() {
         context_menu_view: true,
         context_menu_sort: false,
         terminal: TerminalKind::Bash,
-        tab_reuse: "focus".into(),
         diag_log: true,
         search_delay_ms: 400,
         hover_preview_ms: 1500,
@@ -326,14 +325,13 @@ fn missing_new_keys_take_defaults() {
         square.to_section().1.iter().any(|(k, v)| k == "corner_radius" && v == "0"),
         "a non-default radius is written"
     );
-    assert_eq!(p.tab_reuse, "off");
-    assert_eq!(
-        Profile::from_section("x", &[("tab_reuse".into(), "FOCUS".into())]).tab_reuse,
-        "focus"
-    );
-    assert_eq!(
-        Profile::from_section("x", &[("tab_reuse".into(), "junk".into())]).tab_reuse,
-        "off"
+    assert!(
+        !Profile::from_section("x", &[("tab_reuse".into(), "off".into())])
+            .to_section()
+            .1
+            .iter()
+            .any(|(k, _)| k == "tab_reuse"),
+        "retired preference must not control directory ownership"
     );
     assert!(!p.diag_log, "diagnostic streaming is opt-in");
     assert!(Profile::from_section("x", &[("diag_log".into(), "true".into())]).diag_log);
@@ -792,15 +790,13 @@ fn folder_options_persists_all_serialized_changes_once() {
     old.expand_to_folder = Some(true);
     let mut new = old.clone();
     new.density = "gallery".into();
-    new.tab_reuse = "focus".into();
     new.diag_log = true;
     new.show_folder_title = true;
     new.expand_to_folder = None;
     let changes: std::collections::BTreeMap<_, _> = new.changed_keys(&old).into_iter().collect();
-    assert_eq!(changes.len(), 5);
+    assert_eq!(changes.len(), 4);
     assert_eq!(changes["show_folder_title"], "true");
     assert_eq!(changes["density"], "gallery");
-    assert_eq!(changes["tab_reuse"], "focus");
     assert_eq!(changes["diag_log"], "true");
     assert_eq!(changes["expand_to_folder"], "");
     assert!(new.changed_keys(&new).is_empty());

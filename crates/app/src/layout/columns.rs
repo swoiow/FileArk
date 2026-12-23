@@ -14,6 +14,13 @@ pub(crate) enum ColumnId {
     Sha256,
 }
 
+impl ColumnId {
+    /// Automatic columns whose values must retain their measured readability floor.
+    pub(crate) fn protects_content(self) -> bool {
+        matches!(self, Self::Date | Self::Size | Self::Numeric)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct ColumnSpec {
     pub id: ColumnId,
@@ -60,20 +67,20 @@ pub(crate) fn column_spec(
         };
     }
     let f = effective_font(font_em);
-    let (min_em, max_em, weight, priority, non_eliding) = match id {
-        ColumnId::Name => (12., 42., 6, 4, false),
-        ColumnId::Path => (10., 42., 4, 4, false),
-        ColumnId::Type => (5., 20., 1, 1, false),
-        ColumnId::Date => (8., 22., 1, 2, true),
-        ColumnId::Size => (5., 10., 1, 3, true),
-        ColumnId::Numeric => (5., 14., 1, 3, true),
-        ColumnId::Other => (5., 24., 1, 1, false),
+    let (min_em, max_em, weight, priority) = match id {
+        ColumnId::Name => (12., 42., 6, 4),
+        ColumnId::Path => (10., 42., 4, 4),
+        ColumnId::Type => (5., 20., 1, 1),
+        ColumnId::Date => (8., 22., 1, 2),
+        ColumnId::Size => (5., 10., 1, 3),
+        ColumnId::Numeric => (5., 14., 1, 3),
+        ColumnId::Other => (5., 24., 1, 1),
         ColumnId::Sha256 => unreachable!("fixed-width contract above"),
     };
     let chrome = if id == ColumnId::Name { lead.max(0) } else { 0 };
     let nominal_min = (min_em * f).ceil() as i32 + chrome;
     let nominal_max = (max_em * f).ceil() as i32 + chrome;
-    let min = nominal_min.max(header).max(if non_eliding { body } else { 0 });
+    let min = nominal_min.max(header).max(if id.protects_content() { body } else { 0 });
     let max = nominal_max.max(min);
     ColumnSpec {
         id,
@@ -113,6 +120,18 @@ pub(crate) fn scale_column(spec: ColumnSpec, dpi: i32) -> ColumnSpec {
         max: px(spec.max),
         ..spec
     }
+}
+
+/// Extend the automatic floor with newly observed content. A manual width
+/// remains an explicit override applied by the adapter, not by this contract.
+pub(crate) fn protect_width(spec: &mut ColumnSpec, required: i32) -> bool {
+    if !spec.id.protects_content() || required <= spec.min {
+        return false;
+    }
+    spec.min = required;
+    spec.preferred = spec.preferred.max(required);
+    spec.max = spec.max.max(required);
+    true
 }
 
 /// A manual width is an explicit override, not a second automatic solver.
@@ -300,13 +319,19 @@ pub(crate) fn header_required_width(
 pub(crate) const BROWSER_DIVIDER_DIP: i32 = 6;
 
 /// Name-only hierarchy columns share one text-based width contract.
-// Renderer consumes these logical bounds; no screen-class breakpoints.
-pub(crate) fn browser_column_bounds(font_em: f32) -> (i32, i32, i32) {
-    let f = effective_font(font_em);
-    let chrome = 36.0; // small icon, state slot/padding/indent allowance
-    (
-        (12.0 * f + chrome).ceil().max(176.0) as i32,
-        (17.0 * f + chrome).ceil().max(176.0) as i32,
-        (22.0 * f + chrome).ceil().max(176.0) as i32,
-    )
+/// All lengths include measured row chrome and are physical pixels; a
+/// pitch includes its trailing inter-column separator.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct BrowserConstraints {
+    pub min: i32,
+    pub preferred: i32,
+    pub max: i32,
+    pub gap: i32,
+}
+
+impl BrowserConstraints {
+    /// Minimum card width for whole columns; no separator at the far edge.
+    pub(crate) fn minimum_width(self, columns: i32) -> i32 {
+        (self.min * columns - self.gap).max(0)
+    }
 }

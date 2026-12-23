@@ -678,9 +678,6 @@ pub struct Profile {
     pub context_menu_sort: bool,
     /// Terminal used for every Filebox Open terminal command.
     pub terminal: TerminalKind,
-    /// "off" or "focus": opening a folder that already has a tab focuses that tab instead of opening a
-    /// duplicate. Shell-namespace roots (This PC, Home, Desktop) merge either way.
-    pub tab_reuse: String,
     /// Stream boundary diagnostics to rexplorer-diag.log (the ring buffer records either way;
     /// see diag). Off by default; REXPLORER_DIAG=1 forces it for a live capture.
     pub diag_log: bool,
@@ -749,7 +746,6 @@ impl Profile {
             context_menu_view: false,
             context_menu_sort: false,
             terminal: TerminalKind::Auto,
-            tab_reuse: "off".into(),
             diag_log: false,
             search_delay_ms: 250,
             hover_preview_ms: 2000,
@@ -810,7 +806,6 @@ impl Profile {
                 self.context_menu_sort.to_string(),
             ),
             ("terminal".to_string(), self.terminal.key().to_string()),
-            ("tab_reuse".to_string(), self.tab_reuse.clone()),
             ("diag_log".to_string(), self.diag_log.to_string()),
             (
                 "search_delay_ms".to_string(),
@@ -936,14 +931,6 @@ impl Profile {
                     p.context_menu_sort = parse_bool(v).unwrap_or(p.context_menu_sort)
                 }
                 "terminal" => p.terminal = TerminalKind::parse(v),
-                "tab_reuse" => {
-                    p.tab_reuse = if v.trim().eq_ignore_ascii_case("focus") {
-                        "focus"
-                    } else {
-                        "off"
-                    }
-                    .into()
-                }
                 "diag_log" => p.diag_log = parse_bool(v).unwrap_or(p.diag_log),
                 "search_delay_ms" => p.search_delay_ms = v.parse().unwrap_or(p.search_delay_ms),
                 "hover_preview_ms" => {

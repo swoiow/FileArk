@@ -204,10 +204,18 @@ pub(super) unsafe fn draw(
         return false;
     }
     let checks = ui::file_check_slot(list) > 0;
-    // Probe the strip even unchecked (hover): the fill must cover it either
-    // way. Only a checked row treats a failed probe as fatal, since its
-    // glyph has nowhere else to come from.
-    let check = if checks {
+    // The native image list retains the same measured checkbox slot even
+    // when blank. LVIR_ICON is the icon slot after that reservation:
+    // never move its origin based on checkbox visibility. Probe the actual
+    // state hit region only when a glyph or non-surface fill must cover it,
+    // not for every newly owner-drawn ordinary icon.
+    let cover = visual.checked
+        || visual.hot
+        || visual.selected
+        || visual.focus
+        || visual.ring
+        || visual.fill != (*app).theme.surface;
+    let check = if checks && cover {
         let r = checkbox_rect(list, row, bounds, icon, visual.dpi);
         if visual.checked && r.is_none() {
             return false;

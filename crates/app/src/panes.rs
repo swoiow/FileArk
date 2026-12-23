@@ -510,6 +510,16 @@ pub(crate) unsafe fn measure_layout(
             a.active,
         )
     };
+    let hierarchy = if crate::column_browser::enabled(app) {
+        let gap = crate::list::name_gap_px(app, tab, m.dpi);
+        let chrome = crate::list::hierarchy_name_chrome_px(list, m.dpi, gap);
+        // Shared widths use the active row's icon/check/gap geometry. The
+        // read-only native columns have no checkbox and use the same small
+        // image size; they consequently inherit the same reading budget.
+        Some(crate::layout::browser_constraints(m, chrome))
+    } else {
+        None
+    };
     let grid_view = view.px() > 0;
     let task_min = if grid_view {
         let s = crate::layout::spacing(0, m.font_em, 0, density);
@@ -528,7 +538,7 @@ pub(crate) unsafe fn measure_layout(
         inspector,
         inspector_preferred: (preview_width > 0).then_some(preview_width),
         grid_view,
-        hierarchy_view: crate::column_browser::enabled(app),
+        hierarchy,
         task_min,
     }
 }
@@ -571,7 +581,7 @@ pub(crate) unsafe fn layout(
     if (*app).panes.layout_pending {
         return;
     }
-    let active_card = crate::column_browser::place(app, card, metrics);
+    let active_card = crate::column_browser::place(app, card, metrics, plan.hierarchy);
     if (*app).panes.layout_pending {
         return;
     }

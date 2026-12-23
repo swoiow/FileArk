@@ -670,6 +670,40 @@ Run-Check 'tabs' {
   else { @('FAIL', "alive=$alive title '$orig' -> '$t' count $c0 -> $c") }
 }
 
+Run-Check 'tabs-directory-identity' {
+  # Two directory owners: the system drive and This PC. Entering the drive
+  # from This PC must activate the existing owner and leave This PC available.
+  $shell = New-Object -ComObject Shell.Application
+  $root = $env:SystemDrive + '\'
+  $drive = $shell.NameSpace($root).Self.Name
+  $pc = $shell.NameSpace('shell:MyComputerFolder').Self.Name
+  if (-not (Launch 'shell:MyComputerFolder')) { return @('FAIL', 'no main window within 5 s') }
+  if (-not (Wait-Until { (Get-Title $script:main) -eq $pc -and (Get-Count $script:main) -gt 0 } 5000)) {
+    return @('FAIL', 'This PC did not settle')
+  }
+  Go-Address $root
+  if (-not (Wait-Until { (Get-Title $script:main) -eq $drive -and (Get-Count $script:main) -gt 0 } 5000)) {
+    return @('FAIL', 'system drive did not settle')
+  }
+  $second = Start-App 'shell:MyComputerFolder'
+  try {
+    if (-not $second.WaitForExit(5000)) { return @('FAIL', 'second launch did not forward') }
+    if (-not (Wait-Until { (Get-Title $script:main) -eq $pc -and (Get-Count $script:main) -gt 0 } 5000)) {
+      return @('FAIL', 'second This PC tab did not settle')
+    }
+    Go-Address $root
+    if (-not (Wait-Until { (Get-Title $script:main) -eq $drive } 5000)) {
+      return @('FAIL', 'navigation did not activate the drive owner')
+    }
+    $null = Send-Command 12
+    $kept = Wait-Until { (Get-Title $script:main) -eq $pc } 3000
+    $null = Send-Command 12
+    $cycled = Wait-Until { (Get-Title $script:main) -eq $drive } 3000
+    if ($kept -and $cycled) { @('PASS', 'This PC -> drive reused owner; two-tab cycle preserved both') }
+    else { @('FAIL', "This PC preserved=$kept drive cycle=$cycled") }
+  } finally { Stop-App $second }
+}
+
 Run-Check 'tabs-win-e-window' {
   # A launch that names no place (Win+E, the taskbar icon, Start) while a window is open: a tab there by default, a
   # window of its own with "Open Win+E in a new window". A folder named on the command line stays a tab either way.

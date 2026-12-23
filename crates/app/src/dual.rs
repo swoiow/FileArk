@@ -265,6 +265,13 @@ impl Drop for Enter {
             {
                 focus(app, side);
             }
+            if (*app).depth == 1
+                && let Some(d) = (*app).dual.as_deref_mut().filter(|d| !d.lent)
+            {
+                for (msg, w, l) in std::mem::take(&mut d.deferred) {
+                    let _ = PostMessageW(Some((*app).hwnd), msg, WPARAM(w), LPARAM(l));
+                }
+            }
             (*app).depth -= 1;
         }
     }
@@ -396,7 +403,7 @@ pub(crate) unsafe fn in_other(app: *mut App, t: usize, f: impl FnOnce(*mut App))
 // ---- on and off ----------------------------------------------------------------------------------
 
 /// At startup, after the first tabs: dual mode as the session left it, or with `REXPLORER_DUAL=1`. With the saved
-/// tabs reopened, the other pane gets its saved tab; otherwise the next tab, or a new one on the same place.
+/// tabs reopened, the other pane gets its saved tab; otherwise the next tab, or a distinct namespace place.
 pub(crate) unsafe fn start(app: *mut App) {
     let s = &(*app).session;
     let remembered = s.split.is_some();
@@ -480,7 +487,7 @@ unsafe fn turn_on_with(app: *mut App, other: Option<usize>) -> bool {
         Some(WPARAM((*app).font.0 as usize)),
         Some(LPARAM(1)),
     );
-    // The first tab after the active one; with a single tab, a new one on the same place.
+    // The first tab after the active one; with a single tab, a distinct namespace place.
     let (n, active) = ((*app).tabs.len(), (*app).active);
     let other = match other
         .filter(|&t| t < n && t != active)
@@ -488,14 +495,13 @@ unsafe fn turn_on_with(app: *mut App, other: Option<usize>) -> bool {
     {
         Some(t) => t,
         None => {
-            let target = nav::source(app).map_or_else(
-                || nav::Target::Name(nav::cur(app).name.clone()),
-                |s| s.location(),
-            );
-            // The partner must be its own tab: reuse would merge into the active
-            // one and leave both panes sharing a single tab's state.
-            nav::new_tab_no_reuse(app, target, false, None);
-            (*app).tabs.len() - 1
+            let Some(partner) = nav::open_split_partner(app) else {
+                return false;
+            };
+            if partner == (*app).active {
+                return false;
+            }
+            partner
         }
     };
     let Some(d) = (*app).dual.as_deref_mut() else {

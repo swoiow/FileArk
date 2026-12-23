@@ -581,11 +581,18 @@ fn name_marker(s: &State, i: usize) -> Option<String> {
 
 /// Place visible columns inside the existing solved workspace, before the
 /// sidebars/Inspector are raised. Returns the sole business list's rectangle.
-pub(crate) unsafe fn place(app: *mut App, card: RECT, metrics: crate::layout::Metrics) -> RECT {
+pub(crate) unsafe fn place(
+    app: *mut App,
+    card: RECT,
+    metrics: crate::layout::Metrics,
+    constraints: Option<crate::layout::BrowserConstraints>,
+) -> RECT {
     if (*app).column_browser.laying_out {
         return card;
     }
-    let Some((listing, path)) = current_location(app).filter(|_| ready(app)) else {
+    let Some(((listing, path), constraints)) =
+        current_location(app).filter(|_| ready(app)).zip(constraints)
+    else {
         (*app).column_browser.projected = None;
         crate::panes::cancel_column_drag(app);
         native::Native::hide(native_ptr(app));
@@ -603,7 +610,12 @@ pub(crate) unsafe fn place(app: *mut App, card: RECT, metrics: crate::layout::Me
         schedule(app);
         return card;
     }
-    let (min, pref, max, gap) = crate::layout::browser_constraints(metrics);
+    let crate::layout::BrowserConstraints {
+        min,
+        preferred: pref,
+        max,
+        gap,
+    } = constraints;
     let width = (card.right - card.left).max(0);
     let rtl = rexplorer_core::i18n::is_rtl();
     let (manual, frozen) = {

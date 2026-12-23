@@ -487,8 +487,6 @@ pub(crate) fn row_px(dpi: u32) -> i32 {
     measured_row_px(dpi, profile_density())
 }
 
-/// Small icon size in 96-DPI pixels.
-const SMALL: i32 = 16;
 /// What the list adds to its image height for a row, in pixels.
 const ROW_PAD: i32 = 1;
 
@@ -518,7 +516,7 @@ pub(crate) unsafe fn rebuild_tall_in(app: *mut App, p: &mut dual::PaneRef) {
     // list keeps the scale the process started with). The row holds a line of text, so its height follows the text
     // size.
     let dpi = GetDpiForWindow((*app).hwnd);
-    let w = SMALL * dpi as i32 / 96;
+    let w = crate::layout::small_icon_px(dpi);
     let h = (measured_row_px(dpi, pane_density(app, p.tab)) - ROW_PAD).max(w);
     let tall = ImageList_Create(w, h, ILC_COLOR32, 64, 64);
     let old = std::mem::replace(&mut p.views.tall, tall);
@@ -539,7 +537,7 @@ pub(crate) unsafe fn rebuild_tall_in(app: *mut App, p: &mut dual::PaneRef) {
 pub(crate) unsafe fn refresh_row_density(app: *mut App) {
     let lists = [Some((*app).list), dual::other_list(app)];
     let dpi = GetDpiForWindow((*app).hwnd);
-    let w = SMALL * dpi as i32 / 96;
+    let w = crate::layout::small_icon_px(dpi);
     for list in lists.into_iter().flatten() {
         let Some(mut p) = dual::pane_of(app, list) else {
             continue;
@@ -835,9 +833,11 @@ pub(crate) unsafe fn init(app: *mut App) {
     a.views.thumbs = Some(thumbs::start(a.hwnd, WM_THUMB_DONE));
     a.views.row_icons = Some(crate::row_icons::RowIcons::start(a.hwnd));
     if let Some(name) = a.theme.icon_theme.clone() {
-        let dpi = GetDpiForWindow(a.hwnd) as i32;
-        a.views.icon_theme =
-            load_icon_theme(&settings::dir().join("icons").join(name), 16 * dpi / 96);
+        let dpi = GetDpiForWindow(a.hwnd);
+        a.views.icon_theme = load_icon_theme(
+            &settings::dir().join("icons").join(name),
+            crate::layout::small_icon_px(dpi),
+        );
         if let Some(list) = a.views.icon_theme.as_ref().map(|t| t.list) {
             set_small_source(app, list);
         }

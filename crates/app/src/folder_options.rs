@@ -78,7 +78,6 @@ const ID_WIN_E_WINDOW: i32 = 141;
 const ID_EXPAND: i32 = 142;
 const ID_VERIFY: i32 = 143;
 const ID_CLOUD: i32 = 144;
-const ID_TAB_REUSE: i32 = 145;
 const ID_DIAG: i32 = 146;
 const ID_DENSITY_COMPACT: i32 = 147;
 const ID_DENSITY_BALANCED: i32 = 148;
@@ -189,7 +188,6 @@ const CTLS: &[Ctl] = &[
     c(GENERAL, Kind::Combo, ID_START, "", 0),
     c(GENERAL, Kind::Check, ID_RESTORE_TABS, "fo.restore_tabs", 0),
     c(GENERAL, Kind::Check, ID_WIN_E_WINDOW, "fo.win_e_window", 0),
-    c(GENERAL, Kind::Check, ID_TAB_REUSE, "fo.tab_reuse", 0),
     c(GENERAL, Kind::Header, -1, "fo.terminal_section", 0),
     c(GENERAL, Kind::Label, -1, "fo.terminal", 0),
     c(GENERAL, Kind::Combo, ID_TERMINAL, "", 0),
@@ -1240,7 +1238,6 @@ unsafe fn load(st: &mut State, p: &Profile, page: Option<usize>) {
         (ID_TIPS, p.item_tips),
         (ID_VERIFY, p.verify_copies),
         (ID_EXPAND, expand_to_folder(p)),
-        (ID_TAB_REUSE, p.tab_reuse == "focus"),
         (ID_DIAG, p.diag_log),
         (
             ID_DENSITY_COMPACT,
@@ -1361,11 +1358,6 @@ unsafe fn profile_of(st: &State, base: &Profile) -> Profile {
             6
         } else {
             3
-        },
-        tab_reuse: if get_on(st, ID_TAB_REUSE) {
-            "focus".to_string()
-        } else {
-            "off".to_string()
         },
         diag_log: get_on(st, ID_DIAG),
         full_path_title: get_on(st, ID_FULL_PATH),

@@ -13,7 +13,7 @@ fn input(width: i32) -> Input {
         inspector: false,
         inspector_preferred: None,
         grid_view: false,
-        hierarchy_view: false,
+        hierarchy_min: None,
         task_min: None,
     }
 }
@@ -366,7 +366,7 @@ fn two_navigation_regions_stack_when_the_drawer_cannot_fit_both_minima() {
         inspector: false,
         inspector_preferred: None,
         grid_view: false,
-        hierarchy_view: false,
+        hierarchy_min: None,
         task_min: None,
     };
     let small = solve(&input);
@@ -384,16 +384,89 @@ fn two_navigation_regions_stack_when_the_drawer_cannot_fit_both_minima() {
 #[test]
 fn hierarchy_reserves_columns_before_docking_auxiliaries() {
     let mut i = input(790);
-    i.hierarchy_view = true;
+    let m = Metrics {
+        dpi: 96,
+        font_em: i.font_em,
+        line_px: 18,
+    };
+    let chrome = details_name_lead_px(
+        m.dpi,
+        small_icon_px(m.dpi),
+        LIST_CHECK_SLOT_DIP,
+        row_icon_gap_px(m.font_em, i.density, m.dpi),
+    ) + details_name_trailing_pad_px(m.dpi);
+    let bounds = browser_constraints(m, chrome);
+    i.hierarchy_min = Some([bounds.minimum_width(2), bounds.minimum_width(3)]);
     i.inspector = true;
-    let (min, _, _) = browser_column_bounds(i.font_em);
     let medium = solve(&i);
     assert_eq!(medium.inspector.mode, RegionMode::Overlay);
-    assert!(medium.main.w >= 2 * min + 2 * medium.spacing.content_pad);
+    assert!(medium.main.w >= bounds.minimum_width(2) + 2 * medium.spacing.content_pad);
     i.width = 1500;
     let large = solve(&i);
     assert_eq!(large.inspector.mode, RegionMode::Dock);
-    assert!(large.main.w >= 3 * min + 2 * large.spacing.content_pad);
+    assert!(large.main.w >= bounds.minimum_width(3) + 2 * large.spacing.content_pad);
+}
+
+#[test]
+fn browser_chrome_accounts_for_real_slots_at_each_scale() {
+    for dpi in [96, 120, 144, 168, 192] {
+        let metrics = Metrics {
+            dpi,
+            font_em: 13.0,
+            line_px: 18,
+        };
+        let scale = DpiScale::new(dpi, 150);
+        let gap = row_icon_gap_px(metrics.font_em, Density::Compact, dpi);
+        let icon = small_icon_px(dpi);
+        let check = DpiScale::new(scale.text_dpi(), 100).geometry_floor(LIST_CHECK_SLOT_DIP);
+        let chrome = details_name_lead_px(dpi, icon, 0, gap) + details_name_trailing_pad_px(dpi);
+        let no_checks = browser_constraints(metrics, chrome);
+        let checked = browser_constraints(metrics, chrome + check);
+        assert_eq!(checked.min - no_checks.min, check);
+        assert_eq!(checked.preferred - no_checks.preferred, check);
+        assert_eq!(checked.max - no_checks.max, check);
+        assert_eq!(no_checks.gap, scale.geometry_round(BROWSER_DIVIDER_DIP));
+        assert_eq!(
+            no_checks.min - no_checks.gap - chrome,
+            scale.geometry_floor(156) + i32::from((156 * dpi) % 96 != 0)
+        );
+        let roomy = browser_constraints(
+            metrics,
+            chrome + row_icon_gap_px(metrics.font_em, Density::Roomy, dpi) - gap,
+        );
+        assert!(roomy.min > no_checks.min);
+    }
+}
+
+#[test]
+fn window_reserves_the_same_measured_hierarchy_minimum_at_fractional_dpi() {
+    for dpi in [96, 120, 144, 168, 192] {
+        for width in 300..2400 {
+            let mut input = window_input(width, 900, dpi);
+            let m = input.metrics;
+            let chrome = details_name_lead_px(
+                dpi,
+                small_icon_px(dpi),
+                m.px(24),
+                row_icon_gap_px(m.font_em, input.workspace.density, dpi),
+            ) + details_name_trailing_pad_px(dpi);
+            let bounds = browser_constraints(m, chrome);
+            input.workspace.hierarchy = Some(bounds);
+            let plan = window_plan(&input).workspace;
+            assert_eq!(plan.hierarchy, Some(bounds));
+            if plan.inspector_mode == RegionMode::Dock {
+                assert!(
+                    plan.card.w >= bounds.minimum_width(3),
+                    "DPI {dpi}, width {width}, {plan:?}"
+                );
+            } else if plan.left_mode == RegionMode::Dock {
+                assert!(
+                    plan.card.w >= bounds.minimum_width(2),
+                    "DPI {dpi}, width {width}, {plan:?}"
+                );
+            }
+        }
+    }
 }
 
 fn window_input(w: i32, h: i32, dpi: u32) -> WindowInput {
@@ -409,7 +482,7 @@ fn window_input(w: i32, h: i32, dpi: u32) -> WindowInput {
         inspector: true,
         inspector_preferred: None,
         grid_view: false,
-        hierarchy_view: false,
+        hierarchy: None,
         task_min: None,
     };
     WindowInput {
@@ -630,4 +703,33 @@ fn context_menu_bitmap_spacing_uses_raw_dpi_and_measured_menu_lines() {
     }
     assert_eq!(menu_bitmap_geometry(120, 44, true).height, 52);
     assert_eq!(menu_bitmap_geometry(96, i32::MAX, true).height, 70);
+}
+
+#[test]
+fn observation_extends_protected_floor_beyond_sample_and_nominal_max() {
+    for id in [ColumnId::Size, ColumnId::Date, ColumnId::Numeric] {
+        let mut spec = column_spec(id, 13.0, 70, 85, 0);
+        let observed = spec.max + 31;
+        assert!(protect_width(&mut spec, observed));
+        assert_eq!([spec.min, spec.preferred, spec.max], [observed; 3]);
+        assert!(!protect_width(&mut spec, 10));
+        assert_eq!(solve_column_widths(&[spec], 30), [observed]);
+        assert_eq!(solve_column_widths(&[fixed_column(spec, 80)], 1000), [80]);
+    }
+}
+
+#[test]
+fn observation_cannot_expand_eliding_columns_or_fixed_hash_width() {
+    for id in [
+        ColumnId::Name,
+        ColumnId::Path,
+        ColumnId::Type,
+        ColumnId::Other,
+        ColumnId::Sha256,
+    ] {
+        let mut spec = column_spec(id, 13.0, 80, 100, 20);
+        let original = spec;
+        assert!(!protect_width(&mut spec, 2000));
+        assert_eq!(spec, original);
+    }
 }

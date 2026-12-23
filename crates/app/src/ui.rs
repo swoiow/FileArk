@@ -922,7 +922,7 @@ unsafe fn layout_once(app: *mut App) {
     // The first Details sizing pass can establish a current column measurement.
     // Re-solve once with that real task floor rather than keeping the initial
     // fallback until the user resizes again.
-    if current(app) && !workspace.hierarchy_view && (*app).views.view == views::View::Details {
+    if current(app) && workspace.hierarchy.is_none() && (*app).views.view == views::View::Details {
         let measured =
             crate::column_layout::cached_task_min(app, (*app).list, (*app).active, metrics);
         if current(app) && measured.is_some() && measured != workspace.task_min {

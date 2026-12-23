@@ -440,11 +440,8 @@ impl Source {
 
     pub fn columns(&self) -> Vec<Column> {
         match self {
-            Source::Shell(l) => l
-                .columns
-                .iter()
-                .map(|c| col(c.index, &c.title, c.width_chars, c.right_align))
-                .collect(),
+            // Preserve Shell's semantic date/integer type for width protection.
+            Source::Shell(l) => l.columns.clone(),
             Source::Archive(_) | Source::Sftp(_) => {
                 vec![
                     col(0, tr("col.name"), 40, false),

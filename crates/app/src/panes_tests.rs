@@ -17,7 +17,7 @@ fn regions_come_from_the_solver_not_a_local_share() {
             inspector,
             inspector_preferred: Some(360),
             grid_view: false,
-            hierarchy_view: false,
+            hierarchy_min: None,
             task_min: None,
         })
     };

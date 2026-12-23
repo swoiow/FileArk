@@ -82,8 +82,9 @@ pub(crate) struct Input {
     pub inspector: bool,
     pub inspector_preferred: Option<i32>,
     pub grid_view: bool,
-    /// Name-only hierarchy workspace: preserve adjacent columns before docked auxiliaries.
-    pub hierarchy_view: bool,
+    /// Hierarchy's measured two/three-column card minima in DIP. Preserve
+    /// adjacent columns before docking auxiliaries.
+    pub hierarchy_min: Option<[i32; 2]>,
     /// Minimum task content from measured live columns or the actual icon size.
     /// None means there is no current measurement: use the semantic fallback.
     pub task_min: Option<i32>,
@@ -133,13 +134,9 @@ pub(crate) fn solve(input: &Input) -> Solution {
                 + 2.0 * s.outer_x as f32,
         )
         .ceil() as i32;
-    let (main_min, with_inspector_min) = if input.hierarchy_view {
-        let (column_min, _, _) = browser_column_bounds(f);
+    let (main_min, with_inspector_min) = if let Some([two, three]) = input.hierarchy_min {
         let pad = 2 * s.content_pad;
-        (
-            2 * column_min + pad + BROWSER_DIVIDER_DIP,
-            3 * column_min + pad + 2 * BROWSER_DIVIDER_DIP,
-        )
+        (two + pad, three + pad)
     } else {
         (main_min, main_min)
     };

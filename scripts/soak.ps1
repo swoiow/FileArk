@@ -79,7 +79,7 @@ $Docs = Join-Path $Root 'docs'; $Pics = Join-Path $Root 'pics'; $Work = Join-Pat
 foreach ($d in $Docs, $Pics, $Work, "$Root\appdata\rexplorer", "$Root\local", "$Root\install") { New-Item -ItemType Directory -Path $d -Force | Out-Null }
 # The current caption is the folder name alone by default. A dedicated
 # scratch profile enables a full path and a stable preview/tab baseline.
-Set-Content -LiteralPath "$Root\appdata\rexplorer\settings.ini" -Encoding Ascii -Value "[general]`r`nprofile=default`r`nlanguage=en`r`n[profile default]`r`nfull_path_title=true`r`nshow_preview=false`r`ntab_reuse=off`r`n"
+Set-Content -LiteralPath "$Root\appdata\rexplorer\settings.ini" -Encoding Ascii -Value "[general]`r`nprofile=default`r`nlanguage=en`r`n[profile default]`r`nfull_path_title=true`r`nshow_preview=false`r`n"
 for ($i = 0; $i -lt 200; $i++) { [IO.File]::WriteAllText((Join-Path $Docs ('file{0:D3}.txt' -f $i)), "soak line $i") }
 # Pictures, so the thumbnails view has thumbnails to make.
 for ($i = 0; $i -lt 40; $i++) {

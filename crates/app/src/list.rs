@@ -479,6 +479,12 @@ pub(crate) unsafe fn refresh_cut(app: *mut App) {
     }
 }
 
+/// Both image IDs occupy exactly the same native state slot. The first is
+/// transparent, the second is visible; both are nonzero state-image IDs.
+fn file_state_mask(selected: bool) -> u32 {
+    (if selected { 2 } else { 1 }) << 12
+}
+
 unsafe fn fill_dispinfo(app: *mut App, p: &mut dual::PaneRef, item: &mut LVITEMW) {
     let i = item.iItem as usize;
     if item.mask.contains(LVIF_STATE)
@@ -503,7 +509,7 @@ unsafe fn fill_dispinfo(app: *mut App, p: &mut dual::PaneRef, item: &mut LVITEMW
         )
         .0 != 0;
         item.state = LIST_VIEW_ITEM_STATE_FLAGS(
-            (item.state.0 & !LVIS_STATEIMAGEMASK.0) | (if selected { 2 } else { 1 }) << 12,
+            (item.state.0 & !LVIS_STATEIMAGEMASK.0) | file_state_mask(selected),
         );
     }
     let icon_view = p.views.view.px() > 0;
@@ -3638,9 +3644,17 @@ fn owner_draw_result(drawn: bool) -> u32 {
     }
 }
 
-/// One row painter owns both ordinary and highlighted horizontal file rows,
-/// so their name geometry cannot jump between states. Other views retain
-/// native ordinary painting; failed preflight always leaves it native.
+/// Both states of a row or vertical icon grid use the same content projection.
+/// Native ordinary grid painting and custom selected painting do not agree
+/// on the icon origin once a state image slot is attached. Tiles/Content
+/// retain their specialized native ordinary painting.
+fn owns_row_content(view: views::View, interaction: bool) -> bool {
+    view.horizontal_name() || view.is_grid() || interaction
+}
+
+/// The native control retains layout, selection and hit testing; Filebox
+/// projects measured icon and label slots with one painter. Only failed
+/// geometry preflight leaves native painting in charge.
 unsafe fn draw_item(app: *mut App, p: &mut dual::PaneRef, cd: &mut NMLVCUSTOMDRAW) -> u32 {
     // A group's stages carry its id in dwItemSpec, not a row.
     if cd.dwItemType == LVCDI_GROUP {
@@ -3705,15 +3719,9 @@ unsafe fn draw_item(app: *mut App, p: &mut dual::PaneRef, cd: &mut NMLVCUSTOMDRA
             p.view.dim_row = dim.then_some(i);
             let native_highlight =
                 cd.nmcd.uItemState.0 & (CDIS_SELECTED.0 | CDIS_HOT.0 | CDIS_FOCUS.0) != 0;
-            let horizontal_name = p.views.view.horizontal_name();
-            if horizontal_name
-                || selected
-                || hot
-                || focus
-                || ring
-                || tint.is_some()
-                || native_highlight
-            {
+            let interaction =
+                selected || hot || focus || ring || tint.is_some() || native_highlight;
+            if owns_row_content(p.views.view, interaction) {
                 // nmcd.rc is the item's rect; asking the list for it here (LVM_GETITEMRECT) stops it drawing the item.
                 let r = cd.nmcd.rc;
                 let mut client = RECT::default();
@@ -3759,7 +3767,7 @@ unsafe fn draw_item(app: *mut App, p: &mut dual::PaneRef, cd: &mut NMLVCUSTOMDRA
                 };
                 return owner_draw_result(drawn);
             }
-            // Ordinary card/grid rows retain native content and specialized
+            // Ordinary Tiles/Content rows retain native content and specialized
             // postpaint for storage gauges.
             SEL_ROW.set(selected.then_some((list.0 as isize, i)));
             let ink = if dim { t.secondary_text } else { t.text };
@@ -3876,13 +3884,17 @@ fn small_image_width(list: HWND, dpi: i32) -> i32 {
             return w;
         }
     }
-    16 * dpi / 96
+    crate::layout::small_icon_px(dpi.max(1) as u32)
 }
 
 /// Name header and column measurements consume the same image + gap
 /// projection as the Details painter; only an empty listing needs a fallback.
 pub(crate) unsafe fn name_offset(list: HWND, dpi: i32, gap_px: i32) -> i32 {
     let width = small_image_width(list, dpi);
+    name_offset_with_width(list, dpi, gap_px, width)
+}
+
+unsafe fn name_offset_with_width(list: HWND, dpi: i32, gap_px: i32, width: i32) -> i32 {
     if SendMessageW(list, LVM_GETITEMCOUNT, None, None).0 > 0
         && let Some(icon) = row_render_details::sub_rect(list, 0, LVIR_ICON)
         && icon.right > icon.left
@@ -3896,7 +3908,18 @@ pub(crate) unsafe fn name_offset(list: HWND, dpi: i32, gap_px: i32) -> i32 {
     }
     // No row to measure yet: reserve the normal native small-image slot,
     // checkbox slot and the semantic gap, not another hard-coded 4 px gap.
-    crate::layout::HEADER_PAD_DIP * dpi / 96 + width + ui::file_check_slot(list) + gap_px
+    crate::layout::details_name_lead_px(dpi.max(1) as u32, width, ui::file_check_slot(list), gap_px)
+}
+
+/// Read-only hierarchy columns have the same small-image token but no
+/// attached checkbox. For all columns take the active list's measured name
+/// lead, never smaller than the stable slot/padding reserve (empty list,
+/// narrow client, or image geometry not yet settled).
+pub(crate) unsafe fn hierarchy_name_chrome_px(list: HWND, dpi: u32, gap: i32) -> i32 {
+    let width = small_image_width(list, dpi as i32).max(crate::layout::small_icon_px(dpi));
+    let floor = crate::layout::details_name_lead_px(dpi, width, ui::file_check_slot(list), gap);
+    name_offset_with_width(list, dpi as i32, gap, width).max(floor)
+        + crate::layout::details_name_trailing_pad_px(dpi)
 }
 
 /// A search row's Folder cell: the whole path when it fits, else its deepest whole folders after "…\\", the root in

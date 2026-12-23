@@ -26,7 +26,6 @@ use windows::Win32::UI::Shell::{
     SHParseDisplayName,
     SIGDN,
     SIGDN_DESKTOPABSOLUTEPARSING,
-    SIGDN_FILESYSPATH,
     SIGDN_NORMALDISPLAY,
 };
 use windows::core::Interface;
@@ -651,6 +650,8 @@ impl Tab {
 pub(crate) struct Loading {
     pub name: String,
     pub parsing: String,
+    /// Pending directory, not a kept search.
+    reuse: bool,
     since: Instant,
     history: History,
     /// A screen reader was told the load is slow (`present_loading`).
@@ -741,6 +742,29 @@ unsafe fn navigate_with_pick(
         let tabs = &(*app).tabs;
         tabs.get(t)?.latest.clone()
     };
+    let before = identity.load(Ordering::Relaxed);
+    // New-tab creation checks ownership before allocating. Existing focused
+    // navigation checks it before changing either tab's state.
+    if history == History::Push
+        && t == (*app).active
+        && !crate::dual::lent(app)
+        && (&(*app).tabs)[t].source.is_some()
+    {
+        let owner = reuse_target(app, &target);
+        let now = find_tab((*app).tabs.iter().map(|tab| &tab.latest), &identity)?;
+        if identity.load(Ordering::Relaxed) != before || now != (*app).active {
+            return None;
+        }
+        if let Some(owner) = owner {
+            let selected = promotion.flatten().into_iter().collect();
+            if owner.tab != now && stoppable(cur(app)) {
+                cancel_load(app);
+            }
+            focus_existing(app, owner, true, selected);
+            return None;
+        }
+    }
+    let t = find_tab((*app).tabs.iter().map(|tab| &tab.latest), &identity)?;
     if t == (*app).active {
         flush_columns(app);
     }
@@ -775,6 +799,8 @@ unsafe fn navigate_with_pick(
         (&mut (*app).tabs)[t].loading = Some(Loading {
             name: name.clone(),
             parsing: parsing.clone(),
+            reuse: !matches!(target, Target::Search(..))
+                && archive_view::split_archive_path(&parsing).is_none(),
             since: Instant::now(),
             history,
             said: false,
@@ -1448,6 +1474,41 @@ impl Drop for ColumnTransitionGuard {
     }
 }
 
+/// A canonical collision never installs the duplicate listing. Restore the
+/// original context (or remove the still-empty tab) and activate the owner
+/// only if the discarded request was focused.
+unsafe fn redirect_duplicate(app: *mut App, t: usize, owner: ReuseOwner) {
+    let active = t == (*app).active;
+    let (selected, search, existing) = {
+        let tab = &mut (&mut (*app).tabs)[t];
+        let mut selected = std::mem::take(&mut tab.select_after);
+        if let Some((_, Some(pick))) = tab.column_pick.take() {
+            selected.push(pick);
+        }
+        (selected, tab.search_after.take(), tab.source.is_some())
+    };
+    if existing {
+        if active {
+            cancel_load(app);
+        } else if !crate::dual::in_other(app, t, |app| cancel_load(app)) {
+            retire_load(app, t);
+        }
+    } else {
+        close_tab(app, t);
+    }
+    note_loading(app);
+    if let Some(owner) = focus_existing(app, owner, active, selected)
+        && let Some(query) = search
+    {
+        let tab = &mut (&mut (*app).tabs)[owner];
+        if active && owner == (*app).active && tab.pending == 0 {
+            source::start_search(app, owner, &query, true);
+        } else {
+            tab.search_after = Some(query);
+        }
+    }
+}
+
 pub(crate) unsafe fn on_enum_done(app: *mut App, done: Box<EnumDone>) {
     let _op = crate::watchdog::op("show a loaded folder (nav::on_enum_done)");
     let Some(mut t) = (*app).tabs.iter().position(|x| x.pending == done.generation) else {
@@ -1457,6 +1518,27 @@ pub(crate) unsafe fn on_enum_done(app: *mut App, done: Box<EnumDone>) {
         );
         return;
     };
+    // Typed aliases may only become equal once the worker resolves their
+    // canonical Shell identity. Reject a second listing before binding it or
+    // lending the UI to the other pane. Only ordinary folder sources merge.
+    if done.history != History::Refresh
+        && !crate::dual::lent(app)
+        && let Ok(loaded) = &done.result
+        && let WireSource::Shell(l) = &loaded.source
+        && let Some(owner) = directory_owner(
+            app,
+            &l.folder.parsing_name,
+            Some(&l.folder.pidl),
+            Some(t),
+            false,
+        )
+    {
+        let Some(t) = (*app).tabs.iter().position(|x| x.pending == done.generation) else {
+            return;
+        };
+        redirect_duplicate(app, t, owner);
+        return;
+    }
     // The other pane's tab lands in its own list, as the focused one's does.
     let mut done = Some(done);
     if crate::dual::in_other(app, t, |app| {
@@ -1479,7 +1561,8 @@ pub(crate) unsafe fn on_enum_done(app: *mut App, done: Box<EnumDone>) {
         navigate(app, t, Target::Name(place), History::Push, false);
         return;
     }
-    let was_loading = (&mut (*app).tabs)[t].loading.take().is_some();
+    let loading = (&mut (*app).tabs)[t].loading.take();
+    let was_loading = loading.is_some();
     let hwnd = (*app).hwnd;
     let list = (*app).list;
     // Only now, on the accepting UI apartment, bind the folder again.
@@ -1596,6 +1679,33 @@ pub(crate) unsafe fn on_enum_done(app: *mut App, done: Box<EnumDone>) {
         return;
     };
     t = now;
+
+    if done.history != History::Refresh
+        && !crate::dual::lent(app)
+        && let Source::Shell(l) = &loaded.source
+        && let Some(owner) = directory_owner(
+            app,
+            &l.folder.parsing_name,
+            Some(&l.folder.pidl),
+            Some(t),
+            false,
+        )
+    {
+        if column_transition_guard.identity.load(Ordering::Relaxed) != done.generation {
+            return;
+        }
+        let Some(t) = find_tab(
+            (*app).tabs.iter().map(|x| &x.latest),
+            &column_transition_guard.identity,
+        ) else {
+            return;
+        };
+        let tab = &mut (&mut (*app).tabs)[t];
+        tab.loading = loading;
+        tab.column_pick = column_pick.map(|pick| (done.generation, pick));
+        redirect_duplicate(app, t, owner);
+        return;
+    }
 
     // A passive pick is an exact path, not the ordinary external-selection
     // case-insensitive fallback. Validate against the newly loaded, locally
@@ -3186,10 +3296,9 @@ pub(crate) unsafe fn stop_loading(app: *mut App) -> bool {
 
 /// Drops the active tab's load in flight and shows the place it was leaving again, as a failed load does. A Back or
 /// Forward given up puts its history entries back.
-unsafe fn cancel_load(app: *mut App) {
+unsafe fn retire_load(app: *mut App, t: usize) {
     (*app).generation += 1;
-    let t = (*app).active;
-    let tab = cur(app);
+    let tab = &mut (&mut (*app).tabs)[t];
     // The worker gives up (before it asks for a sign-in), and a result that still arrives no longer matches the tab.
     tab.pending = 0;
     tab.column_pick = None;
@@ -3213,10 +3322,14 @@ unsafe fn cancel_load(app: *mut App) {
         );
     }
     note_loading(app);
-    let tab = cur(app);
+    let tab = &(&(*app).tabs)[t];
     if let Some(s) = &tab.source {
         tabs::set_title((*app).strip, t, &crate::connect::redact(&s.title()));
     }
+}
+
+unsafe fn cancel_load(app: *mut App) {
+    retire_load(app, (*app).active);
     save_view_state(app);
     let tab = cur(app);
     let (top, selected) = (tab.top, std::mem::take(&mut tab.selected));
@@ -3259,6 +3372,27 @@ pub(crate) unsafe fn jump(app: *mut App, back: bool, steps: usize) {
         let kept = tab.kept.remove(k);
         return restore_search(app, kept, back);
     }
+    // Focusing an existing owner does not consume the originating
+    // tab's history or transplant it into that owner.
+    if let Some(owner) = reuse_target(app, &target).filter(|owner| owner.tab != (*app).active) {
+        let tab = cur(app);
+        let skipped = std::mem::take(&mut tab.skipped);
+        put_back(
+            if back {
+                &mut tab.back
+            } else {
+                &mut tab.forward
+            },
+            (target, label),
+            skipped,
+        );
+        if stoppable(cur(app)) {
+            cancel_load(app);
+        }
+        focus_existing(app, owner, true, Vec::new());
+        return;
+    }
+    let identity = cur(app).latest.clone();
     go(
         app,
         target.clone(),
@@ -3268,7 +3402,9 @@ pub(crate) unsafe fn jump(app: *mut App, back: bool, steps: usize) {
             History::Forward
         },
     );
-    if let Some(l) = &mut cur(app).loading {
+    if let Some(t) = find_tab((*app).tabs.iter().map(|tab| &tab.latest), &identity)
+        && let Some(l) = &mut (&mut (*app).tabs)[t].loading
+    {
         l.step = Some((target, label));
     }
 }
@@ -3429,10 +3565,48 @@ pub(crate) unsafe fn go_up(app: *mut App) {
 
 // ---- tabs ---------------------------------------------------------------------------------------
 
-/// The existing tab `target` reuses, if any. Identity prefers the shell's own answer —
-/// PIDL sameness, then the file-system path from `SHGetNameFromIDList` — and falls back
-/// to canonical-name comparison as a fast path. Search targets never reuse.
-unsafe fn reuse_target(app: *mut App, target: &Target) -> Option<usize> {
+/// Directory ownership lasts until navigation away commits. A request for
+/// that folder returns to its existing source instead of duplicating it.
+struct ReuseOwner {
+    id: Arc<AtomicU64>,
+    generation: u64,
+    tab: usize,
+    return_to_source: bool,
+}
+
+unsafe fn directory_owner(
+    app: *mut App,
+    name: &str,
+    pidl: Option<&Pidl>,
+    exclude: Option<usize>,
+    pending: bool,
+) -> Option<ReuseOwner> {
+    let tabs = &(*app).tabs;
+    let same = |folder: &ShellFolder| {
+        pidl.is_some_and(|want| ILIsEqual(want.as_ptr(), folder.pidl.as_ptr()).as_bool())
+            || crate::tab_reuse::same_directory(name, &folder.parsing_name)
+    };
+    let claims = tabs.iter().map(|tab| crate::tab_reuse::Claim {
+        current: matches!(&tab.source, Some(Source::Shell(l)) if same(&l.folder)),
+        pending: pending
+            && tab
+                .loading
+                .as_ref()
+                .is_some_and(|l| l.reuse && crate::tab_reuse::same_directory(name, &l.parsing)),
+        departing: tab.loading.is_some(),
+    });
+    let (tab, return_to_source) = crate::tab_reuse::choose_owner(claims, exclude)?;
+    Some(ReuseOwner {
+        id: tabs[tab].latest.clone(),
+        generation: tabs[tab].latest.load(Ordering::Relaxed),
+        tab,
+        return_to_source,
+    })
+}
+
+/// No synchronous path resolution or filesystem probe for typed paths.
+/// Canonical identity from the worker is checked again before installation.
+unsafe fn reuse_target(app: *mut App, target: &Target) -> Option<ReuseOwner> {
     let (name, pidl) = match target {
         Target::Name(n) => (n.clone(), None),
         Target::Pidl(p) => {
@@ -3443,95 +3617,97 @@ unsafe fn reuse_target(app: *mut App, target: &Target) -> Option<usize> {
         }
         Target::Search(..) => return None,
     };
-    if name.is_empty() || !crate::tab_reuse::should_merge(&name, &(*app).profile.tab_reuse) {
-        return None;
-    }
-    let fs_path = pidl.and_then(|p| {
-        SHGetNameFromIDList(p.as_ptr(), SIGDN_FILESYSPATH)
-            .ok()
-            .map(|s| rexplorer_core::com::take_cotaskmem_string(s))
-    });
-    (*app).tabs.iter().position(|tab| {
-        // Only a plain folder tab is the same place: a Search/Usage/archive tab
-        // whose root happens to match is a different working context.
-        if !matches!(tab.source, Some(Source::Shell(_))) {
-            return false;
-        }
-        // A tab mid-navigation still shows its old place; matching it would
-        // reuse a destination it is already leaving.
-        if tab.pending != 0 || tab.loading.is_some() {
-            return false;
-        }
-        let shell_pidl = match &tab.source {
-            Some(Source::Shell(l)) => Some(&l.folder.pidl),
-            _ => None,
-        };
-        if let (Some(want), Some(have)) = (pidl, shell_pidl)
-            && ILIsEqual(want.as_ptr(), have.as_ptr()).as_bool()
-        {
-            return true;
-        }
-        if let Some(fs) = &fs_path
-            && !fs.is_empty()
-            && tab.source.as_ref().is_some_and(|s| s.parsing_name().eq_ignore_ascii_case(fs))
-        {
-            return true;
-        }
-        // String identity only for namespace roots, whose parsing names are
-        // canonical. Ordinary folders match by PIDL / filesystem path above:
-        // a case-folded string compare would merge case-sensitive twins.
-        crate::tab_reuse::is_namespace_root(&name)
-            && (crate::tab_reuse::find_match(&name, [tab.name.as_str()]).is_some()
-                || tab.source.as_ref().is_some_and(|s| {
-                    crate::tab_reuse::find_match(&name, [s.parsing_name().as_str()]).is_some()
-                }))
-    })
+    directory_owner(app, &name, pidl, None, true)
 }
 
-/// Adds a tab loading `target`, or focuses the tab already showing it when reuse applies
-/// (`tab_reuse`): namespace roots merge by default, ordinary folders only on opt-in.
-/// The first tab is always active.
+/// No new enumeration merely because an already open tab was requested.
+unsafe fn focus_existing(
+    app: *mut App,
+    owner: ReuseOwner,
+    activate: bool,
+    selected: Vec<String>,
+) -> Option<usize> {
+    let t = find_tab((*app).tabs.iter().map(|tab| &tab.latest), &owner.id)?;
+    if owner.id.load(Ordering::Relaxed) != owner.generation {
+        return None;
+    }
+    if owner.return_to_source && (&(*app).tabs)[t].loading.is_some() {
+        if t == (*app).active {
+            cancel_load(app);
+        } else if !crate::dual::in_other(app, t, |app| cancel_load(app)) {
+            retire_load(app, t);
+        }
+    }
+    let t = find_tab((*app).tabs.iter().map(|tab| &tab.latest), &owner.id)?;
+    let mut ready_selection = Vec::new();
+    if !selected.is_empty() {
+        let tab = &mut (&mut (*app).tabs)[t];
+        if tab.pending != 0 || tab.loading.is_some() {
+            tab.select_after.extend(selected);
+        } else if activate {
+            ready_selection = selected;
+        } else {
+            tab.selected = selected;
+        }
+    }
+    if activate && t != (*app).active {
+        switch_tab(app, t);
+    }
+    if activate && !ready_selection.is_empty() && Arc::ptr_eq(&cur(app).latest, &owner.id) {
+        if cur(app).loading.is_some() || cur(app).pending != 0 {
+            cur(app).select_after.extend(ready_selection);
+        } else {
+            show(app, Show::Fresh(ready_selection));
+        }
+    }
+    find_tab((*app).tabs.iter().map(|tab| &tab.latest), &owner.id)
+}
+
 pub(crate) unsafe fn new_tab(
     app: *mut App,
     target: Target,
     activate: bool,
     select_after: Option<String>,
 ) {
-    if let Some(t) = reuse_target(app, &target) {
-        rexplorer_core::diag::event(
-            "tab-reuse",
-            format!("merged into tab {t} (activate={activate})"),
-        );
-        #[allow(clippy::needless_borrow)] // explicit borrow of a raw-pointer field, as elsewhere
-        let tab = &mut (&mut (*app).tabs)[t];
-        if let Some(sel) = select_after {
-            tab.select_after.push(sel);
-            // The selection applies on the reload `show_tab` runs for a dirty tab.
-            tab.dirty = true;
-        }
-        if activate {
-            if t == (*app).active {
-                refresh(app);
-            } else {
-                // The other pane's tab focuses that pane: `switch_tab` already knows.
-                switch_tab(app, t);
-            }
-        }
-        // shortcut: a background open of an already-open folder does nothing visible;
-        // the tab is there when the user looks. Stealing focus would break the gesture.
-        return;
-    }
-    new_tab_no_reuse(app, target, activate, select_after);
+    let _ = open_tab(app, target, activate, select_after);
 }
 
-/// A tab that must not merge: the Duplicate command (a reference tab is the point) and
-/// session restore (saved tabs are the user's state, duplicates included).
-pub(crate) unsafe fn new_tab_no_reuse(
+/// Return the surviving index to the startup/split adapter.
+pub(crate) unsafe fn open_tab(
     app: *mut App,
     target: Target,
     activate: bool,
     select_after: Option<String>,
-) {
+) -> usize {
+    if let Some(owner) = reuse_target(app, &target) {
+        rexplorer_core::diag::event(
+            "tab-reuse",
+            format!("merged into tab {} (activate={activate})", owner.tab),
+        );
+        return focus_existing(app, owner, activate, select_after.into_iter().collect())
+            .unwrap_or((*app).active);
+    }
+    append_tab(app, target, activate, select_after)
+}
+
+/// Empty split chooses an unowned namespace instead of sharing a tab.
+pub(crate) unsafe fn open_split_partner(app: *mut App) -> Option<usize> {
+    for place in [crate::ui::THIS_PC, "shell:Desktop", HOME] {
+        let target = Target::Name(place.into());
+        if reuse_target(app, &target).is_none() {
+            return Some(append_tab(app, target, false, None));
+        }
+    }
+    None
+}
+
+/// Only this function allocates a tab, after ownership was checked.
+unsafe fn append_tab(
+    app: *mut App,
+    target: Target,
+    activate: bool,
+    select_after: Option<String>,
+) -> usize {
     let name = match &target {
         Target::Name(n) => n.clone(),
         Target::Pidl(_) | Target::Search(..) => String::new(),
@@ -3579,6 +3755,7 @@ pub(crate) unsafe fn new_tab_no_reuse(
         switch_tab(app, t);
     }
     session_changed(app);
+    t
 }
 
 /// Ctrl+T and the tab strip's +: a tab at the profile's start place, as in Explorer.
@@ -3992,7 +4169,6 @@ pub(crate) unsafe fn tab_moved(app: *mut App, from: usize, to: usize) {
     session_changed(app);
 }
 
-const TAB_DUPLICATE: usize = 1;
 const TAB_CLOSE: usize = 2;
 const TAB_CLOSE_OTHERS: usize = 3;
 const TAB_CLOSE_RIGHT: usize = 4;
@@ -4006,12 +4182,10 @@ fn to_close(n: usize, i: usize, others: bool) -> Vec<usize> {
 #[allow(clippy::needless_borrow)] // the explicit borrow of a raw-pointer field silences rustc's dangerous_implicit_autorefs
 pub(crate) unsafe fn tab_menu(app: *mut App, i: usize, at: Option<POINT>) {
     let n = (*app).tabs.len();
-    let Some(name) = (&(*app).tabs).get(i).map(|t| t.name.clone()) else {
+    if i >= n {
         return;
-    };
+    }
     let entries = [
-        Entry::new(TAB_DUPLICATE, tr("tabs.duplicate"), 0).enabled(!name.is_empty()),
-        Entry::sep(),
         Entry::new(TAB_CLOSE, &hinted("tabs.close", "Ctrl+W"), 0),
         Entry::new(TAB_CLOSE_OTHERS, tr("tabs.close_others"), 0).enabled(n > 1),
         Entry::new(TAB_CLOSE_RIGHT, tr("tabs.close_right"), 0).enabled(i + 1 < n),
@@ -4022,13 +4196,6 @@ pub(crate) unsafe fn tab_menu(app: *mut App, i: usize, at: Option<POINT>) {
         pt
     });
     match ui::pick_entries(app, &entries, pt.x, pt.y) {
-        // Same place, without the history: the copy sits next to its source.
-        Some(TAB_DUPLICATE) => {
-            new_tab_no_reuse(app, Target::Name(name), true, None);
-            let last = (*app).tabs.len() - 1;
-            tabs::move_tab((*app).strip, last, i + 1);
-            tab_moved(app, last, i + 1);
-        }
         Some(TAB_CLOSE) => close_tab(app, i),
         Some(c @ (TAB_CLOSE_OTHERS | TAB_CLOSE_RIGHT)) => {
             // The kept tab is shown first, so closing the active one does not load a neighbour on the way.

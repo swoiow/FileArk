@@ -381,14 +381,22 @@ fn file_state_images_are_owned_reused_and_detached() {
             None,
         )
         .unwrap();
+        // No rows or small image list yet: hierarchy reserves the same
+        // icon/gap/padding tokens, then adds the *attached* state slot in px.
+        let chrome = || crate::list::hierarchy_name_chrome_px(list, 96, 4);
+        let unchecked = chrome();
+        assert_eq!(unchecked, 6 + 16 + 4 + 3);
         assert!(bind_file_checks(list, &Theme::light(), 96));
         let first = file_check_images(list).unwrap();
         assert_eq!(file_check_slot(list), 16);
+        assert_eq!(chrome(), unchecked + 16);
         assert!(bind_file_checks(list, &Theme::light(), 96));
         assert_eq!(file_check_images(list), Some(first));
         assert!(bind_file_checks(list, &Theme::dark(), 144));
         assert_eq!(file_check_slot(list), 24);
+        assert_eq!(chrome(), unchecked + 24);
         release_file_checks(list);
+        assert_eq!(chrome(), unchecked);
         assert!(file_check_images(list).is_none());
         assert!(state_list(list).is_invalid());
         release_file_checks(list);

@@ -42,7 +42,7 @@ pub(crate) struct WorkspaceInput {
     pub inspector: bool,
     pub inspector_preferred: Option<i32>,
     pub grid_view: bool,
-    pub hierarchy_view: bool,
+    pub hierarchy: Option<BrowserConstraints>,
     pub task_min: Option<i32>,
 }
 
@@ -74,6 +74,7 @@ pub(crate) struct WorkspacePlan {
     pub split_tree: Rect,
     pub split_inspector: Rect,
     pub gap: i32,
+    pub hierarchy: Option<BrowserConstraints>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -147,11 +148,16 @@ pub(crate) fn window_plan(input: &WindowInput) -> WindowPlan {
         inspector: workspace.inspector,
         inspector_preferred: workspace.inspector_preferred,
         grid_view: workspace.grid_view,
-        hierarchy_view: workspace.hierarchy_view,
+        hierarchy_min: workspace
+            .hierarchy
+            .map(|bounds| [m.dip_min(bounds.minimum_width(2)), m.dip_min(bounds.minimum_width(3))]),
         task_min: workspace.task_min,
     };
     let ws = solve(&ri);
-    let workspace = project_workspace(&ws, m, w, top, bottom, input.sidebar, input.tree);
+    let workspace = WorkspacePlan {
+        hierarchy: workspace.hierarchy,
+        ..project_workspace(&ws, m, w, top, bottom, input.sidebar, input.tree)
+    };
     WindowPlan {
         tabs: Rect::from_edges(0, 0, w, th),
         navigation: Rect::from_edges(pad, y, pad + nw, y + nh),
@@ -304,6 +310,7 @@ fn project_workspace(
         split_tree,
         split_inspector,
         gap,
+        hierarchy: None,
     }
 }
 
@@ -396,16 +403,20 @@ pub(crate) fn dual_plan(card: Rect, m: Metrics, text_dpi: u32, gap: i32, ratio: 
 /// Column-browser pitch includes a trailing separator in the allocator's
 /// budget; the actual visible rectangle excludes that separator. Project
 /// both LTR and RTL from one geometry function.
-pub(crate) fn browser_constraints(m: Metrics) -> (i32, i32, i32, i32) {
-    let (min, preferred, max) = browser_column_bounds(m.font_em);
-    let to_px = |v: i32| ((i64::from(v) * i64::from(m.dpi.max(1)) + 95) / 96) as i32;
-    let gap = DpiScale::new(m.dpi, 100).geometry_round(BROWSER_DIVIDER_DIP).max(1);
-    (
-        to_px(min) + gap,
-        to_px(preferred) + gap,
-        to_px(max) + gap,
+pub(crate) fn browser_constraints(m: Metrics, chrome_px: i32) -> BrowserConstraints {
+    let f = effective_font(m.font_em);
+    let scale = DpiScale::new(m.dpi, 100);
+    let to_px = |v: i32| ((i64::from(v) * i64::from(scale.raw()) + 95) / 96) as i32;
+    let gap = scale.geometry_round(BROWSER_DIVIDER_DIP).max(1);
+    // The actual row chrome is already measured in physical pixels. Only
+    // the text allowance and semantic floor are projected from DIP.
+    let pitch = |em: f32| (to_px((em * f).ceil() as i32) + chrome_px.max(0)).max(to_px(176)) + gap;
+    BrowserConstraints {
+        min: pitch(12.0),
+        preferred: pitch(17.0),
+        max: pitch(22.0),
         gap,
-    )
+    }
 }
 
 pub(crate) fn browser_frames(card: Rect, pitches: &[i32], gap: i32, rtl: bool) -> Vec<Rect> {

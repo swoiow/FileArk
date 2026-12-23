@@ -204,7 +204,8 @@ pub(super) unsafe fn draw(
     if font.is_invalid() {
         return false;
     }
-    let pad = (visual.dpi * 6 / 96).max(2);
+    let pad = crate::layout::details_text_pad_px(visual.dpi.max(1) as u32);
+    let name_pad = crate::layout::details_name_trailing_pad_px(visual.dpi.max(1) as u32);
     let mut cells = Vec::new();
     // Capture rects/format first; no painting until all visible columns are known.
     for sub in 0..n as usize {
@@ -247,7 +248,7 @@ pub(super) unsafe fn draw(
             }
         };
         if sub == 0 {
-            bounds.right -= pad / 2;
+            bounds.right -= name_pad;
         }
         if bounds.right <= bounds.left {
             continue;
@@ -330,6 +331,17 @@ pub(super) unsafe fn draw(
         }
     }
     let _ = SelectObject(dc, font);
+    if !hierarchy {
+        crate::column_layout::observe(
+            app,
+            list,
+            p.tab,
+            font.0 as isize,
+            visual.dpi,
+            dc,
+            cells.iter().map(|c| (c.sub, c.text.as_str())),
+        );
+    }
     SetBkMode(dc, TRANSPARENT);
     let search = matches!(nav::source_of(app, p.tab), Some(Source::Search(_)));
     for Cell {
@@ -344,7 +356,7 @@ pub(super) unsafe fn draw(
         // Details' horizontal scrolling (its logical column retains its width).
         if hierarchy && sub == 0 {
             bounds.left = bounds.left.max(visible.left);
-            bounds.right = bounds.right.min(visible.right - pad / 2);
+            bounds.right = bounds.right.min(visible.right - name_pad);
         }
         let room = bounds.right - bounds.left;
         if room <= 0 {
