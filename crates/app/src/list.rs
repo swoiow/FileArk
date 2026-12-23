@@ -332,6 +332,26 @@ pub(crate) unsafe fn forget_tip_in(app: *mut App, p: &mut dual::PaneRef) {
     );
 }
 
+/// Presentation-only policy: read the pane's existing O(1) composition.
+/// No provider calls or directory scan; a mixed/filtered/unknown folder,
+/// disabled thumbnails or horizontal view always shows file names.
+unsafe fn gallery_names_hidden(app: *mut App, p: &dual::PaneRef) -> bool {
+    if !(*app).profile.hide_gallery_names || (*app).theme.contrast.is_some() {
+        return false;
+    }
+    let Some(Source::Shell(l)) = nav::source_of(app, p.tab) else {
+        return false;
+    };
+    crate::auto_view::gallery_without_idle_names(
+        (*app).profile.hide_gallery_names,
+        !(*app).profile.never_thumbnails,
+        p.views.view.is_grid(),
+        !l.held.is_empty() || !l.filters.is_empty() || !l.hide.is_empty(),
+        l.title_counts().map(|(folders, _)| folders),
+        l.composition(),
+    )
+}
+
 /// The tip text of a list row: its full name when the list shows it cut off, then Type, Size and Date modified (the
 /// source's own columns, so the shell's titles), one per line. Read from the cells the row already has or the shell's
 /// column text, never from the file; empty for a row that is gone.
@@ -346,6 +366,9 @@ unsafe fn info_tip(app: *mut App, p: &mut dual::PaneRef, row: i32, folded: bool)
         return String::new();
     }
     let cols = s.columns();
+    // Hidden gallery names remain discoverable through the ordinary native
+    // info-tip path even when comctl32 considers the label unfolded.
+    let include_name = folded || gallery_names_hidden(app, p);
     // Shell columns by their property (`tip_columns`); the archive and search columns by position.
     let positions = match &s {
         Source::Shell(l) => tip_columns(&l.folder)
@@ -358,7 +381,7 @@ unsafe fn info_tip(app: *mut App, p: &mut dual::PaneRef, row: i32, folded: bool)
         .filter_map(|k| cols.get(k).map(|c| (c.title.clone(), source::row_text_in(app, p, i, k))))
         .collect();
     let text = tip_text(
-        folded.then(|| source::row_text_in(app, p, i, 0)).as_deref(),
+        include_name.then(|| source::row_text_in(app, p, i, 0)).as_deref(),
         &fields,
     );
     // A folder compare shown: what this row is against the other pane, with both sides' size and time.
@@ -2621,9 +2644,29 @@ pub(crate) unsafe fn copy_as_path(app: *mut App) {
     }
 }
 
-/// Ctrl+Num+: every column of the details view to the width of its widest text, then the layout is saved.
+/// Auto Layout is independent of Auto View: fit the columns of the
+/// current presentation, not the folder's composition.
+pub(crate) unsafe fn fit_columns_available(app: *mut App) -> bool {
+    if crate::column_browser::requested(app) {
+        return crate::column_browser::auto_layout_available(app);
+    }
+    let a = &*app;
+    a.views.view == views::View::Details
+        && a.tabs.get(a.active).is_some_and(|tab| {
+            tab.loading.is_none()
+                && tab.source.as_ref().is_some_and(|source| source.column_count() > 0)
+        })
+        && IsWindowVisible(a.list).as_bool()
+}
+
+/// Ctrl+Num+: fit the current view's column layout. Finder keeps its route;
+/// Details uses the existing Fit All solver and clears manual header widths.
 pub(crate) unsafe fn fit_columns(app: *mut App) {
-    fit(app, None);
+    if crate::column_browser::requested(app) {
+        let _ = crate::column_browser::auto_layout(app);
+    } else {
+        fit(app, None);
+    }
 }
 
 /// The header menu's "Size column to fit": the column at header position `pos` alone.
@@ -2635,13 +2678,21 @@ pub(crate) unsafe fn fit_column(app: *mut App, pos: Option<usize>) {
 
 unsafe fn fit(app: *mut App, only: Option<usize>) {
     let list = (*app).list;
-    if crate::column_browser::enabled(app)
+    if crate::column_browser::requested(app)
         || (*app).views.view != views::View::Details
         || !IsWindowVisible(list).as_bool()
     {
         return;
     }
-    if crate::column_layout::apply(app, list, (*app).active, true, only) {
+    let Some(identity) = crate::context_menu::TabIdentity::capture(cur(app)) else {
+        return;
+    };
+    if crate::column_layout::apply(app, list, (*app).active, true, only)
+        && list == (*app).list
+        && identity.matches(cur(app))
+        && !crate::column_browser::requested(app)
+        && (*app).views.view == views::View::Details
+    {
         let _ = KillTimer(Some((*app).hwnd), crate::TIMER_COLUMNS);
         if let Some(pos) = only {
             nav::mark_column_width(app, pos);
@@ -3478,9 +3529,12 @@ struct RowVisual {
     fill: u32,
     selected: bool,
     checked: bool,
+    color_label: Option<rexplorer_core::tags::ColorLabel>,
     hot: bool,
     dim: bool,
     focus: bool,
+    /// Logical keyboard target, independent of whether a focus ring is visible.
+    focused: bool,
     ring: bool,
     dpi: i32,
     name_gap: i32,
@@ -3585,6 +3639,69 @@ unsafe fn draw_row_icon(dc: HDC, image: &RowImage, rect: RECT, dim: bool) {
     let _ = ImageList_Draw(image.list, image.index, dc, x, y, style);
 }
 
+/// A semantic label is a small overlay inside the existing icon image:
+/// it never changes the center, hit rectangle, text gap or selection fill.
+fn color_badge_rect(rect: RECT, width: i32, height: i32, dpi: i32) -> Option<RECT> {
+    let size = (6 * dpi.max(96) / 96).min(width / 2).min(height / 2);
+    if size < 3 {
+        return None;
+    }
+    let x = crate::layout::image_origin(rect.left, rect.right - rect.left, width);
+    let y = crate::layout::image_origin(rect.top, rect.bottom - rect.top, height);
+    let square_top = y + (height - height.min(width)) / 2;
+    Some(RECT {
+        left: x + width - size,
+        top: square_top,
+        right: x + width,
+        bottom: square_top + size,
+    })
+}
+
+unsafe fn draw_color_badge(
+    dc: HDC,
+    image: &RowImage,
+    rect: RECT,
+    visual: &RowVisual,
+    theme: &Theme,
+) {
+    use rexplorer_core::tags::ColorLabel;
+    let Some(label) = visual.color_label else {
+        return;
+    };
+    let Some(r) = color_badge_rect(rect, image.width, image.height, visual.dpi) else {
+        return;
+    };
+    // COLORREF (BGR). Two restrained bases provide contrast on light/dark
+    // surfaces; contrast themes retain a system-native text marker.
+    let palette = match label {
+        ColorLabel::Red => (0x3636BE, 0x8080F3),
+        ColorLabel::Orange => (0x2565A8, 0x62B9FA),
+        ColorLabel::Yellow => (0x138098, 0x6BE5FA),
+        ColorLabel::Green => (0x4C7B28, 0x88CA7D),
+        ColorLabel::Blue => (0xBA662F, 0xF2B077),
+        ColorLabel::Purple => (0xA54A82, 0xE9A7D4),
+        ColorLabel::Gray => (0x686868, 0xB0B0B0),
+    };
+    let color = if theme.contrast.is_some() {
+        row_ink(theme, visual, 0)
+    } else if theme::contrast_ratio(palette.0, visual.fill)
+        >= theme::contrast_ratio(palette.1, visual.fill)
+    {
+        palette.0
+    } else {
+        palette.1
+    };
+    let radius = r.right - r.left;
+    theme::fill_round(dc, &r, visual.fill, radius);
+    let inner = RECT {
+        left: r.left + 1,
+        top: r.top + 1,
+        right: r.right - 1,
+        bottom: r.bottom - 1,
+    };
+    theme::fill_round(dc, &inner, color, radius - 1);
+}
+
 /// The graphics-only projection of real LVIS_SELECTED; the checkbox module
 /// alone owns its state image list, and the native control owns selection.
 unsafe fn draw_row_check(list: HWND, dc: HDC, slot_rect: RECT, checked: bool) {
@@ -3682,8 +3799,11 @@ unsafe fn draw_item(app: *mut App, p: &mut dual::PaneRef, cd: &mut NMLVCUSTOMDRA
             CDRF_DODEFAULT
         }
         CDDS_ITEMPREPAINT => {
-            let (list, t) = (p.list, &(*app).theme);
             let i = cd.nmcd.dwItemSpec;
+            let Ok(color_label) = crate::tags::row_color(app, p, i) else {
+                return CDRF_DODEFAULT; // a Shell callback changed the row while resolving its color
+            };
+            let (list, t) = (p.list, &(*app).theme);
             let state = SendMessageW(
                 list,
                 LVM_GETITEMSTATE,
@@ -3721,7 +3841,7 @@ unsafe fn draw_item(app: *mut App, p: &mut dual::PaneRef, cd: &mut NMLVCUSTOMDRA
                 cd.nmcd.uItemState.0 & (CDIS_SELECTED.0 | CDIS_HOT.0 | CDIS_FOCUS.0) != 0;
             let interaction =
                 selected || hot || focus || ring || tint.is_some() || native_highlight;
-            if owns_row_content(p.views.view, interaction) {
+            if owns_row_content(p.views.view, interaction || color_label.is_some()) {
                 // nmcd.rc is the item's rect; asking the list for it here (LVM_GETITEMRECT) stops it drawing the item.
                 let r = cd.nmcd.rc;
                 let mut client = RECT::default();
@@ -3750,9 +3870,11 @@ unsafe fn draw_item(app: *mut App, p: &mut dual::PaneRef, cd: &mut NMLVCUSTOMDRA
                     fill,
                     selected,
                     checked,
+                    color_label,
                     hot,
                     dim,
                     focus,
+                    focused,
                     ring,
                     dpi,
                     name_gap: name_gap_px(app, p.tab, dpi as u32),

@@ -228,6 +228,7 @@ fn save_then_load() {
         density: "gallery".to_string(),
         corner_radius: 6,
         never_thumbnails: true,
+        hide_gallery_names: true,
         full_path_title: true,
         item_tips: false,
         search_system: false,
@@ -279,6 +280,7 @@ fn missing_new_keys_take_defaults() {
         !p.show_protected
             && !p.compact_view
             && !p.never_thumbnails
+            && !p.hide_gallery_names
             && !p.full_path_title
             && p.item_tips
     );

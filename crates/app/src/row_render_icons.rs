@@ -316,6 +316,7 @@ pub(super) unsafe fn draw(
     let theme = &(*app).theme;
     paint_row_background(dc, theme, &visual);
     draw_row_icon(dc, &prepared, icon, visual.dim);
+    draw_color_badge(dc, &prepared, icon, &visual, theme);
     if let Some(slot) = check {
         draw_row_check(list, dc, slot, visual.checked);
     }
@@ -347,7 +348,15 @@ pub(super) unsafe fn draw(
     } else {
         DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX
     };
-    if !editing && valid(name_rect) {
+    // Retain native label geometry and all text callbacks. Hide only the
+    // custom idle paint; pending images, hover, selection and focus still
+    // identify the file without moving the icon or state-image hit region.
+    let show_name = crate::auto_view::show_gallery_name(
+        gallery_names_hidden(app, p),
+        prepared.index > 0,
+        visual.hot || visual.selected || visual.focused,
+    );
+    if !editing && show_name && valid(name_rect) {
         theme::draw_text(dc, &name, &mut name_rect, flags);
     }
     if font != 0 {

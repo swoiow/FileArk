@@ -652,6 +652,8 @@ pub(crate) struct Loading {
     pub parsing: String,
     /// Pending directory, not a kept search.
     reuse: bool,
+    /// Explicit focused user navigation; never set for startup restore or refresh.
+    visit: bool,
     since: Instant,
     history: History,
     /// A screen reader was told the load is slow (`present_loading`).
@@ -801,6 +803,10 @@ unsafe fn navigate_with_pick(
             parsing: parsing.clone(),
             reuse: !matches!(target, Target::Search(..))
                 && archive_view::split_archive_path(&parsing).is_none(),
+            visit: asked
+                && t == (*app).active
+                && !crate::dual::lent(app)
+                && crate::visits::tracking(),
             since: Instant::now(),
             history,
             said: false,
@@ -1478,6 +1484,10 @@ impl Drop for ColumnTransitionGuard {
 /// original context (or remove the still-empty tab) and activate the owner
 /// only if the discarded request was focused.
 unsafe fn redirect_duplicate(app: *mut App, t: usize, owner: ReuseOwner) {
+    // A pending restored alias may resolve after the first UI paint.
+    // Consolidating it is not a user click on the existing owner.
+    let _quiet = (!(&(*app).tabs)[t].loading.as_ref().is_some_and(|l| l.visit))
+        .then(crate::visits::suppress);
     let active = t == (*app).active;
     let (selected, search, existing) = {
         let tab = &mut (&mut (*app).tabs)[t];
@@ -1563,6 +1573,7 @@ pub(crate) unsafe fn on_enum_done(app: *mut App, done: Box<EnumDone>) {
     }
     let loading = (&mut (*app).tabs)[t].loading.take();
     let was_loading = loading.is_some();
+    let visit = loading.as_ref().is_some_and(|l| l.visit);
     let hwnd = (*app).hwnd;
     let list = (*app).list;
     // Only now, on the accepting UI apartment, bind the folder again.
@@ -1863,6 +1874,15 @@ pub(crate) unsafe fn on_enum_done(app: *mut App, done: Box<EnumDone>) {
         tab.transient_view = None;
     }
     let shell = matches!(src, Source::Shell(_));
+    if visit
+        && active
+        && !refresh
+        && !crate::dual::lent(app)
+        && let Source::Shell(l) = &src
+        && l.denied.is_none()
+    {
+        crate::visits::record(crate::visits::Kind::Folder, &l.folder.parsing_name);
+    }
     tab.name = src.parsing_name();
     tab.crumbs = loaded.crumbs;
     tab.icon = loaded.icon;
@@ -2260,6 +2280,9 @@ pub(crate) unsafe fn sync_home(app: *mut App) {
         .collect();
     let mut content = content.clone();
     for e in content.tiles.iter_mut().chain(content.rows.iter_mut()) {
+        if home::history_index(e.index) {
+            continue; // Filebox shortcuts never become native listing rows.
+        }
         e.index = index.get(&e.key.to_lowercase()).copied().unwrap_or(usize::MAX);
     }
     let (h, list) = ((*app).home, (*app).list);
@@ -2318,14 +2341,34 @@ pub(crate) unsafe fn on_home_notify(app: *mut App, nm: &home::NmHome) {
                 list::set_item_state(list, f, LVIS_FOCUSED, LVIS_FOCUSED);
             }
         }
+        home::HN_ACTIVATE if home::history_index(nm.index) => {
+            open_history_shortcut(app, nm.index, GetKeyState(VK_CONTROL.0 as i32) < 0)
+        }
         home::HN_ACTIVATE => activate_or_tab(app, nm.index, GetKeyState(VK_CONTROL.0 as i32) < 0),
+        home::HN_CONTEXT | home::HN_CONTEXT_KEY if home::history_index(nm.index) => {
+            let pt = if nm.hdr.code == home::HN_CONTEXT_KEY {
+                home::menu_point((*app).home)
+            } else {
+                let mut pt = POINT::default();
+                let _ = GetCursorPos(&mut pt);
+                pt
+            };
+            history_popup(app, nm.index, pt);
+        }
         home::HN_CONTEXT => list::show_menu(app, nm.index != usize::MAX, None),
         home::HN_CONTEXT_KEY => list::show_menu(
             app,
             nm.index != usize::MAX,
             Some(home::menu_point((*app).home)),
         ),
-        home::HN_KEYDOWN => list::on_key(app, VIRTUAL_KEY(nm.index as u16)),
+        home::HN_KEYDOWN => {
+            let shortcuts = home::selected_history((*app).home);
+            if shortcuts.is_empty() {
+                list::on_key(app, VIRTUAL_KEY(nm.index as u16));
+            } else if nm.index == VK_DELETE.0 as usize {
+                hide_history_shortcuts(app, shortcuts);
+            }
+        }
         home::HN_RENAME => {
             if let Some((name, proof)) = home::take_rename((*app).home) {
                 list::rename_item(app, nm.index, &name, false, &proof);
@@ -2333,6 +2376,67 @@ pub(crate) unsafe fn on_home_notify(app: *mut App, nm: &home::NmHome) {
         }
         home::HN_DRAG => list::begin_drag(app),
         home::HN_FILTER => cur(app).home_filter = home::filter((*app).home),
+        _ => {}
+    }
+}
+
+/// History entries are launch-only shortcuts; ordinary Home rows keep
+/// the full Windows context menu. Remove from Home never deletes a file.
+pub(crate) unsafe fn open_history_shortcut(app: *mut App, index: usize, background: bool) {
+    let Some((path, folder)) = home::history_pick((*app).home, index) else {
+        return;
+    };
+    if folder {
+        if background {
+            new_tab(app, Target::Name(path), false, None);
+        } else {
+            go(app, Target::Name(path), History::Push);
+        }
+    } else if !background {
+        let hwnd = (*app).hwnd;
+        if source::open_history_file(hwnd, &path)
+            && crate::visits::record(crate::visits::Kind::File, &path)
+        {
+            SetTimer(Some(hwnd), TIMER_SESSION, 2000, None);
+        }
+    }
+}
+
+pub(crate) unsafe fn hide_history_shortcuts(app: *mut App, paths: Vec<String>) {
+    if paths.is_empty() {
+        return;
+    }
+    home::set_hidden(&paths, true);
+    (*app).undo.record(rexplorer_core::undo::Op::Home {
+        keys: paths,
+        hid: true,
+    });
+    SetTimer(Some((*app).hwnd), TIMER_REFRESH, 150, None);
+}
+
+unsafe fn history_popup(app: *mut App, index: usize, pt: POINT) {
+    let page = (*app).home;
+    let hwnd = (*app).hwnd;
+    let Some(pick) = home::history_pick(page, index) else {
+        return;
+    };
+    let active = cur(app).latest.clone();
+    let generation = active.load(Ordering::Relaxed);
+    let entries = [
+        ui::Entry::new(1, tr("tb.action_open"), 0),
+        ui::Entry::new(2, tr("side.remove_frequent"), 0),
+    ];
+    let action = ui::pick_entries(app, &entries, pt.x, pt.y);
+    if !IsWindow(Some(hwnd)).as_bool()
+        || !Arc::ptr_eq(&cur(app).latest, &active)
+        || active.load(Ordering::Relaxed) != generation
+        || home::history_pick(page, index).as_ref() != Some(&pick)
+    {
+        return;
+    }
+    match action {
+        Some(1) => open_history_shortcut(app, index, false),
+        Some(2) => hide_history_shortcuts(app, vec![pick.0]),
         _ => {}
     }
 }
@@ -2857,7 +2961,9 @@ pub(crate) unsafe fn commit_presentation(
 ) -> bool {
     let (key, record) = {
         let Some(l) = listing(app) else { return false };
-        if is_home(l) || crate::column_browser::requested(app) {
+        // Finder stores path widths separately; folder_record reads only
+        // the logical listing, not the temporary native Details adapter.
+        if is_home(l) {
             return false;
         }
         let previous = (*app)
@@ -3751,6 +3857,9 @@ unsafe fn append_tab(
     navigate(app, t, target, History::Push, false);
     if t == 0 {
         show_tab(app, 0, false);
+        if activate {
+            note_focused_visit(app);
+        }
     } else if activate {
         switch_tab(app, t);
     }
@@ -3788,6 +3897,25 @@ pub(crate) unsafe fn switch_tab(app: *mut App, t: usize) {
         (*app).new_item = None;
     }
     show_tab(app, t, true);
+    note_focused_visit(app);
+}
+
+/// A focus change to a loaded directory is a separate visit signal, not a
+/// scan. A loading folder is counted only if its generation actually lands
+/// while focused.
+pub(crate) unsafe fn note_focused_visit(app: *mut App) {
+    if !crate::visits::tracking() || crate::dual::lent(app) {
+        return;
+    }
+    let tab = cur(app);
+    if let Some(loading) = tab.loading.as_mut() {
+        loading.visit = true;
+    } else if let Some(Source::Shell(l)) = &tab.source
+        && l.denied.is_none()
+        && crate::visits::record(crate::visits::Kind::Folder, &l.folder.parsing_name)
+    {
+        SetTimer(Some((*app).hwnd), TIMER_SESSION, 2000, None);
+    }
 }
 
 /// Keeps the active tab's scroll position and selection in the tab, unless the skeleton already replaced them.
@@ -4333,6 +4461,7 @@ pub(crate) fn skip_crashed(saved: Vec<String>) -> Vec<String> {
 }
 
 pub(crate) unsafe fn save_session(app: *mut App) {
+    crate::visits::flush();
     if (*app).restartable {
         let names: Vec<&str> = (*app).tabs.iter().map(|t| t.name.as_str()).collect();
         let line = crate::instance::restart_command((*app).secondary, &names);

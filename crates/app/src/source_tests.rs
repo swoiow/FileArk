@@ -1,6 +1,30 @@
 use super::*;
 
 #[test]
+fn history_activation_rebinds_only_existing_local_files() {
+    let _com = ComInit::sta();
+    for invalid in ["https://example.org", "shell:MyComputerFolder", r"C:relative.txt"] {
+        assert!(history_file_hit(invalid).is_none(), "{invalid}");
+    }
+    let dir = std::env::temp_dir().join(format!("rexplorer-history-hit-{}", std::process::id()));
+    // History is explicitly local fixed-disk only. Some test machines use
+    // redirected temp; do not manufacture a drive location on those hosts.
+    if !ui::is_fixed_drive(dir.to_str().unwrap()) {
+        return;
+    }
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("document.txt");
+    std::fs::write(&file, b"history").unwrap();
+    assert!(history_file_hit(file.to_str().unwrap()).is_some());
+    assert!(history_file_hit(dir.to_str().unwrap()).is_none());
+    std::fs::remove_file(&file).unwrap();
+    assert!(history_file_hit(file.to_str().unwrap()).is_none());
+    std::fs::create_dir(&file).unwrap();
+    assert!(history_file_hit(file.to_str().unwrap()).is_none());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
 fn a_past_search_is_its_trimmed_text() {
     assert_eq!(kept_search("  budget 2026 "), Some("budget 2026"));
     assert_eq!(kept_search("   "), None);

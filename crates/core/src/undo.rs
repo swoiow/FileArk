@@ -134,7 +134,7 @@ impl Op {
             Op::Recycled(v) => !v.is_empty() && v.iter().all(|(p, _)| abs(p)),
             Op::Moved(v) => !v.is_empty() && v.iter().all(|(a, b, _)| abs(a) && abs(b)),
             Op::Transfer(v) => !v.is_empty() && v.iter().all(|s| abs(&s.from) && abs(&s.dest)),
-            Op::Tags(s) => !s.0.is_empty(),
+            Op::Tags(s) => !s.is_empty(),
             Op::Home { keys, .. } => !keys.is_empty(),
         }
     }

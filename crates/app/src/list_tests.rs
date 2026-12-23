@@ -1301,3 +1301,22 @@ fn menu_route_pref_does_not_grant_virtual_provider_or_override_shift_mouse() {
     assert_eq!(menu_route(true, false, false), MenuRoute::Expanded);
     assert_eq!(menu_route(true, true, false), MenuRoute::Own);
 }
+
+#[test]
+fn color_badge_stays_inside_native_icon_at_all_supported_scales() {
+    for dpi in [96, 120, 144, 192] {
+        let width = 16 * dpi / 96;
+        let height = 26 * dpi / 96;
+        let slot = RECT {
+            left: 21,
+            top: 7,
+            right: 21 + width,
+            bottom: 7 + height,
+        };
+        let badge = color_badge_rect(slot, width, height, dpi).unwrap();
+        assert!(badge.left >= slot.left && badge.top >= slot.top);
+        assert!(badge.right <= slot.right && badge.bottom <= slot.bottom);
+        assert_eq!(badge.right - badge.left, badge.bottom - badge.top);
+        assert_eq!(badge.right, slot.right);
+    }
+}

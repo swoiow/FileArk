@@ -96,6 +96,12 @@ impl Resolved {
         self.view.origin == Origin::AutoProposal
     }
 
+    /// An Auto request can remove an explicit view even when a preset wins.
+    /// An inherited preset with no explicit override has nothing to relinquish.
+    pub(crate) fn can_relinquish_view_to(self, candidate: Self) -> bool {
+        candidate.view_auto() || self.view.explicit().is_some()
+    }
+
     pub(crate) fn choose_view(&mut self, view: View) {
         self.view = Choice {
             value: Some(view),
@@ -165,6 +171,27 @@ mod tests {
         );
         assert_eq!(Resolved::resolve(None, None, None, None).view(), None);
         assert_eq!(Resolved::resolve(None, None, None, None).density(), None);
+    }
+
+    #[test]
+    fn auto_view_may_clear_an_explicit_override_but_not_a_winning_preset() {
+        let preset = saved("details", "compact");
+        let local = saved("list", "roomy");
+        let proposal = Some(Suggestion {
+            view: View::Icons,
+            density: Density::Gallery,
+        });
+        let inherited = Resolved::resolve(None, Some(&preset), proposal, None);
+        assert!(!inherited.can_relinquish_view_to(inherited));
+        let manual = Resolved::resolve(Some(&local), Some(&preset), proposal, None);
+        let reset = saved("", "roomy");
+        let candidate = Resolved::resolve(Some(&reset), Some(&preset), proposal, None);
+        assert!(manual.can_relinquish_view_to(candidate));
+        assert_eq!(candidate.view(), Some(View::Details));
+        assert_eq!(candidate.saved_density(), "roomy");
+        let auto = Resolved::resolve(Some(&reset), None, proposal, None);
+        assert!(auto.can_relinquish_view_to(auto));
+        assert_eq!(auto.view(), Some(View::Icons));
     }
 
     #[test]

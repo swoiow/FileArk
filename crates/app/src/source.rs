@@ -1081,6 +1081,29 @@ unsafe fn pick_folder(owner: HWND, start: &Path) -> Option<PathBuf> {
 
 // ---- activation ----------------------------------------------------------------------------------
 
+/// History is a suggestion, not a launch capability. Rebind the current
+/// local file at activation: a deleted path or a replacement directory must
+/// not be forwarded to a generic command/link launcher.
+fn history_file_hit(path: &str) -> Option<Hit> {
+    crate::visits::key(path)?;
+    if !ui::is_fixed_drive(path) || !std::fs::metadata(path).ok()?.is_file() {
+        return None;
+    }
+    hit_for_path(Path::new(path)).filter(|hit| !hit.item.is_folder())
+}
+
+/// Use the same Shell-item default verb as an ordinary file row (no raw
+/// command line or extra process-launch route).
+pub(crate) fn open_history_file(hwnd: HWND, path: &str) -> bool {
+    let Some(hit) = history_file_hit(path) else {
+        return false;
+    };
+    ShellFolder::from_pidl(&hit.pidl)
+        .and_then(|folder| ContextMenu::for_items(&folder, &[&hit.item], hwnd))
+        .and_then(|menu| menu.invoke_default(hwnd))
+        .is_ok()
+}
+
 /// Enter / double-click on row `index`: open a folder (or a .rar) in place, or the file with its default app.
 pub(crate) unsafe fn activate(app: *mut App, index: usize) {
     let hwnd = (*app).hwnd;
@@ -1100,7 +1123,11 @@ pub(crate) unsafe fn activate(app: *mut App, index: usize) {
                 );
             } else if let Ok(menu) = ContextMenu::for_items(&l.folder, &[item], hwnd) {
                 // The shell shows its own error UI when a file cannot be opened.
-                let _ = menu.invoke_default(hwnd);
+                if menu.invoke_default(hwnd).is_ok()
+                    && crate::visits::record(crate::visits::Kind::File, &parsing)
+                {
+                    SetTimer(Some(hwnd), TIMER_SESSION, 2000, None);
+                }
             }
         }
         Some(Source::Archive(a)) => {
@@ -1125,8 +1152,11 @@ pub(crate) unsafe fn activate(app: *mut App, index: usize) {
             keep_shown_search(app);
             if r.is_folder || (archive::is_rar(Path::new(&parsing)) && ui::is_fs_path(&parsing)) {
                 go(app, Target::Name(parsing), nav::History::Push);
-            } else if let Some(menu) = list::selection_menu(app, &[index]) {
-                let _ = menu.invoke_default(hwnd);
+            } else if let Some(menu) = list::selection_menu(app, &[index])
+                && menu.invoke_default(hwnd).is_ok()
+                && crate::visits::record(crate::visits::Kind::File, &parsing)
+            {
+                SetTimer(Some(hwnd), TIMER_SESSION, 2000, None);
             }
         }
         _ => {}

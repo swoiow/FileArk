@@ -582,7 +582,12 @@ unsafe fn activate(app: *mut App, node: u32) {
     match item_shell_menu(app, &path) {
         // The shell shows its own error UI when a file cannot be opened.
         Some(menu) => {
-            let _ = menu.invoke_default((*app).hwnd);
+            let hwnd = (*app).hwnd;
+            if menu.invoke_default(hwnd).is_ok()
+                && crate::visits::record(crate::visits::Kind::File, &path.to_string_lossy())
+            {
+                SetTimer(Some(hwnd), crate::TIMER_SESSION, 2000, None);
+            }
         }
         None => beep(),
     }

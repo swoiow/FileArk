@@ -191,14 +191,12 @@ pub(crate) unsafe fn update(app: *mut App) {
         CMD_COLUMN_BROWSER,
         column || crate::column_browser::available(app),
     );
-    // Auto classifies a file-system folder's composition; elsewhere there
-    // is nothing to propose. Whether this folder's composition suggests a
-    // view is known only by classifying (a shell read per item), so a
-    // mixed folder's click beeps instead of the button pre-computing it.
+    // Composition and preset resolution are already measured, so report
+    // whether Auto View can act without querying the Shell or leaving Finder.
     toolbar::set_enabled(
         bar,
         CMD_AUTO_VIEW,
-        shell && !home && l.is_some_and(|l| ui::is_fs_path(&l.folder.parsing_name)),
+        shell && !home && views::auto_view_available(app),
     );
     // The title row's name, count and Auto badge follow the same state.
     ui::invalidate_title(app);
@@ -999,19 +997,33 @@ const VIEW_MENU: [(u16, &str, &str); 9] = [
 /// View entries: the list views, then the panes, each checked when it is on. (entries, checked).
 pub(crate) unsafe fn view_entries(app: *mut App) -> (Vec<(usize, String)>, Vec<usize>) {
     let s = &(*app).session;
-    let mut entries: Vec<(usize, String)> = VIEW_MENU
-        .iter()
-        .map(|&(id, key, hint)| {
-            (
-                id as usize,
-                if hint.is_empty() {
-                    tr(key).to_string()
-                } else {
-                    ui::hinted(key, hint)
-                },
-            )
-        })
-        .collect();
+    let auto_view = views::auto_view_available(app);
+    let mut entries = Vec::new();
+    if auto_view {
+        entries.push((
+            CMD_AUTO_VIEW as usize,
+            tr("menu.view.auto_view").to_string(),
+        ));
+    }
+    if list::fit_columns_available(app) {
+        entries.push((
+            CMD_FIT_COLUMNS as usize,
+            ui::hinted("menu.view.auto_layout", "Ctrl+Num+"),
+        ));
+    }
+    if !entries.is_empty() {
+        entries.push((0, String::new()));
+    }
+    entries.extend(VIEW_MENU.iter().map(|&(id, key, hint)| {
+        (
+            id as usize,
+            if hint.is_empty() {
+                tr(key).to_string()
+            } else {
+                ui::hinted(key, hint)
+            },
+        )
+    }));
     // Column Browser is a separate workspace presentation, not a native icon/list view.
     // The entry follows the tab's request so it can always be left, even
     // while a load or transition makes it momentarily ineligible.
@@ -1074,6 +1086,10 @@ pub(crate) unsafe fn view_entries(app: *mut App) -> (Vec<(usize, String)>, Vec<u
         (*app).views.view.command()
     };
     let mut checked = vec![presentation as usize];
+    if !column && auto_view && nav::listing(app).is_some_and(|l| l.presentation.view_auto()) {
+        checked.push(CMD_AUTO_VIEW as usize);
+    }
+
     if let Some(d) = crate::dual::on(app) {
         checked.push(CMD_DUAL_PANE as usize);
         // Compare and sync live with dual pane, as a menu entry cannot be greyed here.
@@ -1161,12 +1177,18 @@ pub(crate) unsafe fn pick_view(app: *mut App, id: usize) {
 
 /// View v on the command bar.
 pub(crate) unsafe fn view_menu(app: *mut App, point: Option<(i32, i32)>) {
+    let identity = crate::context_menu::TabIdentity::capture(cur(app));
+    let view = ((*app).views.view, crate::column_browser::requested(app));
     let (entries, checked) = view_entries(app);
     let (x, y) = point.unwrap_or_else(|| anchor(app, CMD_VIEW_MENU));
-    pick_view(
-        app,
-        ui::popup_aligned(app, &entries, &checked, x, y, point.is_some()),
-    );
+    let picked = ui::popup_aligned(app, &entries, &checked, x, y, point.is_some());
+    if (picked == CMD_AUTO_VIEW as usize || picked == CMD_FIT_COLUMNS as usize)
+        && (!identity.is_some_and(|id| id.matches(cur(app)))
+            || view != ((*app).views.view, crate::column_browser::requested(app)))
+    {
+        return;
+    }
+    pick_view(app, picked);
 }
 
 #[cfg(test)]

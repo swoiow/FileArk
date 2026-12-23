@@ -73,7 +73,7 @@ use windows::Win32::UI::Shell::{DefSubclassProc, IShellFolder, IShellFolder2, Se
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{GUID, HSTRING, Interface, PCWSTR, Result, w};
 
-use crate::theme;
+use crate::{theme, visits};
 
 pub const HN_SELCHANGE: u32 = 0x9051;
 pub const HN_ACTIVATE: u32 = 0x9052;
@@ -149,6 +149,96 @@ pub struct Entry {
     pub recent: bool,
     /// Rows: shared with you.
     pub shared: bool,
+}
+
+/// App-owned history shortcuts are intentionally not Shell listing rows.
+/// Keep their identifiers disjoint from native row indices (and the
+/// usize::MAX background sentinel); only the Home adapter resolves them.
+const HISTORY_BASE: usize = 1 << (usize::BITS - 2);
+
+pub(crate) fn history_index(index: usize) -> bool {
+    (HISTORY_BASE..usize::MAX).contains(&index)
+}
+
+fn rank_index(entries: &[visits::Visit]) -> HashMap<String, usize> {
+    entries
+        .iter()
+        .enumerate()
+        .filter_map(|(i, e)| Some((visits::key(&e.path)?, i)))
+        .collect()
+}
+
+fn visit_rank(entries: &HashMap<String, usize>, path: &str) -> Option<usize> {
+    entries.get(&visits::key(path)?).copied()
+}
+
+/// Pinned order is explicit user intent; only unpinned suggestions are ranked.
+fn folder_history_sort_key(pinned: bool, rank: Option<usize>) -> (bool, usize) {
+    (
+        !pinned,
+        if pinned {
+            0
+        } else {
+            rank.unwrap_or(usize::MAX)
+        },
+    )
+}
+
+/// A bounded history load may resolve local paths not present in Windows'
+/// Home namespace. Bind on the existing worker; never clone a foreign
+/// ShellItem into the ShellFolder-owned native listing.
+fn history_entry(visit: &visits::Visit, index: usize, profile: &str) -> Option<Entry> {
+    let path = Path::new(&visit.path);
+    if !crate::ui::is_fixed_drive(&visit.path) {
+        return None;
+    }
+    let metadata = std::fs::metadata(path).ok()?;
+    let folder = visit.kind == visits::Kind::Folder;
+    if (folder && !metadata.is_dir()) || (!folder && !metadata.is_file()) {
+        return None;
+    }
+    let (name, abs, cells, sort_keys) = if folder {
+        let folder = ShellFolder::parse(&visit.path).ok()?;
+        (folder.name, folder.pidl, Vec::new(), Vec::new())
+    } else {
+        let hit = crate::source::hit_for_path(path)?;
+        let abs = unsafe {
+            let ptr = windows::Win32::UI::Shell::ILCombine(
+                Some(hit.pidl.as_ptr()),
+                Some(hit.item.pidl.as_ptr()),
+            );
+            if ptr.is_null() {
+                return None;
+            }
+            Pidl::from_raw(ptr)
+        };
+        let columns = columns_by_key(&hit.item.parent);
+        let (cells, sort_keys) = CELLS
+            .iter()
+            .map(|key| {
+                let text = columns
+                    .iter()
+                    .find(|c| same(&c.0, key))
+                    .map(|c| hit.item.detail(c.1))
+                    .unwrap_or_default();
+                let raw = sort_key(&hit.item, key, &text);
+                (text, raw)
+            })
+            .unzip();
+        (hit.item.display_name(), abs, cells, sort_keys)
+    };
+    Some(Entry {
+        index: HISTORY_BASE + index,
+        key: visit.path.clone(),
+        name,
+        subtitle: parent_label(&visit.path, profile),
+        cells,
+        sort_keys,
+        abs,
+        pinned: false,
+        recent: !folder,
+        shared: false,
+    })
 }
 
 /// Which rows the table shows: the pills over it.
@@ -375,6 +465,9 @@ pub fn build(folder: &ShellFolder, items: &[ShellItem]) -> Content {
     // The columns of each local file's folder, mapped once per folder rather than once per row.
     let mut by_dir: HashMap<String, Vec<(PROPERTYKEY, u32, String)>> = HashMap::new();
     let show_cloud = SHOW_CLOUD.load(Ordering::Relaxed);
+    let (visited_folders, visited_files) = visits::snapshot();
+    let folder_rank = rank_index(&visited_folders);
+    let file_rank = rank_index(&visited_files);
     let hidden = HIDDEN
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -400,17 +493,20 @@ pub fn build(folder: &ShellFolder, items: &[ShellItem]) -> Content {
             shared: false,
         };
         if attrs & SFGAO_FOLDER != 0 && attrs & SFGAO_STREAM == 0 {
-            if e.pinned || SHOW_FREQUENT.load(Ordering::Relaxed) {
+            if e.pinned
+                || (SHOW_FREQUENT.load(Ordering::Relaxed)
+                    && !hidden.contains(&e.key.to_lowercase()))
+            {
                 tiles.push(e);
             }
             continue;
         }
         e.pinned = pinned == Some(true);
         e.shared = is_shared(item.property_text(&GROUPING).as_deref());
-        e.recent = !e.pinned && !e.shared;
-        if (e.recent && !SHOW_RECENT.load(Ordering::Relaxed))
-            || !shown(&e.key, e.shared, show_cloud, &hidden)
-        {
+        let recent_enabled = SHOW_RECENT.load(Ordering::Relaxed);
+        let shell_recent = !e.pinned && !e.shared;
+        e.recent = recent_enabled && (shell_recent || visit_rank(&file_rank, &e.key).is_some());
+        if (shell_recent && !recent_enabled) || !shown(&e.key, e.shared, show_cloud, &hidden) {
             continue;
         }
         // Home lists a file once per group it is in (a favorite that is also recent, a shared file opened lately).
@@ -449,7 +545,37 @@ pub fn build(folder: &ShellFolder, items: &[ShellItem]) -> Content {
         // The shell writes dates as yyyy/mm/dd:hh:mm:ss.fff, which sorts as text.
         rows.push((item.property_text(&ACCESSED).unwrap_or_default(), e));
     }
-    rows.sort_by(|a, b| b.0.cmp(&a.0));
+    // Keep Windows pinned folders / favorites / shared items; rank our own
+    // visits first, retaining the legacy Shell recents as a fallback.
+    let mut seen = HashSet::new();
+    for entry in tiles.iter().chain(rows.iter().map(|(_, e)| e)) {
+        if let Some(key) = visits::key(&entry.key) {
+            seen.insert(key);
+        }
+    }
+    for (i, visit) in visited_folders.iter().chain(&visited_files).enumerate() {
+        if hidden.contains(&visit.path.to_lowercase()) {
+            continue;
+        }
+        if visits::key(&visit.path).is_some_and(|key| seen.insert(key))
+            && let Some(entry) = history_entry(visit, i, &profile)
+        {
+            if visit.kind == visits::Kind::Folder {
+                tiles.push(entry);
+            } else {
+                rows.push((String::new(), entry));
+            }
+        }
+    }
+    tiles.sort_by_cached_key(|e| {
+        folder_history_sort_key(e.pinned, visit_rank(&folder_rank, &e.key))
+    });
+    rows.sort_by_cached_key(|(date, e)| {
+        (
+            visit_rank(&file_rank, &e.key).unwrap_or(usize::MAX),
+            std::cmp::Reverse(date.clone()),
+        )
+    });
     Content {
         columns: columns.collect(),
         tiles,
@@ -1188,7 +1314,58 @@ pub fn selection(hwnd: HWND) -> (Vec<usize>, Option<usize>) {
             .filter(|&e| s.selected[e])
             .filter_map(|e| s.entry(e).map(|x| x.index))
             .collect();
-        (sel, s.focus.and_then(|e| s.entry(e)).map(|x| x.index))
+        let focus = s.focus.and_then(|e| s.entry(e)).map(|x| x.index);
+        // A shortcut does not participate in file mutations/rename/drag,
+        // including a mixed selection. Real-only selections keep native behavior.
+        native_selection(sel, focus)
+    }
+}
+
+fn native_selection(sel: Vec<usize>, focus: Option<usize>) -> (Vec<usize>, Option<usize>) {
+    if sel.iter().any(|&i| history_index(i)) {
+        (Vec::new(), None)
+    } else {
+        (sel, focus.filter(|&i| !history_index(i)))
+    }
+}
+
+/// A shortcut is a path plus kind, not a native row. Clone before parent
+/// activation or menu code pumps messages.
+pub(crate) fn history_pick(hwnd: HWND, index: usize) -> Option<(String, bool)> {
+    unsafe {
+        let s = state(hwnd)?;
+        let e = s.by_index(index)?;
+        if !history_index(index) {
+            return None;
+        }
+        Some((s.entry(e)?.key.clone(), e < s.content.tiles.len()))
+    }
+}
+
+/// Enter is also a main-window accelerator. Resolve its focused Home item
+/// here so a shortcut cannot fall through to a stale native focused row.
+pub(crate) fn focused_history(hwnd: HWND) -> Option<usize> {
+    unsafe {
+        let s = state(hwnd)?;
+        if s.pill.is_some() {
+            return None;
+        }
+        let i = s.entry(s.focus?)?.index;
+        history_index(i).then_some(i)
+    }
+}
+
+pub(crate) fn selected_history(hwnd: HWND) -> Vec<String> {
+    unsafe {
+        let Some(s) = state(hwnd) else {
+            return Vec::new();
+        };
+        (0..s.count())
+            .filter(|&e| s.selected[e])
+            .filter_map(|e| s.entry(e))
+            .filter(|e| history_index(e.index))
+            .map(|e| e.key.clone())
+            .collect()
     }
 }
 
@@ -1229,6 +1406,9 @@ pub fn tile_key_at_screen(hwnd: HWND, x: i32, y: i32) -> Option<String> {
 
 /// Starts an in-place rename of the listing item `index`'s name; false when the page does not show it.
 pub fn begin_rename(hwnd: HWND, index: usize) -> bool {
+    if history_index(index) {
+        return false;
+    }
     unsafe {
         let Some(s) = state(hwnd) else { return false };
         let Some(e) = s.by_index(index) else {
@@ -2630,3 +2810,33 @@ unsafe fn paint(hwnd: HWND, s: &mut State) {
 #[cfg(test)]
 #[path = "home_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod recent_shortcut_tests {
+    use super::*;
+    #[test]
+    fn visited_pins_keep_their_explicit_order() {
+        assert_eq!(
+            folder_history_sort_key(true, Some(20)),
+            folder_history_sort_key(true, None)
+        );
+        assert!(folder_history_sort_key(true, None) < folder_history_sort_key(false, Some(0)));
+        assert!(folder_history_sort_key(false, Some(0)) < folder_history_sort_key(false, None));
+    }
+
+    #[test]
+    fn shortcuts_are_not_native_selection_or_background() {
+        assert!(history_index(HISTORY_BASE));
+        assert!(!history_index(0));
+        assert!(!history_index(usize::MAX));
+        assert_eq!(
+            native_selection(vec![2, HISTORY_BASE], Some(2)),
+            (vec![], None)
+        );
+        assert_eq!(
+            native_selection(vec![2, 3], Some(HISTORY_BASE)),
+            (vec![2, 3], None)
+        );
+        assert_eq!(native_selection(vec![2, 3], Some(2)), (vec![2, 3], Some(2)));
+    }
+}

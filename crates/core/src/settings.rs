@@ -707,6 +707,9 @@ pub struct Profile {
     pub corner_radius: u32,
     /// File icons everywhere, never thumbnails.
     pub never_thumbnails: bool,
+    /// Hide idle names only in picture-only icon galleries. Focused,
+    /// selected and hovered files keep names; other views ignore this.
+    pub hide_gallery_names: bool,
     /// The window title shows the folder's full path.
     pub full_path_title: bool,
     /// Pop-up description (type, size, date) when the pointer rests on an item.
@@ -762,6 +765,7 @@ impl Profile {
             density: String::new(),
             corner_radius: CORNER_RADIUS_DEFAULT,
             never_thumbnails: false,
+            hide_gallery_names: false,
             full_path_title: false,
             item_tips: true,
             search_system: true,
@@ -849,6 +853,10 @@ impl Profile {
                 self.never_thumbnails.to_string(),
             ),
             (
+                "hide_gallery_names".to_string(),
+                self.hide_gallery_names.to_string(),
+            ),
+            (
                 "full_path_title".to_string(),
                 self.full_path_title.to_string(),
             ),
@@ -920,6 +928,8 @@ impl Profile {
                 "show_extensions" => p.show_extensions = parse_bool(v).unwrap_or(p.show_extensions),
                 "single_click" => p.single_click = parse_bool(v).unwrap_or(p.single_click),
                 "restore_tabs" => p.restore_tabs = parse_bool(v).unwrap_or(p.restore_tabs),
+                // Retired: directory identity is now an unconditional navigation invariant.
+                "tab_reuse" => {}
                 "win_e_window" => p.win_e_window = parse_bool(v).unwrap_or(p.win_e_window),
                 "collapse_windows_menu" => {
                     p.collapse_windows_menu = parse_bool(v).unwrap_or(p.collapse_windows_menu)
@@ -967,6 +977,9 @@ impl Profile {
                 }
                 "never_thumbnails" => {
                     p.never_thumbnails = parse_bool(v).unwrap_or(p.never_thumbnails)
+                }
+                "hide_gallery_names" => {
+                    p.hide_gallery_names = parse_bool(v).unwrap_or(p.hide_gallery_names)
                 }
                 "full_path_title" => p.full_path_title = parse_bool(v).unwrap_or(p.full_path_title),
                 "item_tips" => p.item_tips = parse_bool(v).unwrap_or(p.item_tips),

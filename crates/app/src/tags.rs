@@ -21,6 +21,9 @@ use crate::own_cols::Own;
 #[derive(Default)]
 pub(crate) struct Store {
     tags: Tags,
+    has_colors: bool,
+    // Bounded, visible-row-only cache. Never persist display geometry or PIDLs.
+    color_cache: std::collections::HashMap<(u64, u64, usize), Option<tags::ColorLabel>>,
     // A watched rename can be the first half of an editor saving via a backup.
     recent: Vec<(std::time::Instant, String, String, tags::Entry)>,
     /// Changes not written yet (the file could not be read or written): replayed over it at the next write.
@@ -123,6 +126,19 @@ impl Store {
     }
 
     fn fresh_at(&mut self, p: &Path) -> bool {
+        let changed = self.read_at(p);
+        if changed {
+            self.refresh_colors();
+        }
+        changed
+    }
+
+    fn refresh_colors(&mut self) {
+        self.has_colors = self.tags.has_colors();
+        self.color_cache.clear();
+    }
+
+    fn read_at(&mut self, p: &Path) -> bool {
         let m = modified(p);
         if self.seen == Some(m) {
             return false;
@@ -151,6 +167,16 @@ impl Store {
     }
 
     fn commit_at(&mut self, p: &Path, changes: Vec<Change>) -> std::result::Result<bool, Refused> {
+        let result = self.commit_inner(p, changes);
+        self.refresh_colors();
+        result
+    }
+
+    fn commit_inner(
+        &mut self,
+        p: &Path,
+        changes: Vec<Change>,
+    ) -> std::result::Result<bool, Refused> {
         let _lock = match lock_store(p) {
             Ok(lock) => lock,
             Err(_) => {
@@ -214,6 +240,63 @@ unsafe fn store<'a>(app: *mut App) -> &'a mut Store {
     &mut (*app).tags
 }
 
+/// The color marker uses the same store as tags and notes, but a bounded
+/// projection of only visible rows. A cache miss may call the Shell; never
+/// hold a listing or store reference across that call. Err means the row
+/// changed while the Shell pumped messages; the renderer must abandon it.
+pub(crate) unsafe fn row_color(
+    app: *mut App,
+    p: &crate::dual::PaneRef,
+    row: usize,
+) -> std::result::Result<Option<tags::ColorLabel>, ()> {
+    if !store(app).has_colors {
+        return Ok(None);
+    }
+    let Some(src) = nav::source_of(app, p.tab) else {
+        return Ok(None);
+    };
+    let item = match src {
+        Source::Shell(l) if !nav::is_home(l) && ui::is_fs_path(&l.folder.parsing_name) => {
+            l.items.get(row)
+        }
+        Source::Search(s) => s.rows.get(row).map(|r| &r.item),
+        _ => None,
+    };
+    let Some(item) = item else {
+        return Ok(None);
+    };
+    let generation = src.content_generation();
+    let key = (generation.0, generation.1, item.pidl.as_ptr() as usize);
+    if let Some(&color) = store(app).color_cache.get(&key) {
+        return Ok(color);
+    }
+    let item = item.clone();
+    let identity = crate::context_menu::row(src, row).ok_or(())?;
+    let tab = (&*app)
+        .tabs
+        .get(p.tab)
+        .and_then(crate::context_menu::TabIdentity::capture)
+        .ok_or(())?;
+    let path = item.parsing_name();
+    if !(&*app).tabs.get(p.tab).is_some_and(|t| tab.matches(t))
+        || nav::source_of(app, p.tab)
+            .and_then(|s| crate::context_menu::row(s, row))
+            .as_ref()
+            != Some(&identity)
+        || crate::dual::pane_of(app, p.list)
+            .is_none_or(|other| other.tab != p.tab || other.views.view != p.views.view)
+    {
+        return Err(());
+    }
+    let s = store(app);
+    let color = s.get(&path).and_then(|e| e.color);
+    if s.color_cache.len() >= 512 {
+        s.color_cache.clear();
+    }
+    s.color_cache.insert(key, color);
+    Ok(color)
+}
+
 /// Redraws the cells from the store: both lists of dual pane, which may show the same files.
 unsafe fn repaint(app: *mut App) {
     for list in std::iter::once((*app).list).chain(crate::dual::other_list(app)) {
@@ -262,22 +345,16 @@ pub(crate) unsafe fn selection(app: *mut App) -> Option<Vec<String>> {
 
 /// Whether "Remove tags and note" has something to remove in the selection.
 pub(crate) unsafe fn can_remove(app: *mut App) -> bool {
-    selection(app).is_some_and(|ps| ps.iter().any(|p| store(app).get(p).is_some()))
+    selection(app).is_some_and(|ps| {
+        ps.iter()
+            .any(|p| store(app).get(p).is_some_and(|e| !e.tags.is_empty() || !e.note.is_empty()))
+    })
 }
 
 /// Saves `changes`, recorded for Undo as one entry; the list redrawn. Says why when they could not be saved.
 unsafe fn change(app: *mut App, changes: Vec<Change>) {
-    let paths: Vec<String> = changes
-        .iter()
-        .filter_map(|c| {
-            if let Change::Set { path, .. } = c {
-                Some(path.clone())
-            } else {
-                None
-            }
-        })
-        .collect();
-    let before = store(app).tags.saved(&paths);
+    store(app).fresh();
+    let before = store(app).tags.saved_changes(&changes);
     match store(app).commit(changes) {
         Ok(false) => {}
         Ok(true) => (*app).undo.record(Op::Tags(before)),
@@ -299,8 +376,10 @@ pub(crate) unsafe fn edit(app: *mut App) {
     store(app).fresh();
     let s = store(app);
     let items: Vec<crate::tags_dialog::Item> = s.tags.saved(&paths).0;
+    let colors = paths.iter().map(|p| s.get(p).and_then(|e| e.color)).collect();
     let (used, read_only) = (s.tags.all_tags(), s.newer);
-    let Some(changes) = crate::tags_dialog::run((*app).hwnd, &(*app).theme, items, used, read_only)
+    let Some(changes) =
+        crate::tags_dialog::run((*app).hwnd, &(*app).theme, items, colors, used, read_only)
     else {
         return;
     };
@@ -318,7 +397,7 @@ pub(crate) unsafe fn remove(app: *mut App) {
     store(app).fresh();
     let changes: Vec<Change> = paths
         .into_iter()
-        .filter(|p| store(app).get(p).is_some())
+        .filter(|p| store(app).get(p).is_some_and(|e| !e.tags.is_empty() || !e.note.is_empty()))
         .map(|path| Change::Set {
             path,
             tags: Vec::new(),
@@ -334,9 +413,10 @@ pub(crate) unsafe fn remove(app: *mut App) {
 
 /// Undo (or Redo) of a tags entry: puts `saved` back; what it replaced, for the opposite stack (empty when refused).
 pub(crate) unsafe fn put_back(app: *mut App, saved: &Saved) -> Vec<Op> {
-    let paths: Vec<String> = saved.0.iter().map(|(p, ..)| p.clone()).collect();
-    let before = store(app).tags.saved(&paths);
-    let done = match store(app).commit(saved.changes()) {
+    store(app).fresh();
+    let changes = saved.changes();
+    let before = store(app).tags.saved_changes(&changes);
+    let done = match store(app).commit(changes) {
         Ok(_) => vec![Op::Tags(before)],
         Err(Refused::Unsaved) => {
             message((*app).hwnd, tr("err.tags_unsaved"));

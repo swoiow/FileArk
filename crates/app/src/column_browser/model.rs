@@ -137,6 +137,14 @@ impl ColumnWidths {
     pub(super) fn remove(&mut self, path: &str) {
         self.0.retain(|(p, _)| !same_path(p, path));
     }
+
+    /// Forget manual intents for this branch only, including its currently
+    /// offscreen ancestors. Other routes in the same tab retain their widths.
+    pub(super) fn reset_branch<'a>(&mut self, paths: impl IntoIterator<Item = &'a str>) {
+        for path in paths {
+            self.remove(path);
+        }
+    }
 }
 
 /// Drive letters are case-insensitive; directories beneath a root may not be.
@@ -641,6 +649,32 @@ mod tests {
         let restored = layout(view, &intents);
         assert_eq!(restored.widths[0], 300);
         assert_eq!(restored.widths[1], 250);
+    }
+
+    #[test]
+    fn branch_auto_layout_reuses_solver_and_retains_other_route_intents() {
+        let route = [r"C:\", r"C:\A", r"C:\A\B", r"C:\A\B\C"];
+        let mut intents = ColumnWidths::default();
+        for (path, width) in route.into_iter().zip([300, 180, 260, 310]) {
+            intents.set(path, width);
+        }
+        intents.set(r"C:\Other", 260);
+        intents.set(r"C:\a", 245);
+        let view = Viewport {
+            width: 900,
+            count: route.len(),
+            active: route.len() - 2,
+            bounds: (160, 240, 320),
+            scroll_bias: Some(0),
+            frozen: None,
+        };
+        let widths = |intents: &ColumnWidths| route.map(|path| intents.get(path));
+        assert_ne!(layout(view, &widths(&intents)), layout(view, &[]));
+        intents.reset_branch(route);
+        assert_eq!(layout(view, &widths(&intents)), layout(view, &[]));
+        assert_eq!(intents.get(r"C:\Other"), Some(260));
+        // Only DOS drive-letter case is insensitive.
+        assert_eq!(intents.get(r"C:\a"), Some(245));
     }
 
     #[test]

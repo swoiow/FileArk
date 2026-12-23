@@ -949,6 +949,50 @@ pub(crate) unsafe fn reset_widths(app: *mut App, divider: usize) -> bool {
     true
 }
 
+/// The current hierarchy has a usable projection and its semantic owner
+/// still matches the active listing. A suspended Finder request is not Details.
+pub(crate) unsafe fn auto_layout_available(app: *mut App) -> bool {
+    if !ready(app) {
+        return false;
+    }
+    let Some((listing, path)) = current_location(app) else {
+        return false;
+    };
+    let s = &(*app).column_browser;
+    s.projected.is_some()
+        && !s.columns.is_empty()
+        && s.key.as_ref().is_some_and(|k| k.listing == listing && k.path == path)
+}
+
+/// Auto Layout preserves Finder and its active route/scroll bias. It clears
+/// only the branch's manual reading widths before projecting via the same solver.
+pub(crate) unsafe fn auto_layout(app: *mut App) -> bool {
+    if !auto_layout_available(app) {
+        return false;
+    }
+    let Some(identity) = crate::context_menu::TabIdentity::capture(crate::nav::cur(app)) else {
+        return false;
+    };
+    let key = (*app).column_browser.key.clone();
+    crate::panes::cancel_column_drag(app);
+    if !identity.matches(crate::nav::cur(app))
+        || key != (*app).column_browser.key
+        || !auto_layout_available(app)
+    {
+        return false;
+    }
+    {
+        let a = &mut *app;
+        let s = &a.column_browser;
+        let Some(tab) = a.tabs.get_mut(a.active) else {
+            return false;
+        };
+        tab.column_widths.reset_branch(s.columns.iter().map(|c| c.path.as_str()));
+    }
+    crate::ui::layout(app);
+    true
+}
+
 unsafe fn rebuild_list(app: *mut App) {
     let Some(identity) = crate::context_menu::TabIdentity::capture(crate::nav::cur(app)) else {
         crate::ui::layout(app);

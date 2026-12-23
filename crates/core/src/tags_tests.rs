@@ -114,7 +114,7 @@ fn the_file_round_trips_the_largest_entry() {
     );
     assert!(
         t.format()
-            .starts_with("format=1\n9\ttwo words\tline 1\\nline 2\t\\\\server\\share\\b.txt\n"),
+            .starts_with("format=2\n9\ttwo words\tline 1\\nline 2\t\t\\\\server\\share\\b.txt\n"),
         "newest first"
     );
 }
@@ -228,6 +228,7 @@ fn the_oldest_change_goes_past_the_cap() {
                 path: format!("C:\\f{i}"),
                 tags: vec!["t".into()],
                 note: String::new(),
+                color: None,
                 stamp: i as u64,
             },
         );
@@ -246,8 +247,8 @@ fn the_oldest_change_goes_past_the_cap() {
 #[test]
 fn a_newer_format_is_not_read() {
     assert_eq!(
-        Tags::parse(b"format=2\n5\tok\t\tC:\\ok\n"),
-        Parsed::Newer(2)
+        Tags::parse(b"format=3\n5\tok\t\tC:\\ok\n"),
+        Parsed::Newer(3)
     );
     assert_eq!(
         Tags::parse(b"5\tok\t\tC:\\ok\nformat=99999999999999999999\n"),
@@ -277,12 +278,13 @@ fn the_debug_text_leaves_notes_out() {
         path: "C:\\a".into(),
         tags: vec![],
         note: secret.into(),
+        color: None,
         stamp: 1,
     };
     let s = format!(
         "{e:?} {:?} {:?}",
         set("C:\\a", &[], secret),
-        Saved(vec![("C:\\a".into(), vec![], secret.into())])
+        Saved(vec![("C:\\a".into(), vec![], secret.into())], Vec::new())
     );
     assert!(!s.contains(secret), "{s}");
 }
@@ -370,7 +372,7 @@ fn random_bytes_never_panic() {
                     path_ok(&e.path)
                         && tags_ok(&e.tags)
                         && note_ok(&e.note)
-                        && !(e.tags.is_empty() && e.note.is_empty())
+                        && !(e.tags.is_empty() && e.note.is_empty() && e.color.is_none())
                 );
             }
             assert_eq!(round(&t), t, "{:?}", String::from_utf8_lossy(&bytes));
@@ -378,4 +380,59 @@ fn random_bytes_never_panic() {
         }
     }
     assert!(kept > 50, "valid lines must come through: {kept}");
+}
+
+#[test]
+fn color_migrates_and_is_independent_from_text_and_notes() {
+    let path = "C:\\a";
+    let mut t = items(Tags::parse(b"format=1\n5\twork\tnote\tC:\\a\n"));
+    assert_eq!(t.get(path).unwrap().color, None);
+    let color = Change::SetColor {
+        path: path.into(),
+        color: Some(ColorLabel::Blue),
+    };
+    let undo = t.saved_changes(std::slice::from_ref(&color));
+    assert!(t.apply(&color, 6));
+    assert_eq!(round(&t), t);
+    assert!(t.apply(&set(path, &["other"], "edited"), 7));
+    assert_eq!(t.get(path).unwrap().color, Some(ColorLabel::Blue));
+    for c in undo.changes() {
+        assert!(t.apply(&c, 8));
+    }
+    assert_eq!(t.get(path).unwrap().color, None);
+    assert_eq!(t.get(path).unwrap().note, "edited");
+    assert!(t.apply(&color, 9));
+    assert!(t.apply(&set(path, &[], ""), 10));
+    assert_eq!(t.get(path).unwrap().color, Some(ColorLabel::Blue));
+    assert!(t.apply(&mv(path, "C:\\b"), 11));
+    assert_eq!(
+        round(&t).get("C:\\b").unwrap().color,
+        Some(ColorLabel::Blue)
+    );
+    assert!(t.apply(
+        &Change::SetColor {
+            path: "C:\\b".into(),
+            color: None
+        },
+        12
+    ));
+    assert!(t.is_empty());
+}
+
+#[test]
+fn color_only_records_do_not_become_searchable_text_tags() {
+    let mut t = Tags::default();
+    assert!(t.apply(
+        &Change::SetColor {
+            path: "C:\\folder".into(),
+            color: Some(ColorLabel::Gray)
+        },
+        1
+    ));
+    assert!(t.has_colors());
+    assert!(t.tagged().0.is_empty() && t.all_tags().is_empty());
+    assert_eq!(
+        items(Tags::parse(b"format=2\n5\t\t\twrong-color\tC:\\bad\n")).len(),
+        0
+    );
 }

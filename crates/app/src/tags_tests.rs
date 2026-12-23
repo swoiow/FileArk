@@ -108,3 +108,39 @@ fn moves_come_from_renames_and_moves_undone() {
         ]
     );
 }
+
+#[test]
+fn color_and_text_from_different_windows_merge_without_losing_other_fields() {
+    let p = temp("color-text");
+    let (mut a, mut b) = (Store::default(), Store::default());
+    a.fresh_at(&p);
+    b.fresh_at(&p);
+    let path = "C:\\a.txt";
+    assert_eq!(
+        a.commit_at(
+            &p,
+            vec![Change::SetColor {
+                path: path.into(),
+                color: Some(tags::ColorLabel::Green),
+            }]
+        ),
+        Ok(true)
+    );
+    assert_eq!(b.commit_at(&p, vec![set(path, "work")]), Ok(true));
+    assert!(b.has_colors);
+    let entry = b.get(path).unwrap();
+    assert_eq!(entry.color, Some(tags::ColorLabel::Green));
+    assert_eq!(entry.tags, ["work"]);
+    let clear = Change::SetColor {
+        path: path.into(),
+        color: None,
+    };
+    let undo = b.tags.saved_changes(std::slice::from_ref(&clear));
+    assert_eq!(b.commit_at(&p, vec![clear]), Ok(true));
+    assert!(!b.has_colors);
+    assert_eq!(a.commit_at(&p, vec![set(path, "later")]), Ok(true));
+    assert_eq!(b.commit_at(&p, undo.changes()), Ok(true));
+    assert_eq!(b.get(path).unwrap().tags, ["later"]);
+    assert_eq!(b.get(path).unwrap().color, Some(tags::ColorLabel::Green));
+    let _ = std::fs::remove_dir_all(p.parent().unwrap());
+}

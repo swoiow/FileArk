@@ -25,10 +25,13 @@ const DOMINANT: usize = 60; // percent
 /// documents folder keeps the roomier default.
 const COMPACT_MIN_FILES: usize = 40;
 
-const MEDIA: &[&str] = &[
-    "jpg", "jpeg", "png", "gif", "bmp", "webp", "heic", "heif", "avif", "tif", "tiff", "svg",
-    "mp4", "mkv", "mov", "avi", "webm", "wmv",
+// Keep the previous media classification intact. Only pictures for which
+// the icon view normally requests thumbnails count toward label-free
+// galleries (e.g. SVG or video still counts as media, not as a picture).
+const PICTURES: &[&str] = &[
+    "jpg", "jpeg", "png", "gif", "bmp", "webp", "heic", "heif", "avif", "tif", "tiff",
 ];
+const MEDIA: &[&str] = &["svg", "mp4", "mkv", "mov", "avi", "webm", "wmv"];
 const DOC_CODE: &[&str] = &[
     "txt", "md", "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "odt", "csv", "rs", "py",
     "js", "ts", "tsx", "jsx", "go", "c", "h", "cpp", "hpp", "cs", "java", "json", "toml", "yaml",
@@ -41,6 +44,7 @@ const DOC_CODE: &[&str] = &[
 pub(crate) struct Composition {
     pub files: usize,
     pub media: usize,
+    pub pictures: usize,
     pub doc_code: usize,
 }
 
@@ -61,6 +65,10 @@ impl Composition {
     pub(crate) fn add_family(&mut self, family: FileFamily) {
         self.files += 1;
         match family {
+            FileFamily::Picture => {
+                self.media += 1;
+                self.pictures += 1;
+            }
             FileFamily::Media => self.media += 1,
             FileFamily::DocCode => self.doc_code += 1,
             FileFamily::Other => {}
@@ -70,6 +78,10 @@ impl Composition {
     pub(crate) fn remove_family(&mut self, family: FileFamily) {
         self.files = self.files.saturating_sub(1);
         match family {
+            FileFamily::Picture => {
+                self.media = self.media.saturating_sub(1);
+                self.pictures = self.pictures.saturating_sub(1);
+            }
             FileFamily::Media => self.media = self.media.saturating_sub(1),
             FileFamily::DocCode => self.doc_code = self.doc_code.saturating_sub(1),
             FileFamily::Other => {}
@@ -86,6 +98,7 @@ impl Composition {
 /// as a small value, rather than retaining all the file names.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum FileFamily {
+    Picture,
     Media,
     DocCode,
     Other,
@@ -97,7 +110,9 @@ impl FileFamily {
         let Some((_, ext)) = file.rsplit_once('.') else {
             return Self::Other;
         };
-        if MEDIA.iter().any(|e| e.eq_ignore_ascii_case(ext)) {
+        if PICTURES.iter().any(|e| e.eq_ignore_ascii_case(ext)) {
+            Self::Picture
+        } else if MEDIA.iter().any(|e| e.eq_ignore_ascii_case(ext)) {
             Self::Media
         } else if DOC_CODE.iter().any(|e| e.eq_ignore_ascii_case(ext)) {
             Self::DocCode
@@ -105,6 +120,35 @@ impl FileFamily {
             Self::Other
         }
     }
+}
+
+/// Only an explicit opt-in and a wholly pictorial, unfiltered filesystem
+/// listing may omit idle labels. The caller supplies the already measured
+/// listing counts; unknown/unsupported source facts are a visible-name fallback.
+pub(crate) fn gallery_without_idle_names(
+    requested: bool,
+    thumbnails: bool,
+    grid: bool,
+    filtered: bool,
+    folders: Option<u64>,
+    composition: Option<Composition>,
+) -> bool {
+    requested
+        && thumbnails
+        && grid
+        && !filtered
+        && folders == Some(0)
+        && composition.is_some_and(|c| c.files > 0 && c.files == c.pictures)
+}
+
+/// Selection, keyboard focus, hover and an unavailable image all reveal the
+/// filename in the existing geometry. No label changes its icon/checkbox slot.
+pub(crate) fn show_gallery_name(
+    without_idle_names: bool,
+    image_available: bool,
+    interaction: bool,
+) -> bool {
+    !without_idle_names || !image_available || interaction
 }
 
 /// The suggestion for a composition, or `None` to leave the view alone.

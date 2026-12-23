@@ -101,6 +101,7 @@ const ID_COLLAPSE_WINDOWS_MENU: i32 = 173;
 const ID_TERMINAL: i32 = 174;
 const ID_CONTEXT_VIEW: i32 = 175;
 const ID_CONTEXT_SORT: i32 = 176;
+const ID_HIDE_GALLERY_NAMES: i32 = 177;
 const GENERAL: usize = 0;
 const APPEARANCE: usize = 1;
 const VIEWS: usize = 2;
@@ -303,6 +304,13 @@ const CTLS: &[Ctl] = &[
     c(VIEWS, Kind::Check, ID_PREVIEW, "fo.preview_handlers", 0),
     c(VIEWS, Kind::Check, ID_CHECKS, "fo.check_boxes", 0),
     c(VIEWS, Kind::Check, ID_NO_THUMBS, "fo.never_thumbs", 0),
+    c(
+        VIEWS,
+        Kind::Check,
+        ID_HIDE_GALLERY_NAMES,
+        "fo.hide_gallery_names",
+        0,
+    ),
     c(VIEWS, Kind::Check, ID_FULL_PATH, "fo.full_path", 0),
     c(VIEWS, Kind::Check, ID_TIPS, "fo.item_tips", 0),
     c(VIEWS, Kind::Header, -1, "fo.nav_pane", 0),
@@ -1234,6 +1242,7 @@ unsafe fn load(st: &mut State, p: &Profile, page: Option<usize>) {
         (ID_CHECKS, p.item_checkboxes),
         (ID_PROTECTED, !p.show_protected),
         (ID_NO_THUMBS, p.never_thumbnails),
+        (ID_HIDE_GALLERY_NAMES, p.hide_gallery_names),
         (ID_FULL_PATH, p.full_path_title),
         (ID_TIPS, p.item_tips),
         (ID_VERIFY, p.verify_copies),
@@ -1342,6 +1351,7 @@ unsafe fn profile_of(st: &State, base: &Profile) -> Profile {
         item_checkboxes: get_on(st, ID_CHECKS),
         show_protected: !get_on(st, ID_PROTECTED),
         never_thumbnails: get_on(st, ID_NO_THUMBS),
+        hide_gallery_names: get_on(st, ID_HIDE_GALLERY_NAMES),
         compact_view: get_on(st, ID_DENSITY_COMPACT),
         density: if get_on(st, ID_DENSITY_GALLERY) {
             "gallery".to_string()
@@ -1968,9 +1978,14 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     (*st.app).searches.clear();
                     (*st.app).searches.save();
                     home::clear_hidden();
+                    let history_cleared = crate::visits::clear();
                     // The rows Delete took off Home come back now.
                     if nav::listing(st.app).is_some_and(nav::is_home) {
                         nav::refresh(st.app);
+                    }
+                    if !history_cleared {
+                        message(hwnd, loc("fo.visits_clear_failed"));
+                        return LRESULT(0);
                     }
                     // A disabled window cannot keep the focus: hand it on first or the dialog loses its keyboard.
                     // WM_NEXTDLGCTL would do nothing: this is a plain window, not DefDlgProc's.
@@ -2312,6 +2327,7 @@ unsafe fn dialog(app: *mut App, page: usize) {
 
 /// The statics the rest of the app reads for the profile's keys (startup and after the dialog).
 pub(crate) fn sync(p: &Profile) {
+    crate::visits::configure(&p.name);
     source::SHOW_EXT.store(p.show_extensions, Ordering::Relaxed);
     home::SHOW_RECENT.store(p.show_recent, Ordering::Relaxed);
     home::SHOW_FREQUENT.store(p.show_frequent, Ordering::Relaxed);
@@ -2390,6 +2406,11 @@ unsafe fn apply_profile_with_language(
         views::forget_all(app);
     }
     let _ = InvalidateRect(Some((*app).list), None, true);
+    if old.hide_gallery_names != new.hide_gallery_names
+        && let Some(d) = (*app).dual.as_ref()
+    {
+        let _ = InvalidateRect(Some(d.list), None, true);
+    }
     ui::layout(app);
     if old.corner_radius != new.corner_radius {
         // Every card, field, pill and tab repaints at the new radius: the whole main window

@@ -3,14 +3,14 @@
 //! how they replay over what another window wrote meanwhile. The window side is crates\app\src\tags.rs.
 //!
 //! The file: a `format=` line, then one item per line, tab-separated, the path last (a path holds anything but a tab or
-//! a line break): `stamp tags note path`. `stamp` is when the item last changed (seconds since 1970; the oldest go first
+//! a line break): `stamp tags note color path` (format 1 had no color). `stamp` is when the item last changed (seconds since 1970; the oldest go first
 //! past the cap), `tags` are comma-separated, and the note has `\\`, `\n` and `\t` escaped.
 
 use std::collections::HashMap;
 use std::fmt;
 
 /// This build's format of tags.txt. A file of a newer one is left alone and the feature is read only.
-pub const FORMAT: u32 = 1;
+pub const FORMAT: u32 = 2;
 pub const MAX_TAG_CHARS: usize = 32;
 pub const MAX_TAGS: usize = 16;
 pub const MAX_NOTE_CHARS: usize = 2_000;
@@ -21,6 +21,46 @@ const MAX_PATH_CHARS: usize = 32_767;
 /// in 3-byte chars: 98,301) is skipped before it is looked at.
 const MAX_LINE: usize = 128 * 1024;
 
+/// Filebox-owned color label, independent of searchable text tags.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ColorLabel {
+    Red,
+    Orange,
+    Yellow,
+    Green,
+    Blue,
+    Purple,
+    Gray,
+}
+
+impl ColorLabel {
+    pub const ALL: [Self; 7] = [
+        Self::Red,
+        Self::Orange,
+        Self::Yellow,
+        Self::Green,
+        Self::Blue,
+        Self::Purple,
+        Self::Gray,
+    ];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Red => "red",
+            Self::Orange => "orange",
+            Self::Yellow => "yellow",
+            Self::Green => "green",
+            Self::Blue => "blue",
+            Self::Purple => "purple",
+            Self::Gray => "gray",
+        }
+    }
+
+    fn from_key(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|c| c.key() == key)
+    }
+}
+
 /// One item's tags and note.
 #[derive(Clone, PartialEq, Eq, Default)]
 pub struct Entry {
@@ -28,6 +68,7 @@ pub struct Entry {
     pub path: String,
     pub tags: Vec<String>,
     pub note: String,
+    pub color: Option<ColorLabel>,
     pub stamp: u64,
 }
 
@@ -37,6 +78,7 @@ impl fmt::Debug for Entry {
         f.debug_struct("Entry")
             .field("path", &self.path)
             .field("tags", &self.tags)
+            .field("color", &self.color)
             .field("note_chars", &self.note.chars().count())
             .field("stamp", &self.stamp)
             .finish()
@@ -47,11 +89,16 @@ impl fmt::Debug for Entry {
 /// so what another window wrote meanwhile stays.
 #[derive(Clone, PartialEq, Eq)]
 pub enum Change {
-    /// The item's tags and note become these; none of either forgets the item.
+    /// The item's text tags and note become these; its color is untouched.
     Set {
         path: String,
         tags: Vec<String>,
         note: String,
+    },
+    /// Changes only the color, never text tags or notes.
+    SetColor {
+        path: String,
+        color: Option<ColorLabel>,
     },
     /// An item was renamed or moved: its entry, and those of everything below it, follow.
     Move { from: String, to: String },
@@ -65,6 +112,7 @@ impl fmt::Debug for Change {
                 "Set({path:?}, {tags:?}, {} note chars)",
                 note.chars().count()
             ),
+            Change::SetColor { path, color } => write!(f, "SetColor({path:?}, {color:?})"),
             Change::Move { from, to } => write!(f, "Move({from:?} -> {to:?})"),
         }
     }
@@ -73,11 +121,19 @@ impl fmt::Debug for Change {
 /// Items' tags and notes as they were before a change (an empty pair: none): what Undo puts back. Its `Debug` leaves
 /// the notes out.
 #[derive(Clone, PartialEq, Eq, Default)]
-pub struct Saved(pub Vec<(String, Vec<String>, String)>);
+pub struct Saved(
+    pub Vec<(String, Vec<String>, String)>,
+    pub Vec<(String, Option<ColorLabel>)>,
+);
 
 impl fmt::Debug for Saved {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "Saved({} items)", self.0.len())
+        write!(
+            f,
+            "Saved({} text, {} color items)",
+            self.0.len(),
+            self.1.len()
+        )
     }
 }
 
@@ -91,7 +147,15 @@ impl Saved {
                 tags: tags.clone(),
                 note: note.clone(),
             })
+            .chain(self.1.iter().map(|(path, color)| Change::SetColor {
+                path: path.clone(),
+                color: *color,
+            }))
             .collect()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty() && self.1.is_empty()
     }
 }
 
@@ -267,7 +331,31 @@ impl Tags {
                     })
                 })
                 .collect(),
+            Vec::new(),
         )
+    }
+
+    /// Capture only the independently edited fields; undo replays over the
+    /// current store without undoing changes to other fields in another window.
+    pub fn saved_changes(&self, changes: &[Change]) -> Saved {
+        let mut text = Vec::new();
+        let mut color = Vec::new();
+        for c in changes {
+            match c {
+                Change::Set { path, .. } => text.push(path.clone()),
+                Change::SetColor { path, .. } => {
+                    color.push((path.clone(), self.get(path).and_then(|e| e.color)))
+                }
+                Change::Move { .. } => {}
+            }
+        }
+        let mut saved = self.saved(&text);
+        saved.1 = color;
+        saved
+    }
+
+    pub fn has_colors(&self) -> bool {
+        self.map.values().any(|e| e.color.is_some())
     }
 
     /// Every tag in use, each once (of several spellings the one that sorts first, so the answer does not depend on
@@ -305,7 +393,8 @@ impl Tags {
                     return false;
                 }
                 let k = key(path);
-                if tags.is_empty() && note.is_empty() {
+                let color = self.map.get(&k).and_then(|e| e.color);
+                if tags.is_empty() && note.is_empty() && color.is_none() {
                     self.map.remove(&k).is_some()
                 } else if self
                     .map
@@ -320,9 +409,32 @@ impl Tags {
                             path: path.clone(),
                             tags: tags.clone(),
                             note: note.clone(),
+                            color,
                             stamp: now,
                         },
                     );
+                    true
+                }
+            }
+            Change::SetColor { path, color } => {
+                if !path_ok(path) {
+                    return false;
+                }
+                let k = key(path);
+                if self.map.get(&k).and_then(|e| e.color) == *color {
+                    false
+                } else if color.is_none()
+                    && self.map.get(&k).is_some_and(|e| e.tags.is_empty() && e.note.is_empty())
+                {
+                    self.map.remove(&k);
+                    true
+                } else {
+                    let e = self.map.entry(k).or_insert_with(|| Entry {
+                        path: path.clone(),
+                        ..Entry::default()
+                    });
+                    e.color = *color;
+                    e.stamp = now;
                     true
                 }
             }
@@ -405,10 +517,11 @@ impl Tags {
         let mut out = format!("format={FORMAT}\n");
         for e in entries {
             out.push_str(&format!(
-                "{}\t{}\t{}\t{}\n",
+                "{}\t{}\t{}\t{}\t{}\n",
                 e.stamp,
                 e.tags.join(","),
                 escape(&e.note),
+                e.color.map_or("", ColorLabel::key),
                 e.path
             ));
         }
@@ -419,6 +532,7 @@ impl Tags {
     /// Of two lines for one item the newer stays.
     pub fn parse(bytes: &[u8]) -> Parsed {
         let mut t = Tags::default();
+        let mut format = 1; // legacy headerless files
         for raw in bytes.split(|&b| b == b'\n') {
             if raw.len() > MAX_LINE {
                 continue;
@@ -440,12 +554,28 @@ impl Tags {
                 if f > FORMAT {
                     return Parsed::Newer(f);
                 }
+                format = if f == FORMAT { FORMAT } else { 1 };
                 continue;
             }
-            let mut f = line.splitn(4, '\t');
-            let (Some(stamp), Some(tags), Some(note), Some(path)) =
-                (f.next(), f.next(), f.next(), f.next())
-            else {
+            let mut f = line.splitn(if format == 2 { 5 } else { 4 }, '\t');
+            let (Some(stamp), Some(tags), Some(note)) = (f.next(), f.next(), f.next()) else {
+                continue;
+            };
+            let color = if format == 2 {
+                match f.next() {
+                    Some("") => None,
+                    Some(key) => {
+                        let Some(c) = ColorLabel::from_key(key) else {
+                            continue;
+                        };
+                        Some(c)
+                    }
+                    None => continue,
+                }
+            } else {
+                None
+            };
+            let Some(path) = f.next() else {
                 continue;
             };
             let (Ok(stamp), Some(note)) = (stamp.parse::<u64>(), unescape(note)) else {
@@ -459,7 +589,7 @@ impl Tags {
             if !path_ok(path)
                 || !tags_ok(&tags)
                 || !note_ok(&note)
-                || tags.is_empty() && note.is_empty()
+                || tags.is_empty() && note.is_empty() && color.is_none()
             {
                 continue;
             }
@@ -467,6 +597,7 @@ impl Tags {
                 path: path.to_string(),
                 tags,
                 note,
+                color,
                 stamp,
             };
             let k = key(path);

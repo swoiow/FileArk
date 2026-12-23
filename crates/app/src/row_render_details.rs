@@ -327,6 +327,7 @@ pub(super) unsafe fn draw(
                 name_col.bottom,
             );
             draw_row_icon(dc, prepared, icon, visual.dim);
+            draw_color_badge(dc, prepared, icon, visual, t);
             let _ = RestoreDC(dc, saved_icon);
         }
     }

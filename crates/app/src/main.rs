@@ -71,6 +71,7 @@ mod ui;
 mod usage;
 mod verify;
 mod views;
+mod visits;
 mod watchdog;
 
 use std::ffi::c_void;
@@ -790,8 +791,10 @@ fn main() -> Result<()> {
         {
             let _enter = dual::Enter::new(app);
             open_startup_tabs(app, &args);
+            let _quiet = visits::suppress();
             dual::start(app);
         }
+        visits::start_tracking();
         if args.recover && crash::has_dumps() {
             let q = HSTRING::from(rexplorer_core::i18n::tr("dlg.crash.saved"));
             if MessageBoxW(
@@ -1153,6 +1156,11 @@ unsafe fn open_startup_tabs(app: *mut App, args: &cli::Args) {
     // The saved tabs are not reopened: dual pane still comes back (`dual::start`) on the tabs opened now, except in a
     // window opened beside the main one.
     (*app).session.split = (*app).session.split.filter(|_| !args.new_window).map(|_| usize::MAX);
+    // Explicit arguments represent a user opening a path; passive session
+    // restore and default startup above/below are not visit events.
+    if names {
+        visits::start_tracking();
+    }
     if !nav::open_args(app, args) {
         nav::new_tab(
             app,
@@ -1963,6 +1971,10 @@ unsafe fn on_command_at(app: *mut App, cmd: u16, point: Option<(i32, i32)>) {
         CMD_ENTER => {
             if GetFocus() == addr {
                 enter_address(app, &window_text(addr), false);
+            } else if GetFocus() == (*app).home
+                && let Some(index) = home::focused_history((*app).home)
+            {
+                nav::open_history_shortcut(app, index, false);
             } else {
                 let i = SendMessageW(
                     list,
@@ -1996,6 +2008,12 @@ unsafe fn on_command_at(app: *mut App, cmd: u16, point: Option<(i32, i32)>) {
             nav::stop_loading(app);
         }
         CMD_PROPERTIES => {
+            if IsWindowVisible((*app).home).as_bool()
+                && (home::focused_history((*app).home).is_some()
+                    || !home::selected_history((*app).home).is_empty())
+            {
+                return; // a launch-only shortcut is not the Home folder itself
+            }
             if list::selected_indices(list).is_empty() {
                 list::verb_on_background(app, "properties");
             } else {
@@ -2012,6 +2030,12 @@ unsafe fn on_command_at(app: *mut App, cmd: u16, point: Option<(i32, i32)>) {
         CMD_NEW => commands::new_menu(app),
         CMD_NEW_FOLDER => commands::new_folder(app),
         CMD_OPEN_TAB => {
+            if GetFocus() == (*app).home
+                && let Some(index) = home::focused_history((*app).home)
+            {
+                nav::open_history_shortcut(app, index, true);
+                return;
+            }
             let i = SendMessageW(
                 list,
                 LVM_GETNEXTITEM,
@@ -2085,7 +2109,18 @@ unsafe fn on_command_at(app: *mut App, cmd: u16, point: Option<(i32, i32)>) {
         CMD_UNDO | CMD_REDO => list::undo_step(app, cmd == CMD_REDO),
         CMD_RENAME => list::begin_rename(app),
         CMD_SHARE => commands::share(app),
-        CMD_DELETE => list::verb_on_selection(app, "delete", GetKeyState(VK_SHIFT.0 as i32) < 0),
+        CMD_DELETE => {
+            let shortcuts = if IsWindowVisible((*app).home).as_bool() {
+                home::selected_history((*app).home)
+            } else {
+                Vec::new()
+            };
+            if shortcuts.is_empty() {
+                list::verb_on_selection(app, "delete", GetKeyState(VK_SHIFT.0 as i32) < 0);
+            } else {
+                nav::hide_history_shortcuts(app, shortcuts);
+            }
+        }
         CMD_SORT => commands::sort_menu(app, point),
         CMD_VIEW_MENU => commands::view_menu(app, point),
         CMD_COLUMN_BROWSER => column_browser::toggle(app),

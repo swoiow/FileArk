@@ -4,6 +4,7 @@ fn comp(files: usize, media: usize, doc_code: usize) -> Composition {
     Composition {
         files,
         media,
+        pictures: 0,
         doc_code,
     }
 }
@@ -17,7 +18,13 @@ fn composition_counts_by_extension() {
         r"C:\p\README",
         r"C:\p\d.unknownext",
     ]);
-    assert_eq!(c, comp(5, 2, 1));
+    assert_eq!(
+        c,
+        Composition {
+            pictures: 1,
+            ..comp(5, 2, 1)
+        }
+    );
 }
 
 #[test]
@@ -95,8 +102,68 @@ fn cached_family_can_be_removed_and_replaced() {
     c.add_family(FileFamily::of_name("photo.JPG"));
     c.remove_family(FileFamily::DocCode);
     c.add_family(FileFamily::of_name("report.bin"));
-    assert_eq!(c, comp(2, 1, 0));
-    c.remove_family(FileFamily::Media);
+    assert_eq!(
+        c,
+        Composition {
+            pictures: 1,
+            ..comp(2, 1, 0)
+        }
+    );
+    c.remove_family(FileFamily::Picture);
     c.remove_family(FileFamily::Other);
     assert_eq!(c, Composition::default());
+}
+
+#[test]
+fn hide_names_requires_explicit_opt_in_and_known_picture_only_grid() {
+    let photos = Some(Composition::of(["a.jpg", "B.PNG"]));
+    let eligible = |requested, thumbs, grid, filtered, dirs, content| {
+        gallery_without_idle_names(requested, thumbs, grid, filtered, dirs, content)
+    };
+    assert!(eligible(true, true, true, false, Some(0), photos));
+    assert!(
+        !eligible(false, true, true, false, Some(0), photos),
+        "default visible"
+    );
+    assert!(!eligible(true, false, true, false, Some(0), photos));
+    assert!(
+        !eligible(true, true, false, false, Some(0), photos),
+        "Details/List/Tiles"
+    );
+    assert!(
+        !eligible(true, true, true, true, Some(0), photos),
+        "filtered"
+    );
+    assert!(
+        !eligible(true, true, true, false, Some(1), photos),
+        "folders retain names"
+    );
+    assert!(
+        !eligible(true, true, true, false, None, photos),
+        "unknown source"
+    );
+    assert!(!eligible(true, true, true, false, Some(0), None));
+    for mixed in [
+        Composition::default(),
+        Composition::of(["a.jpg", "movies.mp4"]),
+        Composition::of(["a.jpg", "notes.md"]),
+        Composition::of(["a.svg", "a.png"]),
+    ] {
+        assert!(!eligible(true, true, true, false, Some(0), Some(mixed)));
+    }
+    let mut c = Composition::of(["a.jpg", "B.PNG"]);
+    c.remove_family(FileFamily::Picture);
+    c.add_family(FileFamily::DocCode);
+    assert!(
+        !eligible(true, true, true, false, Some(0), Some(c)),
+        "rename out of picture family"
+    );
+}
+
+#[test]
+fn idle_label_policy_preserves_interactive_and_unavailable_images() {
+    assert!(show_gallery_name(false, true, false));
+    assert!(!show_gallery_name(true, true, false));
+    assert!(show_gallery_name(true, true, true));
+    assert!(show_gallery_name(true, false, false));
 }

@@ -276,6 +276,7 @@ fn a_load_turns_slow_after_a_second_and_is_told_once() {
         name: "x".into(),
         parsing: r"\\h\x".into(),
         reuse: true,
+        visit: false,
         since: Instant::now(),
         history: History::Push,
         said: false,

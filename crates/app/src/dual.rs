@@ -360,6 +360,7 @@ unsafe fn swap_focus(app: *mut App) {
     if (*app).dual.as_deref().is_some_and(|d| GetFocus() == d.list) {
         let _ = SetFocus(Some(ui::view_hwnd(app)));
     }
+    nav::note_focused_visit(app);
     nav::session_changed(app);
 }
 

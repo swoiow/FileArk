@@ -11,7 +11,7 @@ use std::sync::Once;
 
 use rexplorer_core::i18n::{tr, trf};
 use rexplorer_core::settings::Theme;
-use rexplorer_core::tags::{self, Change, TagError};
+use rexplorer_core::tags::{self, Change, ColorLabel, TagError};
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
     DWMWA_BORDER_COLOR,
@@ -38,14 +38,15 @@ use crate::theme;
 
 const ID_TAGS: i32 = 401;
 const ID_NOTE: i32 = 402;
+const ID_COLOR: i32 = 403;
 const DM_GETDEFID: u32 = 0x0400; // WM_USER
 const DC_HASDEFID: isize = 0x534B;
 const STYLE: WINDOW_STYLE =
     WINDOW_STYLE(WS_POPUP.0 | WS_CAPTION.0 | WS_SYSMENU.0 | WS_THICKFRAME.0);
 
 /// Client size, in 96-DPI pixels, the dialog asks for, and the height under which it scrolls.
-const CLIENT: (i32, i32) = (520, 380);
-const MIN_H: i32 = 320;
+const CLIENT: (i32, i32) = (520, 420);
+const MIN_H: i32 = 360;
 
 type Rc4 = (i32, i32, i32, i32); // x, y, w, h
 
@@ -56,6 +57,8 @@ struct Layout {
     tags_label: Rc4,
     tags: Rc4,
     hint: Rc4,
+    color_label: Rc4,
+    color: Rc4,
     note_label: Rc4,
     note: Rc4,
     status: Rc4,
@@ -71,11 +74,14 @@ fn layout(cw: i32, ch: i32, dpi: i32) -> Layout {
     let wide = cw - pad - x0;
     let by = ch - pad - row;
     let status = (pad, by - gap - 2 * row, cw - 2 * pad, 2 * row);
-    let note_y = pad + 2 * (row + gap);
+    let color_y = pad + 2 * (row + gap);
+    let note_y = color_y + row + gap;
     Layout {
         tags_label: (pad, pad, lw, row),
         tags: (x0, pad, wide, row),
         hint: (x0, pad + row + gap, wide, row),
+        color_label: (pad, color_y, lw, row),
+        color: (x0, color_y, wide, row),
         note_label: (pad, note_y, lw, row),
         note: (x0, note_y, wide, (status.1 - gap - note_y).max(s(64))),
         status,
@@ -93,12 +99,15 @@ struct State {
     tags_label: HWND,
     tags: HWND,
     hint: HWND,
+    color_label: HWND,
+    color: HWND,
     note_label: HWND,
     note: HWND,
     status: HWND,
     ok: HWND,
     cancel: HWND,
     items: Vec<Item>,
+    colors: Vec<Option<ColorLabel>>,
     /// The tags every item has, as the field starts.
     common: Vec<String>,
     used: Vec<String>,
@@ -214,6 +223,51 @@ fn plan(
     }
 }
 
+const COLOR_CHOICES: [(ColorLabel, &str); 7] = [
+    (ColorLabel::Red, "dlg.tags.color.red"),
+    (ColorLabel::Orange, "dlg.tags.color.orange"),
+    (ColorLabel::Yellow, "dlg.tags.color.yellow"),
+    (ColorLabel::Green, "dlg.tags.color.green"),
+    (ColorLabel::Blue, "dlg.tags.color.blue"),
+    (ColorLabel::Purple, "dlg.tags.color.purple"),
+    (ColorLabel::Gray, "dlg.tags.color.gray"),
+];
+
+/// Mixed selections retain their own labels until the user chooses one.
+fn color_choice(colors: &[Option<ColorLabel>]) -> usize {
+    match colors.first() {
+        Some(first) if colors.iter().all(|c| c == first) => first
+            .and_then(|c| COLOR_CHOICES.iter().position(|(label, _)| *label == c))
+            .map_or(1, |i| i + 2),
+        _ => 0,
+    }
+}
+
+fn color_plan(items: &[Item], colors: &[Option<ColorLabel>], choice: usize) -> Vec<Change> {
+    let color = match choice {
+        0 => return Vec::new(),
+        1 => None,
+        n => {
+            let Some((label, _)) = COLOR_CHOICES.get(n - 2) else {
+                return Vec::new();
+            };
+            Some(*label)
+        }
+    };
+    if choice == color_choice(colors) {
+        return Vec::new(); // the user did not change this field
+    }
+    // An explicit new choice applies to the whole selection. Replay on
+    // the latest disk store may have seen a different color since opening.
+    items
+        .iter()
+        .map(|(path, ..)| Change::SetColor {
+            path: path.clone(),
+            color,
+        })
+        .collect()
+}
+
 /// The line over the buttons: why Save is off, else what Save does.
 fn status_line(items: &[Item], read_only: bool, plan: &Result<Vec<Change>, String>) -> String {
     if read_only {
@@ -231,7 +285,14 @@ fn status_line(items: &[Item], read_only: bool, plan: &Result<Vec<Change>, Strin
 
 /// Works out the changes again from the fields: the line under them and Save follow.
 unsafe fn refresh(st: &mut State) {
-    st.plan = plan(&st.items, &st.common, &text_of(st.tags), &text_of(st.note));
+    st.plan =
+        plan(&st.items, &st.common, &text_of(st.tags), &text_of(st.note)).map(|mut changes| {
+            let choice = SendMessageW(st.color, CB_GETCURSEL, None, None).0;
+            if choice >= 0 {
+                changes.extend(color_plan(&st.items, &st.colors, choice as usize));
+            }
+            changes
+        });
     let _ = SetWindowTextW(
         st.status,
         &HSTRING::from(status_line(&st.items, st.read_only, &st.plan)),
@@ -305,6 +366,35 @@ unsafe fn create_children(hwnd: HWND, st: &mut State) {
         0x200 | 0x4000, /* SS_ENDELLIPSIS */
         -1,
     );
+    st.color_label = mk(w!("STATIC"), tr("dlg.tags.color"), 0x200, -1);
+    st.color = mk(
+        w!("COMBOBOX"),
+        "",
+        WS_TABSTOP.0 | WS_VSCROLL.0 | CBS_DROPDOWNLIST as u32,
+        ID_COLOR,
+    );
+    let _ = rexplorer_core::access::set_name(st.color, &name("dlg.tags.color"));
+    for label in [tr("dlg.tags.color.keep"), tr("dlg.tags.color.none")]
+        .into_iter()
+        .chain(COLOR_CHOICES.iter().map(|(_, key)| tr(key)))
+    {
+        let wide = HSTRING::from(label);
+        SendMessageW(
+            st.color,
+            CB_ADDSTRING,
+            None,
+            Some(LPARAM(wide.as_ptr() as isize)),
+        );
+    }
+    SendMessageW(
+        st.color,
+        CB_SETCURSEL,
+        Some(WPARAM(color_choice(&st.colors))),
+        None,
+    );
+    if st.read_only {
+        let _ = EnableWindow(st.color, false);
+    }
     st.note_label = mk(w!("STATIC"), tr("dlg.tags.note"), 0, -1);
     let one = st.items.len() == 1;
     let note = if one {
@@ -349,11 +439,13 @@ unsafe fn create_children(hwnd: HWND, st: &mut State) {
     );
 }
 
-fn all(st: &State) -> [HWND; 8] {
+fn all(st: &State) -> [HWND; 10] {
     [
         st.tags_label,
         st.tags,
         st.hint,
+        st.color_label,
+        st.color,
         st.note_label,
         st.note,
         st.status,
@@ -378,6 +470,8 @@ unsafe fn layout_of(hwnd: HWND, st: &State) -> Layout {
         &mut l.tags_label,
         &mut l.tags,
         &mut l.hint,
+        &mut l.color_label,
+        &mut l.color,
         &mut l.note_label,
         &mut l.note,
         &mut l.status,
@@ -400,6 +494,8 @@ unsafe fn place(hwnd: HWND, st: &State) {
     };
     let (x, y, w, h) = l.tags;
     mv(st.tags, (x + inset, y + (h - eh) / 2, w - 2 * inset, eh));
+    let (x, y, w, _) = l.color;
+    mv(st.color, (x, y, w, 240 * dpi / 96)); // dropdown height, not its closed row
     let (x, y, w, h) = l.note;
     mv(
         st.note,
@@ -408,6 +504,7 @@ unsafe fn place(hwnd: HWND, st: &State) {
     for (h, r) in [
         (st.tags_label, l.tags_label),
         (st.hint, l.hint),
+        (st.color_label, l.color_label),
         (st.note_label, l.note_label),
         (st.status, l.status),
         (st.ok, l.ok),
@@ -565,6 +662,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 }
                 x if x == IDCANCEL.0 => st.done = true,
                 ID_TAGS | ID_NOTE if code == EN_CHANGE => refresh(st),
+                ID_COLOR if code == CBN_SELCHANGE => refresh(st),
                 _ => {}
             }
             LRESULT(0)
@@ -587,6 +685,7 @@ pub(crate) fn run(
     parent: HWND,
     t: &Theme,
     items: Vec<Item>,
+    colors: Vec<Option<ColorLabel>>,
     used: Vec<String>,
     read_only: bool,
 ) -> Option<Vec<Change>> {
@@ -613,12 +712,15 @@ pub(crate) fn run(
             tags_label: HWND::default(),
             tags: HWND::default(),
             hint: HWND::default(),
+            color_label: HWND::default(),
+            color: HWND::default(),
             note_label: HWND::default(),
             note: HWND::default(),
             status: HWND::default(),
             ok: HWND::default(),
             cancel: HWND::default(),
             items,
+            colors,
             common,
             used: used.into_iter().take(12).collect(),
             read_only,

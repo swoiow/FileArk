@@ -1164,20 +1164,11 @@ pub(crate) unsafe fn set_view(app: *mut App, view: View) {
     let Some(target) = ViewTarget::capture(app) else {
         return;
     };
-    if crate::column_browser::requested(app) {
-        crate::column_browser::leave(app);
+    // Commit the logical choice before leaving Finder or altering a
+    // comparison. A failed folder-store write must leave the view intact.
+    if !crate::column_browser::requested(app) {
+        nav::flush_columns(app);
     }
-    if !target.still_current(app) {
-        return;
-    }
-    // A compare shows in Details only (its column is what a screen reader reads).
-    if view != View::Details && crate::compare_view::showing(app) {
-        crate::compare_view::clear(app);
-    }
-    if !target.still_current(app) {
-        return;
-    }
-    nav::flush_columns(app);
     if !target.still_current(app) {
         return;
     }
@@ -1192,6 +1183,19 @@ pub(crate) unsafe fn set_view(app: *mut App, view: View) {
         }
     } else {
         nav::cur(app).transient_view = Some(view);
+    }
+    if !target.still_current(app) {
+        return;
+    }
+    if crate::column_browser::requested(app) {
+        crate::column_browser::leave(app);
+    }
+    if !target.still_current(app) {
+        return;
+    }
+    // A compare shows in Details only (its column is what a screen reader reads).
+    if view != View::Details && crate::compare_view::showing(app) {
+        crate::compare_view::clear(app);
     }
     if !target.still_current(app) {
         return;
@@ -1218,58 +1222,75 @@ pub(crate) unsafe fn set_view(app: *mut App, view: View) {
     }
 }
 
-/// Auto relinquishes only this folder's explicit view choice. Shared
-/// presets remain authoritative and density keeps its own scope.
+/// Resolve the proposed logical view before touching Finder or comparison UI.
+/// Composition uses the existing measured listing, not an additional scan.
+unsafe fn auto_view_plan(app: *mut App) -> Option<(crate::presentation::resolve::Resolved, View)> {
+    let a = &*app;
+    let tab = a.tabs.get(a.active)?;
+    if tab.loading.is_some() {
+        return None;
+    }
+    let Some(Source::Shell(l)) = &tab.source else {
+        return None;
+    };
+    if nav::is_home(l) || l.composition().and_then(crate::auto_view::classify).is_none() {
+        return None;
+    }
+    // Only view and density enter presentation resolution. The actual
+    // folder record (sort, grouping and widths) is saved by commit_presentation.
+    let reset = session::FolderView {
+        view: String::new(),
+        density: l.presentation.saved_density(),
+        sort: (0, false),
+        group: None,
+        cols: Vec::new(),
+    };
+    let resolved = l.presentation_for(&a.session.folders, Some(&reset));
+    if !l.presentation.can_relinquish_view_to(resolved) {
+        return None; // an inherited preset already wins
+    }
+    let view = resolved.view().unwrap_or_else(|| View::parse(&a.profile.view));
+    Some((resolved, view))
+}
+
+pub(crate) unsafe fn auto_view_available(app: *mut App) -> bool {
+    auto_view_plan(app).is_some()
+}
+
+/// Auto View relinquishes only this folder's explicit view choice. Shared
+/// presets remain authoritative; density keeps its own scope. Save and
+/// revalidate before leaving Finder or ending Compare.
 pub(crate) unsafe fn apply_auto(app: *mut App) -> bool {
     let Some(target) = ViewTarget::capture(app) else {
         return false;
     };
-    if nav::listing(app)
-        .and_then(|l| l.composition())
-        .and_then(crate::auto_view::classify)
-        .is_none()
-    {
+    // Finder's native Details adapter is not a traditional header intent.
+    if auto_view_plan(app).is_none() {
         return false;
+    }
+    if !crate::column_browser::requested(app) {
+        nav::flush_columns(app);
+    }
+    if !target.still_current(app) {
+        return false;
+    }
+    let Some((resolved, view)) = auto_view_plan(app) else {
+        return false;
+    };
+    if !nav::commit_presentation(app, resolved) {
+        return false;
+    }
+    if !target.still_current(app) {
+        return true;
     }
     if crate::column_browser::requested(app) {
         crate::column_browser::leave(app);
     }
     if !target.still_current(app) {
-        return false;
+        return true;
     }
-    nav::flush_columns(app);
-    if !target.still_current(app) {
-        return false;
-    }
-
-    let (resolved, view) = {
-        let a = &*app;
-        let Some(Source::Shell(l)) = &a.tabs[a.active].source else {
-            return false;
-        };
-        let compare = crate::own_cols::Own::Compare.index();
-        let folder = session::FolderView {
-            view: String::new(),
-            density: l.presentation.saved_density(),
-            sort: (l.sort_col, l.sort_desc),
-            group: l.group,
-            cols: l.layout.iter().copied().filter(|c| c.0 != compare).collect(),
-        };
-        let resolved = l.presentation_for(&a.session.folders, Some(&folder));
-        if !resolved.view_auto() && l.presentation.saved_view().is_empty() {
-            return false; // an inherited preset already wins
-        }
-        let view = resolved.view().unwrap_or_else(|| View::parse(&a.profile.view));
-        (resolved, view)
-    };
     if view != View::Details && crate::compare_view::showing(app) {
         crate::compare_view::clear(app);
-    }
-    if !target.still_current(app) {
-        return false;
-    }
-    if !nav::commit_presentation(app, resolved) {
-        return false;
     }
     if !target.still_current(app) {
         return true;

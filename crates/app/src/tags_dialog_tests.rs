@@ -13,7 +13,7 @@ fn sets(r: Result<Vec<Change>, String>) -> Vec<(String, Vec<String>, String)> {
         .into_iter()
         .map(|c| match c {
             Change::Set { path, tags, note } => (path, tags, note),
-            Change::Move { .. } => panic!("a move"),
+            Change::Move { .. } | Change::SetColor { .. } => panic!("not a text change"),
         })
         .collect()
 }
@@ -94,7 +94,8 @@ fn layout_keeps_the_rows_apart_at_any_scale() {
         let bottom = |r: Rc4| r.1 + r.3;
         assert!(
             l.hint.1 >= bottom(l.tags)
-                && l.note.1 >= bottom(l.hint)
+                && l.color.1 >= bottom(l.hint)
+                && l.note.1 >= bottom(l.color)
                 && l.status.1 >= bottom(l.note)
                 && l.ok.1 >= bottom(l.status),
             "{dpi}"
@@ -108,4 +109,30 @@ fn layout_keeps_the_rows_apart_at_any_scale() {
         layout(CLIENT.0, 200, 96).note.3 >= 64,
         "too short a window keeps a few lines of the note (it scrolls then)"
     );
+}
+
+#[test]
+fn color_choice_keeps_mixed_labels_until_explicitly_changed() {
+    let items = [item("C:\\a", &["work"], "n"), item("C:\\b", &[], "")];
+    let colors = [Some(ColorLabel::Red), None];
+    assert_eq!(color_choice(&colors), 0);
+    assert!(color_plan(&items, &colors, 0).is_empty());
+    assert_eq!(color_choice(&[None, None]), 1);
+    assert!(color_plan(&items, &colors, 99).is_empty());
+    assert_eq!(
+        color_plan(&items, &colors, 1),
+        vec![
+            Change::SetColor {
+                path: "C:\\a".into(),
+                color: None
+            },
+            Change::SetColor {
+                path: "C:\\b".into(),
+                color: None
+            },
+        ]
+    );
+    let blue = COLOR_CHOICES.iter().position(|(c, _)| *c == ColorLabel::Blue).unwrap() + 2;
+    assert_eq!(color_choice(&[Some(ColorLabel::Blue)]), blue);
+    assert_eq!(color_plan(&items, &colors, blue).len(), 2);
 }
