@@ -1,10 +1,13 @@
 //! Profiles and color themes stored as plain ini files under `%APPDATA%\rexplorer`.
-//! Pure Rust, no Win32.
+//! Pure parsing; the centralized writer owns the native transaction mutex.
 //!
 //! `settings.ini` holds `[general] profile=<name>` plus one `[profile <name>]` section per
 //! profile; `themes\<name>.ini` holds a single `[theme]` section.
 
 use std::path::{Path, PathBuf};
+
+mod writer;
+pub use writer::Transaction;
 
 /// A settings file that could not be read or written: which file, and why. `kind` is the wrapped failure's own
 /// (`NotFound` for a file not there yet, `InvalidData` for a damaged settings.ini).
@@ -20,6 +23,13 @@ impl SettingsError {
             path: path.to_path_buf(),
             source,
         }
+    }
+
+    pub fn invalid_data(path: &Path, reason: &'static str) -> SettingsError {
+        Self::new(
+            path,
+            std::io::Error::new(std::io::ErrorKind::InvalidData, reason),
+        )
     }
 
     pub fn kind(&self) -> std::io::ErrorKind {
@@ -957,21 +967,44 @@ pub fn dir() -> PathBuf {
         .join("rexplorer")
 }
 
-/// Writes a profile file whole or not at all: a temp file beside it, then a rename over it. A crash or a full disk
-/// midway leaves the old file, where a plain write leaves it empty or cut short.
+/// Acquire the settings-directory writer before reading or modifying
+/// any configuration. The lock is shared by all cooperating processes.
+pub fn transaction(root: &Path) -> Result<Transaction, SettingsError> {
+    writer::lock(root)
+}
+
+/// Atomic publication, including the resolved destination of a file symlink.
+/// Read-modify-write callers must hold a configuration transaction from
+/// before their read until this returns.
 pub fn write_atomic(path: &Path, text: impl AsRef<[u8]>) -> Result<(), SettingsError> {
-    // A link (a settings file kept in a dotfiles folder) is written through: a rename would replace the link.
-    if path.is_symlink() {
-        return std::fs::write(path, text).map_err(|e| SettingsError::new(path, e));
+    writer::publish(path, text.as_ref()).map_err(|e| SettingsError::new(path, e))
+}
+
+/// Bounded UTF-8 read for persisted configuration formats. A file over
+/// budget is distinct from a damaged encoding, so callers cannot replace it
+/// by treating it as an ordinary blank/corrupt record.
+pub fn read_limited(path: &Path, limit: usize) -> Result<String, SettingsError> {
+    use std::io::Read;
+    let file = std::fs::File::open(path).map_err(|e| SettingsError::new(path, e))?;
+    let mut bytes = Vec::new();
+    file.take(limit.saturating_add(1) as u64)
+        .read_to_end(&mut bytes)
+        .map_err(|e| SettingsError::new(path, e))?;
+    if bytes.len() > limit {
+        return Err(SettingsError::new(
+            path,
+            std::io::Error::new(
+                std::io::ErrorKind::FileTooLarge,
+                "configuration exceeds read budget",
+            ),
+        ));
     }
-    let mut tmp = path.as_os_str().to_owned();
-    tmp.push(format!(".{}.tmp", std::process::id())); // per process: two windows never share a temp file
-    std::fs::write(&tmp, text)
-        .and_then(|_| std::fs::rename(&tmp, path))
-        .inspect_err(|_| {
-            let _ = std::fs::remove_file(&tmp);
-        })
-        .map_err(|e| SettingsError::new(path, e))
+    String::from_utf8(bytes).map_err(|e| {
+        SettingsError::new(
+            path,
+            std::io::Error::new(std::io::ErrorKind::InvalidData, e),
+        )
+    })
 }
 
 fn theme_path(dir: &Path, name: &str) -> PathBuf {
@@ -1203,6 +1236,7 @@ pub fn edit_keys(dir: &Path, edits: &[(&str, &str, Option<&str>)]) -> Result<(),
             return Err(invalid("invalid settings key or value"));
         }
     }
+    let _transaction = transaction(dir)?;
     let pure_delete = edits.iter().all(|(_, _, value)| value.is_none());
     let original = match read_settings(&path) {
         Ok(text) => text,
@@ -1273,6 +1307,7 @@ pub fn edit_theme_font(
     {
         return Err(invalid("invalid theme font"));
     }
+    let _transaction = transaction(dir)?;
     // A mac-light/mac-dark alias with no file of its own lands in the aliased
     // light/dark file; an edited mac-*.ini present on disk is the authority.
     let alias = match name.to_ascii_lowercase().as_str() {
@@ -1340,13 +1375,16 @@ impl Settings {
     /// as it is and copied to `settings.ini.bad`, which no save touches. True when that copy was made now (once per
     /// content), so the caller says so once.
     pub fn keep_damaged(dir: &Path) -> bool {
+        let Ok(_transaction) = transaction(dir) else {
+            return false;
+        };
         let Ok(bytes) = std::fs::read(dir.join("settings.ini")) else {
             return false;
         };
         let bad = dir.join("settings.ini.bad");
         is_damaged(&bytes)
             && !std::fs::read(&bad).is_ok_and(|b| b == bytes)
-            && std::fs::write(&bad, &bytes).is_ok()
+            && write_atomic(&bad, &bytes).is_ok()
     }
 
     pub fn load() -> Settings {
@@ -1432,13 +1470,22 @@ impl Settings {
         let _ = self.save_to(&dir());
     }
 
-    /// A file from a newer format is left as it is: this build cannot write back a value it could not read.
+    /// Explicit whole-model replacement, not an edit of a loaded snapshot.
+    /// Interactive writers use edit_keys/edit_theme_font instead. A file
+    /// from a newer format is left as it is.
     pub fn save_to(&self, dir: &Path) -> Result<(), SettingsError> {
+        let _transaction = transaction(dir)?;
         let themes = dir.join("themes");
         std::fs::create_dir_all(&themes).map_err(|e| SettingsError::new(&themes, e))?;
         let p = dir.join("settings.ini");
         if self.format <= FORMAT {
             match text_to_change(dir) {
+                Ok(text) if Settings::from_ini(&text).format > FORMAT => {
+                    return Err(SettingsError::invalid_data(
+                        &p,
+                        "settings format is newer than this build",
+                    ));
+                }
                 Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
                 _ => write_atomic(&p, self.settings_text())?,
             }
@@ -1494,6 +1541,9 @@ impl Settings {
     /// holding an earlier version's unedited defaults gets the current defaults. settings.ini and theme files from
     /// before formats (0.1.x) are migrated in place: they get `format=` and keep everything else.
     pub fn ensure_files(dir: &Path) {
+        let Ok(_transaction) = transaction(dir) else {
+            return;
+        };
         let d = Settings::default();
         let _ = std::fs::create_dir_all(dir.join("themes"));
         let write_new = |p: PathBuf, text: String| {
@@ -1525,7 +1575,9 @@ impl Settings {
         // with its older values, so it goes. An edited one is the user's and stays.
         for name in ["mac-light", "mac-dark"] {
             let p = theme_path(dir, name);
-            if std::fs::read_to_string(&p).is_ok_and(|text| Theme::is_stock_mac(&text)) {
+            if !p.is_symlink()
+                && std::fs::read_to_string(&p).is_ok_and(|text| Theme::is_stock_mac(&text))
+            {
                 let _ = std::fs::remove_file(&p);
             }
         }

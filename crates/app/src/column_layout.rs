@@ -24,6 +24,7 @@ struct Key {
     font_size: i32,
     dpi: i32,
     text_scale: u32,
+    name_gap: i32,
     extensions: bool,
     checks: bool,
 }
@@ -140,6 +141,7 @@ unsafe fn measure(app: *mut App, list: HWND, tab: usize, force: bool) -> Option<
         font_size: (*app).theme.font_size,
         dpi,
         text_scale: theme::text_scale(),
+        name_gap: list::name_gap_px(app, tab, dpi as u32),
         extensions: (*app).profile.show_extensions,
         checks: crate::ui::file_check_slot(list) > 0,
     };
@@ -251,7 +253,7 @@ unsafe fn measure(app: *mut App, list: HWND, tab: usize, force: bool) -> Option<
     // The same Name lead the custom header uses. Empty listings still
     // reserve the icon and selected-only checkbox slot.
     let em = theme::font_em();
-    let name_lead = list::name_offset(list, dpi);
+    let name_lead = list::name_offset(list, dpi, key.name_gap);
     let pad = layout::HEADER_PAD_DIP * dpi / 96;
     let shell = nav::listing_of(app, tab).is_some_and(nav::filterable);
     let specs = roles
@@ -288,6 +290,8 @@ unsafe fn measure(app: *mut App, list: HWND, tab: usize, force: bool) -> Option<
         })
         .collect::<Vec<_>>();
     if !current(app, list, tab, &identity)
+        || GetDpiForWindow(list).max(96) as i32 != key.dpi
+        || list::name_gap_px(app, tab, dpi as u32) != key.name_gap
         || nav::source_of(app, tab).is_none_or(|s| s.content_generation() != key.content)
         || nav::source_of(app, tab).is_none_or(|s| {
             s.columns()
@@ -312,6 +316,51 @@ unsafe fn measure(app: *mut App, list: HWND, tab: usize, force: bool) -> Option<
         });
     });
     Some(specs)
+}
+
+/// Current measured Name/Size floors, in logical DIP. Never starts a
+/// measurement (the first paint and resize must not synchronously query the
+/// shell just to decide whether an auxiliary region can dock).
+pub(crate) unsafe fn cached_task_min(
+    app: *mut App,
+    list: HWND,
+    tab: usize,
+    m: layout::Metrics,
+) -> Option<i32> {
+    let source = nav::source_of(app, tab)?;
+    let content = source.content_generation();
+    let cols = source
+        .columns()
+        .iter()
+        .map(|c| (c.index, c.title.clone(), c.right_align))
+        .collect::<Vec<_>>();
+    let face = (*app).theme.font.clone();
+    let font_size = (*app).theme.font_size;
+    let extensions = (*app).profile.show_extensions;
+    let text_scale = theme::text_scale();
+    let name_gap = list::name_gap_px(app, tab, m.dpi.max(96));
+    let checks = crate::ui::file_check_slot(list) > 0;
+    CACHE.with(|cache| {
+        let cache = cache.borrow();
+        let entry = cache.iter().find(|e| {
+            let k = &e.key;
+            k.list == list.0 as isize
+                && k.content == content
+                && k.columns == cols
+                && k.face == face
+                && k.font_size == font_size
+                && k.dpi == m.dpi.max(96) as i32
+                && k.text_scale == text_scale
+                && k.name_gap == name_gap
+                && k.extensions == extensions
+                && k.checks == checks
+                && same_tab(app, tab, &e.tab)
+        })?;
+        // The live specs already own the header adornments and body padding.
+        let name = entry.specs.iter().find(|s| s.id == ColumnId::Name)?;
+        let size = entry.specs.iter().find(|s| s.id == ColumnId::Size).map_or(0, |s| s.min);
+        Some(m.dip_min(name.min.saturating_add(size)))
+    })
 }
 
 /// Apply the single solver to the live pane. Explicit Fit All ignores saved

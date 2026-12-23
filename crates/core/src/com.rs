@@ -15,10 +15,18 @@ use windows::Win32::UI::Shell::{ILClone, ILFree, StrRetToStrW};
 use windows::core::PWSTR;
 
 /// Initializes COM for the current thread and uninitializes it on drop.
+/// The guard belongs to that apartment, so it cannot be moved to a worker
+/// or shared with another thread.
+///
+/// ```compile_fail
+/// let guard = rexplorer_core::com::ComInit::sta();
+/// std::thread::spawn(move || drop(guard));
+/// ```
 pub struct ComInit {
     ole: bool,
     /// False when initialization failed: the guard then does not uninitialize.
     ok: bool,
+    _thread: std::marker::PhantomData<std::rc::Rc<()>>,
 }
 
 impl ComInit {
@@ -41,13 +49,21 @@ impl ComInit {
     /// STA plus OLE (drag and drop, clipboard); needed before RegisterDragDrop or DoDragDrop.
     pub fn ole() -> Self {
         let ok = unsafe { OleInitialize(None) }.is_ok();
-        ComInit { ole: true, ok }
+        ComInit {
+            ole: true,
+            ok,
+            _thread: std::marker::PhantomData,
+        }
     }
 
     fn init(kind: COINIT) -> Self {
         // S_FALSE (already initialized) is fine; on failure COM calls degrade to errors.
         let ok = unsafe { CoInitializeEx(None, kind) }.is_ok();
-        ComInit { ole: false, ok }
+        ComInit {
+            ole: false,
+            ok,
+            _thread: std::marker::PhantomData,
+        }
     }
 }
 

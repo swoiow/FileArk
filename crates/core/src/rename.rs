@@ -363,7 +363,10 @@ pub type Renames = Vec<(String, String)>;
 /// first each item whose new name is free goes there and each other one to a free temporary name (`exists` says a path
 /// is taken); then those go to their own names. (first, then), `then` naming each item by its path before `first`.
 pub fn steps(plan: &[(String, String)], exists: impl Fn(&str) -> bool) -> (Renames, Renames) {
-    let held: HashSet<String> = plan.iter().map(|(p, _)| p.to_lowercase()).collect();
+    let mut held: HashMap<String, usize> = HashMap::new();
+    for (path, _) in plan {
+        *held.entry(path.to_lowercase()).or_default() += 1;
+    }
     let targets: HashSet<String> = plan
         .iter()
         .map(|(p, n)| format!("{}\\{n}", split_path(p).1).to_lowercase())
@@ -373,7 +376,10 @@ pub fn steps(plan: &[(String, String)], exists: impl Fn(&str) -> bool) -> (Renam
     for (p, n) in plan {
         let dir = split_path(p).1;
         let to = format!("{dir}\\{n}").to_lowercase();
-        if to == p.to_lowercase() || !held.contains(&to) {
+        // A case-only target is the source itself only if no other
+        // selected source folds to that spelling. Case-sensitive folders
+        // can contain both A and a: move both through distinct temps.
+        if (to == p.to_lowercase() && held.get(&to) == Some(&1)) || !held.contains_key(&to) {
             first.push((p.clone(), n.clone()));
             continue;
         }
@@ -382,7 +388,7 @@ pub fn steps(plan: &[(String, String)], exists: impl Fn(&str) -> bool) -> (Renam
             let t = format!("{TEMP_PREFIX}{k}.tmp");
             let full = format!("{dir}\\{t}");
             let low = full.to_lowercase();
-            if !exists(&full) && !targets.contains(&low) && !held.contains(&low) {
+            if !exists(&full) && !targets.contains(&low) && !held.contains_key(&low) {
                 break t;
             }
         };

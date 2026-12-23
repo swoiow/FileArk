@@ -155,22 +155,25 @@ fn lists_and_renames_in_a_folder_over_260_characters() {
     assert!(name.len() > 260, "{}", name.len());
     let (f, mut items) = rexplorer_core::folder::list(name).unwrap();
     assert_eq!(items.len(), 1);
-    let renamed = items[0].rename(HWND::default(), "b.txt", true);
+    let rename = |item: &mut rexplorer_core::item::ShellItem, name: &str| {
+        let proof = rexplorer_core::undo::RenameTarget::capture(&item.parsing_name()).unwrap();
+        item.rename(&proof, name, true)
+    };
+    let renamed = rename(&mut items[0], "b.txt");
     let moved = dir.join("b.txt").is_file() && !dir.join("a.txt").exists();
     let new_name = items[0].parsing_name();
     // Onto a taken name: refused, both files kept.
     std::fs::write(dir.join("c.txt"), b"c").unwrap();
-    let onto_c = items[0].rename(HWND::default(), "c.txt", true);
+    let onto_c = rename(&mut items[0], "c.txt");
     let kept = (
         std::fs::read(dir.join("b.txt")).ok(),
         std::fs::read(dir.join("c.txt")).ok(),
     );
-    let bad = items[0].rename(HWND::default(), r"..\escape.txt", true);
+    let bad = rename(&mut items[0], r"..\escape.txt");
     // Trailing dots and spaces go, as in Explorer; what is left must be a usable file name.
-    let trimmed =
-        items[0].rename(HWND::default(), "d.txt. .", true).is_ok() && dir.join("d.txt").is_file();
+    let trimmed = rename(&mut items[0], "d.txt. .").is_ok() && dir.join("d.txt").is_file();
     let refused = [".", "..", "...", " ", "CON", "nul.txt", "com1"]
-        .map(|n| items[0].rename(HWND::default(), n, true).is_err());
+        .map(|n| rename(&mut items[0], n).is_err());
     let only = std::fs::read_dir(&dir)
         .unwrap()
         .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
@@ -277,6 +280,7 @@ fn leaving_search_results_keeps_them_for_back() {
         selected: vec![r"C:\x\needle.txt".into()],
         forget_view: false,
         column_browser: false,
+        transient_view: None,
         column_pick: None,
         column_transition: None,
         select_after: Vec::new(),

@@ -69,21 +69,6 @@ fn scale(v: i32, dpi: u32) -> i32 {
     (v * dpi as i32 + 48) / 96
 }
 
-/// The bar's height at display `dpi`: the layout solver's status band.
-/// Band height from injected measurements: pure, mockable in tests (see the density solver in `layout`).
-pub fn height_with(dpi: u32, font_em: f32, measured_line: i32) -> i32 {
-    let s = crate::layout::spacing(0, font_em, measured_line, crate::layout::Density::Balanced);
-    crate::layout::chrome(800, font_em, &s).status * dpi as i32 / 96
-}
-
-pub fn height(dpi: u32) -> i32 {
-    height_with(
-        dpi,
-        crate::theme::font_em(),
-        crate::theme::line(dpi) * 96 / dpi.max(1) as i32,
-    )
-}
-
 /// The two buttons' rectangles (client coordinates) in a bar `w` by `h`: squares at the right end, Details first.
 fn button_rects(w: i32, h: i32, dpi: u32) -> [RECT; 2] {
     let (side, gap, pad) = (side(h, dpi), scale(2, dpi), scale(PAD, dpi));

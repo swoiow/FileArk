@@ -83,18 +83,6 @@ fn replace_on_a_server_that_refuses_rename_keeps_the_original() {
     );
 }
 
-/// U11-11: a server whose RENAME overwrites would replace `b.txt` without a question.
-#[test]
-fn rename_onto_another_rows_name_is_refused() {
-    let rows = [entry("a.txt", false, 1, None), entry("B.txt", false, 1, None)];
-    assert!(name_taken("b.TXT", 0, &rows));
-    assert!(
-        !name_taken("A.TXT", 0, &rows),
-        "a change of case of the row itself"
-    );
-    assert!(!name_taken("c.txt", 0, &rows));
-}
-
 /// U11-06: before, a file whose size differed from the listing's was fetched again on every preview.
 #[test]
 fn a_preview_is_fetched_once() {

@@ -49,7 +49,7 @@ pub(crate) struct Chrome {
 }
 
 /// Chrome bands from the spacing solution: one line of text plus solved padding,
-/// never a per-bar constant. The caller may still squeeze them in a short window.
+/// never a per-bar constant. The full-window solver handles short-window pressure.
 pub(crate) fn chrome(height: i32, font_em: f32, s: &Spacing) -> Chrome {
     let f = effective_font(font_em);
     let pad = clamp_f(
@@ -84,7 +84,9 @@ pub(crate) struct Input {
     pub grid_view: bool,
     /// Name-only hierarchy workspace: preserve adjacent columns before docked auxiliaries.
     pub hierarchy_view: bool,
-    pub measurements: Measurements,
+    /// Minimum task content from measured live columns or the actual icon size.
+    /// None means there is no current measurement: use the semantic fallback.
+    pub task_min: Option<i32>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -101,11 +103,6 @@ pub(crate) struct Solution {
     /// caller's band; x/w are solved). Widths conserve: docked regions + gaps + outer
     /// margins + main = client width.
     pub main: Rect,
-    /// Content width inside the main card for columns/grid (main minus outer gutters).
-    pub available: i32,
-    pub columns: ColumnSolution,
-    pub grid: GridSolution,
-    pub chrome: Chrome,
 }
 
 /// The Layout Resolver. All lengths logical px; the caller converts to physical at the
@@ -118,15 +115,23 @@ pub(crate) fn solve(input: &Input) -> Solution {
     );
     let s = spacing(w, f, input.measured_line, input.density);
     let gap = s.column_gap;
-    let specs = column_specs(f, &s, &input.measurements);
+    let specs = column_specs(f, &s, &Measurements::default());
     let name_size_min = specs[0].min + specs[3].min + s.column_gap + 2 * s.row_pad_x + 2;
     let (_, _, _, card, _) = input.density.preset();
     let main_min = (24.0 * f)
-        .max(if input.grid_view {
-            (card * f / 13.0).round() + 2.0 * s.outer_x as f32
-        } else {
-            name_size_min as f32 + 2.0 * s.outer_x as f32
-        })
+        .max(
+            input
+                .task_min
+                .unwrap_or_else(|| {
+                    if input.grid_view {
+                        (card * f / 13.0).round() as i32
+                    } else {
+                        name_size_min
+                    }
+                })
+                .max(0) as f32
+                + 2.0 * s.outer_x as f32,
+        )
         .ceil() as i32;
     let (main_min, with_inspector_min) = if input.hierarchy_view {
         let (column_min, _, _) = browser_column_bounds(f);
@@ -203,7 +208,6 @@ pub(crate) fn solve(input: &Input) -> Solution {
     };
     let main_w =
         (w - main_x - if inspector_dock { gap + inspector_w } else { 0 } - s.outer_x).max(0);
-    let available = (main_w - 2 * s.outer_x).max(1);
 
     let overlay_cap = (w as f32 * 0.88) as i32;
     let left_overlay_stacked = !left_dock && n == 2 && overlay_cap < n * nav_min + gap;
@@ -257,8 +261,6 @@ pub(crate) fn solve(input: &Input) -> Solution {
         }
     };
 
-    let chrome = chrome(h, f, &s);
-
     Solution {
         spacing: s,
         gap,
@@ -272,9 +274,5 @@ pub(crate) fn solve(input: &Input) -> Solution {
             w: main_w,
             h,
         },
-        available,
-        columns: columns(available, f, &s, &input.measurements),
-        grid: grid(available, f, input.density, None),
-        chrome,
     }
 }

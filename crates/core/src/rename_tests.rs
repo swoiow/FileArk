@@ -285,6 +285,14 @@ fn a_swap_a_cycle_and_a_chain_go_through_temporary_names() {
     // A change of case only is no clash with itself; nor a name no item holds.
     let plain = pairs(&[("a.txt", "A.txt"), ("b.txt", "q.txt")]);
     assert_eq!(steps(&plain, |_| false), (plain.clone(), vec![]));
+    // Distinct entries in a case-sensitive directory: neither case-only
+    // target can be treated as the source itself. Stage both names.
+    let distinct = pairs(&[("A.txt", "a.txt"), ("a.txt", "A.txt")]);
+    let (first, then) = steps(&distinct, |_| false);
+    assert_eq!(then, distinct);
+    assert_eq!(first.len(), 2);
+    assert!(first.iter().all(|(_, n)| n.starts_with(TEMP_PREFIX)));
+    assert_ne!(first[0].1, first[1].1);
 }
 
 fn ten_thousand_item_workload() -> std::time::Duration {

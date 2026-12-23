@@ -130,7 +130,7 @@ pub(crate) unsafe fn update(app: *mut App) {
         (CMD_PASTE, (shell || sftp) && clipboard_has_files()),
         (
             CMD_RENAME,
-            (shell || search || sftp) && if home || sftp { sel == 1 } else { sel >= 1 },
+            (shell || search) && if home { sel == 1 } else { sel >= 1 },
         ),
         (CMD_SHARE, shell && sel > 0),
         (
@@ -172,7 +172,11 @@ pub(crate) unsafe fn update(app: *mut App) {
     // during a load or transition into an unsupported location the Columns
     // entry stays checked and clickable, so the workspace can always be left.
     let column = crate::column_browser::requested(app);
-    let state = crate::presentation::viewbar::state(l.is_some_and(|l| l.view_auto), seg, column);
+    let state = crate::presentation::viewbar::state(
+        l.is_some_and(|l| l.presentation.view_auto()),
+        seg,
+        column,
+    );
     toolbar::set_checked(bar, CMD_AUTO_VIEW, state.auto);
     toolbar::set_checked(bar, CMD_VIEW1, state.details);
     toolbar::set_checked(bar, CMD_VIEW1 + 1, state.grid);

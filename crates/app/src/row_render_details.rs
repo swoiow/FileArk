@@ -1,5 +1,5 @@
-//! Details custom draw for highlighted rows only. Comctl32 owns all hit geometry,
-//! selection, scrolling, accessibility and ordinary row drawing.
+//! Details item painter: one content geometry for ordinary and highlighted rows.
+//! Comctl32 retains hit geometry, selection, scrolling and accessibility.
 use windows::Win32::Graphics::Gdi::{
     GetTextExtentPoint32W,
     HGDIOBJ,
@@ -28,7 +28,7 @@ fn intersect(a: RECT, b: RECT) -> Option<RECT> {
     (r.right > r.left && r.bottom > r.top).then_some(r)
 }
 
-unsafe fn sub_rect(list: HWND, row: usize, what: u32) -> Option<RECT> {
+pub(super) unsafe fn sub_rect(list: HWND, row: usize, what: u32) -> Option<RECT> {
     let mut r = RECT {
         left: what as i32,
         top: 0, // Name subitem
@@ -46,7 +46,7 @@ unsafe fn sub_rect(list: HWND, row: usize, what: u32) -> Option<RECT> {
 
 /// The header's logical column index stays the subitem index even after reorder.
 /// Convert its actual rect into the list's coordinate system rather than summing widths.
-unsafe fn header_cell(header: HWND, list: HWND, sub: usize, row: RECT) -> Option<RECT> {
+pub(super) unsafe fn header_cell(header: HWND, list: HWND, sub: usize, row: RECT) -> Option<RECT> {
     let mut h = RECT::default();
     if SendMessageW(
         header,
@@ -123,9 +123,6 @@ pub(super) unsafe fn draw(
         bottom: cd.nmcd.rc.bottom,
     };
     let Some(visible) = intersect(native_row, client) else {
-        return false;
-    };
-    let Some(label) = sub_rect(list, row, LVIR_LABEL) else {
         return false;
     };
     let Some(icon) = sub_rect(list, row, LVIR_ICON) else {
@@ -238,10 +235,11 @@ pub(super) unsafe fn draw(
             return false;
         }
         let mut bounds = if sub == 0 {
-            // The native label starts after state/icon slots (also when reordered).
+            // Name starts at the bitmap trailing edge plus the shared gap;
+            // its actual start is resolved after preparing the image.
             RECT {
-                left: label.left.max(col.left),
-                right: label.right.min(col.right),
+                left: col.left,
+                right: col.right,
                 ..native_row
             }
         } else {
@@ -301,6 +299,12 @@ pub(super) unsafe fn draw(
         return false;
     }
 
+    if let Some(image) = &prepared
+        && let Some(name) = cells.iter_mut().find(|c| c.sub == 0)
+    {
+        name.bounds.left = file_name_start(icon, image.width, visual.name_gap).max(name_col.left);
+    }
+
     let saved = SaveDC(dc);
     if saved == 0 {
         return false;
@@ -339,6 +343,16 @@ pub(super) unsafe fn draw(
     } in cells
     {
         let room = bounds.right - bounds.left;
+        if room <= 0 {
+            continue;
+        }
+        let base = HFONT(font.0);
+        let cell_font = if sub == 0 {
+            row_name_font(app, base, visual.hot)
+        } else {
+            base
+        };
+        SelectObject(dc, cell_font.into());
         let text = if sub == 0 && (*app).profile.show_extensions {
             fit_filename(&text, |s| fits(dc, s, room)).unwrap_or(text)
         } else if sub == 1 && search {

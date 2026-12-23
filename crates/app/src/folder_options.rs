@@ -524,6 +524,8 @@ unsafe fn label_layout(
 
 struct State {
     app: *mut App,
+    /// Folder this modal was opened from; IPC may change the active source.
+    folder_target: Option<String>,
     theme: Theme,
     fonts: Fonts,
     /// The dialog's own UI font (the same as `fonts.ui`), deleted when it closes or a DPI change replaces it.
@@ -1347,8 +1349,7 @@ unsafe fn sync_actions(st: &State) {
         ID_RESET_FOLDERS,
         ID_APPLY_FOLDERS,
     ] {
-        let available = id != ID_APPLY_FOLDERS
-            || (!crate::column_browser::requested(st.app) && nav::view_kind(st.app).is_some());
+        let available = id != ID_APPLY_FOLDERS || st.folder_target.is_some();
         let _ = EnableWindow(st.hw[at(id)], !st.dirty && available);
     }
 }
@@ -1446,13 +1447,7 @@ unsafe fn draw_push(st: &State, di: &DRAWITEMSTRUCT) {
         let r = di.rcItem;
         solid(dc, &r, t.background);
         let display_dpi = GetDpiForWindow(di.hwndItem);
-        let (mx, my) = crate::layout::row_highlight_inset(display_dpi);
-        let mut inner = RECT {
-            left: r.left + mx,
-            top: r.top + my,
-            right: r.right - mx,
-            bottom: r.bottom - my,
-        };
+        let mut inner = crate::ui::row_highlight_rect(r, r, display_dpi, false);
         let hot = !GetPropW(di.hwndItem, CATEGORY_HOT).0.is_null();
         let fill = theme::row_fill(t, t.background, current, hot, None);
         theme::paint_row_fill(dc, &inner, t, t.background, fill, current, hot, display_dpi);
@@ -1868,14 +1863,24 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     // Read at the press: the box's message loop comes back into this procedure (`st` is not touched
                     // after it), and the active folder may change while it is open.
                     let (app, apply) = (st.app, id == ID_APPLY_FOLDERS);
-                    let view = if apply { folder_view(app) } else { None };
+                    let target = st.folder_target.clone();
+                    let view = if apply {
+                        folder_view(app).filter(|(key, ..)| target.as_ref() == Some(key))
+                    } else { None };
                     if apply && view.is_none() {
+                        message(hwnd, loc("fo.folder_target_changed"));
                         return LRESULT(0);
                     }
                     let q = HSTRING::from(if apply { loc("dlg.folders_apply") } else { loc("dlg.folders_reset") });
                     if MessageBoxW(Some(hwnd), &q, w!("FileArk"), crate::rtl::message_box() | MB_YESNO | MB_ICONQUESTION) == IDYES {
                         match view {
-                            Some((kind, fv)) => apply_to_folders(app, kind, fv),
+                            Some((key, kind, fv)) => {
+                                if folder_view(app).is_some_and(|(active, ..)| active == key) {
+                                    apply_to_folders(app, kind, fv);
+                                } else {
+                                    message(hwnd, loc("fo.folder_target_changed"));
+                                }
+                            }
                             None => reset_folders(app),
                         }
                     }
@@ -2054,8 +2059,10 @@ unsafe fn dialog(app: *mut App, page: usize) {
     let start_other = (!p.start.eq_ignore_ascii_case(HOME_START)
         && !p.start.eq_ignore_ascii_case(THIS_PC))
     .then(|| p.start.clone());
+    let folder_target = folder_view(app).map(|(key, ..)| key);
     let mut st = Box::new(State {
         app,
+        folder_target,
         theme: t.clone(),
         fonts: Fonts { ui, glyphs },
         own_ui: ui,
@@ -2235,10 +2242,6 @@ unsafe fn apply_profile_with_language(
         return false;
     }
     (*app).profile = new.clone();
-    if old.view != new.view {
-        (*app).session.view = new.view.clone();
-        nav::session_changed(app);
-    }
     sync(&new);
     if old.theme != new.theme {
         ui::refresh_theme(app);
@@ -2293,44 +2296,56 @@ pub(crate) unsafe fn flip(app: *mut App, change: impl FnOnce(&mut Profile)) {
 
 /// The active folder's type and its view, sort, grouping and columns: what "Apply to Folders" makes the default of
 /// that type. None where the button does not apply (`nav::view_kind`).
-unsafe fn folder_view(app: *mut App) -> Option<(nav::FolderKind, session::FolderView)> {
-    if crate::column_browser::requested(app) {
+unsafe fn folder_view(app: *mut App) -> Option<(String, nav::FolderKind, session::FolderView)> {
+    if crate::column_browser::requested(app)
+        || crate::compare_view::showing(app)
+        || nav::cur(app).loading.is_some()
+    {
         return None;
     }
     let (Some(kind), Some(Source::Shell(l))) = (nav::view_kind(app), nav::source(app)) else {
         return None;
     };
+    let fallback = views::View::parse(&(*app).profile.view);
+    let density = l.presentation.density().unwrap_or_else(|| {
+        crate::layout::Density::resolve(&(*app).profile.density, (*app).profile.compact_view)
+    });
+    let compare = crate::own_cols::Own::Compare.index();
     Some((
+        l.folder.parsing_name.clone(),
         kind,
         session::FolderView {
-            view: (*app).views.view.name().to_string(),
+            view: l.presentation.view().unwrap_or(fallback).name().to_string(),
             sort: (l.sort_col, l.sort_desc),
             group: l.group,
-            cols: l.layout.clone(),
-            density: String::new(),
+            cols: l.layout.iter().copied().filter(|c| c.0 != compare).collect(),
+            density: density.name().to_string(),
         },
     ))
 }
 
-/// "Apply to Folders": `fv`, read from the folder active when the button was pressed (`folder_view`), becomes the
-/// default of folders of type `kind` (pictures or general), and what the folders of that type remember is forgotten.
+/// Apply changes only the shared scope; explicit local overrides remain.
 unsafe fn apply_to_folders(app: *mut App, kind: nav::FolderKind, fv: session::FolderView) {
-    let roots = nav::pictures_roots();
-    (*app).session.forget(|k| {
-        !k.starts_with('*')
-            && !nav::is_downloads(k)
-            && ui::is_fs_path(k)
-            && nav::kind_of(k, &roots) == kind
-    });
-    (*app).session.remember(kind.key(), fv);
-    nav::session_changed(app);
+    let mut candidate = (*app).session.clone();
+    candidate.remember(kind.key(), fv);
+    if !session::save_folders(&mut candidate) {
+        message((*app).hwnd, loc("fo.folders_save_failed"));
+        return;
+    }
+    (*app).session.adopt_folders(candidate);
+    nav::refresh(app);
 }
 
 /// "Reset Folders": every remembered folder view and both defaults are forgotten; the active folder opens by the built-in
 /// rules again.
 unsafe fn reset_folders(app: *mut App) {
-    (*app).session.reset_folders();
-    nav::session_changed(app);
+    let mut candidate = (*app).session.clone();
+    candidate.reset_folders();
+    if !session::save_folders(&mut candidate) {
+        message((*app).hwnd, loc("fo.folders_save_failed"));
+        return;
+    }
+    (*app).session.adopt_folders(candidate);
     nav::cur(app).forget_view = true;
     nav::refresh(app);
 }

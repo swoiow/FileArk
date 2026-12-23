@@ -21,6 +21,27 @@ pub(crate) fn row_highlight_inset(dpi: u32) -> (i32, i32) {
     (scale(ROW_HIGHLIGHT_X_DIP), scale(ROW_HIGHLIGHT_Y_DIP))
 }
 
+/// Visual row backgrounds share one inset/clipping operation. The native
+/// bounds themselves remain the authority for hit-testing and selection.
+/// Tiles use half their grid gap, not the rectangular file-row inset.
+pub(crate) fn row_highlight_rect(bounds: Rect, clip: Rect, dpi: u32, tile: bool) -> Rect {
+    let (x, y) = if tile {
+        let d = dpi.max(1) as i64;
+        (
+            ((i64::from(TILE_GAP_X) * d + 96) / 192) as i32,
+            ((i64::from(TILE_GAP_Y) * d + 96) / 192) as i32,
+        )
+    } else {
+        row_highlight_inset(dpi)
+    };
+    Rect::from_edges(
+        (bounds.x + x).clamp(clip.x, clip.right()),
+        (bounds.y + y).clamp(clip.y, clip.bottom()),
+        (bounds.right() - x).clamp(clip.x, clip.right()),
+        (bounds.bottom() - y).clamp(clip.y, clip.bottom()),
+    )
+}
+
 /// The Spacing Resolver's output: every margin, padding, gap and row metric, derived
 /// from font em `F`, the measured line bound and the density. Viewport width only
 /// moves the outer gutter.
@@ -82,7 +103,11 @@ pub(crate) fn spacing(width: i32, font_em: f32, measured_line: i32, density: Den
         row_pad_y,
         row_gap: (gap * u).round().max(0.0) as i32,
         icon,
-        row_icon_gap: 2 * unit,
+        row_icon_gap: if density == Density::Compact {
+            (4 * unit + 1) / 3
+        } else {
+            2 * unit
+        },
         column_gap: 3 * unit,
         line,
         row_height: line.max(icon) + 2 * row_pad_y + 2,
@@ -96,4 +121,24 @@ pub(crate) fn spacing(width: i32, font_em: f32, measured_line: i32, density: Den
         card_pad_y: 2 * unit,
         content_pad: unit,
     }
+}
+
+/// Horizontal file-row icon-to-name spacing, projected once to physical
+/// pixels. Navigation and vertical grid labels have their own roles.
+pub(crate) fn row_icon_gap_px(font_em: f32, density: Density, dpi: u32) -> i32 {
+    let dip = spacing(0, font_em, 0, density).row_icon_gap;
+    let dpi = if dpi == 0 { 96 } else { dpi };
+    ((i64::from(dip) * i64::from(dpi) + 48) / 96) as i32
+}
+
+/// Leading coordinate of the name after the actual centered image, not
+/// the native icon slot's far edge. Native mirrored client coordinates
+/// retain this same leading-to-trailing arithmetic.
+pub(crate) fn row_name_start(icon: Rect, image_width: i32, gap_px: i32) -> i32 {
+    image_origin(icon.x, icon.w, image_width) + image_width + gap_px
+}
+
+/// Center an image inside the native slot, keeping its actual pixel size.
+pub(crate) fn image_origin(start: i32, span: i32, image_size: i32) -> i32 {
+    start + (span - image_size) / 2
 }

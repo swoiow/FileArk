@@ -1,6 +1,6 @@
 //! A remote folder over SFTP (`sftp://user@host:port/path`) as a listing of rexplorer's own, as archives are: rows from
 //! `core::sftp`, sorted here, opened, previewed and copied out through temporary copies, and changed on the server by
-//! paste, rename, delete and new folder. Every network step runs on a worker; the window thread never waits on one.
+//! paste, delete and new folder. Every network step runs on a worker; the window thread never waits on one.
 //! Also the askpass mode: ssh.exe starts this exe to ask for a password or about a host key it does not know.
 
 use std::collections::hash_map::DefaultHasher;
@@ -698,7 +698,7 @@ fn first_fetch(dir: &Path) -> bool {
 }
 
 /// The listing's own context menu (right-click, Shift+F10, the Menu key): only what an SFTP folder can do. On rows:
-/// Open (one), Copy, Rename (one), Delete; on the background: Paste (files on the clipboard), New folder. Then Copy
+/// Open (one), Copy, Delete; on the background: Paste (files on the clipboard), New folder. Then Copy
 /// address and Refresh. Each entry runs the command its key runs.
 pub(crate) unsafe fn menu(app: *mut App, on_item: bool, pt: POINT) {
     use crate::ui::{Entry as Item, hinted};
@@ -718,12 +718,6 @@ pub(crate) unsafe fn menu(app: *mut App, on_item: bool, pt: POINT) {
             "cmd.copy",
             Item::new(CMD_COPY as usize, &hinted("tb.copy", "Ctrl+C"), 0xE8C8),
         ));
-        if rows.len() == 1 && snapshot.focused_selected() {
-            items.push((
-                "cmd.rename",
-                Item::new(CMD_RENAME as usize, &hinted("tb.rename", "F2"), 0xE8AC),
-            ));
-        }
         items.push((
             "cmd.delete",
             Item::new(CMD_DELETE as usize, &hinted("tb.delete", "Del"), 0xE74D),
@@ -1084,34 +1078,6 @@ unsafe fn delete(app: *mut App) {
     });
 }
 
-/// The end of an in-place rename of row `i` to `text`: a name Windows could not use is refused before anything is sent.
-pub(crate) unsafe fn rename(app: *mut App, i: usize, text: &str) {
-    let Some(Source::Sftp(v)) = source(app) else {
-        return;
-    };
-    let Some(e) = v.rows.get(i) else { return };
-    if text.is_empty() || text == e.name {
-        return;
-    }
-    if sftp::usable_name(text.as_bytes()).is_none() {
-        return message(
-            (*app).hwnd,
-            &trf(
-                "err.sftp_bad_name",
-                &[("name", &sftp::shown_text(text, 255))],
-            ),
-        );
-    }
-    // A server whose RENAME overwrites would replace that file without a question.
-    if name_taken(text, i, &v.rows) {
-        return message((*app).hwnd, &trf("err.sftp_name_taken", &[("name", &text)]));
-    }
-    let (c, from, to) = (v.conn.clone(), v.remote(e), sftp::join(v.dir(), text));
-    job((*app).hwnd, Some(v.url()), move || {
-        lock(&c).rename(&from, &to).map_err(JobError::from)
-    });
-}
-
 /// New folder: made on the server under the first free "New folder (n)" name.
 pub(crate) unsafe fn new_folder(app: *mut App) {
     let Some(Source::Sftp(v)) = source(app) else {
@@ -1124,13 +1090,6 @@ pub(crate) unsafe fn new_folder(app: *mut App) {
     job((*app).hwnd, Some(v.url()), move || {
         lock(&c).mkdir(&path).map_err(JobError::from)
     });
-}
-
-/// Whether a row other than `i` already has `name`, in any case (as Windows, which shows the folder, tells names apart).
-fn name_taken(name: &str, i: usize, rows: &[Entry]) -> bool {
-    rows.iter()
-        .enumerate()
-        .any(|(j, e)| j != i && e.name.to_lowercase() == name.to_lowercase())
 }
 
 fn free_name(base: &str, rows: &[Entry]) -> String {

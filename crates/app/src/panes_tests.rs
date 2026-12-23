@@ -18,7 +18,7 @@ fn regions_come_from_the_solver_not_a_local_share() {
             inspector_preferred: Some(360),
             grid_view: false,
             hierarchy_view: false,
-            measurements: Default::default(),
+            task_min: None,
         })
     };
     let sol = solve(1240, Some(220), true);

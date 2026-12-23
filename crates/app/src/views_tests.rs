@@ -423,7 +423,31 @@ fn icon_slot_placement_preserves_visible_rows() {
 #[test]
 fn row_density_is_not_a_binary_flag() {
     use crate::layout::Density;
-    let heights = [Density::Compact, Density::Balanced, Density::Gallery, Density::Roomy]
-        .map(|d| row_px_for(96, 13., 16, d));
+    let heights =
+        [Density::Compact, Density::Balanced, Density::Gallery, Density::Roomy].map(|d| {
+            crate::layout::Metrics {
+                dpi: 96,
+                font_em: 13.,
+                line_px: 16,
+            }
+            .row_px(d)
+        });
     assert!(heights[0] < heights[1] && heights[1] < heights[2] && heights[1] < heights[3]);
+}
+
+#[test]
+fn horizontal_name_gap_is_a_file_row_role_not_a_grid_or_tile_role() {
+    for view in [View::Details, View::Small, View::List] {
+        assert!(view.horizontal_name(), "{view:?}");
+    }
+    for view in [
+        View::Medium,
+        View::Icons,
+        View::Thumbnails,
+        View::ExtraLarge,
+        View::Tiles,
+        View::Content,
+    ] {
+        assert!(!view.horizontal_name(), "{view:?}");
+    }
 }

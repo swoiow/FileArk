@@ -11,6 +11,7 @@ fn dual(list: isize, other: usize) -> Dual {
         ratio: 500,
         split: RECT::default(),
         rects: [RECT::default(); 2],
+        captions: [RECT::default(); 2],
         pending: None,
         lent: false,
         deferred: Vec::new(),
@@ -141,15 +142,19 @@ fn gate_refuses_pane_command_while_pending() {
 #[test]
 fn split_first_keeps_the_minimum_on_both_axes() {
     // Roomy span: the ratio rules, clamped to the minimum each side.
-    assert_eq!(split_first(1008, 8, 160, 500), 500);
-    assert_eq!(split_first(1008, 8, 160, 900), 160);
-    assert_eq!(split_first(1008, 8, 160, 100), 840);
+    assert_eq!(crate::layout::split_first(1008, 8, 160, 500), 500);
+    assert_eq!(crate::layout::split_first(1008, 8, 160, 900), 160);
+    assert_eq!(crate::layout::split_first(1008, 8, 160, 100), 840);
     // A span too small for two minima (the stacked/vertical case) splits
     // evenly: neither pane is compressed to zero at any ratio.
     for ratio in [100, 500, 900] {
-        let first = split_first(208, 8, 160, ratio);
+        let first = crate::layout::split_first(208, 8, 160, ratio);
         assert_eq!(first, 100);
         assert!(first > 0 && 208 - 8 - first > 0);
     }
-    assert_eq!(split_first(8, 8, 160, 900), 0, "no room at all");
+    assert_eq!(
+        crate::layout::split_first(8, 8, 160, 900),
+        0,
+        "no room at all"
+    );
 }

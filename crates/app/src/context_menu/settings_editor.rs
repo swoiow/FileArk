@@ -238,15 +238,9 @@ fn possible(context: &str) -> &'static [&'static str] {
             "cmd.windows_menu",
         ],
         "context.archive" => &["cmd.extract_all", "cmd.extract_here"],
-        "context.sftp" => &[
-            "cmd.enter",
-            "cmd.copy",
-            "cmd.rename",
-            "cmd.delete",
-            "-",
-            "cmd.copy_address",
-            "cmd.refresh",
-        ],
+        "context.sftp" => {
+            &["cmd.enter", "cmd.copy", "cmd.delete", "-", "cmd.copy_address", "cmd.refresh"]
+        }
         "context.sftp.background" => {
             &["cmd.paste", "cmd.new_folder", "-", "cmd.copy_address", "cmd.refresh"]
         }
@@ -665,19 +659,11 @@ unsafe fn save(st: &mut State) -> bool {
     if st.invalid.is_some() {
         return false;
     }
-    let original_same = read_file().is_ok_and(|b| b == st.original);
-    if !original_same {
-        set_text(st.h(C::Status), tr("dlg.menu.changed"));
-        return false;
-    }
     // Cancel and unchanged Apply never rewrite an existing file or strip comments.
-    if st.drafts.iter().zip(CONTEXTS).all(|(a, c)| a == &st.base.for_context(c))
+    let unchanged = st.drafts.iter().zip(CONTEXTS).all(|(a, c)| a == &st.base.for_context(c))
         && st.original.as_ref().is_none_or(|b| {
             std::str::from_utf8(b).ok().and_then(|s| Preset::parse(s).ok()).is_some()
-        })
-    {
-        return true;
-    }
+        });
     let text = match draft_text(&st.base, &st.drafts, st.original.as_deref()) {
         Ok(t) => t,
         Err(e) => {
@@ -688,12 +674,23 @@ unsafe fn save(st: &mut State) -> bool {
             return false;
         }
     };
-    let dir = rexplorer_core::settings::dir();
-    let path = dir.join("context-menu.ini");
-    if std::fs::create_dir_all(&dir).is_err()
-        || rexplorer_core::settings::write_atomic(&path, text).is_err()
-    {
-        set_text(st.h(C::Status), tr("dlg.menu.save_failed"));
+    let saved = (|| {
+        let dir = rexplorer_core::settings::dir();
+        let _transaction =
+            rexplorer_core::settings::transaction(&dir).map_err(|_| "dlg.menu.save_failed")?;
+        if !read_file().is_ok_and(|b| b == st.original) {
+            return Err("dlg.menu.changed");
+        }
+        if !unchanged {
+            let path = dir.join("context-menu.ini");
+            std::fs::create_dir_all(&dir).map_err(|_| "dlg.menu.save_failed")?;
+            rexplorer_core::settings::write_atomic(&path, text)
+                .map_err(|_| "dlg.menu.save_failed")?;
+        }
+        Ok(())
+    })();
+    if let Err(key) = saved {
+        set_text(st.h(C::Status), tr(key));
         return false;
     }
     true
@@ -1371,20 +1368,17 @@ mod tests {
             ("context.archive", &["cmd.extract_all", "cmd.extract_here"]),
             (
                 "context.sftp",
-                &[
-                    "cmd.enter",
-                    "cmd.copy",
-                    "cmd.rename",
-                    "cmd.delete",
-                    "cmd.copy_address",
-                    "cmd.refresh",
-                ],
+                &["cmd.enter", "cmd.copy", "cmd.delete", "cmd.copy_address", "cmd.refresh"],
             ),
             (
                 "context.sftp.background",
                 &["cmd.paste", "cmd.new_folder", "cmd.copy_address", "cmd.refresh"],
             ),
         ];
+        assert!(
+            !possible("context.sftp").contains(&"cmd.rename"),
+            "SFTP has no stable object identity"
+        );
         assert_eq!(expected.len(), CONTEXTS.len());
         for (context, want) in expected {
             assert!(CONTEXTS.contains(&context), "{context}");

@@ -510,7 +510,7 @@ fn this_pc_with_no_memory_opens_in_tiles_grouped_with_counts() {
     else {
         panic!("This PC lists")
     };
-    assert!(matches!(l.view, Some(views::View::Tiles)));
+    assert!(matches!(l.presentation.view(), Some(views::View::Tiles)));
     assert_eq!(l.title_counts(), None, "devices are not a filesystem split");
     assert_eq!(l.composition(), None);
     assert!(l.group.is_some(), "grouped by item type");
@@ -553,7 +553,9 @@ fn this_pc_with_no_memory_opens_in_tiles_grouped_with_counts() {
         panic!("This PC lists")
     };
     assert!(
-        matches!(l.view, Some(views::View::Details)) && l.group.is_none() && l.groups.is_empty()
+        matches!(l.presentation.view(), Some(views::View::Details))
+            && l.group.is_none()
+            && l.groups.is_empty()
     );
 }
 
@@ -724,7 +726,7 @@ fn default_sort_is_name_except_downloads_newest_first() {
         Ok(Loaded {
             source: Source::Shell(l),
             ..
-        }) => (l.view, l.sort_desc),
+        }) => (l.presentation.view(), l.sort_desc),
         _ => panic!("{p} lists"),
     };
     assert_eq!(
@@ -1358,25 +1360,11 @@ fn column_resize_and_reorder_do_not_freeze_automatic_peers() {
 }
 
 #[test]
-fn column_browser_never_saves_its_native_details_adapter() {
-    use views::View::*;
-    assert_eq!(
-        remembered_view(true, false, Some(Icons), Details, false, List),
-        "icons"
-    );
-    assert_eq!(remembered_view(true, false, None, Details, false, List), "");
-    assert_eq!(
-        remembered_view(true, true, Some(Icons), Details, false, List),
-        ""
-    );
-    assert_eq!(
-        remembered_view(false, false, Some(Icons), Details, false, List),
-        "details"
-    );
-    assert_eq!(
-        remembered_view(false, false, Some(Icons), Details, true, List),
-        "icons"
-    );
+fn column_browser_never_saves_a_default_native_adapter() {
+    use crate::presentation::resolve::Resolved;
+    let resolved = Resolved::resolve(None, None, None, None);
+    assert_eq!(resolved.saved_view(), "");
+    assert_eq!(resolved.saved_density(), "");
 }
 
 #[test]

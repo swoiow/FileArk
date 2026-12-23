@@ -55,7 +55,8 @@ impl Density {
     }
 }
 
-/// A rectangle in logical pixels. The solver's own type: no Win32 `RECT` crosses in.
+/// A rectangle in the caller's coordinate space: DIP in region solving and
+/// physical pixels in the window projection. No Win32 `RECT` crosses in.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Rect {
     pub x: i32,
@@ -65,6 +66,19 @@ pub(crate) struct Rect {
 }
 
 impl Rect {
+    pub(crate) fn from_edges(left: i32, top: i32, right: i32, bottom: i32) -> Self {
+        Self {
+            x: left,
+            y: top,
+            w: (right - left).max(0),
+            h: (bottom - top).max(0),
+        }
+    }
+
+    pub(crate) fn bottom(self) -> i32 {
+        self.y + self.h
+    }
+
     pub(crate) fn right(self) -> i32 {
         self.x + self.w
     }

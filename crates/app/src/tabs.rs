@@ -79,21 +79,6 @@ fn scale(px: i32, dpi: u32) -> i32 {
     (px as i64 * dpi as i64 / 96) as i32
 }
 
-/// The strip's height at display `dpi`: the layout solver's tabs band.
-/// Band height from injected measurements: pure, mockable in tests (see the density solver in `layout`).
-pub fn height_with(dpi: u32, font_em: f32, measured_line: i32) -> i32 {
-    let s = crate::layout::spacing(0, font_em, measured_line, crate::layout::Density::Balanced);
-    crate::layout::chrome(800, font_em, &s).tabs * dpi as i32 / 96
-}
-
-pub fn height(dpi: u32) -> i32 {
-    height_with(
-        dpi,
-        crate::theme::font_em(),
-        crate::theme::line(dpi) * 96 / dpi.max(1) as i32,
-    )
-}
-
 #[derive(Debug, PartialEq)]
 pub enum Hit {
     Tab(usize),
@@ -126,9 +111,10 @@ pub struct TabLayout {
 /// equal from the design min-width (132, or 90 when the window is at most 850 DIP wide) up to 180 (220 at large
 /// text), and when `count` tabs do not fit at the minimum the All button (36) before + and as many whole tabs as
 /// fit, `first` moved the least that shows `active`.
-pub fn layout_at(
+fn layout_in(
     count: usize,
     width: i32,
+    height: i32,
     dpi: u32,
     pct: u32,
     active: usize,
@@ -162,13 +148,25 @@ pub fn layout_at(
         shown,
         tab_w,
         extra,
-        h: height(dpi),
-        close: scale(24, dpi),
+        h: height.max(0),
+        close: scale(24, dpi).min(height.max(0)),
         pad: scale(12, dpi),
         gap: scale(3, dpi),
         new_w,
         all,
     }
+}
+
+#[cfg(test)]
+pub fn layout_at(
+    count: usize,
+    width: i32,
+    dpi: u32,
+    pct: u32,
+    active: usize,
+    first: usize,
+) -> TabLayout {
+    layout_in(count, width, scale(30, dpi), dpi, pct, active, first)
 }
 
 #[cfg(test)]
@@ -512,7 +510,7 @@ pub fn count(hwnd: HWND) -> usize {
 unsafe fn current(hwnd: HWND) -> TabLayout {
     let s = state(hwnd);
     let Some(st) = s.as_ref() else {
-        return layout_at(0, 0, GetDpiForWindow(hwnd), 100, 0, 0);
+        return layout_in(0, 0, 0, GetDpiForWindow(hwnd), 100, 0, 0);
     };
     let lay = lay_of(hwnd, st);
     (*s).first = lay.first();
@@ -523,9 +521,10 @@ unsafe fn current(hwnd: HWND) -> TabLayout {
 unsafe fn lay_of(hwnd: HWND, s: &State) -> TabLayout {
     let mut rc = RECT::default();
     let _ = GetClientRect(hwnd, &mut rc);
-    layout_at(
+    layout_in(
         s.titles.len(),
-        rc.right,
+        rc.right - rc.left,
+        rc.bottom - rc.top,
         GetDpiForWindow(hwnd),
         theme::text_scale(),
         s.active,

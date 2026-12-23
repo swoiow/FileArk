@@ -153,6 +153,7 @@ pub(crate) unsafe fn start(app: *mut App, t: usize, push: bool) {
         cancel: cancel.clone(),
     };
     tab.source = Some(Source::Search(listing));
+    tab.transient_view = None;
     tabs::set_title((*app).strip, t, &title);
     if t == (*app).active {
         nav::show(app, Show::Fresh(Vec::new()));

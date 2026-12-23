@@ -82,17 +82,6 @@ fn shows_over_the_eight_cases() {
 }
 
 #[test]
-fn verbatim_paths_for_drives_and_shares() {
-    use std::path::Path;
-    assert_eq!(verbatim(Path::new(r"C:\a\b.txt")), r"\\?\C:\a\b.txt");
-    assert_eq!(
-        verbatim(Path::new(r"\\srv\share\b.txt")),
-        r"\\?\UNC\srv\share\b.txt"
-    );
-    assert_eq!(verbatim(Path::new(r"\\?\C:\a")), r"\\?\C:\a");
-}
-
-#[test]
 fn is_file_name_takes_only_a_plain_name() {
     for ok in ["a.txt", "new (1).jpg", "..a", "a..", ".hidden", "a b", "ñ.md"] {
         assert!(is_file_name(ok), "{ok:?}");

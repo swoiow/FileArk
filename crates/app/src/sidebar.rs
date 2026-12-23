@@ -82,13 +82,13 @@ fn scale(px: i32, dpi: u32) -> i32 {
 /// The visible fill is inset independently of the row's content and hit
 /// rectangle, exactly as in the app's other flat row renderers.
 fn highlight_rect(cw: i32, top: i32, bottom: i32, dpi: u32) -> Option<RECT> {
-    let (x, y) = crate::layout::row_highlight_inset(dpi);
-    let r = RECT {
-        left: x,
-        top: top + y,
-        right: cw - x,
-        bottom: bottom - y,
+    let bounds = RECT {
+        left: 0,
+        top,
+        right: cw,
+        bottom,
     };
+    let r = crate::ui::row_highlight_rect(bounds, bounds, dpi, false);
     (r.right > r.left && r.bottom > r.top).then_some(r)
 }
 

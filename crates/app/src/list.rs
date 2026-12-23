@@ -186,17 +186,9 @@ pub(crate) unsafe fn on_notify(app: *mut App, lparam: LPARAM) -> LRESULT {
             let Some(identity) = source(app).and_then(|s| crate::context_menu::row(s, i)) else {
                 return LRESULT(1);
             };
-            if let Some(Source::Sftp(_)) = source(app) {
-                (*app).renaming = Some(Renaming {
-                    list: hdr.hwndFrom,
-                    tab: intent.tab,
-                    identity,
-                    item: String::new(),
-                    others: Vec::new(),
-                    other_rows: Vec::new(),
-                    ext: String::new(),
-                });
-                return LRESULT(0);
+            if matches!(source(app), Some(Source::Sftp(_))) {
+                message((*app).hwnd, tr("err.rename_identity"));
+                return LRESULT(1);
             }
             let Some(item) = editable_item(app, i) else {
                 return LRESULT(1);
@@ -206,26 +198,38 @@ pub(crate) unsafe fn on_notify(app: *mut App, lparam: LPARAM) -> LRESULT {
             } else {
                 Vec::new()
             };
-            let others = selected_paths(app, &rows)
-                .filter(|_| rows.len() > 1 && rows.contains(&i))
-                .map_or_else(Vec::new, |paths| {
-                    paths.into_iter().zip(&rows).filter(|&(_, &r)| r != i).map(|(p, _)| p).collect()
-                });
-            let other_rows = if others.is_empty() {
-                Vec::new()
-            } else {
+            // Capture all selected row identities before resolving any shell
+            // names. The old live listing must not be borrowed across COM.
+            let candidates = if rows.len() > 1 && rows.contains(&i) {
                 let Some(src) = source(app) else {
                     return LRESULT(1);
                 };
-                let Some(rows) = rows
-                    .into_iter()
+                let Some(candidates) = rows
+                    .iter()
+                    .copied()
                     .filter(|&r| r != i)
                     .map(|r| Some((r, crate::context_menu::row(src, r)?)))
                     .collect::<Option<Vec<_>>>()
                 else {
                     return LRESULT(1);
                 };
-                rows
+                candidates
+            } else {
+                Vec::new()
+            };
+            let others = if candidates.is_empty() {
+                Vec::new()
+            } else {
+                let Some(paths) = selected_paths(app, &rows) else {
+                    message((*app).hwnd, tr("err.rename_identity"));
+                    return LRESULT(1);
+                };
+                paths.into_iter().zip(&rows).filter(|&(_, &r)| r != i).map(|(p, _)| p).collect()
+            };
+            let other_rows = if others.is_empty() {
+                Vec::new()
+            } else {
+                candidates
             };
             let name = item.parsing_name();
             if name.is_empty() {
@@ -233,10 +237,25 @@ pub(crate) unsafe fn on_notify(app: *mut App, lparam: LPARAM) -> LRESULT {
             }
             let ext = source::shown_ext(&item);
             let stem = source::rename_stem(&item);
+            let Ok(proofs) = undo::RenameTarget::capture_many(
+                std::iter::once(name.as_str()).chain(others.iter().map(String::as_str)),
+            ) else {
+                message((*app).hwnd, tr("err.rename_identity"));
+                return LRESULT(1);
+            };
+            let mut proofs = proofs.into_iter();
+            let Some(proof) = proofs.next() else {
+                return LRESULT(1);
+            };
+            let others: Vec<_> = proofs.collect();
             // Reading Shell names may pump messages. Do not open a stale edit.
             if !intent.allows(app, hdr.hwndFrom, i)
                 || source(app).and_then(|s| crate::context_menu::row(s, i)).as_ref()
                     != Some(&identity)
+                || !other_rows.iter().all(|(r, id)| {
+                    source(app).and_then(|src| crate::context_menu::row(src, *r)).as_ref()
+                        == Some(id)
+                })
             {
                 return LRESULT(1);
             }
@@ -244,7 +263,7 @@ pub(crate) unsafe fn on_notify(app: *mut App, lparam: LPARAM) -> LRESULT {
                 list: hdr.hwndFrom,
                 tab: intent.tab,
                 identity,
-                item: name,
+                proof,
                 others,
                 other_rows,
                 ext,
@@ -2515,23 +2534,19 @@ pub(crate) unsafe fn can_delete(app: *mut App, rows: &[usize]) -> bool {
 /// File system paths of the selected rows, or None when a row is not a plain file or folder: a shell listing of a
 /// real directory other than Home (one check, not one per row), or search results with drive or UNC paths.
 pub(crate) unsafe fn selected_paths(app: *mut App, rows: &[usize]) -> Option<Vec<String>> {
-    let paths: Vec<String> = match source(app)? {
+    let items: Vec<_> = match source(app)? {
         Source::Shell(l)
             if !nav::is_home(l) && std::path::Path::new(&l.folder.parsing_name).is_dir() =>
         {
-            rows.iter()
-                .filter_map(|&i| l.items.get(i))
-                .map(|it| it.parsing_name())
-                .collect()
+            rows.iter().filter_map(|&i| l.items.get(i).cloned()).collect()
         }
-        Source::Search(s) => rows
-            .iter()
-            .filter_map(|&i| s.rows.get(i))
-            .map(|r| r.item.parsing_name())
-            .filter(|p| ui::is_fs_path(p))
-            .collect(),
+        Source::Search(s) => {
+            rows.iter().filter_map(|&i| s.rows.get(i).map(|r| r.item.clone())).collect()
+        }
         _ => return None,
     };
+    let paths: Vec<_> =
+        items.iter().map(|it| it.parsing_name()).filter(|p| ui::is_fs_path(p)).collect();
     (paths.len() == rows.len() && !paths.is_empty()).then_some(paths)
 }
 
@@ -2744,12 +2759,11 @@ pub(crate) unsafe fn begin_rename(app: *mut App) {
         );
         return;
     }
-    if i < 0
-        || !matches!(
-            source(app),
-            Some(Source::Shell(_) | Source::Search(_) | Source::Sftp(_))
-        )
-    {
+    if i >= 0 && matches!(source(app), Some(Source::Sftp(_))) {
+        message((*app).hwnd, tr("err.rename_identity"));
+        return;
+    }
+    if i < 0 || !matches!(source(app), Some(Source::Shell(_) | Source::Search(_))) {
         return;
     }
     if IsWindowVisible((*app).home).as_bool() {
@@ -2870,13 +2884,19 @@ pub(crate) struct Renaming {
     tab: crate::context_menu::TabIdentity,
     identity: crate::context_menu::RowIdentity,
     other_rows: Vec<(usize, crate::context_menu::RowIdentity)>,
-    /// Parsing name of the item it was opened on.
-    pub item: String,
+    /// The path and stable identity of the item this editor opened on.
+    proof: undo::RenameTarget,
     /// The other selected paths, in list order, when several were selected (empty for a single rename): they take
     /// the same name, numbered.
-    pub others: Vec<String>,
+    others: Vec<undo::RenameTarget>,
     /// The extension the edit text showed (empty for a folder or a hidden extension).
     pub ext: String,
+}
+
+impl Renaming {
+    pub(crate) fn path(&self) -> &str {
+        self.proof.path()
+    }
 }
 
 /// The stem a several-items rename numbers: `typed` without the edited item's own extension when the text still ends
@@ -2920,12 +2940,9 @@ unsafe fn on_end_edit(app: *mut App, list: HWND, item: &LVITEMW) {
     {
         return;
     }
-    let sftp = matches!(src, Source::Sftp(_));
     let typed = item.pszText.to_string().unwrap_or_default();
-    if sftp {
-        crate::sftp_view::rename(app, i, &typed);
-    } else if opened.others.is_empty() {
-        rename_item(app, i, &typed, true);
+    if opened.others.is_empty() {
+        rename_item(app, i, &typed, true, &opened.proof);
     } else {
         rename_many(app, i, &typed, &opened);
     }
@@ -2949,85 +2966,122 @@ pub(crate) fn edit_row(
     (0..n).find(|&i| name(i).as_deref() == Some(opened))
 }
 
-/// Renames item `index` of the active listing to `name` (the shell shows its own error UI).
-pub(crate) unsafe fn rename_item(app: *mut App, index: usize, name: &str, cell: bool) {
-    // Work on a copy: the shell may pump messages while renaming, and a refresh could replace the listing.
-    let target = match source(app) {
-        Some(Source::Search(_)) => source::search_item(app, index),
-        _ => listing(app).and_then(|l| l.items.get(index).cloned()),
+/// Renames a listing item only on the proof captured when its editor
+/// opened. A reloaded row with the same path is not the selected object.
+pub(crate) unsafe fn rename_item(
+    app: *mut App,
+    index: usize,
+    name: &str,
+    cell: bool,
+    proof: &undo::RenameTarget,
+) {
+    let Some(context) = crate::context_menu::TabIdentity::capture(cur(app)) else {
+        return;
     };
-    if let Some(mut target) = target {
-        // Home tiles edit the display name; the list edits its Name column, which Show file extensions may change.
-        let (shown, suffix) = if cell {
-            source::name_cell(&target)
-        } else {
-            (target.display_name(), None)
-        };
-        if !name.is_empty() && name != shown {
-            let before = target.parsing_name();
-            let done = match suffix {
-                Some(ext) => target.rename((*app).hwnd, &format!("{name}{ext}"), true),
-                None => target.rename((*app).hwnd, name, false),
-            };
-            if done.is_ok() {
-                crate::tags::moved(app, &[(before.clone(), target.parsing_name())]);
-                if let Some(op) = Op::rename(before.clone(), target.parsing_name()) {
-                    (*app).undo.record(op);
+    let Some(mut target) = editable_item(app, index) else {
+        return;
+    };
+    let (shown, suffix) = if cell {
+        source::name_cell(&target)
+    } else {
+        (target.display_name(), None)
+    };
+    if name.is_empty() || name == shown {
+        return;
+    }
+    if !context.matches(cur(app)) {
+        return;
+    }
+    let done = match suffix {
+        Some(ext) => target.rename(proof, &format!("{name}{ext}"), true),
+        None => target.rename(proof, name, false),
+    };
+    match done {
+        Ok(op @ Op::Rename { .. }) => {
+            if let Op::Rename { from, to, id } = &op {
+                crate::tags::moved(app, &[(from.clone(), to.clone())]);
+                let current = target.parsing_name() == *to && undo::id_of(to) == Some(*id);
+                if context.matches(cur(app)) && (!current || !write_back(app, from, index, target))
+                {
+                    SetTimer(Some((*app).hwnd), TIMER_REFRESH, 150, None);
                 }
             }
-            write_back(app, &before, index, done.is_ok(), target);
+            (*app).undo.record(op);
         }
+        Ok(_) => unreachable!("rename engine returned a non-rename operation"),
+        Err(e) => message((*app).hwnd, &e.message()),
     }
 }
 
 /// Puts the renamed `target` back in the row that held `before` (a parsing name; `index` is where it was).
-unsafe fn write_back(app: *mut App, before: &str, index: usize, done: bool, target: ShellItem) {
-    if done {
-        crate::column_layout::invalidate((*app).list);
-    }
-    // The rename's error and conflict dialogs pump messages: the listing may have changed, so the row is found
-    // again by the old name, and nothing is written back when it is gone.
-    // Search results are updated in place: a refresh would run the search again.
-    if let Some(Source::Search(s)) = &mut cur(app).source {
-        let row = edit_row(before, index, s.rows.len(), |i| {
-            s.rows.get(i).map(|r| r.item.parsing_name())
-        });
-        if let (true, Some(i)) = (done, row) {
-            let r = &mut s.rows[i];
-            r.name = source::name_cell(&target).0;
-            r.item = target;
-            s.icons[i] = ICON_UNKNOWN;
-            SendMessageW(
-                (*app).list,
-                LVM_REDRAWITEMS,
-                Some(WPARAM(i)),
-                Some(LPARAM(i as isize)),
-            );
-        }
-        return;
-    }
-    // Ask the renamed item's name before borrowing the live listing; its
-    // cached composition changes immediately, even while a refresh waits.
-    let renamed_name = if done {
-        target.file_name()
-    } else {
-        String::new()
+unsafe fn write_back(app: *mut App, before: &str, index: usize, target: ShellItem) -> bool {
+    let Some(context) = crate::context_menu::TabIdentity::capture(cur(app)) else {
+        return false;
     };
-    // The row asks the shell for its text again instead of showing the old name from the cache. The reload
-    // waits while a Tab-chained edit is open, so the row takes the renamed item now (Shift+Tab edits it).
-    if let Some(Source::Shell(l)) = &mut cur(app).source
-        && let Some(i) = edit_row(before, index, l.items.len(), |i| {
-            l.items.get(i).map(|it| it.parsing_name())
+    let candidate = |i| {
+        let src = source(app)?;
+        let id = crate::context_menu::row(src, i)?;
+        let item = match src {
+            Source::Search(s) => s.rows.get(i)?.item.clone(),
+            Source::Shell(l) => l.items.get(i)?.clone(),
+            _ => return None,
+        };
+        Some((id, item))
+    };
+    let initial = candidate(index);
+    // Most rows keep their original hint, including bulk rename. If a
+    // notification moved the row, search immutable item copies instead of
+    // asking the shell for names with a mutable live listing borrowed.
+    let found = if initial.as_ref().is_some_and(|(_, item)| item.parsing_name() == before) {
+        initial.map(|(id, _)| (index, id))
+    } else {
+        let items: Vec<_> = match source(app) {
+            Some(Source::Shell(l)) => l.items.clone(),
+            Some(Source::Search(s)) => s.rows.iter().map(|r| r.item.clone()).collect(),
+            _ => Vec::new(),
+        };
+        let identities: Vec<_> = (0..items.len())
+            .map(|i| source(app).and_then(|src| crate::context_menu::row(src, i)))
+            .collect();
+        edit_row(before, index, items.len(), |i| {
+            items.get(i).map(|it| it.parsing_name())
         })
+        .and_then(|i| identities.into_iter().nth(i).flatten().map(|id| (i, id)))
+    };
+    let Some((row, identity)) = found else {
+        return false;
+    };
+    let renamed_name = target.file_name();
+    let cell_name = source::name_cell(&target).0;
+    if !context.matches(cur(app))
+        || source(app).and_then(|src| crate::context_menu::row(src, row)).as_ref()
+            != Some(&identity)
     {
-        if let Some(row) = l.cells.get_mut(i) {
-            row.take();
-        }
-        if done {
-            l.replace_item(i, target, &renamed_name);
-        }
+        return false;
     }
-    SetTimer(Some((*app).hwnd), TIMER_REFRESH, 150, None);
+    crate::column_layout::invalidate((*app).list);
+    if let Some(Source::Search(s)) = &mut cur(app).source {
+        let r = &mut s.rows[row];
+        r.name = cell_name;
+        r.item = target;
+        s.icons[row] = ICON_UNKNOWN;
+        SendMessageW(
+            (*app).list,
+            LVM_REDRAWITEMS,
+            Some(WPARAM(row)),
+            Some(LPARAM(row as isize)),
+        );
+        return true;
+    }
+    if let Some(Source::Shell(l)) = &mut cur(app).source {
+        if let Some(cell) = l.cells.get_mut(row) {
+            cell.take();
+        }
+        l.replace_item(row, target, &renamed_name);
+        SetTimer(Some((*app).hwnd), TIMER_REFRESH, 150, None);
+        return true;
+    }
+    false
 }
 
 /// A label edit committed on one of several selected items: all of them take `typed` as a stem, numbered, each
@@ -3039,9 +3093,10 @@ unsafe fn rename_many(app: *mut App, index: usize, typed: &str, r: &Renaming) {
     if typed.trim().is_empty() || typed == source::name_cell(&edited).0 {
         return;
     }
-    let items: Vec<(String, bool)> = std::iter::once(&r.item)
-        .chain(&r.others)
-        .map(|p| (p.clone(), std::path::Path::new(p).is_dir()))
+    let proofs: Vec<_> = std::iter::once(&r.proof).chain(&r.others).collect();
+    let items: Vec<(String, bool)> = proofs
+        .iter()
+        .map(|p| (p.path().to_owned(), std::path::Path::new(p.path()).is_dir()))
         .collect();
     let taken = |dir: &str| -> std::collections::HashSet<String> {
         std::fs::read_dir(dir)
@@ -3053,57 +3108,67 @@ unsafe fn rename_many(app: *mut App, index: usize, typed: &str, r: &Renaming) {
             .unwrap_or_default()
     };
     let names = undo::rename_names(&items, typed_stem(typed, &r.ext), taken);
-    // Not a file name: the edited item alone, so the shell refuses it with its own dialog and nothing moves.
     if !names.iter().all(|n| rexplorer_core::item::is_file_name(n)) {
-        return rename_item(app, index, typed, true);
+        return rename_item(app, index, typed, true, &r.proof);
     }
-    let plan: Vec<(String, String)> = items
+    let plan: Vec<_> = proofs
         .into_iter()
         .zip(names)
-        .filter(|((p, _), n)| {
-            std::path::Path::new(p)
+        .filter(|(p, n)| {
+            std::path::Path::new(p.path())
                 .file_name()
                 .is_none_or(|f| f.to_string_lossy() != n.as_str())
         })
-        .map(|((p, _), n)| (p, n))
+        .map(|(p, n)| (p.clone(), n))
         .collect();
-    // The shell pumps messages while it runs: no borrow of the listing is held, and the rows are found again after.
+    if !r.tab.matches(cur(app)) {
+        return;
+    }
     let out = undo::rename_batch((*app).hwnd, &plan, false);
     let done = out.done.len();
-    renamed(app, out, done, plan.len());
+    renamed(app, &r.tab, out, done, plan.len());
 }
 
 /// After a batch of renames, `done` of `count` finished: one undo entry, each row shows its item's new name, and why it
 /// stopped, if it did.
-unsafe fn renamed(app: *mut App, out: undo::Renamed, done: usize, count: usize) {
+unsafe fn renamed(
+    app: *mut App,
+    context: &crate::context_menu::TabIdentity,
+    out: undo::Renamed,
+    done: usize,
+    count: usize,
+) {
     crate::tags::moved(app, &crate::tags::moves_of(&out.ops));
     (*app).undo.record_all(out.ops);
-    let hints: std::collections::HashMap<String, usize> = match source(app) {
-        Some(Source::Shell(l)) => l
-            .items
-            .iter()
-            .enumerate()
-            .map(|(i, it)| (it.parsing_name().to_lowercase(), i))
-            .collect(),
-        Some(Source::Search(s)) => s
-            .rows
-            .iter()
-            .enumerate()
-            .map(|(i, r)| (r.item.parsing_name().to_lowercase(), i))
-            .collect(),
-        _ => Default::default(),
-    };
-    // Each folder opened once: a whole path parsed per item kept the window from answering for seconds.
-    let mut folders = undo::Folders::new();
-    for (from, to) in &out.done {
-        if let Some(item) = undo::item_in(&mut folders, to) {
-            write_back(
-                app,
-                from,
-                hints.get(&from.to_lowercase()).copied().unwrap_or(usize::MAX),
-                true,
-                item,
-            );
+    if context.matches(cur(app)) {
+        let mut stale = false;
+        let items: Vec<_> = match source(app) {
+            Some(Source::Shell(l)) => l.items.clone(),
+            Some(Source::Search(s)) => s.rows.iter().map(|r| r.item.clone()).collect(),
+            _ => Vec::new(),
+        };
+        let hints: std::collections::HashMap<_, _> =
+            items.iter().enumerate().map(|(i, it)| (it.parsing_name(), i)).collect();
+        let mut folders = undo::Folders::new();
+        for (from, to) in &out.done {
+            if !context.matches(cur(app)) {
+                break;
+            }
+            if let Some(item) = undo::item_in(&mut folders, to)
+                && context.matches(cur(app))
+            {
+                stale |= !write_back(
+                    app,
+                    from,
+                    hints.get(from).copied().unwrap_or(usize::MAX),
+                    item,
+                );
+            } else {
+                stale = true;
+            }
+        }
+        if stale && context.matches(cur(app)) {
+            SetTimer(Some((*app).hwnd), TIMER_REFRESH, 150, None);
         }
     }
     if let Some(e) = &out.why {
@@ -3125,19 +3190,21 @@ pub(crate) unsafe fn several_to_rename(app: *mut App) -> Option<Vec<(String, boo
     if rows.len() < 2 || cur(app).loading.is_some() {
         return None;
     }
-    let items: Vec<(String, bool)> = match source(app)? {
+    let selected: Vec<_> = match source(app)? {
         Source::Shell(l) if !nav::is_home(l) => rows
             .iter()
-            .filter_map(|&i| l.items.get(i))
-            .map(|it| (it.parsing_name(), it.is_folder()))
+            .filter_map(|&i| l.items.get(i).map(|it| (it.clone(), None)))
             .collect(),
         Source::Search(s) => rows
             .iter()
-            .filter_map(|&i| s.rows.get(i))
-            .map(|r| (r.item.parsing_name(), r.is_folder))
+            .filter_map(|&i| s.rows.get(i).map(|r| (r.item.clone(), Some(r.is_folder))))
             .collect(),
         _ => return None,
     };
+    let items: Vec<_> = selected
+        .into_iter()
+        .map(|(it, folder)| (it.parsing_name(), folder.unwrap_or_else(|| it.is_folder())))
+        .collect();
     // No disk access: this runs as a menu opens, and a selection on a share would stall it.
     let on_disk = |p: &str| ui::is_fs_path(p) && !rexplorer_core::menu::in_recycle_bin(p);
     (items.len() == rows.len() && items.iter().all(|(p, _)| on_disk(p))).then_some(items)
@@ -3146,36 +3213,68 @@ pub(crate) unsafe fn several_to_rename(app: *mut App) -> Option<Vec<(String, boo
 /// Shift+F2 and the menus' "Rename several...": the dialog for the selection, then its renames as one undo entry, the
 /// renamed items selected. Beeps where it does not apply.
 pub(crate) unsafe fn rename_several(app: *mut App) {
+    let Some(context) = crate::context_menu::TabIdentity::capture(cur(app)) else {
+        return;
+    };
+    let rows = selected_indices((*app).list);
+    let Some(identities): Option<Vec<_>> = source(app)
+        .and_then(|src| rows.iter().map(|&i| crate::context_menu::row(src, i)).collect())
+    else {
+        return;
+    };
     let Some(items) = several_to_rename(app) else {
         let _ = MessageBeep(MB_OK);
         return;
     };
-    let Some(plan) = crate::rename_dialog::run((*app).hwnd, &(*app).theme, &items) else {
+    // Name reads and selection notifications can re-enter; authorize the
+    // exact rows that opened this command, not the current selection later.
+    if !context.matches(cur(app))
+        || selected_indices((*app).list) != rows
+        || !rows.iter().zip(&identities).all(|(&i, id)| {
+            source(app).and_then(|src| crate::context_menu::row(src, i)).as_ref() == Some(id)
+        })
+    {
+        return;
+    }
+    let proofs = match undo::RenameTarget::capture_many(items.iter().map(|(p, _)| p.as_str())) {
+        Ok(proofs) => proofs,
+        Err(e) => return message((*app).hwnd, &e.message()),
+    };
+    if !context.matches(cur(app)) {
+        return;
+    }
+    let theme = (*app).theme.clone();
+    let Some(plan) = crate::rename_dialog::run((*app).hwnd, &theme, &items) else {
         return;
     };
-    let out = undo::rename_steps((*app).hwnd, &plan, false);
-    // Where each item ended: its planned name, a number the shell added to a name taken since the preview, or a
-    // temporary name when the renames stopped halfway (Ctrl+Z puts those back too).
-    let leaf = |p: &str| rexplorer_core::rename::split_path(p).0.to_string();
-    let planned = |f: &str| {
-        plan.iter()
-            .find(|(p, _)| p.eq_ignore_ascii_case(f))
-            .map(|(_, n)| n.clone())
-            .unwrap_or_default()
+    if !context.matches(cur(app)) {
+        return;
+    }
+    let by_path: std::collections::HashMap<_, _> = proofs.iter().map(|p| (p.path(), p)).collect();
+    let Some(verified): Option<Vec<_>> = plan
+        .iter()
+        .map(|(path, name)| Some(((*by_path.get(path.as_str())?).clone(), name.clone())))
+        .collect()
+    else {
+        return message((*app).hwnd, tr("err.rename_identity"));
     };
+    let out = undo::rename_steps((*app).hwnd, &verified, false);
+    let leaf = |p: &str| rexplorer_core::rename::split_path(p).0.to_string();
+    let wanted: std::collections::HashMap<_, _> =
+        plan.iter().map(|(path, name)| (path.as_str(), name.as_str())).collect();
     let (mut done, mut moved, mut stuck) = (0, 0, 0);
     for (f, to) in &out.done {
         match leaf(to) {
-            l if l == planned(f) => done += 1,
+            l if wanted.get(f.as_str()).is_some_and(|&n| n == l) => done += 1,
             l if l.starts_with(rexplorer_core::rename::TEMP_PREFIX) => stuck += 1,
             _ => moved += 1,
         }
     }
     // A reload selects the renamed items; search results are updated in place and do not reload.
-    if matches!(source(app), Some(Source::Shell(_))) {
+    if context.matches(cur(app)) && matches!(source(app), Some(Source::Shell(_))) {
         cur(app).select_after = out.done.iter().map(|(_, to)| to.clone()).collect();
     }
-    renamed(app, out, done, plan.len());
+    renamed(app, &context, out, done, plan.len());
     if stuck > 0 {
         message(
             (*app).hwnd,
@@ -3206,6 +3305,7 @@ struct RowVisual {
     focus: bool,
     ring: bool,
     dpi: i32,
+    name_gap: i32,
 }
 
 /// Informational comparison tint must not compete with an interaction cue.
@@ -3296,8 +3396,8 @@ unsafe fn prepare_row_icon(app: *mut App, p: &mut dual::PaneRef, row: usize) -> 
 }
 
 unsafe fn draw_row_icon(dc: HDC, image: &RowImage, rect: RECT, dim: bool) {
-    let x = rect.left + (rect.right - rect.left - image.width) / 2;
-    let y = rect.top + (rect.bottom - rect.top - image.height) / 2;
+    let x = crate::layout::image_origin(rect.left, rect.right - rect.left, image.width);
+    let y = crate::layout::image_origin(rect.top, rect.bottom - rect.top, image.height);
     let style = ILD_TRANSPARENT
         | if dim {
             ILD_BLEND50
@@ -3325,6 +3425,37 @@ unsafe fn draw_row_check(list: HWND, dc: HDC, slot_rect: RECT, checked: bool) {
     let _ = ImageList_Draw(il, 1, dc, x, y, ILD_TRANSPARENT);
 }
 
+/// File names preserve the single-click underline policy when painted by
+/// FileArk. Cache one derived font, not an allocation per visible row.
+unsafe fn row_name_font(app: *mut App, base: HFONT, hot: bool) -> HFONT {
+    if !(*app).profile.single_click || (!hot && (*app).profile.underline_titles != "always") {
+        return base;
+    }
+    let (old_base, old) = UNDERLINE_FONT.get();
+    if old_base == base.0 as isize && old != 0 {
+        return HFONT(old as *mut c_void);
+    }
+    let mut lf = windows::Win32::Graphics::Gdi::LOGFONTW::default();
+    if windows::Win32::Graphics::Gdi::GetObjectW(
+        base.into(),
+        size_of::<windows::Win32::Graphics::Gdi::LOGFONTW>() as i32,
+        Some(&mut lf as *mut _ as *mut c_void),
+    ) == 0
+    {
+        return base;
+    }
+    lf.lfUnderline = 1;
+    let made = windows::Win32::Graphics::Gdi::CreateFontIndirectW(&lf);
+    if made.is_invalid() {
+        return base;
+    }
+    if old != 0 {
+        let _ = DeleteObject(HFONT(old as *mut c_void).into());
+    }
+    UNDERLINE_FONT.set((base.0 as isize, made.0 as isize));
+    made
+}
+
 /// A successful full owner draw suppresses native content and highlight.
 /// Failed preflight issues no custom paint and falls back to one native layer.
 fn owner_draw_result(drawn: bool) -> u32 {
@@ -3335,8 +3466,9 @@ fn owner_draw_result(drawn: bool) -> u32 {
     }
 }
 
-/// FileArk owns one flat highlight and paints the complete highlighted item;
-/// ordinary rows and geometry failures retain the native painter alone.
+/// One row painter owns both ordinary and highlighted horizontal file rows,
+/// so their name geometry cannot jump between states. Other views retain
+/// native ordinary painting; failed preflight always leaves it native.
 unsafe fn draw_item(app: *mut App, p: &mut dual::PaneRef, cd: &mut NMLVCUSTOMDRAW) -> u32 {
     // A group's stages carry its id in dwItemSpec, not a row.
     if cd.dwItemType == LVCDI_GROUP {
@@ -3401,7 +3533,15 @@ unsafe fn draw_item(app: *mut App, p: &mut dual::PaneRef, cd: &mut NMLVCUSTOMDRA
             p.view.dim_row = dim.then_some(i);
             let native_highlight =
                 cd.nmcd.uItemState.0 & (CDIS_SELECTED.0 | CDIS_HOT.0 | CDIS_FOCUS.0) != 0;
-            if selected || hot || focus || ring || tint.is_some() || native_highlight {
+            let horizontal_name = p.views.view.horizontal_name();
+            if horizontal_name
+                || selected
+                || hot
+                || focus
+                || ring
+                || tint.is_some()
+                || native_highlight
+            {
                 // nmcd.rc is the item's rect; asking the list for it here (LVM_GETITEMRECT) stops it drawing the item.
                 let r = cd.nmcd.rc;
                 let mut client = RECT::default();
@@ -3413,14 +3553,6 @@ unsafe fn draw_item(app: *mut App, p: &mut dual::PaneRef, cd: &mut NMLVCUSTOMDRA
                 // its visual fill to leave an 8 DIP horizontal / 4 DIP
                 // vertical gap between adjacent highlighted tiles.
                 let tiles = matches!(p.views.view, views::View::Tiles | views::View::Content);
-                let (m, v) = if tiles {
-                    (
-                        (crate::layout::TILE_GAP_X * dpi + 96) / 192,
-                        (crate::layout::TILE_GAP_Y * dpi + 96) / 192,
-                    )
-                } else {
-                    crate::layout::row_highlight_inset(dpi as u32)
-                };
                 let (left, right) = if details {
                     // Fill stops at the columns' edge, not the client edge:
                     // empty space right of the last column stays unfilled.
@@ -3430,12 +3562,8 @@ unsafe fn draw_item(app: *mut App, p: &mut dual::PaneRef, cd: &mut NMLVCUSTOMDRA
                 };
                 // Clamp to the client area: a details row's rect can run past
                 // the visible width, and the ring must not follow it out.
-                let highlight = RECT {
-                    left: (left + m).max(client.left),
-                    top: (r.top + v).max(client.top),
-                    right: (right - m).min(client.right),
-                    bottom: (r.bottom - v).min(client.bottom),
-                };
+                let highlight =
+                    ui::row_highlight_rect(RECT { left, right, ..r }, client, dpi as u32, tiles);
                 let visual = RowVisual {
                     row: i,
                     rect: highlight,
@@ -3447,11 +3575,11 @@ unsafe fn draw_item(app: *mut App, p: &mut dual::PaneRef, cd: &mut NMLVCUSTOMDRA
                     focus,
                     ring,
                     dpi,
+                    name_gap: name_gap_px(app, p.tab, dpi as u32),
                 };
                 // Never draw a manual fill and then let Explorer draw its own.
                 // Renderers validate the native item geometry before touching the DC.
                 SEL_ROW.set(None);
-                LABEL_COLORS.set(None);
                 let drawn = if details {
                     row_render_details::draw(app, p, cd, &visual)
                 } else {
@@ -3459,8 +3587,8 @@ unsafe fn draw_item(app: *mut App, p: &mut dual::PaneRef, cd: &mut NMLVCUSTOMDRA
                 };
                 return owner_draw_result(drawn);
             }
-            // Ordinary rows remain native, with FileArk's text colors and
-            // existing specialized postpaint for labels and capacity gauges.
+            // Ordinary card/grid rows retain native content and specialized
+            // postpaint for storage gauges.
             SEL_ROW.set(selected.then_some((list.0 as isize, i)));
             let ink = if dim { t.secondary_text } else { t.text };
             cd.clrText = COLORREF(if selected {
@@ -3470,25 +3598,16 @@ unsafe fn draw_item(app: *mut App, p: &mut dual::PaneRef, cd: &mut NMLVCUSTOMDRA
             });
             cd.clrTextBk = COLORREF(CLR_NONE as u32);
             // A drive of This PC in Tiles gets its free-space bar once the item is drawn.
-            let names = (*app).profile.show_extensions && p.views.view == views::View::Details;
-            LABEL_COLORS.set(names.then_some((p.list.0 as isize, i, fill, cd.clrText.0)));
             CDRF_NEWFONT
                 | CDRF_NOTIFYSUBITEMDRAW
-                | if names || crate::places::has_bar(app, p, i) {
+                | if crate::places::has_bar(app, p, i) {
                     CDRF_NOTIFYPOSTPAINT
                 } else {
                     0
                 }
         }
         CDDS_ITEMPOSTPAINT => {
-            if let Some((_, i, bg, fg)) = LABEL_COLORS
-                .take()
-                .filter(|(list, row, ..)| *list == p.list.0 as isize && *row == cd.nmcd.dwItemSpec)
-            {
-                draw_filename(app, p, cd.nmcd.hdc, i, bg, fg);
-            } else {
-                crate::places::draw_bar(app, p, cd);
-            }
+            crate::places::draw_bar(app, p, cd);
             CDRF_DODEFAULT
         }
         // Single-click underlining applies to item names only, as in Explorer: other columns get the plain font.
@@ -3552,82 +3671,60 @@ fn fit_filename(name: &str, fits: impl Fn(&str) -> bool) -> Option<String> {
     None
 }
 
-unsafe fn draw_filename(app: *mut App, p: &mut dual::PaneRef, dc: HDC, i: usize, bg: u32, fg: u32) {
-    let list = p.list;
-    let mut r = RECT {
-        left: LVIR_LABEL as i32,
-        ..Default::default()
-    };
-    if SendMessageW(list, LVM_GETEDITCONTROL, None, None).0 != 0
-        || SendMessageW(
-            list,
-            LVM_GETSUBITEMRECT,
-            Some(WPARAM(i)),
-            Some(LPARAM(&mut r as *mut _ as isize)),
-        )
-        .0 == 0
-    {
-        return;
-    }
-    let name = source::row_text_in(app, p, i, 0);
-    let inset = (GetDpiForWindow(list) as i32 * 3 / 96).max(2);
-    r.right -= inset;
-    r.top += inset;
-    r.bottom -= inset;
-    let fits = |s: &str| {
-        let mut size = windows::Win32::Foundation::SIZE::default();
-        let _ = windows::Win32::Graphics::Gdi::GetTextExtentPoint32W(
-            dc,
-            &s.encode_utf16().collect::<Vec<_>>(),
-            &mut size,
-        );
-        size.cx <= r.right - r.left - inset
-    };
-    if let Some(short) = fit_filename(&name, fits) {
-        let brush = CreateSolidBrush(COLORREF(bg));
-        FillRect(dc, &r, brush);
-        let _ = DeleteObject(brush.into());
-        r.left += inset;
-        SetBkMode(dc, TRANSPARENT);
-        SetTextColor(dc, COLORREF(fg));
-        theme::draw_text(dc, &short, &mut r, DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
-    }
+/// Display-space name gap uses the same resolved per-pane density as rows.
+pub(crate) unsafe fn name_gap_px(app: *mut App, tab: usize, dpi: u32) -> i32 {
+    crate::layout::row_icon_gap_px(theme::font_em(), views::pane_density(app, tab), dpi)
 }
 
-/// Where a row's name starts in its first column, from the column's edge: the first row's label against its bounds,
-/// else 6 px plus a small icon and 4.
-pub(crate) unsafe fn name_offset(list: HWND, dpi: i32) -> i32 {
-    let (mut b, mut l) = (
-        RECT {
-            left: LVIR_BOUNDS as i32,
-            ..Default::default()
-        },
-        RECT {
-            left: LVIR_LABEL as i32,
-            ..Default::default()
-        },
-    );
-    let got = SendMessageW(list, LVM_GETITEMCOUNT, None, None).0 > 0
-        && SendMessageW(
-            list,
-            LVM_GETSUBITEMRECT,
-            Some(WPARAM(0)),
-            Some(LPARAM(&mut b as *mut RECT as isize)),
-        )
-        .0 != 0
-        && SendMessageW(
-            list,
-            LVM_GETSUBITEMRECT,
-            Some(WPARAM(0)),
-            Some(LPARAM(&mut l as *mut RECT as isize)),
-        )
-        .0 != 0;
-    if got && l.left > b.left {
-        l.left - b.left
-    } else {
-        let text_dpi = theme::text_dpi(dpi as u32) as i32;
-        (6 + 16 + 4) * text_dpi / 96 + ui::file_check_slot(list)
+/// Actual bitmap trailing edge plus the semantic gap in native client coordinates.
+fn file_name_start(icon: RECT, image_width: i32, gap_px: i32) -> i32 {
+    crate::layout::row_name_start(
+        crate::layout::Rect::from_edges(icon.left, icon.top, icon.right, icon.bottom),
+        image_width,
+        gap_px,
+    )
+}
+
+fn small_image_width(list: HWND, dpi: i32) -> i32 {
+    unsafe {
+        let images = HIMAGELIST(
+            SendMessageW(
+                list,
+                LVM_GETIMAGELIST,
+                Some(WPARAM(LVSIL_SMALL as usize)),
+                None,
+            )
+            .0,
+        );
+        let (mut w, mut h) = (0, 0);
+        if !images.is_invalid()
+            && ImageList_GetIconSize(images, Some(&mut w), Some(&mut h)).as_bool()
+            && w > 0
+        {
+            return w;
+        }
     }
+    16 * dpi / 96
+}
+
+/// Name header and column measurements consume the same image + gap
+/// projection as the Details painter; only an empty listing needs a fallback.
+pub(crate) unsafe fn name_offset(list: HWND, dpi: i32, gap_px: i32) -> i32 {
+    let width = small_image_width(list, dpi);
+    if SendMessageW(list, LVM_GETITEMCOUNT, None, None).0 > 0
+        && let Some(icon) = row_render_details::sub_rect(list, 0, LVIR_ICON)
+        && icon.right > icon.left
+    {
+        let header = HWND(SendMessageW(list, LVM_GETHEADER, None, None).0 as *mut c_void);
+        if !header.is_invalid()
+            && let Some(col) = row_render_details::header_cell(header, list, 0, icon)
+        {
+            return (file_name_start(icon, width, gap_px) - col.left).max(0);
+        }
+    }
+    // No row to measure yet: reserve the normal native small-image slot,
+    // checkbox slot and the semantic gap, not another hard-coded 4 px gap.
+    crate::layout::HEADER_PAD_DIP * dpi / 96 + width + ui::file_check_slot(list) + gap_px
 }
 
 /// A search row's Folder cell: the whole path when it fits, else its deepest whole folders after "…\\", the root in
@@ -4457,10 +4554,10 @@ pub(crate) unsafe extern "system" fn header_subclass(
 
 thread_local! {
     /// The row (list, index) whose item stage just found it selected, for its cells' ink.
-    static LABEL_COLORS: Cell<Option<(isize, usize, u32, u32)>> = const { Cell::new(None) };
     static SEL_ROW: Cell<Option<(isize, usize)>> = const { Cell::new(None) };
     /// The list font (handle) and its 600 weight copy, for the column headings.
     static HEADER_FONT: Cell<(isize, isize)> = const { Cell::new((0, 0)) };
+    static UNDERLINE_FONT: Cell<(isize, isize)> = const { Cell::new((0, 0)) };
 }
 
 /// The 600 weight copy of `font`, made once per font (the list's changes with the DPI, text size and theme).
@@ -5004,13 +5101,7 @@ unsafe fn draw_header(app: *mut App, list: HWND, nm: &NMCUSTOMDRAW) -> u32 {
                 == nm.dwItemSpec + 1
                 || nm.uItemState.0 & CDIS_HOT.0 != 0;
             if hot {
-                let (m, v) = crate::layout::row_highlight_inset(dpi as u32);
-                let hr = RECT {
-                    left: r.left + m,
-                    top: r.top + v,
-                    right: r.right - m,
-                    bottom: r.bottom - v,
-                };
+                let hr = ui::row_highlight_rect(r, r, dpi as u32, false);
                 let hover = theme::row_fill(t, t.surface, false, true, None);
                 theme::paint_row_fill(nm.hdc, &hr, t, t.surface, hover, false, true, dpi as u32);
             }
@@ -5065,7 +5156,8 @@ unsafe fn draw_header(app: *mut App, list: HWND, nm: &NMCUSTOMDRAW) -> u32 {
             };
             // The first heading starts where the names do, past the icon (and the check box).
             let lead = if nm.dwItemSpec == 0 {
-                name_offset(list, dpi)
+                let tab = dual::pane_of(app, list).map_or((*app).active, |p| p.tab);
+                name_offset(list, dpi, name_gap_px(app, tab, dpi as u32))
             } else {
                 p
             };

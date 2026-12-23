@@ -282,14 +282,8 @@ unsafe extern "system" fn host_proc(
                         });
                         if marked {
                             let dpi = GetDpiForWindow(hdr.hwndFrom);
-                            let (mx, my) = crate::layout::row_highlight_inset(dpi);
                             let r = cd.nmcd.rc;
-                            let inner = RECT {
-                                left: r.left + mx,
-                                top: r.top + my,
-                                right: r.right - mx,
-                                bottom: r.bottom - my,
-                            };
+                            let inner = crate::ui::row_highlight_rect(r, r, dpi, false);
                             let fill = theme::row_fill(t, t.surface, true, false, None);
                             theme::paint_row_fill(
                                 cd.nmcd.hdc,

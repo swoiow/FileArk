@@ -15,6 +15,7 @@ unrar-ng.workspace = true
 regex-lite.workspace = true
 windows-core.workspace = true
 windows = { workspace = true, features = [
+    "Wdk_Storage_FileSystem",
     "Win32_Foundation",
     "Win32_Globalization",
     "Win32_Graphics_Gdi",

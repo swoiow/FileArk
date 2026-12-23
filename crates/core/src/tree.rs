@@ -452,6 +452,11 @@ pub fn create(
 }
 
 impl TreePane {
+    /// A strong reference for native projection outside a borrow of app state.
+    pub fn layout_target(&self) -> INameSpaceTreeControl2 {
+        self.tree.clone()
+    }
+
     /// The tree control's window.
     pub fn hwnd(&self) -> HWND {
         self.tree

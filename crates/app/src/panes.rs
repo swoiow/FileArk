@@ -69,6 +69,10 @@ pub(crate) struct Panes {
     pub list_rect: RECT,
     /// The layout solver's region gap in physical px, for the dual divider; 0 until first layout.
     pub gap: i32,
+    /// A native layout may pump messages. Reentrant requests invalidate the
+    /// captured plan and coalesce into the existing relayout timer.
+    pub layout_active: bool,
+    pub layout_pending: bool,
     /// The left region currently solves as an overlay (window too narrow to dock).
     pub left_overlay: bool,
     /// One transient drawer at a time; persistent pane preferences remain in Session.
@@ -482,78 +486,110 @@ unsafe fn nav_label_width(app: *mut App, dpi: u32) -> i32 {
     widest * 96 / dpi.max(1) as i32
 }
 
-/// Places the left pane, the list card and the preview card in the band `top..bottom` of a client `w` wide.
-/// All widths come from the layout solver (logical px, converted here at the render
-/// boundary): stored drag widths are preferred inputs, the solver clamps them to the
-/// region bounds, and a region that cannot dock without breaking the main minimum
-/// overlays the card instead of squeezing it. The left pane runs to the window's edge
-/// (it is part of the frame); the cards keep the solved gap from everything.
-pub(crate) unsafe fn layout(app: *mut App, top: i32, bottom: i32, w: i32) {
-    let old_preview_visible =
-        GetWindowLongW((*app).panes.preview, GWL_STYLE) as u32 & WS_VISIBLE.0 != 0;
-    let a = &mut *app;
-    let dpi = GetDpiForWindow(a.hwnd);
-    let h = (bottom - top).max(0);
-    // Copied out: the dual placement below reborrows `app`, so no session borrow may live across it.
-    let (show_sidebar, show_tree, tree_width, preview_width) = (
-        a.session.show_sidebar,
-        a.session.show_tree,
-        a.session.tree_width,
-        a.session.preview_width,
-    );
-    a.panes.split_tree = RECT::default();
-    a.panes.split_preview = RECT::default();
-    let n = show_sidebar as i32 + (show_tree && a.panes.tree.is_some()) as i32;
-    let inspector = a.session.show_preview || a.session.show_details;
-    let sol = crate::layout::solve(&crate::layout::Input {
-        width: w * 96 / dpi.max(1) as i32,
-        height: h * 96 / dpi.max(1) as i32,
-        font_em: theme::font_em(),
-        measured_line: theme::line(dpi) * 96 / dpi.max(1) as i32,
-        density: crate::nav::listing(app).and_then(|l| l.density).unwrap_or_else(|| {
-            crate::layout::Density::resolve(&a.profile.density, a.profile.compact_view)
-        }),
-        left_count: n,
-        nav_label: nav_label_width(app, dpi),
+/// Inject the current workspace intent and cached measurements into the
+/// full-window solver. No HWND placement or duplicate geometry decision here.
+pub(crate) unsafe fn measure_layout(
+    app: *mut App,
+    m: crate::layout::Metrics,
+    chrome_density: crate::layout::Density,
+) -> crate::layout::WorkspaceInput {
+    let (tree_width, preview_width, inspector, view, density, list, tab) = {
+        let a = &*app;
+        (
+            a.session.tree_width,
+            a.session.preview_width,
+            a.session.show_preview || a.session.show_details,
+            a.views.view,
+            crate::nav::listing(app)
+                .and_then(|l| l.presentation.density())
+                .unwrap_or(chrome_density),
+            a.list,
+            a.active,
+        )
+    };
+    let grid_view = view.px() > 0;
+    let task_min = if grid_view {
+        let s = crate::layout::spacing(0, m.font_em, 0, density);
+        Some(view.px() + 2 * s.card_pad_x)
+    } else if view == views::View::Details {
+        crate::column_layout::cached_task_min(app, list, tab, m)
+    } else {
+        None
+    };
+    crate::layout::WorkspaceInput {
+        density,
+        nav_label: nav_label_width(app, m.dpi),
         // Stored at 100 % text; the preferred input grows with the text as before.
         left_preferred: (tree_width > 0)
             .then_some(tree_width * left_growth(theme::text_scale()) / 100),
         inspector,
         inspector_preferred: (preview_width > 0).then_some(preview_width),
-        grid_view: a.views.view.px() > 0,
+        grid_view,
         hierarchy_view: crate::column_browser::enabled(app),
-        measurements: Default::default(),
-    });
-    // Applied-geometry snapshot for the diag log (no paths, no file names):
-    // what the solver decided, readable when a layout looks wrong.
+        task_min,
+    }
+}
+
+/// Project the solved workspace to native controls; the drawer is transient
+/// state, not another source of geometry decisions.
+pub(crate) unsafe fn layout(
+    app: *mut App,
+    plan: &crate::layout::WorkspacePlan,
+    metrics: crate::layout::Metrics,
+) {
+    let dpi = metrics.dpi;
+    let old_preview_visible =
+        GetWindowLongW((*app).panes.preview, GWL_STYLE) as u32 & WS_VISIBLE.0 != 0;
+    let (show_sidebar, show_tree) = {
+        let a = &*app;
+        (
+            a.session.show_sidebar,
+            a.session.show_tree && a.panes.tree.is_some(),
+        )
+    };
+    (*app).panes.split_tree = RECT::default();
+    (*app).panes.split_preview = RECT::default();
+    // Applied-geometry snapshot (no paths or names).
     rexplorer_core::diag::event(
         "geometry",
         format!(
-            "w={} left={:?}/{} inspector={:?}/{} main={}",
-            sol.main.right(),
-            sol.left.mode,
-            sol.left.width,
-            sol.inspector.mode,
-            sol.inspector.width,
-            sol.main.w
+            "left={:?}/{} inspector={:?}/{} main={}",
+            plan.left_mode,
+            plan.sidebar.w + plan.tree.w,
+            plan.inspector_mode,
+            plan.inspector.w,
+            plan.card.w
         ),
     );
-    let px = |dip: i32| dip * dpi as i32 / 96;
-    let gap = px(sol.gap);
-    a.panes.gap = gap;
-    // A small solved pad around the folder content: the card never sits flush
-    // against the sidebar, the chrome, or the window edge.
-    let pad = px(sol.spacing.content_pad);
-    let main = RECT {
-        left: px(sol.main.x) + pad,
-        top: top + pad,
-        right: px(sol.main.right()) - pad,
-        bottom: top + h - pad,
-    };
+    (*app).panes.gap = plan.gap;
+    let main = ui::native_rect(plan.card);
     // The card first: overlay regions float over it and must end up above it.
-    let card = crate::dual::place(app, main);
-    let active_card = crate::column_browser::place(app, card);
-    let a = &mut *app;
+    let card = crate::dual::place(app, main, metrics);
+    if (*app).panes.layout_pending {
+        return;
+    }
+    let active_card = crate::column_browser::place(app, card, metrics);
+    if (*app).panes.layout_pending {
+        return;
+    }
+    let (list, home, usage, sidebar, preview, tree_target, browser_target) = {
+        let a = &*app;
+        (
+            a.list,
+            a.home,
+            a.usage,
+            a.sidebar,
+            a.panes.preview,
+            a.panes.tree.as_ref().map(|t| t.layout_target()),
+            a.browser.as_ref().map(|b| b.layout_target()),
+        )
+    };
+    let tree = tree_target
+        .and_then(|t| t.cast::<windows::Win32::System::Ole::IOleWindow>().ok())
+        .and_then(|t| t.GetWindow().ok());
+    if (*app).panes.layout_pending {
+        return;
+    }
     let (left, top, cw, ch) = (
         card.left,
         card.top,
@@ -561,29 +597,40 @@ pub(crate) unsafe fn layout(app: *mut App, top: i32, bottom: i32, w: i32) {
         card.bottom - card.top,
     );
     let _ = MoveWindow(
-        a.list,
+        list,
         active_card.left,
         active_card.top,
         (active_card.right - active_card.left).max(0),
         (active_card.bottom - active_card.top).max(0),
         true,
     );
-    let _ = MoveWindow(a.home, left, top, cw, ch, true);
-    let _ = MoveWindow(a.usage, left, top, cw, ch, true);
-    a.panes.list_rect = active_card;
-    if let Some(b) = &a.browser {
-        let _ = b.set_rect(a.panes.list_rect);
+    let _ = MoveWindow(home, left, top, cw, ch, true);
+    let _ = MoveWindow(usage, left, top, cw, ch, true);
+    (*app).panes.list_rect = active_card;
+    if let Some(b) = browser_target {
+        let _ = b.SetRect(None, active_card);
         // Explorer's own window paints itself: a (jagged) region is the only way to round it.
-        theme::round_corners(b.hwnd(), theme::card_radius(dpi));
+        if let Ok(w) = b.cast::<windows::Win32::System::Ole::IOleWindow>()
+            && let Ok(hwnd) = w.GetWindow()
+        {
+            theme::round_corners(hwnd, theme::card_radius(dpi));
+        }
     }
-    a.panes.left_overlay = sol.left.mode == crate::layout::RegionMode::Overlay;
-    a.panes.right_overlay = sol.inspector.mode == crate::layout::RegionMode::Overlay;
-    a.panes.drawer = reconcile_drawer(a.panes.drawer, a.panes.left_overlay, a.panes.right_overlay);
-    let show_inspector =
-        inspector && (!a.panes.right_overlay || a.panes.drawer == Some(Drawer::Inspector));
+    if (*app).panes.layout_pending {
+        return;
+    }
+    (*app).panes.left_overlay = plan.left_mode == crate::layout::RegionMode::Overlay;
+    (*app).panes.right_overlay = plan.inspector_mode == crate::layout::RegionMode::Overlay;
+    (*app).panes.drawer = reconcile_drawer(
+        (*app).panes.drawer,
+        (*app).panes.left_overlay,
+        (*app).panes.right_overlay,
+    );
+    let show_inspector = plan.inspector_mode != crate::layout::RegionMode::Hidden
+        && (!(*app).panes.right_overlay || (*app).panes.drawer == Some(Drawer::Inspector));
     if old_preview_visible != show_inspector {
         let _ = ShowWindow(
-            a.panes.preview,
+            preview,
             if show_inspector {
                 SW_SHOWNOACTIVATE
             } else {
@@ -592,27 +639,11 @@ pub(crate) unsafe fn layout(app: *mut App, top: i32, bottom: i32, w: i32) {
         );
     }
     if show_inspector {
-        let pw = px(if sol.inspector.mode == crate::layout::RegionMode::Dock {
-            sol.inspector.width
-        } else {
-            sol.inspector.overlay_width
-        });
-        let right = w - if a.panes.right_overlay {
-            0
-        } else {
-            px(sol.spacing.outer_x)
-        };
-        let _ = MoveWindow(
-            a.panes.preview,
-            (right - pw).max(0),
-            top,
-            pw.min(right.max(0)),
-            h,
-            true,
-        );
-        if a.panes.right_overlay {
+        let r = plan.inspector;
+        let _ = MoveWindow(preview, r.x, r.y, r.w, r.h, true);
+        if (*app).panes.right_overlay {
             let _ = SetWindowPos(
-                a.panes.preview,
+                preview,
                 Some(HWND_TOP),
                 0,
                 0,
@@ -621,15 +652,11 @@ pub(crate) unsafe fn layout(app: *mut App, top: i32, bottom: i32, w: i32) {
                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
             );
         } else {
-            a.panes.split_preview = RECT {
-                left: right - pw - gap,
-                top,
-                right: right - pw,
-                bottom,
-            };
+            (*app).panes.split_preview = ui::native_rect(plan.split_inspector);
         }
     }
-    let show_left = n > 0 && (!a.panes.left_overlay || a.panes.drawer == Some(Drawer::Navigation));
+    let show_left = plan.left_mode != crate::layout::RegionMode::Hidden
+        && (!(*app).panes.left_overlay || (*app).panes.drawer == Some(Drawer::Navigation));
     let side_visible = show_left && show_sidebar;
     let tree_visible = show_left && show_tree;
     let visible = |hwnd: HWND, show: bool| {
@@ -637,83 +664,52 @@ pub(crate) unsafe fn layout(app: *mut App, top: i32, bottom: i32, w: i32) {
             let _ = ShowWindow(hwnd, if show { SW_SHOWNOACTIVATE } else { SW_HIDE });
         }
     };
-    visible(a.sidebar, side_visible);
-    if let Some(t) = a.panes.tree.as_ref() {
-        visible(t.hwnd(), tree_visible);
+    visible(sidebar, side_visible);
+    if let Some(hwnd) = tree {
+        visible(hwnd, tree_visible);
     }
-    // A narrow drawer with two navigation surfaces stacks them rather than
-    // crushing either below its horizontal minimum. Docked widths stay independent.
-    if show_left {
-        let stacked = sol.left_overlay_stacked;
-        let tw = px(if sol.left.mode == crate::layout::RegionMode::Dock {
-            sol.left.width
-        } else if show_sidebar && show_tree && !stacked {
-            (sol.left.overlay_width - sol.gap).max(2) / 2
-        } else {
-            sol.left.overlay_width
-        })
-        .max(1);
-        let section_h = if stacked { (h - gap).max(0) / 2 } else { h };
-        let mut x = 0;
-        let mut y = top;
-        if show_sidebar {
-            let _ = MoveWindow(a.sidebar, x, y, tw, section_h, true);
-            if a.panes.left_overlay {
-                let _ = SetWindowPos(
-                    a.sidebar,
-                    Some(HWND_TOP),
-                    0,
-                    0,
-                    0,
-                    0,
-                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
-                );
-            }
-            if stacked {
-                y += section_h + gap;
+    // Project the already solved stacked/docked/drawer rectangles.
+    if side_visible {
+        let r = plan.sidebar;
+        let _ = MoveWindow(sidebar, r.x, r.y, r.w, r.h, true);
+        if (*app).panes.left_overlay {
+            let _ = SetWindowPos(
+                sidebar,
+                Some(HWND_TOP),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+            );
+        }
+    }
+    if tree_visible && let Some(hwnd) = tree {
+        let r = plan.tree;
+        let overlay = (*app).panes.left_overlay;
+        let _ = SetWindowPos(
+            hwnd,
+            if overlay { Some(HWND_TOP) } else { None },
+            r.x,
+            r.y,
+            r.w,
+            r.h,
+            if overlay {
+                SWP_NOACTIVATE
             } else {
-                x += tw + gap;
-            }
-        }
-        if show_tree {
-            if let Some(t) = a.panes.tree.as_ref() {
-                t.set_rect(RECT {
-                    left: x,
-                    top: y,
-                    right: x + tw,
-                    bottom,
-                });
-                if a.panes.left_overlay {
-                    let _ = SetWindowPos(
-                        t.hwnd(),
-                        Some(HWND_TOP),
-                        0,
-                        0,
-                        0,
-                        0,
-                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
-                    );
-                }
-            }
-            x += tw + gap;
-        }
-        if !a.panes.left_overlay {
-            a.panes.split_tree = RECT {
-                left: x - gap,
-                top,
-                right: x,
-                bottom,
-            };
-        }
+                SWP_NOACTIVATE | SWP_NOZORDER
+            },
+        );
     }
-    // Resize/switch can hide the surface that holds keyboard focus: check
-    // the actual focus now, per sub-region (the sidebar can hide while the
-    // tree stays, and the other way round), and migrate it to the content.
+    if show_left && !(*app).panes.left_overlay {
+        (*app).panes.split_tree = ui::native_rect(plan.split_tree);
+    }
+    // Resize/switch can hide a focused sub-region while its neighbour stays.
     let focus = GetFocus();
     let inside = |h: HWND| focus == h || IsChild(h, focus).as_bool();
-    if (inside(a.panes.preview) && !show_inspector)
-        || (inside(a.sidebar) && !side_visible)
-        || (a.panes.tree.as_ref().is_some_and(|t| inside(t.hwnd())) && !tree_visible)
+    if (inside(preview) && !show_inspector)
+        || (inside(sidebar) && !side_visible)
+        || (tree.is_some_and(inside) && !tree_visible)
     {
         let _ = SetFocus(Some(
             source::browser_hwnd(app).unwrap_or_else(|| ui::view_hwnd(app)),

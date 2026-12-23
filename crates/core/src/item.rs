@@ -1,19 +1,14 @@
-use std::os::windows::ffi::OsStrExt;
-
 use windows::Win32::Foundation::{
     E_ABORT,
     ERROR_FILE_TOO_LARGE,
     ERROR_INVALID_NAME,
     FILETIME,
-    HWND,
     PROPERTYKEY,
 };
 use windows::Win32::Storage::FileSystem::{
     FILE_ATTRIBUTE_SYSTEM,
     FILE_FLAGS_AND_ATTRIBUTES,
     FILE_SHARE_READ,
-    MOVE_FILE_FLAGS,
-    MoveFileExW,
 };
 use windows::Win32::System::Com::IStream;
 use windows::Win32::System::Registry::{RRF_RT_ANY, RegCloseKey, RegGetValueW};
@@ -307,73 +302,42 @@ impl ShellItem {
         attributes(&self.parent, self.pidl.as_ptr())
     }
 
-    /// Renames the item in place; the shell shows its own error UI on failure. `literal` takes `new_name` as the
-    /// whole file name; otherwise it is a display name the shell puts a hidden extension back on.
-    pub fn rename(&mut self, hwnd: HWND, new_name: &str, literal: bool) -> Result<()> {
-        let path = self.parsing_name();
-        // shell32's SetNameOf stays MAX_PATH-bound (ERROR_FILENAME_EXCED_RANGE) even in a longPathAware process.
-        let long = |p: &std::path::Path| p.as_os_str().encode_wide().count() >= 260;
-        let old = std::path::Path::new(&path);
-        if old.is_absolute() && (long(old) || long(&old.with_file_name(new_name))) {
-            return self.rename_long(&path, new_name, literal);
+    /// Renames the item on its originally captured proof. The native
+    /// handle engine does not resolve this item's PIDL or path at mutation
+    /// time. The returned undo operation owns the captured ID; failure to
+    /// refresh the PIDL must not discard a completed mutation.
+    pub fn rename(
+        &mut self,
+        proof: &crate::undo::RenameTarget,
+        new_name: &str,
+        literal: bool,
+    ) -> Result<crate::undo::Op> {
+        if self.parsing_name() != proof.path() {
+            return Err(crate::undo::identity_error());
         }
-        let wide = HSTRING::from(new_name);
-        let mut out = std::ptr::null_mut();
-        unsafe {
-            self.parent.SetNameOf(
-                Some(hwnd),
-                self.pidl.as_ptr(),
-                PCWSTR(wide.as_ptr()),
-                if literal {
-                    SHGDNF(SHGDN_INFOLDER.0 | SHGDN_FORPARSING.0)
-                } else {
-                    SHGDN_INFOLDER
-                },
-                Some(&mut out),
-            )?;
-            if !out.is_null() {
-                self.pidl = Pidl::from_raw(out);
-            }
-        }
-        Ok(())
-    }
-
-    /// Renames a file system item whose path is over MAX_PATH, never replacing an existing name.
-    // shortcut: no conflict or error dialog here (an existing name just fails); add one if long paths get common.
-    fn rename_long(&mut self, path: &str, new_name: &str, literal: bool) -> Result<()> {
-        // A \\?\ path keeps trailing dots and spaces literally; Explorer drops them (and so "." and ".." go empty).
-        let new_name = new_name.trim_end_matches(['.', ' ']);
-        if !is_file_name(new_name) || crate::archive::is_device_name(new_name) {
+        let old = std::path::Path::new(proof.path());
+        let name = new_name.trim_end_matches(['.', ' ']);
+        if !is_file_name(name) || crate::archive::is_device_name(name) {
             return Err(ERROR_INVALID_NAME.to_hresult().into());
         }
-        let old = std::path::Path::new(path);
-        let mut name = new_name.to_string();
-        // A display name: the shell keeps the extension it hides.
+        let mut name = name.to_owned();
+        // A display name may hide the real extension (.lnk is always
+        // hidden by Explorer). A literal Name cell has already supplied it.
+        let file = self.file_name();
         if !literal
-            && self.display_name() != self.file_name()
+            && !old.is_dir()
+            && self.display_name() != file
             && let Some(ext) = old.extension()
         {
             name = format!("{name}.{}", ext.to_string_lossy());
         }
-        let to = old.with_file_name(&name);
-        unsafe {
-            MoveFileExW(
-                &HSTRING::from(verbatim(old)),
-                &HSTRING::from(verbatim(&to)),
-                MOVE_FILE_FLAGS(0),
-            )?;
-            let mut child = std::ptr::null_mut();
-            self.parent.ParseDisplayName(
-                HWND::default(),
-                None,
-                &HSTRING::from(name),
-                None,
-                &mut child,
-                std::ptr::null_mut(),
-            )?;
-            self.pidl = Pidl::from_raw(child);
+        let op = crate::undo::rename_exact(proof, &name)?;
+        if let crate::undo::Op::Rename { to, .. } = &op
+            && let Some(item) = crate::undo::item_in(&mut crate::undo::Folders::new(), to)
+        {
+            *self = item;
         }
-        Ok(())
+        Ok(op)
     }
 }
 
@@ -382,16 +346,6 @@ impl ShellItem {
 pub fn is_file_name(name: &str) -> bool {
     !matches!(name, "" | "." | "..")
         && !name.contains(|c: char| c.is_control() || r#"\/:*?"<>|"#.contains(c))
-}
-
-/// `\\?\C:\x` or `\\?\UNC\server\share\x`: the form Win32 file calls take past MAX_PATH.
-fn verbatim(p: &std::path::Path) -> String {
-    let s = p.to_string_lossy();
-    match s.strip_prefix(r"\\") {
-        Some(_) if s.starts_with(r"\\?\") => s.into_owned(),
-        Some(unc) => format!(r"\\?\UNC\{unc}"),
-        None => format!(r"\\?\{s}"),
-    }
 }
 
 /// The file type of `ext` (".lnk") is marked NeverShowExt: Explorer hides that extension even with extensions shown.

@@ -1,4 +1,4 @@
-//! Highlighted non-Details rows: native geometry and interaction, one
+//! Non-Details rows: native geometry and interaction, one
 //! FileArk painter for the entire item. A failed geometry probe leaves the
 //! native painter untouched.
 use windows::Win32::Graphics::Gdi::{
@@ -325,13 +325,25 @@ pub(super) unsafe fn draw(
     } else {
         label
     };
+    // Small/List names are horizontal rows. Grid/Tiles have their own
+    // native label topology; do not confuse their gaps with row spacing.
+    if view.horizontal_name() {
+        name_rect.left = file_name_start(icon, prepared.width, visual.name_gap).max(bounds.left);
+        if font != 0 {
+            let base = HFONT(font as *mut c_void);
+            SelectObject(dc, row_name_font(app, base, visual.hot).into());
+        }
+    }
     let flags = if view.is_grid() {
         DT_CENTER | DT_WORDBREAK | DT_EDITCONTROL | DT_END_ELLIPSIS | DT_NOPREFIX
     } else {
         DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX
     };
-    if !editing {
+    if !editing && valid(name_rect) {
         theme::draw_text(dc, &name, &mut name_rect, flags);
+    }
+    if font != 0 {
+        SelectObject(dc, HFONT(font as *mut c_void).into());
     }
     for (i, (sub, text, bar)) in lines.iter().enumerate() {
         if *bar {

@@ -61,6 +61,8 @@ pub(crate) struct Dual {
     pub split: RECT,
     /// The two panes' rectangles, first then second (window client coordinates).
     pub rects: [RECT; 2],
+    /// Caption rectangles from the same split plan used for native lists.
+    captions: [RECT; 2],
     /// A focus change asked for while a handler was pumping; applied when the outermost handler returns.
     pub pending: Option<Side>,
     /// The funnel is lent to the other pane (`lend`).
@@ -453,6 +455,7 @@ unsafe fn turn_on_with(app: *mut App, other: Option<usize>) -> bool {
             ratio: 500,
             split: RECT::default(),
             rects: [RECT::default(); 2],
+            captions: [RECT::default(); 2],
             pending: None,
             lent: false,
             deferred: Vec::new(),
@@ -639,7 +642,7 @@ pub(crate) unsafe fn drag_to(app: *mut App, x: i32, y: i32) {
         } else {
             panes::SPLIT * dpi / 96
         },
-        MIN_PANE * dpi / 96,
+        crate::layout::DUAL_MIN_PANE_DIP * dpi / 96,
     );
     let Some(d) = on(app) else { return };
     let [a, b] = d.rects;
@@ -657,20 +660,6 @@ fn ratio_at(start: i32, end: i32, gap: i32, min: i32, at: i32) -> u16 {
     let room = (end - start - gap).max(1);
     let first = (at - gap / 2 - start).clamp(min.min(room / 2), (room - min).max(room / 2));
     (1000 - first * 1000 / room).clamp(100, 900) as u16
-}
-
-/// The first pane's share of a split span, one minimum-task-space contract
-/// on both axes: each pane keeps `min` while the span affords it, and a span
-/// too small for two minima splits evenly instead of compressing a pane to
-/// zero. `ratio` is the second pane's share in thousandths.
-fn split_first(span: i32, gap: i32, min: i32, ratio: i32) -> i32 {
-    let room = (span - gap).max(0);
-    let first = room - room * ratio.clamp(100, 900) / 1000;
-    if room >= 2 * min {
-        first.clamp(min, room - min)
-    } else {
-        room / 2
-    }
 }
 
 /// Alt+F9: the focused pane takes a tenth more of the width (or height); false (a beep) when it has all it can have.
@@ -865,87 +854,30 @@ pub(crate) unsafe fn report(app: *mut App) -> Option<String> {
 
 // ---- layout and paint ----------------------------------------------------------------------------
 
-/// A pane's least width (96-DPI pixels): narrower than two of these and the panes stack.
-const MIN_PANE: i32 = 160;
-
-/// The height of a pane's caption strip, which holds one line of text.
-fn caption_height(text_dpi: u32) -> i32 {
-    26 * text_dpi as i32 / 96
-}
-
-/// Places the two lists in the list card's place `card` (side by side, or stacked when the window is too narrow for
-/// two lists) under their captions; the focused list's rectangle, where Home, Disk usage and the embedded view go.
-/// Single pane: `card` itself.
-pub(crate) unsafe fn place(app: *mut App, card: RECT) -> RECT {
+/// Place two lists from the pure dual layout within the resolved workspace.
+pub(crate) unsafe fn place(app: *mut App, card: RECT, metrics: crate::layout::Metrics) -> RECT {
     let hwnd = (*app).hwnd;
     let Some([first_list, second_list]) = lists(app) else {
         return card;
     };
     let Some(d) = on(app) else { return card };
-    let dpi = GetDpiForWindow(hwnd) as i32;
-    let (gap, min) = (
-        if (*app).panes.gap > 0 {
-            (*app).panes.gap
-        } else {
-            panes::SPLIT * dpi / 96
-        },
-        MIN_PANE * dpi / 96,
+    let (ratio, focused) = (d.ratio as i32, d.focused);
+    let plan = crate::layout::dual_plan(
+        crate::layout::Rect::from_edges(card.left, card.top, card.right, card.bottom),
+        metrics,
+        theme::text_dpi(metrics.dpi),
+        (*app).panes.gap,
+        ratio,
     );
-    let cap = caption_height(theme::text_dpi(dpi as u32));
-    let (w, h) = (card.right - card.left, card.bottom - card.top);
-    let ratio = d.ratio.clamp(100, 900) as i32;
-    let (first, second, split) = if w >= 2 * min + gap {
-        let fw = split_first(w, gap, min, ratio);
-        let x = card.left + fw;
-        (
-            RECT { right: x, ..card },
-            RECT {
-                left: x + gap,
-                ..card
-            },
-            RECT {
-                left: x,
-                right: x + gap,
-                ..card
-            },
-        )
-    } else {
-        let fh = split_first(h, gap, min, ratio);
-        let y = card.top + fh;
-        (
-            RECT { bottom: y, ..card },
-            RECT {
-                top: y + gap,
-                ..card
-            },
-            RECT {
-                top: y,
-                bottom: y + gap,
-                ..card
-            },
-        )
-    };
-    (d.rects, d.split) = ([first, second], split);
-    let body = |r: RECT| RECT {
-        top: (r.top + cap).min(r.bottom),
-        ..r
-    };
-    for (list, r) in [(first_list, body(first)), (second_list, body(second))] {
-        let _ = MoveWindow(
-            list,
-            r.left,
-            r.top,
-            (r.right - r.left).max(0),
-            (r.bottom - r.top).max(0),
-            true,
-        );
+    d.rects = plan.slots.map(ui::native_rect);
+    d.captions = plan.captions.map(ui::native_rect);
+    d.split = ui::native_rect(plan.divider);
+    // Native messages may re-enter; no reference into Dual is held here.
+    for (list, r) in [first_list, second_list].into_iter().zip(plan.bodies) {
+        let _ = MoveWindow(list, r.x, r.y, r.w, r.h, true);
     }
     let _ = InvalidateRect(Some(hwnd), Some(&card), true);
-    body(if d.focused == Side::First {
-        first
-    } else {
-        second
-    })
+    ui::native_rect(plan.bodies[if focused == Side::First { 0 } else { 1 }])
 }
 
 /// WM_PAINT: each pane's caption (its folder's name; the focused one bold and in the accent colour, so it never relies
@@ -965,7 +897,7 @@ pub(crate) unsafe fn paint(app: *mut App, dc: windows::Win32::Graphics::Gdi::HDC
         TRANSPARENT,
     };
     let Some(d) = on(app) else { return };
-    let (focused, rects, other) = (d.focused, d.rects, d.other);
+    let (focused, rects, captions, other) = (d.focused, d.rects, d.captions, d.other);
     // Copy everything the paint needs out first, then draw from owned
     // values. `shown_name` resolves through the shell namespace and a
     // shell call may pump messages and re-enter, so no reference into
@@ -998,7 +930,6 @@ pub(crate) unsafe fn paint(app: *mut App, dc: windows::Win32::Graphics::Gdi::HDC
         None => nav::shown_name(&name),
     });
     let dpi = GetDpiForWindow(hwnd) as i32;
-    let cap = caption_height(theme::text_dpi(dpi as u32));
     let mut lf = LOGFONTW::default();
     GetObjectW(
         font.into(),
@@ -1018,11 +949,12 @@ pub(crate) unsafe fn paint(app: *mut App, dc: windows::Win32::Graphics::Gdi::HDC
             windows::Win32::Foundation::COLORREF(if on { accent } else { secondary_text }),
         );
         let pad = 8 * dpi / 96;
+        let cap = captions[i];
+        let inset = pad.min((cap.right - cap.left).max(0) / 2);
         let mut text = RECT {
-            left: r.left + pad,
-            top: r.top,
-            right: r.right - pad,
-            bottom: r.top + cap,
+            left: cap.left + inset,
+            right: cap.right - inset,
+            ..cap
         };
         theme::draw_text(
             dc,
@@ -1035,7 +967,7 @@ pub(crate) unsafe fn paint(app: *mut App, dc: windows::Win32::Graphics::Gdi::HDC
             let w = (2 * dpi / 96).max(2);
             let body = RECT {
                 left: r.left - w,
-                top: r.top + cap - w,
+                top: cap.bottom - w,
                 right: r.right + w,
                 bottom: r.bottom + w,
             };

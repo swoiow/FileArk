@@ -294,6 +294,7 @@ struct DragStart {
 }
 
 thread_local! {
+    static RENAME_PROOF: RefCell<Option<(usize, undo::RenameTarget)>> = const { RefCell::new(None) };
     static STATE: RefCell<Option<Desk>> = const { RefCell::new(None) };
     /// The shell menu being shown: its owner-drawn and submenu messages are forwarded to it.
     static ACTIVE: RefCell<Option<ContextMenu>> = const { RefCell::new(None) };
@@ -893,17 +894,30 @@ unsafe fn on_notify(hwnd: HWND, lparam: LPARAM) -> LRESULT {
             else {
                 return LRESULT(1);
             };
+            let proof = match undo::RenameTarget::capture(&item.parsing_name()) {
+                Ok(proof) => proof,
+                Err(e) => {
+                    crate::message(hwnd, &e.message());
+                    return LRESULT(1);
+                }
+            };
+            RENAME_PROOF.with(|p| *p.borrow_mut() = Some((i as usize, proof)));
             if let Some(n) = crate::source::rename_stem(&item) {
                 crate::list::select_stem_later(list, n);
             }
         }
         LVN_ENDLABELEDITW => {
             let di = &*(lparam.0 as *const NMLVDISPINFOW);
-            if !di.item.pszText.is_null() {
+            let proof = RENAME_PROOF.with(|p| p.borrow_mut().take());
+            if !di.item.pszText.is_null()
+                && let Some((index, proof)) = proof
+                && usize::try_from(di.item.iItem).ok() == Some(index)
+            {
                 end_edit(
                     hwnd,
                     di.item.iItem,
                     &di.item.pszText.to_string().unwrap_or_default(),
+                    &proof,
                 );
             }
         }
@@ -950,7 +964,7 @@ unsafe fn undo_step(hwnd: HWND, redo: bool) {
 
 /// The edit box's text becomes the item's name, by the same rule as the file list (`name_cell`'s extension suffix);
 /// the shell asks before replacing anything and shows its own error for a clash.
-unsafe fn end_edit(hwnd: HWND, index: i32, name: &str) {
+unsafe fn end_edit(hwnd: HWND, index: i32, name: &str, proof: &undo::RenameTarget) {
     let Ok(i) = usize::try_from(index) else {
         return;
     };
@@ -961,25 +975,27 @@ unsafe fn end_edit(hwnd: HWND, index: i32, name: &str) {
     if name.is_empty() || name == shown {
         return;
     }
-    let before = target.parsing_name();
     // The shell's rename UI pumps messages; no reload may renumber the items under index `i` meanwhile.
     let was_busy = BUSY.replace(true);
     let done = match suffix {
-        Some(ext) => target.rename(hwnd, &format!("{name}{ext}"), true),
-        None => target.rename(hwnd, name, false),
+        Some(ext) => target.rename(proof, &format!("{name}{ext}"), true),
+        None => target.rename(proof, name, false),
     };
     BUSY.set(was_busy);
-    if done.is_ok() {
-        if let Some(op) = undo::Op::rename(before, target.parsing_name()) {
+    match done {
+        Ok(op @ undo::Op::Rename { .. }) => {
+            if let undo::Op::Rename { to, .. } = &op {
+                let new_key = to.to_lowercase();
+                desk(|d| {
+                    if let Some(k) = d.keys.get_mut(i) {
+                        *k = new_key;
+                    }
+                });
+            }
             UNDO.with(|u| u.borrow_mut().record(op));
         }
-        // The renamed item keeps its cell: the reload finds it under its new key.
-        let new_key = target.parsing_name().to_lowercase();
-        desk(|d| {
-            if let Some(k) = d.keys.get_mut(i) {
-                *k = new_key;
-            }
-        });
+        Ok(_) => unreachable!("rename engine returned a non-rename operation"),
+        Err(e) => crate::message(hwnd, &e.message()),
     }
     SetTimer(Some(hwnd), TIMER_RELOAD, 150, None);
 }

@@ -706,142 +706,155 @@ pub(crate) unsafe fn rescale(app: *mut App) {
     );
 }
 
+pub(crate) fn native_rect(r: crate::layout::Rect) -> RECT {
+    RECT {
+        left: r.x,
+        top: r.y,
+        right: r.right(),
+        bottom: r.bottom(),
+    }
+}
+
+/// Native rectangle projection of the shared row-visual geometry.
+pub(crate) fn row_highlight_rect(bounds: RECT, clip: RECT, dpi: u32, tile: bool) -> RECT {
+    let logical = |r: RECT| crate::layout::Rect::from_edges(r.left, r.top, r.right, r.bottom);
+    native_rect(crate::layout::row_highlight_rect(
+        logical(bounds),
+        logical(clip),
+        dpi,
+        tile,
+    ))
+}
+
+/// Coalesce layout requests that arrive while native projection pumps messages.
 pub(crate) unsafe fn layout(app: *mut App) {
+    if (*app).panes.layout_active {
+        (*app).panes.layout_pending = true;
+        return;
+    }
+    (*app).panes.layout_active = true;
+    (*app).panes.layout_pending = false;
+    layout_once(app);
+    (*app).panes.layout_active = false;
+    if std::mem::take(&mut (*app).panes.layout_pending) {
+        SetTimer(Some((*app).hwnd), crate::TIMER_RELAYOUT, 1, None);
+    }
+}
+
+/// Measure the current client and produce one immutable full-window layout.
+unsafe fn layout_once(app: *mut App) {
+    // A native/COM measurement can pump messages. Carry the tab identity and
+    // listing generation, not a borrowed source or mere tab index.
+    let stamp = |app: *mut App| {
+        let a = &*app;
+        (
+            a.active,
+            a.list,
+            a.views.view,
+            a.tabs.get(a.active).map(|t| {
+                (
+                    std::sync::Arc::as_ptr(&t.latest),
+                    t.latest.load(std::sync::atomic::Ordering::Relaxed),
+                    t.source.as_ref().map(Source::content_generation),
+                )
+            }),
+        )
+    };
+    // Retain the allocation behind the captured pointer: a closed/replaced tab
+    // cannot acquire the old address before the comparison completes.
+    let _tab_identity = {
+        let a = &*app;
+        a.tabs.get(a.active).map(|t| t.latest.clone())
+    };
+    let before = stamp(app);
+    let current = |app: *mut App| {
+        let ok = before == stamp(app) && !(*app).panes.layout_pending;
+        if !ok {
+            (*app).panes.layout_pending = true;
+        }
+        ok
+    };
+    let hwnd = (*app).hwnd;
     let mut rc = RECT::default();
-    let _ = GetClientRect((*app).hwnd, &mut rc);
-    let dpi = GetDpiForWindow((*app).hwnd);
-    let w = rc.right;
-    // One geometric authority: outer margin and chrome band heights come from the
-    // layout solver (logical px, converted here); no bar adds padding of its own.
-    // When the window is too short for a list header, two rows and a scroll bar under
-    // them, the bands keep only 4 px a side around their controls and the controls
-    // 2 px around their line.
+    let _ = GetClientRect(hwnd, &mut rc);
+    let dpi = GetDpiForWindow(hwnd).max(1);
+    let metrics = crate::layout::Metrics {
+        dpi,
+        font_em: theme::font_em(),
+        line_px: theme::line(dpi),
+    };
     let density =
         crate::layout::Density::resolve(&(*app).profile.density, (*app).profile.compact_view);
-    let spacing = crate::layout::spacing(
-        w * 96 / dpi.max(1) as i32,
-        theme::font_em(),
-        theme::line(dpi) * 96 / dpi.max(1) as i32,
-        density,
-    );
-    let chrome = crate::layout::chrome(
-        rc.bottom * 96 / dpi.max(1) as i32,
-        theme::font_em(),
-        &spacing,
-    );
-    let pad = scale(spacing.outer_x, dpi);
-    let show_status = (*app).profile.show_status;
-    let sh = if show_status {
-        scale(chrome.status, dpi)
-    } else {
-        0
+    let (show_status, show_folder_title, sidebar, tree) = {
+        let a = &*app;
+        (
+            a.profile.show_status,
+            a.profile.show_folder_title,
+            a.session.show_sidebar,
+            a.session.show_tree && a.panes.tree.is_some(),
+        )
     };
-    let (mut th, mut hh, mut nh) = (
-        scale(chrome.tabs, dpi),
-        scale(chrome.header, dpi),
-        scale(chrome.control, dpi),
-    );
-    let show_folder_title = (*app).profile.show_folder_title;
-    let bands = crate::layout::header_bands(show_folder_title);
-    let need = theme::band(32, 8, dpi)
-        + 2 * views::row_px(dpi)
-        + windows::Win32::UI::HiDpi::GetSystemMetricsForDpi(SM_CYHSCROLL, dpi);
-    if rc.bottom - sh - th - bands * hh < need {
-        let line = theme::line(dpi);
-        nh = nh.min(line + scale(4, dpi));
-        hh = hh.min(nh + scale(8, dpi));
-        th = th.min(line + scale(8, dpi));
+    let workspace = panes::measure_layout(app, metrics, density);
+    let plan = crate::layout::window_plan(&crate::layout::WindowInput {
+        width_px: rc.right - rc.left,
+        height_px: rc.bottom - rc.top,
+        metrics,
+        chrome_density: density,
+        status: show_status,
+        folder_title: show_folder_title,
+        navigation_px: toolbar::width((*app).nav),
+        tools_px: toolbar::width((*app).tools),
+        scrollbar_px: windows::Win32::UI::HiDpi::GetSystemMetricsForDpi(SM_CYHSCROLL, dpi),
+        sidebar,
+        tree,
+        workspace,
+    });
+    if !current(app) {
+        return;
     }
-    let _ = MoveWindow((*app).strip, 0, 0, w, th, true);
-
-    // The header bar: its controls centered in it.
-    let y = th + (hh - nh) / 2;
-    let nw = toolbar::width((*app).nav);
-    let tw = toolbar::width((*app).tools);
-    let _ = MoveWindow((*app).nav, pad, y, nw, nh, true);
-    let _ = MoveWindow((*app).tools, (w - pad - tw).max(0), y, tw, nh, true);
-    let cx = 2 * pad + nw;
-    // The search field keeps 220 px right of the path bar; below 160 px of path bar it gives up to 92 of them, then
-    // the path bar gives way (its own overflow).
-    let room = (w - tw - 3 * pad - cx).max(0);
-    // Search width follows the room (28%, clamped), not a fixed 220.
-    let sw = (room * 28 / 100).clamp(scale(128, dpi), scale(320, dpi)).min(room);
-    let sw = sw.min((room - scale(160, dpi)).max(scale(128, dpi))).min(room);
-    let cw = (room - sw).max(0);
-    let _ = MoveWindow((*app).crumbs, cx, y, cw, nh, true);
-    // A single-line Edit draws its text at the top, so size it to one line and center it in the field,
-    // right of the breadcrumb's icon (8 + 16 + 4 px).
-    let eh = theme::line(dpi) + scale(2, dpi);
-    let ex = scale(28, dpi);
-    let _ = MoveWindow(
-        (*app).addr,
-        cx + ex,
-        y + (nh - eh) / 2,
-        (cw - ex - 2 * pad).max(0),
-        eh,
-        true,
-    );
-    // The search Edit sits in a rounded field the window paints, right of a magnifier glyph.
-    let field = RECT {
-        left: cx + cw + pad,
-        top: y,
-        right: cx + cw + pad + sw,
-        bottom: y + nh,
+    let place = |window: HWND, r: crate::layout::Rect| {
+        let _ = MoveWindow(window, r.x, r.y, r.w, r.h, true);
     };
-    if field != (*app).search_field {
-        let _ = InvalidateRect(
-            Some((*app).hwnd),
-            Some(&(*app).search_field as *const RECT),
-            true,
-        );
-        let _ = InvalidateRect(Some((*app).hwnd), Some(&field as *const RECT), true);
-        (*app).search_field = field;
+    place((*app).strip, plan.tabs);
+    place((*app).nav, plan.navigation);
+    place((*app).tools, plan.tools);
+    place((*app).crumbs, plan.breadcrumbs);
+    place((*app).addr, plan.address);
+    let field = native_rect(plan.search_field);
+    let old_search = std::mem::replace(&mut (*app).search_field, field);
+    if field != old_search {
+        let _ = InvalidateRect(Some((*app).hwnd), Some(&old_search), true);
+        let _ = InvalidateRect(Some((*app).hwnd), Some(&field), true);
     }
-    let gx = scale(32, dpi);
-    let _ = MoveWindow(
-        (*app).search,
-        field.left + gx,
-        y + (nh - eh) / 2,
-        (sw - gx - pad).max(0),
-        eh,
-        true,
-    );
-
-    // The command bar: a second header-height row, its spacer pushing Preview to the right edge.
-    let _ = MoveWindow(
-        (*app).cmdbar,
-        pad,
-        th + hh + (hh - nh) / 2,
-        (w - 2 * pad).max(0),
-        nh,
-        true,
-    );
-
+    place((*app).search, plan.search);
+    place((*app).cmdbar, plan.commands);
     let _ = ShowWindow((*app).status, if show_status { SW_SHOW } else { SW_HIDE });
-    let _ = MoveWindow((*app).status, 0, rc.bottom - sh, w, sh, true);
+    place((*app).status, plan.status);
     let lists = [Some((*app).list), crate::dual::other_list(app)]
         .map(|l| l.filter(|&l| IsWindowVisible(l).as_bool()));
     let shown = lists.map(|l| l.and_then(|l| shown_focus_row(l)));
-    let content_top = th + bands * hh;
-    let title_rect = if show_folder_title {
-        RECT {
-            left: pad,
-            top: th + 2 * hh,
-            right: w - pad,
-            bottom: content_top,
-        }
-    } else {
-        RECT::default()
-    };
+    let title_rect = native_rect(plan.folder_title);
     let old_title = std::mem::replace(&mut (*app).title_rect, title_rect);
     if old_title != title_rect {
         let _ = InvalidateRect(Some((*app).hwnd), Some(&old_title), true);
         invalidate_title(app);
     }
-    panes::layout(app, content_top, rc.bottom - sh, w);
+    if !current(app) {
+        return;
+    }
+    panes::layout(app, &plan.workspace, metrics);
+    if !current(app) {
+        return;
+    }
     nav::resize_defaults(app, (*app).list, (*app).active);
+    if !current(app) {
+        return;
+    }
     if let (Some(list), Some(tab)) = (crate::dual::other_list(app), crate::dual::other_tab(app)) {
         nav::resize_defaults(app, list, tab);
+    }
+    if !current(app) {
+        return;
     }
     // A focused (else first selected) row that was in view stays wholly in view after the resize.
     for (l, i) in lists.into_iter().zip(shown) {
@@ -852,6 +865,16 @@ pub(crate) unsafe fn layout(app: *mut App) {
                 Some(WPARAM(i as usize)),
                 Some(LPARAM(0)),
             );
+        }
+    }
+    // The first Details sizing pass can establish a current column measurement.
+    // Re-solve once with that real task floor rather than keeping the initial
+    // fallback until the user resizes again.
+    if current(app) && !workspace.hierarchy_view && (*app).views.view == views::View::Details {
+        let measured =
+            crate::column_layout::cached_task_min(app, (*app).list, (*app).active, metrics);
+        if current(app) && measured.is_some() && measured != workspace.task_min {
+            (*app).panes.layout_pending = true;
         }
     }
 }
@@ -2467,11 +2490,11 @@ pub(crate) unsafe fn update_status(app: *mut App) {
         {
             left = title_stats(folders, files);
         }
-        let density = l.density.unwrap_or_else(|| {
+        let density = l.presentation.density().unwrap_or_else(|| {
             crate::layout::Density::resolve(&(*app).profile.density, (*app).profile.compact_view)
         });
         if let Some(badge) = crate::presentation::viewbar::badge(
-            l.view_auto && !crate::column_browser::enabled(app),
+            l.presentation.view_auto() && !crate::column_browser::enabled(app),
             tr("tb.auto_view_label"),
             tr(crate::presentation::viewbar::density_label_key(density)),
         ) {
@@ -2580,11 +2603,12 @@ unsafe fn paint_title(app: *mut App, dc: windows::Win32::Graphics::Gdi::HDC) {
         } else {
             None
         };
-        let density = listing.and_then(|l| l.density).unwrap_or_else(|| {
+        let density = listing.and_then(|l| l.presentation.density()).unwrap_or_else(|| {
             crate::layout::Density::resolve(&a.profile.density, a.profile.compact_view)
         });
         let badge = crate::presentation::viewbar::badge(
-            listing.is_some_and(|l| l.view_auto) && !crate::column_browser::enabled(app),
+            listing.is_some_and(|l| l.presentation.view_auto())
+                && !crate::column_browser::enabled(app),
             tr("tb.auto_view_label"),
             tr(crate::presentation::viewbar::density_label_key(density)),
         );

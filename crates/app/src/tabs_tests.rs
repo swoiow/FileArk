@@ -35,7 +35,7 @@ fn tab_at_screen_and_drag_hover() {
         add(tabs, "a");
         add(tabs, "b");
         let _ = MoveWindow(tabs, 0, 0, 600, 36, false);
-        let l = layout(2, 600, theme::text_dpi(GetDpiForWindow(tabs)));
+        let l = current(tabs);
         let center = |r: RECT| {
             let mut p = windows::Win32::Foundation::POINT {
                 x: (r.left + r.right) / 2,
@@ -115,11 +115,7 @@ unsafe fn strip3() -> (HWND, HWND, TabLayout) {
         add(tabs, t);
     }
     let _ = MoveWindow(tabs, 0, 0, 600, 36, false);
-    (
-        parent,
-        tabs,
-        layout(3, 600, theme::text_dpi(GetDpiForWindow(tabs))),
-    )
+    (parent, tabs, current(tabs))
 }
 
 fn center(r: RECT) -> (i32, i32) {
@@ -290,9 +286,10 @@ fn layout_three_tabs() {
     let r0 = l.rect(0);
     assert_eq!((r0.left, r0.right - r0.left), (0, 180));
     assert_eq!(l.new_rect().left, l.rect(2).right);
-    // Mock measurements (font em 40/3, line 18): no real font is consulted.
-    assert_eq!(height_with(96, 40.0 / 3.0, 18), 30);
-    assert_eq!(height_with(192, 40.0 / 3.0, 18), 60);
+    // Hit and paint geometry consume the actual strip height from the
+    // window plan, including a compressed band.
+    assert_eq!(layout_in(3, 1000, 21, 96, 100, 0, 0).rect(0).bottom, 21);
+    assert_eq!(layout_in(3, 2000, 60, 192, 100, 0, 0).rect(0).bottom, 60);
 }
 
 #[test]
@@ -476,7 +473,7 @@ fn contrast_active_tab_is_outlined() {
             }
         });
         set_theme(tabs, &t);
-        let h = height(96);
+        let h = layout(2, 400, 96).rect(0).bottom;
         let dc = CreateCompatibleDC(None);
         let info = BITMAPINFO {
             bmiHeader: BITMAPINFOHEADER {

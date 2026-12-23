@@ -688,6 +688,7 @@ fn main() -> Result<()> {
         let theme = theme::effective_theme(&base, theme::high_contrast_on(), theme::sys_color);
         let brushes = theme::Brushes::new(&theme);
         let session = startup_session(&profile, args.profile.is_some());
+        let native_view = views::View::parse(&profile.view);
 
         let hinst: HINSTANCE = GetModuleHandleW(None)?.into();
         let class = w!("RexplorerMain");
@@ -736,7 +737,7 @@ fn main() -> Result<()> {
             active: 0,
             generation: 0,
             active_menu: None,
-            views: views::Views::new(views::View::parse(&session.view)),
+            views: views::Views::new(native_view),
             session,
             debounce: session::Debounce::new(Duration::from_secs(2)),
             change_gate: session::Debounce::new(Duration::from_secs(1)),

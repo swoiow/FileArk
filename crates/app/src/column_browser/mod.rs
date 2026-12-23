@@ -548,7 +548,7 @@ fn name_marker(s: &State, i: usize) -> Option<String> {
 
 /// Place visible columns inside the existing solved workspace, before the
 /// sidebars/Inspector are raised. Returns the sole business list's rectangle.
-pub(crate) unsafe fn place(app: *mut App, card: RECT) -> RECT {
+pub(crate) unsafe fn place(app: *mut App, card: RECT, metrics: crate::layout::Metrics) -> RECT {
     if (*app).column_browser.laying_out {
         return card;
     }
@@ -566,11 +566,7 @@ pub(crate) unsafe fn place(app: *mut App, card: RECT) -> RECT {
         schedule(app);
         return card;
     }
-    let dpi = GetDpiForWindow((*app).hwnd).max(1) as i32;
-    let gap = (dpi + 48) / 96;
-    let d = |v: i32| ((i64::from(v) * i64::from(dpi) + 95) / 96) as i32;
-    let (min, pref, max) = crate::layout::browser_column_bounds(crate::theme::font_em());
-    let (min, pref, max) = (d(min), d(pref), d(max));
+    let (min, pref, max, gap) = crate::layout::browser_constraints(metrics);
     let width = (card.right - card.left).max(0);
     let (active, cols) = {
         let s = &mut (*app).column_browser;
@@ -581,9 +577,9 @@ pub(crate) unsafe fn place(app: *mut App, card: RECT) -> RECT {
             width.saturating_add(gap),
             s.columns.len(),
             s.active,
-            min.saturating_add(gap),
-            pref.saturating_add(gap),
-            max.saturating_add(gap),
+            min,
+            pref,
+            max,
             s.bias,
         );
         s.first = l.first;
@@ -597,27 +593,17 @@ pub(crate) unsafe fn place(app: *mut App, card: RECT) -> RECT {
         }
         s.retire_obsolete(true);
         let rtl = rexplorer_core::i18n::is_rtl();
-        let mut left = card.left;
-        let mut right = card.right;
+        let frames = crate::layout::browser_frames(
+            crate::layout::Rect::from_edges(card.left, card.top, card.right, card.bottom),
+            &l.widths,
+            gap,
+            rtl,
+        );
         let mut active = card;
         let mut passive = Vec::new();
-        for (offset, w) in l.widths.into_iter().enumerate() {
+        for (offset, frame) in frames.into_iter().enumerate() {
             let i = l.first + offset;
-            let inner = (w - gap).max(0);
-            let (x0, x1) = if rtl {
-                let bounds = (right - inner, right);
-                right -= w;
-                bounds
-            } else {
-                let bounds = (left, left + inner);
-                left += w;
-                bounds
-            };
-            let rect = RECT {
-                left: x0,
-                right: x1,
-                ..card
-            };
+            let rect = crate::ui::native_rect(frame);
             if i == s.active {
                 active = rect;
             } else if let Some(c) = s.columns.get(i) {
@@ -659,7 +645,10 @@ unsafe fn rebuild_list(app: *mut App) {
         crate::ui::layout(app);
         return;
     };
-    let view = l.view.unwrap_or_else(|| crate::views::View::parse(&(*app).session.view));
+    let view = l
+        .presentation
+        .view()
+        .unwrap_or_else(|| crate::views::View::parse(&(*app).profile.view));
     let cols = l.columns.clone();
     crate::views::show_view(app, view);
     if !identity.matches(crate::nav::cur(app)) {

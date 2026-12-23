@@ -12,11 +12,13 @@ mod columns;
 mod density;
 mod regions;
 mod spacing;
+mod window;
 
 pub(crate) use columns::*;
 pub(crate) use density::*;
 pub(crate) use regions::*;
 pub(crate) use spacing::*;
+pub(crate) use window::*;
 
 #[cfg(test)]
 #[path = "../layout_tests.rs"]

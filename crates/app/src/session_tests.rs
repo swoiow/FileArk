@@ -131,13 +131,13 @@ fn save_folders_rereads_the_file_and_skips_when_nothing_changed() {
     )
     .unwrap();
     let mut s = Session::default();
-    save_folders_to(&p, &mut s);
+    assert!(save_folders_to(&p, &mut s));
     assert!(
         std::fs::read_to_string(&p).unwrap().contains("C:\\other"),
         "nothing touched, nothing written"
     );
     s.remember("C:\\mine", fv("list", (0, false), None, &[]));
-    save_folders_to(&p, &mut s);
+    assert!(save_folders_to(&p, &mut s));
     let back = parse_folders(&std::fs::read_to_string(&p).unwrap()).0;
     assert_eq!(
         back.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>(),
@@ -148,15 +148,31 @@ fn save_folders_rereads_the_file_and_skips_when_nothing_changed() {
         (back, 0),
         "the window takes the merged list"
     );
-    // A damaged file (not UTF-8) is written over; an FTP name with a password stays in memory, not on disk.
-    std::fs::write(&p, b"\xff\xfe junk").unwrap();
+    // An unreadable (invalid UTF-8) file is never replaced with defaults.
+    // Failed saves must not lose pending edits, even on repeated attempts.
+    let damaged = b"\xff\xfe junk";
+    std::fs::write(&p, damaged).unwrap();
     let mut s = Session::default();
     s.remember("ftp://u:pw@h/x", fv("icons", (0, false), None, &[]));
     s.remember("C:\\mine", fv("list", (0, false), None, &[]));
-    save_folders_to(&p, &mut s);
-    save_folders_to(&p, &mut s);
+    let pending = s.touched.clone();
+    let remembered = s.folders.clone();
+    for _ in 0..2 {
+        assert!(!save_folders_to(&p, &mut s));
+        assert_eq!(std::fs::read(&p).unwrap().as_slice(), damaged);
+        assert_eq!(s.touched, pending);
+        assert_eq!(s.folders, remembered);
+    }
+
+    // Once the user replaces the damaged file with a valid empty store,
+    // retrying persists the local edit, but never the FTP password.
+    std::fs::write(&p, format_folders(&[], &[])).unwrap();
+    assert!(save_folders_to(&p, &mut s));
+    assert!(save_folders_to(&p, &mut s));
     let text = std::fs::read_to_string(&p).unwrap();
-    assert_eq!(parse_folders(&text).0.len(), 1, "{text}");
+    let (back, _) = parse_folders(&text);
+    assert_eq!(back.len(), 1, "{text}");
+    assert_eq!(back[0].0, "C:\\mine");
     assert!(!text.contains("pw") && s.folders.iter().any(|(k, _)| k == "ftp://u:pw@h/x"));
 }
 
@@ -858,4 +874,28 @@ fn a_stale_or_damaged_v1_backup_rotates_instead_of_being_trusted() {
             "{tag}: rotated copy holds the replaced bytes"
         );
     }
+}
+
+#[test]
+fn oversized_session_and_folders_are_not_replaced_by_defaults() {
+    let fixture =
+        crate::test_temp::TestDir::new_in(&std::env::temp_dir(), "session-budget").unwrap();
+    let session_path = fixture.path().join("session.txt");
+    let too_many = "tab=C:\\path\n".repeat(MAX_SESSION_TABS + 1);
+    std::fs::write(&session_path, &too_many).unwrap();
+    assert!(load_from(&session_path).tabs.is_empty());
+    assert!(save_to(&session_path, &Session::default()).is_err());
+    assert_eq!(std::fs::read_to_string(&session_path).unwrap(), too_many);
+
+    let folder_path = fixture.path().join("folders.txt");
+    let file = std::fs::File::create(&folder_path).unwrap();
+    file.set_len(MAX_FOLDERS_BYTES as u64 + 1).unwrap();
+    drop(file);
+    let mut s = Session::default();
+    s.remember("C:\\test", fv("icons", (0, false), None, &[]));
+    assert!(!save_folders_to(&folder_path, &mut s));
+    assert_eq!(
+        std::fs::metadata(&folder_path).unwrap().len(),
+        MAX_FOLDERS_BYTES as u64 + 1
+    );
 }

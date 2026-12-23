@@ -70,9 +70,9 @@ pub(super) struct ResultRow {
 struct State {
     latest: u64,
     pending: Option<(u64, Request)>,
-    /// The request the worker has taken and not yet completed. Tracked so a
-    /// dying worker can still complete it with an error instead of leaving
-    /// the lane's inflight token set forever.
+    /// The taken request remains owned by the lane until completion or
+    /// orderly failure, even while a newer request is queued. The worker's
+    /// copy is for scanning, not the authority for the completion token.
     active: Option<(u64, Request)>,
     done: Option<ResultRow>,
     closed: bool,
@@ -81,6 +81,9 @@ struct State {
 
 impl State {
     fn request(&mut self, req: Request) {
+        if self.closed {
+            return;
+        }
         self.cancel();
         if self.failed {
             self.done = Some(result(
@@ -102,19 +105,25 @@ impl State {
     }
 
     fn current(&self, sequence: u64) -> bool {
-        !self.closed && sequence == self.latest
+        !self.closed && !self.failed && sequence == self.latest
     }
 
     fn take_pending(&mut self) -> Option<(u64, Request)> {
+        if self.closed || self.failed || self.active.is_some() {
+            return None;
+        }
         let taken = self.pending.take()?;
         self.active = Some(taken.clone());
         Some(taken)
     }
 
-    fn complete(&mut self, sequence: u64, req: Request, preview: Preview) -> bool {
-        if self.active.as_ref().is_some_and(|(s, _)| *s == sequence) {
-            self.active = None;
-        }
+    fn complete(&mut self, sequence: u64, preview: Preview) -> bool {
+        // Even a completion with the current sequence must own the active
+        // slot. In particular, it cannot overwrite a terminal error or
+        // commit a second time after its active request has been retired.
+        let Some((_, req)) = self.active.take_if(|(active, _)| *active == sequence) else {
+            return false;
+        };
         if !self.current(sequence) {
             return false;
         }
@@ -122,27 +131,25 @@ impl State {
         true
     }
 
-    /// The worker is gone (COM initialization failed, or it panicked): the
-    /// lane is failed for good and every later request completes at once
-    /// with an error preview (see `request`). The request in hand, if it is
-    /// still the current one, completes with an error now so the UI clears
-    /// its inflight token instead of re-arming the poll timer forever.
-    /// Returns whether a completion was posted for the caller to notify.
+    /// The worker cannot continue: the lane is failed for good, and every
+    /// later request immediately receives an error preview. Retire both
+    /// slots, and complete exactly the latest request if still outstanding.
+    /// In particular an older in-flight scan must not swallow a queued
+    /// replacement, which would leave the UI re-arming its poll timer forever.
+    /// Returns whether the caller must notify the UI of a new completion.
     fn fail(&mut self) -> bool {
         if self.closed {
             return false;
         }
         self.failed = true;
-        // In hand or merely queued (COM failed before the first take): the
-        // current request completes either way, nothing stays pending.
-        let candidate = self.active.take().or_else(|| self.pending.take());
-        self.pending = None;
-        let Some((sequence, req)) = candidate else {
+        let pending = self.pending.take();
+        let active = self.active.take();
+        let candidate = pending
+            .filter(|(sequence, _)| *sequence == self.latest)
+            .or_else(|| active.filter(|(sequence, _)| *sequence == self.latest));
+        let Some((_, req)) = candidate else {
             return false;
         };
-        if sequence != self.latest {
-            return false;
-        }
         self.done = Some(result(
             req,
             Preview {
@@ -183,7 +190,8 @@ impl Worker {
             .spawn(move || run(&worker, hwnd))
             .is_err()
         {
-            lock(&shared).failed = true;
+            // No request can be queued until construction returns.
+            lock(&shared).fail();
         }
         Self { shared, hwnd }
     }
@@ -234,16 +242,10 @@ fn notify(hwnd: usize) {
     };
 }
 
-/// Run one scan, turning a panic into `None`. The worker does not continue
-/// after a panic — COM state is unknown — it fails the lane and exits; this
-/// only keeps the panic from killing the thread with the lane wedged.
-fn guarded<T>(work: impl FnOnce() -> T) -> Option<T> {
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).ok()
-}
-
-/// Fails the lane on any worker exit that is not a clean close, including a
-/// panic outside the guarded scan. A clean close sets `closed` first, and
-/// `State::fail` then posts nothing.
+/// Fails the lane on an orderly exit (such as COM initialization failure)
+/// or a Rust unwind. A clean close sets `closed` first and posts nothing.
+/// The release profile uses panic=abort: no guard runs on process abort,
+/// and this is not process isolation from a crashing shell provider.
 struct ExitGuard<'a> {
     shared: &'a Shared,
     hwnd: usize,
@@ -266,10 +268,6 @@ fn run(shared: &Shared, hwnd: usize) {
     if !com.ok() {
         // No apartment, no shell calls: fail the lane explicitly instead of
         // letting every scan degrade into an unexplained provider error.
-        let mut state = lock(shared);
-        if state.fail() {
-            notify(hwnd);
-        }
         return;
     }
     loop {
@@ -286,19 +284,13 @@ fn run(shared: &Shared, hwnd: usize) {
             }
         };
         let current = || lock(shared).current(sequence);
-        let Some(preview) = guarded(|| scan(&req, current)) else {
-            let mut state = lock(shared);
-            if state.fail() {
-                notify(hwnd);
-            }
-            return;
-        };
+        let preview = scan(&req, current);
         // Notify under the lock: window teardown drops the worker (taking
         // this lock to set `closed`) before the HWND can be destroyed and
         // reused, so the post can never land on a recycled window. The
         // post itself is non-blocking and runs no receiver code.
         let mut state = lock(shared);
-        if state.complete(sequence, req, preview) {
+        if state.complete(sequence, preview) {
             notify(hwnd);
         }
     }
@@ -416,14 +408,14 @@ mod tests {
     fn latest_request_coalesces_and_stale_completion_is_discarded() {
         let mut state = State::default();
         state.request(req(1));
-        let (old, old_request) = state.pending.take().unwrap();
+        let (old, _) = state.take_pending().unwrap();
         state.request(req(2));
         state.request(req(3));
-        state.complete(old, old_request, Preview::default());
+        assert!(!state.complete(old, Preview::default()));
         assert!(state.done.is_none());
-        let (new, request) = state.pending.take().unwrap();
+        let (new, request) = state.take_pending().unwrap();
         assert_eq!(request.token, 3);
-        state.complete(new, request, Preview::default());
+        assert!(state.complete(new, Preview::default()));
         assert_eq!(state.done.take().unwrap().token, 3);
     }
 
@@ -431,14 +423,14 @@ mod tests {
     fn cancellation_and_close_discard_completion() {
         let mut state = State::default();
         state.request(req(1));
-        let (seq, request) = state.pending.take().unwrap();
+        let (seq, _) = state.take_pending().unwrap();
         state.cancel();
-        state.complete(seq, request, Preview::default());
+        assert!(!state.complete(seq, Preview::default()));
         assert!(state.done.is_none());
         state.request(req(2));
-        let (seq, request) = state.pending.take().unwrap();
+        let (seq, _) = state.take_pending().unwrap();
         state.closed = true;
-        state.complete(seq, request, Preview::default());
+        assert!(!state.complete(seq, Preview::default()));
         assert!(state.done.is_none());
     }
 
@@ -490,8 +482,8 @@ mod tests {
         // Completed before the failure: the real result is not overwritten.
         let mut state = State::default();
         state.request(req(1));
-        let (seq, request) = state.take_pending().unwrap();
-        assert!(state.complete(seq, request, Preview::default()));
+        let (seq, _) = state.take_pending().unwrap();
+        assert!(state.complete(seq, Preview::default()));
         assert!(!state.fail());
         assert!(!state.done.take().unwrap().preview.error);
 
@@ -505,9 +497,56 @@ mod tests {
     }
 
     #[test]
-    fn guarded_scan_turns_a_panic_into_a_failure() {
-        assert_eq!(guarded(|| 7), Some(7));
-        assert_eq!(guarded(|| -> i32 { panic!("provider") }), None);
+    fn worker_failure_delivers_latest_queued_request_over_stale_active() {
+        let mut state = State::default();
+        state.request(req(1));
+        let (old, _) = state.take_pending().unwrap();
+        state.request(req(2));
+        state.request(req(3));
+        let latest = state.latest;
+
+        assert!(state.fail());
+        assert!(state.pending.is_none() && state.active.is_none());
+        assert!(!state.complete(old, Preview::default()));
+        assert!(!state.complete(latest, Preview::default()));
+        assert!(!state.fail(), "one terminal notification");
+        let done = state.done.take().unwrap();
+        assert_eq!(done.token, 3);
+        assert_eq!(done.path, req(3).path);
+        assert!(done.preview.error);
+
+        state.request(req(4));
+        assert!(state.take_pending().is_none());
+        let done = state.done.take().unwrap();
+        assert_eq!(done.token, 4);
+        assert!(done.preview.error);
+    }
+
+    #[test]
+    fn a_superseded_or_duplicate_completion_cannot_retake_ownership() {
+        let mut state = State::default();
+        state.request(req(1));
+        let (old, _) = state.take_pending().unwrap();
+        state.request(req(2));
+        let latest = state.latest;
+
+        assert!(!state.complete(latest, Preview::default()));
+        assert!(state.take_pending().is_none(), "one active scan per lane");
+        assert!(!state.complete(old, Preview::default()));
+        let (new, _) = state.take_pending().unwrap();
+        assert_eq!(new, latest);
+        assert!(!state.complete(old, Preview::default()));
+        assert!(state.complete(new, Preview::default()));
+        assert!(!state.complete(
+            new,
+            Preview {
+                error: true,
+                ..Default::default()
+            }
+        ));
+        let done = state.done.take().unwrap();
+        assert_eq!(done.token, 2);
+        assert!(!done.preview.error);
     }
 
     #[test]

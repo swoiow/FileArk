@@ -235,11 +235,6 @@ unsafe fn commit(hwnd: HWND, st: *mut State) -> bool {
         let s = &*st;
         (s.base.clone(), s.draft.clone())
     };
-    let current = Settings::load().keys;
-    if current != base {
-        message(hwnd, tr("dlg.keys.changed"));
-        return false;
-    }
     if let Err(detail) = validate(&base, &draft) {
         message(hwnd, &format!("{}\n{detail}", tr("dlg.keys.invalid")));
         return false;
@@ -255,8 +250,18 @@ unsafe fn commit(hwnd: HWND, st: *mut State) -> bool {
         .iter()
         .map(|(name, value)| ("keys", *name, (!value.is_empty()).then_some(value.as_str())))
         .collect();
-    if let Err(e) = settings::edit_keys(&settings::dir(), &edits) {
-        message(hwnd, &e.to_string());
+    // Compare the snapshot and apply changes in one transaction. No modal
+    // error UI can pump messages while the cross-process mutex is held.
+    let saved = (|| -> std::result::Result<(), String> {
+        let dir = settings::dir();
+        let _transaction = settings::transaction(&dir).map_err(|e| e.to_string())?;
+        if Settings::load().keys != base {
+            return Err(tr("dlg.keys.changed").to_string());
+        }
+        settings::edit_keys(&dir, &edits).map_err(|e| e.to_string())
+    })();
+    if let Err(e) = saved {
+        message(hwnd, &e);
         return false;
     }
     true

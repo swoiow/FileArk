@@ -14,7 +14,7 @@ fn input(width: i32) -> Input {
         inspector_preferred: None,
         grid_view: false,
         hierarchy_view: false,
-        measurements: Measurements::default(),
+        task_min: None,
     }
 }
 
@@ -30,7 +30,7 @@ fn spacing_follows_the_contract() {
             s.row_icon_gap,
             s.column_gap
         ),
-        (6, 4, 0, 6, 9)
+        (6, 4, 0, 4, 9)
     );
     assert_eq!((s.line, s.row_height), (18, 28));
     let b = spacing(1024, 13.0, 0, Density::Balanced);
@@ -50,8 +50,20 @@ fn sample_widths_match_the_design_table_shape() {
     assert_eq!((at(720).left.width, at(1024).left.width), (174, 174));
     assert_eq!(at(1920).left.width, 260);
     assert_eq!(
-        at(1440).columns.row_width,
-        at(1920).columns.row_width,
+        columns(
+            at(1440).main.w - 2 * at(1440).spacing.outer_x,
+            13.0,
+            &at(1440).spacing,
+            &Measurements::default()
+        )
+        .row_width,
+        columns(
+            at(1920).main.w - 2 * at(1920).spacing.outer_x,
+            13.0,
+            &at(1920).spacing,
+            &Measurements::default()
+        )
+        .row_width,
         "neutral space past max"
     );
     for w in [720, 1024, 1440, 1920] {
@@ -159,7 +171,7 @@ fn invariants_hold_across_the_design_matrix() {
                         i.density = density;
                         i.inspector = inspector;
                         i.nav_label = nav_label;
-                        i.measurements = Measurements {
+                        let measurements = Measurements {
                             name: Some(900),
                             kind: Some(300),
                             date: Some(300),
@@ -208,12 +220,15 @@ fn invariants_hold_across_the_design_matrix() {
                                 "main min w={width} f={font}"
                             );
                         }
-                        let minimum = sol.columns.specs.iter().map(|c| c.min).sum::<i32>()
+                        let available = (sol.main.w - 2 * s.content_pad).max(1);
+                        let table = columns(available, font, s, &measurements);
+                        let minimum = table.specs.iter().map(|c| c.min).sum::<i32>()
                             + 2 * s.row_pad_x
                             + 2
                             + 3 * s.column_gap;
-                        assert!(sol.columns.row_width <= sol.available.max(minimum));
-                        assert!(sol.grid.tile_width <= sol.grid.tile_max && sol.grid.columns >= 1);
+                        assert!(table.row_width <= available.max(minimum));
+                        let tiles = grid(available, font, density, None);
+                        assert!(tiles.tile_width <= tiles.tile_max && tiles.columns >= 1);
                     }
                 }
             }
@@ -352,7 +367,7 @@ fn two_navigation_regions_stack_when_the_drawer_cannot_fit_both_minima() {
         inspector_preferred: None,
         grid_view: false,
         hierarchy_view: false,
-        measurements: Default::default(),
+        task_min: None,
     };
     let small = solve(&input);
     assert_eq!(small.left.mode, RegionMode::Overlay);
@@ -379,4 +394,195 @@ fn hierarchy_reserves_columns_before_docking_auxiliaries() {
     let large = solve(&i);
     assert_eq!(large.inspector.mode, RegionMode::Dock);
     assert!(large.main.w >= 3 * min + 2 * large.spacing.content_pad);
+}
+
+fn window_input(w: i32, h: i32, dpi: u32) -> WindowInput {
+    let m = Metrics {
+        dpi,
+        font_em: 13.0,
+        line_px: 18 * dpi as i32 / 96,
+    };
+    let workspace = WorkspaceInput {
+        density: Density::Compact,
+        nav_label: 112,
+        left_preferred: None,
+        inspector: true,
+        inspector_preferred: None,
+        grid_view: false,
+        hierarchy_view: false,
+        task_min: None,
+    };
+    WindowInput {
+        width_px: w,
+        height_px: h,
+        metrics: m,
+        chrome_density: Density::Balanced,
+        status: true,
+        folder_title: false,
+        navigation_px: m.px(100),
+        tools_px: m.px(180),
+        scrollbar_px: m.px(16),
+        sidebar: true,
+        tree: true,
+        workspace,
+    }
+}
+
+#[test]
+fn full_window_plan_is_bounded_at_all_scales_and_short_heights() {
+    for dpi in [96, 120, 144, 192] {
+        for w in [0, 100, 240, 480, 1024, 2100] {
+            for h in [0, 30, 100, 250, 700] {
+                let i = window_input(w, h, dpi);
+                let p = window_plan(&i);
+                for r in [
+                    p.tabs,
+                    p.navigation,
+                    p.tools,
+                    p.breadcrumbs,
+                    p.address,
+                    p.search_field,
+                    p.search,
+                    p.commands,
+                    p.status,
+                    p.folder_title,
+                    p.workspace.card,
+                    p.workspace.sidebar,
+                    p.workspace.tree,
+                    p.workspace.inspector,
+                    p.workspace.split_tree,
+                    p.workspace.split_inspector,
+                ] {
+                    assert!(
+                        r.x >= 0
+                            && r.y >= 0
+                            && r.w >= 0
+                            && r.h >= 0
+                            && r.right() <= w
+                            && r.bottom() <= h,
+                        "{dpi} {w} {h}: {r:?}"
+                    );
+                }
+                assert!(p.tabs.bottom() <= p.navigation.y);
+                assert!(p.commands.bottom() <= p.workspace.card.y);
+                assert!(p.workspace.card.bottom() <= p.status.y);
+                assert_eq!(p.folder_title.h, 0);
+                if p.workspace.left_mode == RegionMode::Dock {
+                    assert_eq!(p.workspace.tree.right(), p.workspace.split_tree.x);
+                    assert!(p.workspace.split_tree.right() <= p.workspace.card.x);
+                }
+                if p.workspace.inspector_mode == RegionMode::Dock {
+                    assert!(p.workspace.card.right() <= p.workspace.split_inspector.x);
+                    assert_eq!(p.workspace.inspector.x, p.workspace.split_inspector.right());
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn actual_task_floor_and_title_intent_feed_the_same_plan() {
+    let mut i = window_input(1440, 800, 96);
+    i.tree = false;
+    let initial = window_plan(&i);
+    assert_eq!(initial.workspace.left_mode, RegionMode::Dock);
+    i.workspace.task_min = Some(1300);
+    let measured = window_plan(&i);
+    assert_eq!(measured.workspace.left_mode, RegionMode::Overlay);
+    assert_eq!(measured.workspace.inspector_mode, RegionMode::Overlay);
+    i.folder_title = true;
+    let titled = window_plan(&i);
+    assert!(titled.folder_title.h > 0);
+    assert_eq!(
+        titled.workspace.card.y - measured.workspace.card.y,
+        titled.folder_title.h
+    );
+}
+
+#[test]
+fn one_icon_pitch_solver_uses_actual_viewport_and_density() {
+    let m = Metrics {
+        dpi: 120,
+        font_em: 13.0,
+        line_px: 22,
+    };
+    let (a, y) = icon_pitch(1000, m, 120, 96, Density::Balanced);
+    let (b, y2) = icon_pitch(300, m, 120, 96, Density::Balanced);
+    assert!(a >= m.px(96) && b >= m.px(96));
+    assert_eq!(y, 175);
+    assert_eq!(y, y2);
+}
+
+#[test]
+fn dual_plan_uses_the_same_rectangles_for_caption_and_body() {
+    let m = Metrics {
+        dpi: 120,
+        font_em: 13.0,
+        line_px: 24,
+    };
+    for card in [
+        Rect::from_edges(10, 20, 1010, 620),
+        Rect::from_edges(10, 20, 190, 200),
+        Rect::from_edges(10, 20, 190, 48),
+        Rect::from_edges(10, 20, 190, 21),
+    ] {
+        for ratio in [100, 500, 900] {
+            let p = dual_plan(card, m, 120, 10, ratio);
+            for i in 0..2 {
+                assert_eq!(p.captions[i].bottom(), p.bodies[i].y);
+                assert_eq!(p.bodies[i].bottom(), p.slots[i].bottom());
+                assert!(p.slots[i].h == 0 || p.bodies[i].h > 0);
+                assert!(p.slots[i].right() <= card.right() && p.slots[i].bottom() <= card.bottom());
+            }
+            assert!(p.divider.right() <= card.right() && p.divider.bottom() <= card.bottom());
+        }
+    }
+}
+
+#[test]
+fn column_frames_preserve_whole_widths_and_mirror_rtl() {
+    let card = Rect::from_edges(10, 20, 310, 220);
+    let l = browser_frames(card, &[101, 201], 1, false);
+    let r = browser_frames(card, &[101, 201], 1, true);
+    assert_eq!((l[0].w, l[1].w), (100, 199)); // clipped only if external inputs exceed card
+    assert_eq!(r[0].w, l[0].w);
+    assert_eq!(r[1].w, l[1].w);
+    assert_eq!(l[0].right() + 1, l[1].x);
+    assert_eq!(r[1].right() + 1, r[0].x);
+}
+
+#[test]
+fn row_visual_insets_and_clipping_do_not_change_native_bounds() {
+    let native = Rect::from_edges(0, 10, 200, 44);
+    let clip = Rect::from_edges(0, 12, 100, 100);
+    assert_eq!(
+        row_highlight_rect(native, clip, 96, false),
+        Rect::from_edges(2, 12, 100, 43)
+    );
+    assert_eq!(
+        row_highlight_rect(native, native, 192, false),
+        Rect::from_edges(4, 12, 196, 42)
+    );
+    let tiny = Rect::from_edges(10, 10, 11, 11);
+    let visual = row_highlight_rect(tiny, tiny, 144, false);
+    assert_eq!((visual.w, visual.h), (0, 0));
+    assert_eq!(native, Rect::from_edges(0, 10, 200, 44));
+}
+
+#[test]
+fn horizontal_name_spacing_uses_density_and_actual_centered_image() {
+    for (dpi, compact, balanced) in [(96, 4, 6), (120, 5, 8), (144, 6, 9), (192, 8, 12)] {
+        assert_eq!(row_icon_gap_px(13.0, Density::Compact, dpi), compact);
+        assert_eq!(row_icon_gap_px(13.0, Density::Balanced, dpi), balanced);
+        assert_eq!(row_icon_gap_px(13.0, Density::Gallery, dpi), balanced);
+        assert_eq!(row_icon_gap_px(13.0, Density::Roomy, dpi), balanced);
+    }
+    // Slot is wider than its image: measure from the same center as the
+    // painter, independent of checkbox, reordering and scroll origin.
+    let slot = Rect::from_edges(30, 0, 54, 28);
+    assert_eq!(row_name_start(slot, 16, 4), 54);
+    assert_eq!(row_name_start(slot, 16, 6), 56);
+    let scrolled = Rect::from_edges(-12, 0, 12, 28);
+    assert_eq!(row_name_start(scrolled, 16, 4), 12);
+    assert_eq!(spacing(1024, 13.0, 0, Density::Compact).nav_icon_gap, 6);
 }

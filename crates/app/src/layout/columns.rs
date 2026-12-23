@@ -168,6 +168,7 @@ pub(crate) fn solve_column_widths(specs: &[ColumnSpec], budget: i32) -> Vec<i32>
     widths
 }
 
+#[cfg(test)]
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct ColumnSolution {
     pub specs: [ColumnSpec; 4],
@@ -180,6 +181,7 @@ pub(crate) struct ColumnSolution {
     pub row_width: i32,
 }
 
+#[cfg(test)]
 impl ColumnSolution {
     #[cfg(test)]
     pub(crate) fn width_of(&self, id: ColumnId) -> i32 {
@@ -187,6 +189,7 @@ impl ColumnSolution {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn columns(
     available: i32,
     font_em: f32,

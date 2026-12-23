@@ -151,6 +151,12 @@ impl View {
         Self::COMMANDS.iter().find(|c| c.1 == cmd).map(|c| c.0)
     }
 
+    /// Horizontal file-row name spacing does not govern vertical grid
+    /// labels or the native multi-line tile layout.
+    pub(crate) fn horizontal_name(self) -> bool {
+        matches!(self, Self::Details | Self::Small | Self::List)
+    }
+
     /// The grid family the view toolbar's Details/Grid segment reports:
     /// the icon views. Tiles/Content are tile rows and List/Small are
     /// text rows; neither side of the segment claims them.
@@ -322,9 +328,9 @@ const LOOKAHEAD: i32 = 16;
 const TALL_MAX: i32 = 1500;
 
 /// The target pane's resolved density, independent of keyboard focus.
-unsafe fn pane_density(app: *mut App, tab: usize) -> crate::layout::Density {
+pub(crate) unsafe fn pane_density(app: *mut App, tab: usize) -> crate::layout::Density {
     if let Some(Source::Shell(l)) = nav::source_of(app, tab)
-        && let Some(density) = l.density
+        && let Some(density) = l.presentation.density()
     {
         return density;
     }
@@ -460,19 +466,13 @@ fn profile_density() -> crate::layout::Density {
     }
 }
 
-/// Row height in physical pixels from injected logical measurements.
-fn row_px_for(dpi: u32, font_em: f32, measured_line: i32, density: crate::layout::Density) -> i32 {
-    let s = crate::layout::spacing(0, font_em, measured_line, density);
-    (s.row_height * dpi as i32 + 48) / 96
-}
-
 fn measured_row_px(dpi: u32, density: crate::layout::Density) -> i32 {
-    row_px_for(
+    crate::layout::Metrics {
         dpi,
-        theme::font_em(),
-        theme::line(dpi) * 96 / dpi.max(1) as i32,
-        density,
-    )
+        font_em: theme::font_em(),
+        line_px: theme::line(dpi),
+    }
+    .row_px(density)
 }
 
 /// Physical row height of the current listing (including density override).
@@ -947,23 +947,23 @@ pub(crate) unsafe fn resize_grid(app: *mut App, list: HWND) {
     if view.px() == 0 {
         return;
     }
-    let dpi = GetDpiForWindow((*app).hwnd) as i32;
-    let tdpi = theme::text_dpi(dpi as u32) as i32;
+    let dpi = GetDpiForWindow((*app).hwnd).max(1);
     let mut rc = RECT::default();
     let _ = GetClientRect(list, &mut rc);
     if rc.right <= 0 {
         return;
     }
-    let min_tile =
-        view.px() + 2 * crate::layout::spacing(0, theme::font_em(), 0, density).card_pad_x;
-    let grid = crate::layout::grid(
-        rc.right * 96 / dpi,
-        theme::font_em(),
+    let (cx, cy) = crate::layout::icon_pitch(
+        rc.right - rc.left,
+        crate::layout::Metrics {
+            dpi,
+            font_em: theme::font_em(),
+            line_px: theme::line(dpi),
+        },
+        theme::text_dpi(dpi),
+        view.px(),
         density,
-        Some(min_tile),
     );
-    let cx = (grid.tile_width + grid.tile_gap) * dpi / 96;
-    let cy = view.px() * dpi / 96 + 44 * tdpi / 96;
     SendMessageW(
         list,
         LVM_SETICONSPACING,
@@ -1114,89 +1114,187 @@ pub(crate) unsafe fn reconcile_images(app: *mut App) {
     }
 }
 
-/// Switches the list to `view`, saving it to the session and the profile and as the active folder's own.
+/// A view intent belongs to the active tab and that tab's current source.
+struct ViewTarget {
+    tab: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    generation: u64,
+    source_kind: std::mem::Discriminant<Source>,
+    source_generation: u64,
+}
+
+fn view_source_generation(source: &Source) -> u64 {
+    match source {
+        Source::Usage(v) => v.generation,
+        _ => source.content_generation().0,
+    }
+}
+
+impl ViewTarget {
+    unsafe fn capture(app: *mut App) -> Option<Self> {
+        let a = &*app;
+        let tab = a.tabs.get(a.active)?;
+        if tab.loading.is_some() {
+            return None;
+        }
+        let source = tab.source.as_ref()?;
+        Some(Self {
+            tab: tab.latest.clone(),
+            generation: tab.latest.load(std::sync::atomic::Ordering::Relaxed),
+            source_kind: std::mem::discriminant(source),
+            source_generation: view_source_generation(source),
+        })
+    }
+
+    unsafe fn still_current(&self, app: *mut App) -> bool {
+        let a = &*app;
+        a.tabs.get(a.active).is_some_and(|tab| {
+            std::sync::Arc::ptr_eq(&self.tab, &tab.latest)
+                && self.generation == tab.latest.load(std::sync::atomic::Ordering::Relaxed)
+                && tab.loading.is_none()
+                && tab.source.as_ref().is_some_and(|source| {
+                    std::mem::discriminant(source) == self.source_kind
+                        && view_source_generation(source) == self.source_generation
+                })
+        })
+    }
+}
+
+/// A view command chooses only the current folder (or transient non-folder tab).
 pub(crate) unsafe fn set_view(app: *mut App, view: View) {
+    let Some(target) = ViewTarget::capture(app) else {
+        return;
+    };
     if crate::column_browser::requested(app) {
         crate::column_browser::leave(app);
     }
-    // A compare shows in Details only (its column is what a screen reader reads): another view ends it first.
+    if !target.still_current(app) {
+        return;
+    }
+    // A compare shows in Details only (its column is what a screen reader reads).
     if view != View::Details && crate::compare_view::showing(app) {
         crate::compare_view::clear(app);
     }
-    nav::flush_columns(app);
-    if let Some(Source::Shell(l)) = &mut nav::cur(app).source {
-        l.view = Some(view);
-        l.view_auto = false; // explicit choice becomes the override
+    if !target.still_current(app) {
+        return;
     }
-    let a = &mut *app;
-    if a.views.view != view {
-        a.views.view = view;
-        a.session.view = view.name().to_string();
-        a.profile.view = view.name().to_string();
-        save_profile_key(&a.profile.name, "view", view.name());
+    nav::flush_columns(app);
+    if !target.still_current(app) {
+        return;
+    }
+    if let Some(l) = nav::listing(app) {
+        if nav::is_home(l) {
+            return;
+        }
+        let mut presentation = l.presentation;
+        presentation.choose_view(view);
+        if !nav::commit_presentation(app, presentation) {
+            return;
+        }
+    } else {
+        nav::cur(app).transient_view = Some(view);
+    }
+    if !target.still_current(app) {
+        return;
+    }
+    if (*app).views.view != view {
+        (*app).views.view = view;
         apply(app);
-        // The header took no widths while the folder was in another view (a ListView sets them only in Details).
+        if !target.still_current(app) {
+            return;
+        }
+        // The header took no widths while the folder was in another view.
         if view == View::Details {
             nav::apply_layout(app);
         }
-        // The list view has no groups: they go off there and come back in the other views. Not from apply: a
-        // navigation's show_view runs before the new item count, and groups go on only after it (show_source).
+        if !target.still_current(app) {
+            return;
+        }
         if !(*app).view.skeleton {
             list::set_groups(app, true);
         }
-        nav::session_changed(app);
     }
-    nav::remember_folder(app);
-    // Even when the view itself did not change, the manual choice cleared
-    // view_auto: the Auto entry and the badge must follow at once.
-    ui::update_status(app);
+    if target.still_current(app) {
+        ui::update_status(app);
+    }
 }
 
-/// The view toolbar's Auto entry: hand the folder back to composition
-/// classification. The suggestion applies as a proposal (`view_auto`), and
-/// remembering stores no view/density override, so the next open
-/// re-classifies instead of locking today's guess in — the same state a
-/// first open with no memory lands in. Returns false (nothing changed)
-/// where composition suggests nothing: no shell listing, Home, a place
-/// that is not a file-system folder, or a mixed/small folder. The listing
-/// owns the already measured composition, so the UI never enumerates here.
+/// Auto relinquishes only this folder's explicit view choice. Shared
+/// presets remain authoritative and density keeps its own scope.
 pub(crate) unsafe fn apply_auto(app: *mut App) -> bool {
-    if nav::cur(app).loading.is_some() {
+    let Some(target) = ViewTarget::capture(app) else {
+        return false;
+    };
+    if nav::listing(app)
+        .and_then(|l| l.composition())
+        .and_then(crate::auto_view::classify)
+        .is_none()
+    {
         return false;
     }
-    let Some(comp) = nav::listing(app).and_then(|l| l.composition()) else {
-        return false;
-    };
-    let Some(suggestion) = crate::auto_view::classify(comp) else {
-        return false;
-    };
     if crate::column_browser::requested(app) {
         crate::column_browser::leave(app);
     }
-    if suggestion.view != View::Details && crate::compare_view::showing(app) {
-        crate::compare_view::clear(app);
+    if !target.still_current(app) {
+        return false;
     }
     nav::flush_columns(app);
-    if let Some(Source::Shell(l)) = &mut nav::cur(app).source {
-        l.view = Some(suggestion.view);
-        l.view_auto = true;
-        l.density = Some(suggestion.density);
+    if !target.still_current(app) {
+        return false;
     }
-    show_view(app, suggestion.view);
+
+    let (resolved, view) = {
+        let a = &*app;
+        let Some(Source::Shell(l)) = &a.tabs[a.active].source else {
+            return false;
+        };
+        let compare = crate::own_cols::Own::Compare.index();
+        let folder = session::FolderView {
+            view: String::new(),
+            density: l.presentation.saved_density(),
+            sort: (l.sort_col, l.sort_desc),
+            group: l.group,
+            cols: l.layout.iter().copied().filter(|c| c.0 != compare).collect(),
+        };
+        let resolved = l.presentation_for(&a.session.folders, Some(&folder));
+        if !resolved.view_auto() && l.presentation.saved_view().is_empty() {
+            return false; // an inherited preset already wins
+        }
+        let view = resolved.view().unwrap_or_else(|| View::parse(&a.profile.view));
+        (resolved, view)
+    };
+    if view != View::Details && crate::compare_view::showing(app) {
+        crate::compare_view::clear(app);
+    }
+    if !target.still_current(app) {
+        return false;
+    }
+    if !nav::commit_presentation(app, resolved) {
+        return false;
+    }
+    if !target.still_current(app) {
+        return true;
+    }
+    show_view(app, view);
+    if !target.still_current(app) {
+        return true;
+    }
     refresh_row_density(app);
-    if suggestion.view == View::Details {
+    if !target.still_current(app) {
+        return true;
+    }
+    if view == View::Details {
         nav::apply_layout(app);
+    }
+    if !target.still_current(app) {
+        return true;
     }
     if !(*app).view.skeleton {
         list::set_groups(app, true);
     }
-    // Stores the empty view/density: any manual override this folder had
-    // is given up, by the user's explicit Auto choice.
-    nav::remember_folder(app);
-    // The density half of the suggestion moves rows even when the view
-    // itself was already the suggested one.
-    ui::layout(app);
-    ui::update_status(app);
+    if target.still_current(app) {
+        ui::layout(app);
+        ui::update_status(app);
+    }
     true
 }
 
@@ -1224,34 +1322,26 @@ unsafe fn set_control_view(app: *mut App) {
         };
         SendMessageW(list, LVM_SETVIEW, Some(WPARAM(lv as usize)), None);
     } else {
-        let dpi = GetDpiForWindow(a.hwnd) as i32;
-        let size = view.px() * dpi / 96;
+        let dpi = GetDpiForWindow(a.hwnd).max(1);
         if matches!(view, View::Tiles | View::Content) {
             set_tile_info(app, list);
             SendMessageW(list, LVM_SETVIEW, Some(WPARAM(LV_VIEW_TILE as usize)), None);
         } else {
-            // Distance between tile origins from the layout solver's grid: tile width
-            // capped at 1.45x its minimum, image plus two label lines vertically. The
-            // image size floors the tile minimum; an unlaid-out list (width 0) keeps
-            // the old fixed pitch until the next apply.
-            let tdpi = theme::text_dpi(dpi as u32) as i32;
+            // Initial apply and resize consume the identical icon-pitch solver.
             let mut rc = RECT::default();
             let _ = GetClientRect(list, &mut rc);
             let density = pane_density(app, (*app).active);
-            let min_tile =
-                view.px() + 2 * crate::layout::spacing(0, theme::font_em(), 0, density).card_pad_x;
-            let grid = crate::layout::grid(
-                rc.right * 96 / dpi,
-                theme::font_em(),
+            let (cx, cy) = crate::layout::icon_pitch(
+                rc.right - rc.left,
+                crate::layout::Metrics {
+                    dpi,
+                    font_em: theme::font_em(),
+                    line_px: theme::line(dpi),
+                },
+                theme::text_dpi(dpi),
+                view.px(),
                 density,
-                Some(min_tile),
             );
-            let cx = if rc.right > 0 {
-                (grid.tile_width + grid.tile_gap) * dpi / 96
-            } else {
-                size + 40 * tdpi / 96
-            };
-            let cy = size + 44 * tdpi / 96;
             SendMessageW(
                 list,
                 LVM_SETICONSPACING,

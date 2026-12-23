@@ -76,10 +76,20 @@ const FOLDERS_FORMAT: u32 = 2;
 const MAX_COLS: usize = 1000;
 /// Room for MAX_COLS `index:width` pairs and a long path.
 const MAX_LINE: usize = 16 * 1024;
+const MAX_SESSION_TABS: usize = 256;
+const MAX_SESSION_BYTES: usize = MAX_SESSION_TABS * 32_768 * 4;
+const MAX_FOLDERS_BYTES: usize = (MAX_FOLDERS + 1) * (MAX_LINE + 2);
 
 impl Session {
     /// Stores `fv` for the folder as the most recent, dropping the oldest past the cap.
     pub fn remember(&mut self, key: &str, fv: FolderView) {
+        if self
+            .folders
+            .first()
+            .is_some_and(|(k, current)| k.eq_ignore_ascii_case(key) && *current == fv)
+        {
+            return;
+        }
         let folders = Arc::make_mut(&mut self.folders);
         folders.retain(|(k, _)| !k.eq_ignore_ascii_case(key));
         folders.insert(0, (key.to_string(), fv));
@@ -88,12 +98,22 @@ impl Session {
     }
 
     /// Forgets the folders `drop` picks.
+    #[cfg(test)]
     pub fn forget(&mut self, drop: impl Fn(&str) -> bool) {
         let (gone, kept) = std::mem::take(Arc::make_mut(&mut self.folders))
             .into_iter()
             .partition(|(k, _)| drop(k));
         self.folders = Arc::new(kept);
         self.touched.extend(gone.into_iter().map(|(k, _): (String, FolderView)| k));
+    }
+
+    /// Adopt only the committed preference store, never the candidate's
+    /// tab/window restore context.
+    pub fn adopt_folders(&mut self, candidate: Session) {
+        self.folders = candidate.folders;
+        self.folders_extra = candidate.folders_extra;
+        self.touched = candidate.touched;
+        self.cleared = candidate.cleared;
     }
 
     /// Reset Folders: every folder and both defaults, here and, at the next write, in folders.txt.
@@ -286,7 +306,10 @@ pub fn parse(text: &str) -> Session {
             "format" => version = Some(v),
             "tab" => {
                 // Longer than any Windows path: Windows takes 12 s to refuse a damaged 40,000-character one.
-                if !v.is_empty() && v.encode_utf16().count() < 32_767 {
+                if s.tabs.len() < MAX_SESSION_TABS
+                    && !v.is_empty()
+                    && v.encode_utf16().count() < 32_767
+                {
                     s.tabs.push(v.to_string())
                 }
             }
@@ -419,9 +442,10 @@ pub fn path() -> PathBuf {
 
 pub fn load() -> Session {
     let mut s = load_from(&path());
-    let (folders, extra) = std::fs::read_to_string(folders_path())
-        .map(|t| parse_folders(&t))
-        .unwrap_or_default();
+    let (folders, extra) =
+        rexplorer_core::settings::read_limited(&folders_path(), MAX_FOLDERS_BYTES)
+            .map(|t| parse_folders(&t))
+            .unwrap_or_default();
     (s.folders, s.folders_extra) = (Arc::new(folders), extra);
     s
 }
@@ -432,55 +456,58 @@ pub fn save(s: &mut Session) {
         let _ = std::fs::create_dir_all(dir);
     }
     let _ = save_to(&p, s);
-    save_folders(s);
+    let _ = save_folders(s);
 }
 
 /// Writes folders.txt as read again now (other windows write it too) with this window's changes over it, and takes
 /// the result as this window's. Nothing changed, nothing written; a file that cannot be read is not written over.
-pub fn save_folders(s: &mut Session) {
-    save_folders_to(&folders_path(), s);
+pub fn save_folders(s: &mut Session) -> bool {
+    save_folders_to(&folders_path(), s)
 }
 
-fn save_folders_to(p: &Path, s: &mut Session) {
+fn save_folders_to(p: &Path, s: &mut Session) -> bool {
     if s.touched.is_empty() && !s.cleared {
-        return;
+        return true;
     }
-    let (disk, extra) = match std::fs::read_to_string(p) {
+    let Some(dir) = p.parent() else { return false };
+    let Ok(_transaction) = rexplorer_core::settings::transaction(dir) else {
+        return false;
+    };
+    let (disk, extra) = match rexplorer_core::settings::read_limited(p, MAX_FOLDERS_BYTES) {
         Ok(t) => {
             let (disk, extra) = parse_folders(&t);
             // Do not downgrade a future file. Before the first v2 write keep
             // the exact v1 bytes for explicit rollback to older binaries.
             if !extra.is_empty() {
-                return;
+                return false;
             }
             if !t.lines().any(|l| {
                 l.strip_prefix("format=").and_then(|v| v.parse::<u32>().ok())
                     == Some(FOLDERS_FORMAT)
             }) && !keep_folders_v1(p, t.as_bytes())
             {
-                return;
+                return false;
             }
             (disk, extra)
         }
-        // Damaged (not UTF-8): written over, as a start that cannot read it starts without it.
-        Err(e)
-            if matches!(
-                e.kind(),
-                std::io::ErrorKind::NotFound | std::io::ErrorKind::InvalidData
-            ) =>
-        {
-            Default::default()
-        }
-        Err(_) => return,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Default::default(),
+        Err(_) => return false,
     };
     let merged = merge_folders(disk, &s.folders, &s.touched, s.cleared);
     if let Some(dir) = p.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
-    if rexplorer_core::settings::write_atomic(p, format_folders(&merged, &extra)).is_ok() {
+    let text = format_folders(&merged, &extra);
+    if text.len() > MAX_FOLDERS_BYTES || text.lines().any(|line| line.len() > MAX_LINE) {
+        return false;
+    }
+    if rexplorer_core::settings::write_atomic(p, text).is_ok() {
         // A folder the file cannot hold stays this window's for the session, as before it was written.
         s.touched.retain(|k| !writable(k));
         (s.folders, s.folders_extra, s.cleared) = (Arc::new(merged), extra, false);
+        true
+    } else {
+        false
     }
 }
 
@@ -513,7 +540,8 @@ fn keep_folders_v1(path: &Path, bytes: &[u8]) -> bool {
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
                 let same = std::fs::symlink_metadata(&candidate)
                     .is_ok_and(|m| m.is_file() && !m.is_symlink())
-                    && std::fs::read(&candidate).is_ok_and(|held| held == bytes);
+                    && rexplorer_core::settings::read_limited(&candidate, MAX_FOLDERS_BYTES)
+                        .is_ok_and(|held| held.as_bytes() == bytes);
                 if same {
                     return true;
                 }
@@ -525,15 +553,55 @@ fn keep_folders_v1(path: &Path, bytes: &[u8]) -> bool {
     false
 }
 
+fn read_session(p: &Path) -> std::result::Result<String, rexplorer_core::settings::SettingsError> {
+    let text = rexplorer_core::settings::read_limited(p, MAX_SESSION_BYTES)?;
+    if text
+        .lines()
+        .filter(|line| line.starts_with("tab="))
+        .take(MAX_SESSION_TABS + 1)
+        .count()
+        > MAX_SESSION_TABS
+    {
+        return Err(rexplorer_core::settings::SettingsError::invalid_data(
+            p,
+            "session exceeds tab budget",
+        ));
+    }
+    Ok(text)
+}
+
 pub fn load_from(p: &Path) -> Session {
-    std::fs::read_to_string(p).map(|t| parse(&t)).unwrap_or_default()
+    read_session(p).map(|t| parse(&t)).unwrap_or_default()
 }
 
 pub fn save_to(
     p: &Path,
     s: &Session,
 ) -> std::result::Result<(), rexplorer_core::settings::SettingsError> {
-    rexplorer_core::settings::write_atomic(p, format(s))
+    use rexplorer_core::settings::{SettingsError, transaction};
+    let dir = p.parent().unwrap_or_else(|| Path::new("."));
+    let _transaction = transaction(dir)?;
+    // An unreadable/oversized/newer session is never overwritten with a
+    // default. A regular missing file allows a fresh session.
+    match read_session(p) {
+        Ok(text) if parse(&text).format > FORMAT => {
+            return Err(SettingsError::invalid_data(
+                p,
+                "session format is newer than this build",
+            ));
+        }
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
+    }
+    let text = format(s);
+    if s.tabs.len() > MAX_SESSION_TABS || text.len() > MAX_SESSION_BYTES || s.format > FORMAT {
+        return Err(SettingsError::invalid_data(
+            p,
+            "session exceeds save budget or has newer format",
+        ));
+    }
+    rexplorer_core::settings::write_atomic(p, text)
 }
 
 pub struct Debounce {

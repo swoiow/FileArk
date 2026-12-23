@@ -3,3 +3,5 @@
 
 pub(crate) mod state;
 pub(crate) mod viewbar;
+
+pub(crate) mod resolve;

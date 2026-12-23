@@ -8,7 +8,7 @@
 //! from the listing's point of view with `selection`), HN_ACTIVATE (double-click or Enter on `index`),
 //! HN_CONTEXT (right-click; `index` usize::MAX on the background), HN_KEYDOWN (a key the page does not handle
 //! itself; `index` is the virtual key), HN_RENAME (an in-place rename of `index` was committed; the new name is
-//! `rename_text`), HN_DRAG (the selection should be dragged; sent once the pointer moves past the system drag size
+//! `take_rename`), HN_DRAG (the selection should be dragged; sent once the pointer moves past the system drag size
 //! with the left button down on a selected entry).
 
 use std::collections::{HashMap, HashSet};
@@ -823,7 +823,8 @@ struct State {
     generation: Arc<AtomicU64>,
     edit: HWND,
     edit_entry: usize,
-    rename_text: String,
+    edit_target: Option<rexplorer_core::undo::RenameTarget>,
+    committed_rename: Option<(String, rexplorer_core::undo::RenameTarget)>,
     edit_brush: HBRUSH,
     acc: Option<access::Server>,
 }
@@ -930,7 +931,8 @@ pub fn create(parent: HWND, id: usize) -> Result<HWND> {
             generation: Arc::new(AtomicU64::new(0)),
             edit: HWND::default(),
             edit_entry: 0,
-            rename_text: String::new(),
+            edit_target: None,
+            committed_rename: None,
             edit_brush: HBRUSH::default(),
             acc: None,
         }));
@@ -1177,6 +1179,13 @@ pub fn begin_rename(hwnd: HWND, index: usize) -> bool {
         ensure_visible(hwnd, s, e);
         let r = name_rect(hwnd, s, e);
         let (name, key) = s.entry(e).map(|x| (x.name.clone(), x.key.clone())).unwrap_or_default();
+        let proof = match rexplorer_core::undo::RenameTarget::capture(&key) {
+            Ok(proof) => proof,
+            Err(e) => {
+                crate::message(hwnd, &e.message());
+                return false;
+            }
+        };
         let text = HSTRING::from(name.as_str());
         let style = WS_CHILD | WS_VISIBLE | WS_BORDER | WINDOW_STYLE(ES_AUTOHSCROLL as u32);
         let Ok(edit) = CreateWindowExW(
@@ -1197,6 +1206,7 @@ pub fn begin_rename(hwnd: HWND, index: usize) -> bool {
         };
         s.edit = edit;
         s.edit_entry = e;
+        s.edit_target = Some(proof);
         SendMessageW(
             edit,
             WM_SETFONT,
@@ -1247,8 +1257,8 @@ pub fn menu_point(hwnd: HWND) -> windows::Win32::Foundation::POINT {
     }
 }
 
-pub fn rename_text(hwnd: HWND) -> String {
-    unsafe { state(hwnd).map(|s| s.rename_text.clone()).unwrap_or_default() }
+pub fn take_rename(hwnd: HWND) -> Option<(String, rexplorer_core::undo::RenameTarget)> {
+    unsafe { state(hwnd)?.committed_rename.take() }
 }
 
 unsafe extern "system" fn edit_subclass(
@@ -1286,6 +1296,7 @@ unsafe fn end_edit(hwnd: HWND, s: &mut State, how: usize) {
         return;
     }
     let edit = std::mem::take(&mut s.edit);
+    let proof = s.edit_target.take();
     let len = GetWindowTextLengthW(edit);
     let mut buf = vec![0u16; len as usize + 1];
     let n = GetWindowTextW(edit, &mut buf) as usize;
@@ -1300,7 +1311,8 @@ unsafe fn end_edit(hwnd: HWND, s: &mut State, how: usize) {
     if how == 0 || text.trim().is_empty() || text == name {
         return;
     }
-    s.rename_text = text;
+    let Some(proof) = proof else { return };
+    s.committed_rename = Some((text, proof));
     notify(hwnd, HN_RENAME, index);
 }
 

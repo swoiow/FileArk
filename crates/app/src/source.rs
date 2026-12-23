@@ -1147,6 +1147,9 @@ pub(crate) unsafe fn start_search(app: *mut App, t: usize, needle: &str, push: b
     };
     tabs::set_title((*app).strip, t, &trf("tabs.search", &[("needle", &needle)]));
     tab.source = Some(Source::Search(s));
+    if push {
+        tab.transient_view = None;
+    }
     if t == (*app).active {
         nav::show(app, Show::Fresh(Vec::new()));
         SetTimer(Some((*app).hwnd), TIMER_SKELETON, 120, None);

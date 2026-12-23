@@ -57,6 +57,7 @@ pub(crate) struct Kept {
     pub listing: crate::source::SearchListing,
     pub top: i32,
     pub selected: Vec<String>,
+    pub view: Option<views::View>,
 }
 
 /// Search results a tab keeps for its history; older ones go back to their folder.
@@ -259,14 +260,12 @@ pub(crate) struct Listing {
     /// The shown columns in display order as (shell index, width in 96-DPI pixels, 0 = the shell's default); empty
     /// until the user changes them.
     pub layout: Vec<(u32, i32)>,
-    /// The view this folder was last left in (None: the last one chosen anywhere).
-    pub view: Option<views::View>,
-    /// The view came from composition auto-classification, not the user: it must
-    /// not be remembered as a folder override (sorting alone would lock it in).
-    pub view_auto: bool,
-    /// Effective density for this folder: folder override, else auto suggestion,
-    /// else None (shared preset). Resolved at load; panes consume it.
-    pub density: Option<crate::layout::Density>,
+    /// The logical presentation, distinct from any native adapter.
+    pub presentation: crate::presentation::resolve::Resolved,
+    /// Measured location defaults retained so an in-flight reload resolves
+    /// against the latest intent, without repeating Shell/registry calls.
+    kind: Option<FolderKind>,
+    built_in_view: Option<views::View>,
     /// Home and Quick Access: what the Home page shows, built with the listing.
     pub home: Option<home::Content>,
     /// A filesystem folder the file system refuses to read (listed empty): why (the status bar says it).
@@ -327,6 +326,8 @@ pub(crate) struct Tab {
     pub forget_view: bool,
     /// Explicit, tab-local workspace presentation. Never stored as a native View.
     pub column_browser: bool,
+    /// View choice on a non-folder source, never a profile or folder default.
+    pub transient_view: Option<views::View>,
     /// A passive-column promotion selects exactly once on its own load.
     pub(crate) column_pick: Option<(u64, Option<String>)>,
     /// The Column presentation remains non-interactive until this load is installed.
@@ -448,6 +449,7 @@ impl Tab {
                     listing: s,
                     top: self.top,
                     selected: std::mem::take(&mut self.selected),
+                    view: self.transient_view,
                 });
                 if self.kept.len() > KEPT {
                     self.kept.remove(0);
@@ -942,13 +944,16 @@ fn load(
         denied = why();
     }
     // A file system folder with no memory of its own takes its type's default ("Apply to Folders").
-    let pictures = ui::is_fs_path(&folder.parsing_name).then(pictures_roots);
+    let apartment_bound = sorts_on_ui_thread(&folder.parsing_name);
+    let pictures = (ui::is_fs_path(&folder.parsing_name) && !apartment_bound).then(pictures_roots);
     let kind = pictures
         .as_deref()
         .filter(|_| !is_downloads(&folder.parsing_name))
         .map(|roots| kind_of(&folder.parsing_name, roots));
     let find = |key: &str| saved.iter().find(|(k, _)| k.eq_ignore_ascii_case(key)).map(|(_, f)| f);
-    let fv = find(&folder.parsing_name).or_else(|| kind.and_then(|k| find(k.key())));
+    let explicit = find(&folder.parsing_name);
+    let shared = kind.and_then(|k| find(k.key()));
+    let fv = explicit.or(shared);
     let columns = match fv.filter(|f| !f.cols.is_empty()) {
         Some(f) => {
             let mut menu = folder.menu_columns();
@@ -977,7 +982,6 @@ fn load(
     // The title and Auto consume the same snapshot. Restrict it to actual
     // filesystem folders: virtual Shell namespaces have no file/folder
     // split, and libraries/ZIP folders' properties are apartment-bound.
-    let apartment_bound = sorts_on_ui_thread(&folder.parsing_name);
     let stats = if ui::is_fs_path(&folder.parsing_name) && !apartment_bound && denied.is_none() {
         ListingStats::measure(&items, superseded)
     } else {
@@ -986,28 +990,15 @@ fn load(
     if superseded() {
         return Err(LoadError::new(String::new(), E_ABORT.into()));
     }
-    // No remembered view and no place/pictures default: the folder's cached
-    // composition may suggest a view and density. A manual choice uses the
-    // same measurement later, without another pass over Shell items.
-    let mut view_auto = false;
-    let mut density = fv
-        .filter(|f| !f.density.is_empty())
-        .map(|f| crate::layout::Density::from_name(&f.density));
-    let view = fv
-        .filter(|f| !f.view.is_empty())
-        .map(|f| views::View::parse(&f.view))
-        .or_else(|| places::default_view(&folder.parsing_name))
-        .or_else(|| pictures.as_deref().and_then(|roots| default_view(&folder.parsing_name, roots)))
-        .or_else(|| {
-            let comp = stats.as_ref()?.shown.composition()?;
-            crate::auto_view::classify(comp).map(|s| {
-                view_auto = true;
-                if density.is_none() {
-                    density = Some(s.density);
-                }
-                s.view
-            })
-        });
+    let built_in_view = places::default_view(&folder.parsing_name).or_else(|| {
+        pictures.as_deref().and_then(|roots| default_view(&folder.parsing_name, roots))
+    });
+    let proposal = stats
+        .as_ref()
+        .and_then(|s| s.shown.composition())
+        .and_then(crate::auto_view::classify);
+    let presentation =
+        crate::presentation::resolve::Resolved::resolve(explicit, shared, proposal, built_in_view);
     let icons = vec![ICON_UNKNOWN; items.len()];
     let cells = vec![std::cell::OnceCell::new(); items.len()];
     let mut l = Listing {
@@ -1026,9 +1017,9 @@ fn load(
         held: Vec::new(),
         hide: Default::default(),
         layout: fv.map_or(Vec::new(), |f| f.cols.clone()),
-        view,
-        view_auto,
-        density,
+        presentation,
+        kind,
+        built_in_view,
         home: None,
         denied,
         id: LISTINGS.fetch_add(1, Ordering::Relaxed) + 1,
@@ -1129,14 +1120,7 @@ pub(crate) fn kind_of(path: &str, pictures: &[String]) -> FolderKind {
 /// The type of the active folder when "Apply to Folders" applies to it: a file system folder (not Home, a search or an
 /// archive).
 pub(crate) unsafe fn view_kind(app: *mut App) -> Option<FolderKind> {
-    match source(app) {
-        Some(Source::Shell(l))
-            if !is_home(l) && is_fs_folder(&l.folder) && !is_downloads(&l.folder.parsing_name) =>
-        {
-            Some(kind_of(&l.folder.parsing_name, &pictures_roots()))
-        }
-        _ => None,
-    }
+    listing(app).filter(|l| !is_home(l)).and_then(|l| l.kind)
 }
 
 /// A folder of the file system: a path, and not a file the shell opens as a folder (a ZIP's path is a file's).
@@ -1453,6 +1437,7 @@ pub(crate) unsafe fn on_enum_done(app: *mut App, done: Box<EnumDone>) {
     if active && !refresh {
         save_view_state(app);
     }
+    let saved = (*app).session.folders.clone();
     let tab = &mut (&mut (*app).tabs)[t];
     let old = tab.source.take();
     let forget = std::mem::take(&mut tab.forget_view);
@@ -1491,7 +1476,6 @@ pub(crate) unsafe fn on_enum_done(app: *mut App, done: Box<EnumDone>) {
                     carry = Some((
                         old.columns.clone(),
                         old.layout.clone(),
-                        old.view,
                         old.filters.clone(),
                         old.folded.clone(),
                         old.hide.clone(),
@@ -1537,12 +1521,13 @@ pub(crate) unsafe fn on_enum_done(app: *mut App, done: Box<EnumDone>) {
 
     if let Source::Shell(l) = &mut src {
         // A reload keeps the header, so the listing keeps the columns it shows (a column toggled while it ran), their
-        // layout and the view.
+        // layout. Presentation is resolved as a pair from the newly loaded
+        // composition and current preference scopes, never carried piecemeal.
         let mut regroup = false;
         let mut filtered = false;
-        if let Some((columns, layout, view, filters, folded, hide)) = carry {
+        if let Some((columns, layout, filters, folded, hide)) = carry {
             regroup = columns.iter().map(|c| c.index).ne(l.columns.iter().map(|c| c.index));
-            (l.columns, l.layout, l.view) = (columns, layout, view);
+            (l.columns, l.layout) = (columns, layout);
             // The filters and the folded groups are the tab's, like its sort: a reload keeps them. So does a compare's
             // hold, until the compare that the reload starts lands.
             filtered = !filters.is_empty() || !hide.is_empty();
@@ -1560,11 +1545,17 @@ pub(crate) unsafe fn on_enum_done(app: *mut App, done: Box<EnumDone>) {
         if filtered {
             apply_filters(l);
         }
+        // The load worker captured an older preference snapshot. Resolve
+        // both dimensions against the current scopes and the new composition.
+        l.resolve_presentation(&saved);
         // What each row showed before a reload, for the worker's placeholders: every icon is looked up again, so
         // an overlay or a renamed file's icon follows, and a row whose icon is unchanged is not drawn twice.
         if active && let Some(r) = &mut (*app).views.row_icons {
             r.seen = icons;
         }
+    }
+    if !refresh {
+        tab.transient_view = None;
     }
     let shell = matches!(src, Source::Shell(_));
     tab.name = src.parsing_name();
@@ -1669,6 +1660,23 @@ unsafe fn show_source(app: *mut App, mode: Show) {
     list::set_groups(app, false);
     let hwnd = (*app).hwnd;
     let list = (*app).list;
+    let non_folder_view = {
+        let a = &mut *app;
+        let tab = &mut a.tabs[a.active];
+        match &mut tab.source {
+            Some(Source::Shell(l)) => {
+                l.resolve_presentation(&a.session.folders);
+                None
+            }
+            Some(_) => {
+                Some(tab.transient_view.unwrap_or_else(|| views::View::parse(&a.profile.view)))
+            }
+            None => None,
+        }
+    };
+    if let Some(view) = non_folder_view {
+        views::show_view(app, view);
+    }
     let tab = cur(app);
     // A completed unsupported navigation leaves the workspace mode. A load
     // still in flight keeps the request until its destination is known.
@@ -1684,7 +1692,7 @@ unsafe fn show_source(app: *mut App, mode: Show) {
             source::leave_browser(app);
         }
         if (*app).views.column_adapter && !crate::column_browser::enabled(app) {
-            views::show_view(app, views::View::parse(&(*app).session.view));
+            views::show_view(app, views::View::parse(&(*app).profile.view));
         }
         views::reconcile_images(app);
         views::reset(app, 0);
@@ -1704,18 +1712,20 @@ unsafe fn show_source(app: *mut App, mode: Show) {
     }
     crate::own_cols::shown(app);
     let restore_native = (*app).views.column_adapter && !crate::column_browser::enabled(app);
-    if (left_columns || restore_native) && !matches!(src, Source::Shell(l) if !is_home(l)) {
-        views::show_view(app, views::View::parse(&(*app).session.view));
+    if (left_columns || restore_native) && matches!(src, Source::Shell(l) if is_home(l)) {
+        views::show_view(app, views::View::parse(&(*app).profile.view));
     }
     if let Source::Shell(l) = src {
-        // A folder opens in the view it was left in; one with no memory in the last view chosen anywhere.
+        // The folder's resolved view wins; only its default falls back to the profile.
         // A compare shows in Details (R5): its column is what a screen reader reads.
         if crate::compare_view::showing(app) {
             views::show_view(app, views::View::Details);
         } else if !is_home(l) {
             views::show_view(
                 app,
-                l.view.unwrap_or_else(|| views::View::parse(&(*app).session.view)),
+                l.presentation
+                    .view()
+                    .unwrap_or_else(|| views::View::parse(&(*app).profile.view)),
             );
         }
         // By type, nothing read from disk: the first item may be a slow file.
@@ -2011,7 +2021,11 @@ pub(crate) unsafe fn on_home_notify(app: *mut App, nm: &home::NmHome) {
             Some(home::menu_point((*app).home)),
         ),
         home::HN_KEYDOWN => list::on_key(app, VIRTUAL_KEY(nm.index as u16)),
-        home::HN_RENAME => list::rename_item(app, nm.index, &home::rename_text((*app).home), false),
+        home::HN_RENAME => {
+            if let Some((name, proof)) = home::take_rename((*app).home) {
+                list::rename_item(app, nm.index, &name, false, &proof);
+            }
+        }
         home::HN_DRAG => list::begin_drag(app),
         home::HN_FILTER => cur(app).home_filter = home::filter((*app).home),
         _ => {}
@@ -2302,6 +2316,30 @@ pub(crate) fn group_header(label: &str, first: usize, next: usize) -> String {
 }
 
 impl Listing {
+    pub(crate) fn resolve_presentation(&mut self, saved: &[(String, session::FolderView)]) {
+        let explicit = saved
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(&self.folder.parsing_name))
+            .map(|(_, f)| f);
+        self.presentation = self.presentation_for(saved, explicit);
+    }
+
+    pub(crate) fn presentation_for(
+        &self,
+        saved: &[(String, session::FolderView)],
+        explicit: Option<&session::FolderView>,
+    ) -> crate::presentation::resolve::Resolved {
+        let shared = self.kind.and_then(|kind| {
+            saved.iter().find(|(k, _)| k.eq_ignore_ascii_case(kind.key())).map(|(_, f)| f)
+        });
+        crate::presentation::resolve::Resolved::resolve(
+            explicit,
+            shared,
+            self.composition().and_then(crate::auto_view::classify),
+            self.built_in_view,
+        )
+    }
+
     /// The header's visible counts, O(1), with no calls into the Shell.
     pub(crate) fn title_counts(&self) -> Option<(u64, u64)> {
         self.stats.as_ref()?.shown.counts()
@@ -2450,61 +2488,97 @@ pub(crate) fn filterable(l: &Listing) -> bool {
     !is_home(l)
 }
 
-/// The mode's native Details is a presentation adapter, never a folder
-/// override. A missing logical choice and an auto proposal stay missing.
-fn remembered_view(
-    column: bool,
-    auto: bool,
-    logical: Option<views::View>,
-    rendered: views::View,
-    compare: bool,
-    fallback: views::View,
-) -> String {
-    if auto {
-        return String::new();
-    }
-    let view = if column {
-        logical
-    } else if compare {
-        Some(logical.unwrap_or(fallback))
+fn folder_record(
+    l: &Listing,
+    presentation: crate::presentation::resolve::Resolved,
+    previous: Option<&session::FolderView>,
+) -> session::FolderView {
+    // Compare's extra column, its sort/group and native Details adapter are transient.
+    let compare = crate::own_cols::Own::Compare.index();
+    let sort = if l.sort_col == compare {
+        previous.map(|f| f.sort).filter(|s| s.0 != compare).unwrap_or((0, false))
     } else {
-        Some(rendered)
+        (l.sort_col, l.sort_desc)
     };
-    view.map_or(String::new(), |v| v.name().to_string())
+    let group = if l.group == Some(compare) {
+        previous.and_then(|f| f.group).filter(|&g| g != compare)
+    } else {
+        l.group
+    };
+    session::FolderView {
+        view: presentation.saved_view(),
+        sort,
+        group,
+        cols: l.layout.iter().copied().filter(|c| c.0 != compare).collect(),
+        density: presentation.saved_density(),
+    }
 }
 
-/// Remembers the active folder's view, sort, grouping and columns (on disk, a moment later).
+/// Remembers the active folder's sort/group/columns without promoting
+/// inherited/automatic view or density to explicit folder values.
 pub(crate) unsafe fn remember_folder(app: *mut App) {
-    let Some(l) = listing(app) else { return };
-    if is_home(l) || cur(app).loading.is_some() {
-        return;
-    }
-    // A compare shows its column and Details for a while: the folder keeps its own.
-    let compare = crate::own_cols::Own::Compare.index();
-    let cols = l.layout.iter().copied().filter(|c| c.0 != compare).collect();
-    let fv = session::FolderView {
-        // An auto-classified view is a proposal, not an override: store empty
-        // so the next open re-classifies instead of locking today's guess in.
-        view: remembered_view(
-            crate::column_browser::enabled(app),
-            l.view_auto,
-            l.view,
-            (*app).views.view,
-            crate::compare_view::showing(app),
-            views::View::parse(&(*app).session.view),
-        ),
-        sort: (l.sort_col, l.sort_desc),
-        group: l.group,
-        cols,
-        // Preserve an explicit density override; an auto suggestion stays a proposal.
-        density: if l.view_auto {
-            String::new()
-        } else {
-            l.density.map_or(String::new(), |d| d.name().to_string())
-        },
+    let (key, record) = {
+        let a = &*app;
+        let Some(tab) = a.tabs.get(a.active) else {
+            return;
+        };
+        let Some(Source::Shell(l)) = &tab.source else {
+            return;
+        };
+        if is_home(l) || tab.loading.is_some() || tab.column_browser {
+            return;
+        }
+        let previous = a
+            .session
+            .folders
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(&l.folder.parsing_name))
+            .map(|(_, f)| f);
+        (
+            l.folder.parsing_name.clone(),
+            folder_record(l, l.presentation, previous),
+        )
     };
-    (*app).session.remember(&l.folder.parsing_name, fv);
+    (*app).session.remember(&key, record);
     session_changed(app);
+}
+
+/// An explicit presentation command first commits the existing folder
+/// store, then changes the live listing. No modal/native UI calls within
+/// the transaction. Failure leaves the prior logical choice in force.
+pub(crate) unsafe fn commit_presentation(
+    app: *mut App,
+    presentation: crate::presentation::resolve::Resolved,
+) -> bool {
+    let (key, record) = {
+        let Some(l) = listing(app) else { return false };
+        if is_home(l) || crate::column_browser::requested(app) {
+            return false;
+        }
+        let previous = (*app)
+            .session
+            .folders
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(&l.folder.parsing_name))
+            .map(|(_, f)| f);
+        (
+            l.folder.parsing_name.clone(),
+            folder_record(l, presentation, previous),
+        )
+    };
+    let mut candidate = (*app).session.clone();
+    candidate.remember(&key, record);
+    if !session::save_folders(&mut candidate)
+        || candidate.touched.iter().any(|k| k.eq_ignore_ascii_case(&key))
+    {
+        message((*app).hwnd, tr("fo.folders_save_failed"));
+        return false;
+    }
+    (*app).session.adopt_folders(candidate);
+    if let Some(Source::Shell(l)) = &mut cur(app).source {
+        l.presentation = presentation;
+    }
+    true
 }
 
 /// A header change not yet read (TIMER_COLUMNS pending) is read now, while the list still shows the folder it was
@@ -2836,7 +2910,7 @@ pub(crate) unsafe fn refresh(app: *mut App) {
     // A reload would end a rename in progress (a new item's, right after its creation): wait for it, unless its item
     // is gone from the disk (deleted or renamed elsewhere): that edit ends unsaved (on_end_edit drops it too).
     if SendMessageW((*app).list, LVM_GETEDITCONTROL, None, None).0 != 0 {
-        if (*app).renaming.as_ref().map(|r| r.item.as_str()).is_some_and(|p| {
+        if (*app).renaming.as_ref().map(|r| r.path()).is_some_and(|p| {
             ui::is_fs_path(p)
                 && std::fs::symlink_metadata(p)
                     .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
@@ -3054,6 +3128,7 @@ unsafe fn restore_search(app: *mut App, kept: Kept, back: bool) {
         listing,
         top,
         selected,
+        view,
     } = kept;
     let title = listing.title();
     tab.crumbs = listing.root_crumbs.clone();
@@ -3064,6 +3139,7 @@ unsafe fn restore_search(app: *mut App, kept: Kept, back: bool) {
     });
     tab.name = listing.root_parsing.clone();
     tab.source = Some(Source::Search(listing));
+    tab.transient_view = view;
     tabs::set_title((*app).strip, t, &title);
     show(
         app,
@@ -3310,6 +3386,7 @@ pub(crate) unsafe fn new_tab_no_reuse(
         deleted: None,
         forget_view: false,
         column_browser: false,
+        transient_view: None,
         column_pick: None,
         column_transition: None,
     });
@@ -3935,6 +4012,14 @@ pub(crate) unsafe fn save_session(app: *mut App) {
         a.session.split_ratio = d.ratio;
     }
     a.session.tabs = named.iter().map(|(_, t)| t.name.clone()).collect();
+    if let Some(tab) = a.tabs.get(a.active) {
+        let logical = match &tab.source {
+            Some(Source::Shell(l)) => l.presentation.view(),
+            _ => tab.transient_view,
+        };
+        a.session.view =
+            logical.unwrap_or_else(|| views::View::parse(&a.profile.view)).name().into();
+    }
     session::save(&mut a.session);
 }
 

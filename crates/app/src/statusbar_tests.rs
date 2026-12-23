@@ -2,6 +2,12 @@ use windows::core::PCWSTR;
 
 use super::*;
 
+// A test surface with a specified physical band, not a made-up runtime client.
+fn height(dpi: u32) -> i32 {
+    let s = crate::layout::spacing(800, 13.0, 18, crate::layout::Density::Balanced);
+    crate::layout::chrome(600, 13.0, &s).status * dpi as i32 / 96
+}
+
 fn pump() {
     unsafe {
         let mut m = MSG::default();

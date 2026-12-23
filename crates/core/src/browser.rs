@@ -100,6 +100,11 @@ impl EmbeddedBrowser {
             .unwrap_or_default()
     }
 
+    /// A strong reference for native projection outside a borrow of app state.
+    pub fn layout_target(&self) -> IExplorerBrowser {
+        self.browser.clone()
+    }
+
     /// Moves the view inside its parent.
     pub fn set_rect(&self, rect: RECT) -> Result<()> {
         unsafe { self.browser.SetRect(None, rect) }

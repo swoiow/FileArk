@@ -220,6 +220,9 @@ pub(crate) unsafe fn start(app: *mut App, push: bool) {
     tab.crumbs = v.trail();
     tabs::set_title((*app).strip, t, &v.title());
     tab.source = Some(Source::Usage(v));
+    if push {
+        tab.transient_view = None;
+    }
     nav::show(app, Show::Fresh(Vec::new()));
     let _ = SetFocus(Some((*app).usage));
     nav::session_changed(app);

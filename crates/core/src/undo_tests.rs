@@ -1,3 +1,5 @@
+use windows::Win32::Foundation::{ERROR_FILENAME_EXCED_RANGE, ERROR_INVALID_NAME};
+
 use super::*;
 use crate::com::ComInit;
 
@@ -678,7 +680,7 @@ fn a_folder_and_its_file_renamed_together_undo_and_redo_as_one() {
             names_lower(dir).into_iter().map(|(_, l)| l).collect()
         });
         let plan: Vec<(String, String)> = items.iter().map(|(p, _)| p.clone()).zip(names).collect();
-        let r = rename_batch(HWND::default(), &plan, true);
+        let r = rename_batch(HWND::default(), &test_plan(&plan), true);
         let renamed = tree(&d);
         let want = if folder_first {
             ["p (1)\\", "p (1)\\p (3).txt=n1x.txt", "p (2).txt=n1y.txt"]
@@ -720,7 +722,7 @@ fn undo_of_many_renames_leaves_a_taken_name_and_a_swapped_item() {
         .map(|(p, _)| p.clone())
         .zip(rename_names(&items, "r", |_| HashSet::new()))
         .collect();
-    let r = rename_batch(HWND::default(), &plan, true);
+    let r = rename_batch(HWND::default(), &test_plan(&plan), true);
     assert_eq!(r.ops.len(), 40, "{:?}", r.why);
     let renamed = tree(&d);
     // Meanwhile another file takes f05.txt's old name, and f12.txt (now "r (13).txt") is replaced by another file.
@@ -765,7 +767,7 @@ fn a_batch_undo_never_renames_an_item_swapped_while_the_shell_runs() {
         .map(|(i, n)| (p(&d, n), format!("r ({}).txt", i + 1)))
         .collect();
     let mut log = Log::default();
-    log.record_all(rename_batch(HWND::default(), &plan, true).ops);
+    log.record_all(rename_batch(HWND::default(), &test_plan(&plan), true).ops);
     swap_before_perform(&p(&d, "r (4).txt"));
     let undo = ctrl_z(&mut log, false);
     // The shell cancels what follows a refused item in the same operation: that waits for the next Ctrl+Z.
@@ -805,7 +807,7 @@ fn rename_steps_swaps_cycles_and_chains_and_one_undo_puts_all_back() {
     .iter()
     .map(|(f, t)| (p(&d, f), s(t)))
     .collect();
-    let r = rename_steps(HWND::default(), &plan, true);
+    let r = rename_steps(HWND::default(), &test_plan(&plan), true);
     let renamed = tree(&d);
     assert_eq!(
         renamed,
@@ -858,15 +860,16 @@ fn rename_steps_stopped_halfway_leaves_temporary_names_that_one_undo_puts_back()
     }
     let base = tree(&d);
     // A cycle whose last file is held open without sharing: the shell cannot rename it.
+    let plan: Vec<(String, String)> = [("a.txt", "b.txt"), ("b.txt", "c.txt"), ("c.txt", "a.txt")]
+        .iter()
+        .map(|(f, t)| (p(&d, f), s(t)))
+        .collect();
+    let plan = test_plan(&plan);
     let held = std::fs::OpenOptions::new()
         .read(true)
         .share_mode(0)
         .open(d.join("c.txt"))
         .unwrap();
-    let plan: Vec<(String, String)> = [("a.txt", "b.txt"), ("b.txt", "c.txt"), ("c.txt", "a.txt")]
-        .iter()
-        .map(|(f, t)| (p(&d, f), s(t)))
-        .collect();
     let r = rename_steps(HWND::default(), &plan, true);
     drop(held);
     assert!(r.done.len() < 3, "{r:?}");
@@ -894,7 +897,7 @@ fn rename_batch_says_why_a_name_is_too_long_and_renames_in_a_deep_folder() {
         (p(&d, "a.txt"), format!("{long} (1).txt")),
         (p(&d, "b.txt"), format!("{long} (2).txt")),
     ];
-    let r = rename_batch(HWND::default(), &plan, true);
+    let r = rename_batch(HWND::default(), &test_plan(&plan), true);
     assert_eq!(
         r.why.as_ref().map(|e| e.code()),
         Some(ERROR_FILENAME_EXCED_RANGE.to_hresult()),
@@ -903,7 +906,7 @@ fn rename_batch_says_why_a_name_is_too_long_and_renames_in_a_deep_folder() {
     assert!(r.done.is_empty() && r.ops.is_empty(), "{r:?}");
     let r = rename_batch(
         HWND::default(),
-        &[(p(&d, "a.txt"), s("con.x (1).txt")), (p(&d, "b.txt"), s("con.x (2).txt"))],
+        &test_plan(&[(p(&d, "a.txt"), s("con.x (1).txt")), (p(&d, "b.txt"), s("con.x (2).txt"))]),
         true,
     );
     assert_eq!(
@@ -925,7 +928,7 @@ fn rename_batch_says_why_a_name_is_too_long_and_renames_in_a_deep_folder() {
     assert!(old_s.len() > 260);
     let r = rename_batch(
         HWND::default(),
-        &[(old_s.clone(), s("renamed (1).txt"))],
+        &test_plan(&[(old_s.clone(), s("renamed (1).txt"))]),
         true,
     );
     assert!(r.why.is_none(), "{r:?}");
@@ -1898,4 +1901,191 @@ fn an_in_place_replace_past_max_path_is_not_undos() {
         "Undo owns the newer file, which it could only delete: {ops:?}"
     );
     assert_eq!((report.copied, report.replaced), (0, 1), "{report:?}");
+}
+
+#[test]
+fn forward_rename_refuses_same_name_replacement_captured_before_edit() {
+    let (_fx, d) = long_fixture("forward-swap");
+    let a = p(&d, "a.txt");
+    std::fs::write(&a, "original").unwrap();
+    let proof = RenameTarget::capture(&a).unwrap();
+    std::fs::rename(&a, d.join("moved-away.txt")).unwrap();
+    std::fs::write(&a, "replacement").unwrap();
+    assert!(rename_exact(&proof, "new.txt").is_err());
+    assert_eq!(std::fs::read_to_string(&a).unwrap(), "replacement");
+    assert_eq!(
+        std::fs::read_to_string(d.join("moved-away.txt")).unwrap(),
+        "original"
+    );
+    assert!(!d.join("new.txt").exists());
+}
+
+#[test]
+fn forward_batch_revalidates_after_preview_and_never_overwrites() {
+    let (_fx, d) = long_fixture("forward-batch");
+    for n in ["a.txt", "b.txt", "occupied.txt"] {
+        std::fs::write(d.join(n), n).unwrap();
+    }
+    let plan = test_plan(&[(p(&d, "a.txt"), s("occupied.txt")), (p(&d, "b.txt"), s("new.txt"))]);
+    swap_before_perform(&p(&d, "b.txt"));
+    let r = rename_batch(HWND::default(), &plan, true);
+    assert!(r.why.is_some(), "{r:?}");
+    assert_eq!(r.done, [(p(&d, "a.txt"), p(&d, "occupied (2).txt"))]);
+    assert_eq!(
+        std::fs::read_to_string(d.join("occupied.txt")).unwrap(),
+        "occupied.txt"
+    );
+    assert_eq!(
+        std::fs::read_to_string(d.join("occupied (2).txt")).unwrap(),
+        "a.txt"
+    );
+    assert_eq!(std::fs::read_to_string(d.join("b.txt")).unwrap(), "theirs");
+    assert!(!d.join("new.txt").exists());
+    let back = reverse_with(HWND::default(), r.ops, true);
+    assert_eq!(back.len(), 1);
+    assert_eq!(std::fs::read_to_string(d.join("a.txt")).unwrap(), "a.txt");
+}
+
+#[test]
+fn second_cycle_phase_keeps_original_proof_for_temporary_name() {
+    let (_fx, d) = long_fixture("cycle-swap");
+    for n in ["a.txt", "b.txt"] {
+        std::fs::write(d.join(n), n).unwrap();
+    }
+    let plan = test_plan(&[(p(&d, "a.txt"), s("b.txt")), (p(&d, "b.txt"), s("a.txt"))]);
+    let temp = p(&d, "~rexplorer-rename-1.tmp");
+    let stolen = d.join("moved-away.txt");
+    // Between the two phases, another process swaps the first temporary
+    // path. The second phase must not recapture the replacement's identity.
+    BEFORE_PERFORM.with(|b| {
+        *b.borrow_mut() = Some(Box::new(move || {
+            BEFORE_PERFORM.with(|b| {
+                *b.borrow_mut() = Some(Box::new(move || {
+                    std::fs::rename(&temp, &stolen).unwrap();
+                    std::fs::write(&temp, "replacement").unwrap();
+                }))
+            })
+        }))
+    });
+    let r = rename_steps(HWND::default(), &plan, true);
+    assert!(r.why.is_some(), "{r:?}");
+    assert_eq!(
+        std::fs::read_to_string(d.join("~rexplorer-rename-1.tmp")).unwrap(),
+        "replacement"
+    );
+    assert_eq!(
+        std::fs::read_to_string(d.join("moved-away.txt")).unwrap(),
+        "a.txt"
+    );
+    assert!(!d.join("a.txt").exists() && !d.join("b.txt").exists());
+    reverse_with(HWND::default(), r.ops, true);
+    assert_eq!(std::fs::read_to_string(d.join("b.txt")).unwrap(), "b.txt");
+    assert_eq!(
+        std::fs::read_to_string(d.join("~rexplorer-rename-1.tmp")).unwrap(),
+        "replacement"
+    );
+}
+
+#[test]
+fn single_case_only_change_and_undo_preserve_the_same_identity() {
+    let (_fx, d) = long_fixture("case-only");
+    let a = p(&d, "name.txt");
+    std::fs::write(&a, "original").unwrap();
+    let id = id_of(&a).unwrap();
+    let proof = RenameTarget::capture(&a).unwrap();
+    let op = rename_exact(&proof, "NAME.txt").unwrap();
+    assert_eq!(tree(&d), ["NAME.txt=original"]);
+    assert_eq!(id_of(&p(&d, "NAME.txt")), Some(id));
+    let back = reverse_with(HWND::default(), vec![op], true);
+    assert_eq!(back.len(), 1);
+    assert_eq!(tree(&d), ["name.txt=original"]);
+    assert_eq!(id_of(&a), Some(id));
+}
+
+// env: requires a volume that supports per-directory case sensitivity and a
+// user allowed to enable it on their own empty temporary test directory.
+#[test]
+fn case_sensitive_two_distinct_names_swap_and_undo_if_supported() {
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::AsRawHandle;
+
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::Storage::FileSystem::{
+        FILE_CASE_SENSITIVE_INFO,
+        FILE_FLAG_BACKUP_SEMANTICS,
+        FILE_WRITE_ATTRIBUTES,
+        FileCaseSensitiveInfo,
+        SetFileInformationByHandle,
+    };
+    let (_fx, d) = long_fixture("case-sensitive");
+    let Ok(dir) = std::fs::OpenOptions::new()
+        .access_mode(FILE_WRITE_ATTRIBUTES.0)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0)
+        .open(&d)
+    else {
+        return;
+    };
+    let info = FILE_CASE_SENSITIVE_INFO { Flags: 1 };
+    let enabled = unsafe {
+        SetFileInformationByHandle(
+            HANDLE(dir.as_raw_handle()),
+            FileCaseSensitiveInfo,
+            (&info as *const FILE_CASE_SENSITIVE_INFO).cast(),
+            size_of::<FILE_CASE_SENSITIVE_INFO>() as u32,
+        )
+    };
+    drop(dir);
+    if enabled.is_err() {
+        return;
+    }
+    std::fs::write(d.join("A.txt"), "upper").unwrap();
+    let b = d.join("a.txt");
+    let Ok(file) = std::fs::OpenOptions::new().write(true).create_new(true).open(&b) else {
+        return;
+    };
+    use std::io::Write;
+    (&file).write_all(b"lower").unwrap();
+    drop(file);
+    let plan = test_plan(&[(p(&d, "A.txt"), s("a.txt")), (p(&d, "a.txt"), s("A.txt"))]);
+    let r = rename_steps(HWND::default(), &plan, true);
+    assert!(r.why.is_none(), "{r:?}");
+    assert_eq!(std::fs::read_to_string(d.join("A.txt")).unwrap(), "lower");
+    assert_eq!(std::fs::read_to_string(d.join("a.txt")).unwrap(), "upper");
+    let back = reverse_with(HWND::default(), r.ops, true);
+    assert_eq!(back.len(), 4);
+    assert_eq!(std::fs::read_to_string(d.join("A.txt")).unwrap(), "upper");
+    assert_eq!(std::fs::read_to_string(d.join("a.txt")).unwrap(), "lower");
+}
+
+/// env: run separately on a real Windows local volume in release mode.
+/// This measures actual proof capture, commit and undo; no wall-clock budget
+/// is a correctness assertion because disk and endpoint scanning dominate.
+#[test]
+#[ignore = "native 1k/10k rename commit and undo benchmark"]
+fn verified_rename_commit_and_undo_benchmark() {
+    for count in [1_000, 10_000] {
+        let (_fx, d) = long_fixture(&format!("native-rename-{count}"));
+        let plan: Vec<_> = (0..count)
+            .map(|i| {
+                let f = p(&d, &format!("f{i}.txt"));
+                std::fs::write(&f, i.to_string()).unwrap();
+                (f, format!("g{i}.txt"))
+            })
+            .collect();
+        let t = std::time::Instant::now();
+        let verified = test_plan(&plan);
+        let capture = t.elapsed();
+        let t = std::time::Instant::now();
+        let r = rename_batch(HWND::default(), &verified, true);
+        let commit = t.elapsed();
+        assert!(r.why.is_none() && r.done.len() == count, "{:?}", r.why);
+        let t = std::time::Instant::now();
+        let restored = reverse_with(HWND::default(), r.ops, true);
+        let undo = t.elapsed();
+        assert_eq!(restored.len(), count);
+        for (i, (path, _)) in plan.iter().enumerate() {
+            assert_eq!(std::fs::read_to_string(path).unwrap(), i.to_string());
+        }
+        eprintln!("count={count} capture={capture:?} commit={commit:?} undo={undo:?}");
+    }
 }

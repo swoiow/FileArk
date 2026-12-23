@@ -359,7 +359,7 @@ unsafe fn remove_column(app: *mut App) {
     if let Some(l) = nav::listing(app).filter(|l| !nav::is_home(l)) {
         views::show_view(
             app,
-            l.view.unwrap_or_else(|| View::parse(&(*app).session.view)),
+            l.presentation.view().unwrap_or_else(|| View::parse(&(*app).profile.view)),
         );
     }
     columns_again(app);
