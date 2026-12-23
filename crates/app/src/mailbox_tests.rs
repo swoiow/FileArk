@@ -110,3 +110,90 @@ fn retiring_one_generation_keeps_the_others_waiting() {
         let _ = DestroyWindow(h);
     }
 }
+
+#[test]
+fn forgotten_payload_releases_its_owned_resource() {
+    struct Payload(std::sync::Arc<std::sync::atomic::AtomicUsize>);
+    impl Drop for Payload {
+        fn drop(&mut self) {
+            assert!(
+                Q.0.try_lock().is_ok(),
+                "destructor must not hold mailbox lock"
+            );
+            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+    static Q: Mailbox<Payload> = Mailbox::new();
+    let drops = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    unsafe {
+        let h = window();
+        assert!(Q.post(h.0 as isize, WM_APP + 5, Payload(drops.clone())).is_ok());
+        Q.forget(h);
+        assert_eq!(drops.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert!(Q.take(h).is_none());
+        let _ = DestroyWindow(h);
+    }
+}
+
+#[test]
+fn streaming_mailbox_waits_for_space_and_cancel_retires_waiter() {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    static Q: Mailbox<u32> = Mailbox::new();
+    unsafe {
+        let h = window();
+        let hwnd = h.0 as isize;
+        assert_eq!(Q.post(hwnd, WM_APP + 6, 1), Ok(()));
+        let (waiting, observed) = std::sync::mpsc::channel();
+        let noticed = AtomicUsize::new(0);
+        std::thread::scope(|scope| {
+            let producer = scope.spawn(|| {
+                Q.post_bounded(
+                    hwnd,
+                    WM_APP + 6,
+                    2,
+                    || {
+                        if noticed.fetch_add(1, Ordering::Relaxed) == 1 {
+                            let _ = waiting.send(());
+                        }
+                        true
+                    },
+                    1,
+                )
+            });
+            let observed = observed.recv_timeout(Duration::from_secs(2));
+            let first = Q.take(h);
+            let result = producer.join().unwrap();
+            observed.unwrap();
+            assert_eq!(first, Some(1));
+            assert_eq!(result, Ok(()));
+        });
+        let (waiting, observed) = std::sync::mpsc::channel();
+        let noticed = AtomicUsize::new(0);
+        let cancelled = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            let producer = scope.spawn(|| {
+                Q.post_bounded(
+                    hwnd,
+                    WM_APP + 6,
+                    3,
+                    || {
+                        if noticed.fetch_add(1, Ordering::Relaxed) == 1 {
+                            let _ = waiting.send(());
+                        }
+                        !cancelled.load(Ordering::Relaxed)
+                    },
+                    1,
+                )
+            });
+            let observed = observed.recv_timeout(Duration::from_secs(2));
+            cancelled.store(true, Ordering::Relaxed);
+            Q.1.notify_all();
+            let result = producer.join().unwrap();
+            observed.unwrap();
+            assert_eq!(result, Err(3));
+        });
+        assert_eq!(Q.take(h), Some(2));
+        assert_eq!(Q.take(h), None);
+        let _ = DestroyWindow(h);
+    }
+}

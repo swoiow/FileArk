@@ -1399,3 +1399,34 @@ fn a_finishing_column_load_cannot_clear_a_newer_transition() {
     assert_eq!(transition, None);
     assert!(!finish_column_transition(&mut transition, 12));
 }
+
+#[test]
+fn navigation_snapshot_rebinds_after_worker_apartment_exits() {
+    let dir = std::env::temp_dir().join(format!("rexplorer-nav-wire-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("hello.txt"), b"hello").unwrap();
+    let name = dir.to_string_lossy().into_owned();
+    let wire = std::thread::spawn(move || {
+        let com = ComInit::mta();
+        assert!(com.ok());
+        let loaded = load(Target::Name(name), (true, true), None, &[], &|| false)
+            .ok()
+            .expect("worker load");
+        WireLoaded::freeze(loaded).ok().expect("wire snapshot")
+    })
+    .join()
+    .unwrap();
+    let _com = ComInit::sta();
+    let Loaded {
+        source: Source::Shell(listing),
+        ..
+    } = wire.bind().ok().expect("bind on receiving apartment")
+    else {
+        panic!("expected shell listing")
+    };
+    assert_eq!(listing.title_counts(), Some((0, 1)));
+    assert_eq!(listing.items[0].file_name(), "hello.txt");
+    drop(listing);
+    std::fs::remove_dir_all(dir).unwrap();
+}

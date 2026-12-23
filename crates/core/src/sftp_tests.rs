@@ -1435,6 +1435,7 @@ fn a_listing_stops_between_batches() {
     .unwrap_err();
     assert_eq!(e.kind(), io::ErrorKind::Interrupted);
     assert_eq!(batches.get(), 3);
+    assert!(!locked(&s).is_dead());
 }
 
 // ---- the job ssh runs in ----
@@ -1812,4 +1813,44 @@ fn session_error_keeps_the_kind_and_text() {
     let e = SessionError::from(io::Error::new(io::ErrorKind::NotFound, "gone"));
     assert_eq!(e.kind(), io::ErrorKind::NotFound);
     assert_eq!(e.to_string(), "gone");
+}
+
+#[test]
+fn lease_timeout_and_cancellation_leave_the_current_owner_alive() {
+    let s = Mutex::new(fake(Box::new(|_, id, _| status(id, FX_OK))));
+    let mut owner = locked(&s);
+    let timed_out = acquire(&s, &|| false, Duration::from_millis(25)).err().unwrap();
+    assert_eq!(timed_out.kind(), io::ErrorKind::TimedOut);
+    let polls = std::cell::Cell::new(0);
+    let cancelled = lease(&s, &|| {
+        polls.set(polls.get() + 1);
+        polls.get() == 3
+    })
+    .err()
+    .unwrap();
+    assert_eq!(polls.get(), 3);
+    assert_eq!(cancelled.kind(), io::ErrorKind::Interrupted);
+    assert!(!owner.is_dead());
+    owner.mkdir("/still-live").unwrap();
+}
+
+#[test]
+fn lost_mutation_reply_is_not_a_local_cancel() {
+    let mut s = fake(Box::new(|_, _, _| Vec::new()));
+    s.timeout = Duration::from_millis(50);
+    let err = s.mkdir("/unknown").unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::Other);
+    assert!(s.is_dead());
+    assert!(err.to_string().contains(crate::i18n::tr("err.sftp_commit_unknown")));
+}
+
+#[test]
+fn reply_phase_cannot_restart_an_exhausted_deadline() {
+    // Simulate an exhausted budget after writing; the reply phase must
+    // not create another budget.
+    let mut s = fake(Box::new(|_, _, _| Vec::new()));
+    let deadline = Deadline::new(Duration::ZERO);
+    let e = s.wait(&deadline, &|| false).unwrap_err();
+    assert_eq!(e.kind(), io::ErrorKind::TimedOut);
+    assert!(s.is_dead());
 }

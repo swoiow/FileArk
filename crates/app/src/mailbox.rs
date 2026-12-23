@@ -2,24 +2,24 @@
 //! one: the payload waits here and the message (lParam 0) only says that one did. A forged message can at most deliver
 //! early what a worker already queued.
 
-use std::sync::Mutex;
+use std::collections::VecDeque;
+use std::sync::{Condvar, Mutex};
+use std::time::Duration;
 
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 
 /// The last entry number given, and the entries: (window, number, payload).
-type Queue<T> = (u64, Vec<(isize, u64, T)>);
+type Queue<T> = (u64, VecDeque<(isize, u64, T)>);
 
 /// One queue per message, keyed by the window it was posted to, oldest first.
-pub(crate) struct Mailbox<T>(Mutex<Queue<T>>);
+/// The mutex supplies Sync only for Send payloads; transfer COM identities
+/// (PIDLs), never apartment-bound interface pointers.
+pub(crate) struct Mailbox<T: Send>(Mutex<Queue<T>>, Condvar);
 
-// SAFETY: a payload is moved to the UI thread, never shared: what the old Box-in-lParam did, minus the pointer. The
-// payloads are pidls, strings and shell objects made for the UI thread; nothing that counts references without atomics.
-unsafe impl<T> Sync for Mailbox<T> {}
-
-impl<T> Mailbox<T> {
+impl<T: Send> Mailbox<T> {
     pub(crate) const fn new() -> Self {
-        Mailbox(Mutex::new((0, Vec::new())))
+        Mailbox(Mutex::new((0, VecDeque::new())), Condvar::new())
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Queue<T>> {
@@ -42,13 +42,43 @@ impl<T> Mailbox<T> {
         v: T,
         wanted: impl Fn() -> bool,
     ) -> Result<(), T> {
-        // Pushed before the post, and posted outside the lock: the message never arrives before its payload, and the
-        // UI thread never waits in `take` on a worker that runs at background priority.
+        self.post_bounded(hwnd, msg, v, wanted, usize::MAX)
+    }
+
+    /// Worker-only streaming admission. At most `limit` payloads may
+    /// wait in this mailbox; UI consumption or retirement wakes blocked
+    /// producers. No worker holds the queue lock while posting to Win32.
+    pub(crate) fn post_bounded(
+        &self,
+        hwnd: isize,
+        msg: u32,
+        v: T,
+        wanted: impl Fn() -> bool,
+        limit: usize,
+    ) -> Result<(), T> {
+        if limit == 0 || !wanted() {
+            return Err(v);
+        }
         let n = {
             let mut q = self.lock();
-            q.0 += 1;
+            while q.1.len() >= limit {
+                if !wanted() {
+                    return Err(v);
+                }
+                q = self
+                    .1
+                    .wait_timeout(q, Duration::from_millis(100))
+                    .unwrap_or_else(|e| e.into_inner())
+                    .0;
+            }
+            // The bounded callers use atomic predicates; an ordinary
+            // post_while retains the original outside-lock predicate.
+            if limit != usize::MAX && !wanted() {
+                return Err(v);
+            }
+            q.0 = q.0.wrapping_add(1);
             let n = q.0;
-            q.1.push((hwnd, n, v));
+            q.1.push_back((hwnd, n, v));
             n
         };
         if unsafe { PostMessageW(Some(HWND(hwnd as *mut _)), msg, WPARAM(0), LPARAM(0)) }.is_err()
@@ -57,7 +87,11 @@ impl<T> Mailbox<T> {
             let mut q = self.lock();
             // Not there any more: a forged message already delivered it.
             return match q.1.iter().position(|e| e.1 == n) {
-                Some(i) => Err(q.1.remove(i).2),
+                Some(i) => {
+                    let removed = q.1.remove(i);
+                    self.1.notify_all();
+                    removed.map_or(Ok(()), |entry| Err(entry.2))
+                }
                 None => Ok(()),
             };
         }
@@ -68,18 +102,42 @@ impl<T> Mailbox<T> {
     pub(crate) fn take(&self, hwnd: HWND) -> Option<T> {
         let mut q = self.lock();
         let i = q.1.iter().position(|e| e.0 == hwnd.0 as isize)?;
-        Some(q.1.remove(i).2)
+        let value = q.1.remove(i)?.2;
+        self.1.notify_all();
+        Some(value)
+    }
+
+    fn remove_matching(&self, remove: impl Fn(&(isize, u64, T)) -> bool) {
+        // No resource destructor runs under the lock; VecDeque::extract_if
+        // is not stable at the project MSRV.
+        let removed: Vec<_> = {
+            let mut q = self.lock();
+            let mut removed = Vec::new();
+            let n = q.1.len();
+            for _ in 0..n {
+                if let Some(entry) = q.1.pop_front() {
+                    if remove(&entry) {
+                        removed.push(entry);
+                    } else {
+                        q.1.push_back(entry);
+                    }
+                }
+            }
+            removed
+        };
+        self.1.notify_all();
+        drop(removed);
     }
 
     /// Drops retired payloads. The caller first retires the matching producer generation
     /// so a racing `post_while` removes anything posted after this drain.
     pub(crate) fn forget_where(&self, retired: impl Fn(&T) -> bool) {
-        self.lock().1.retain(|e| !retired(&e.2));
+        self.remove_matching(|e| retired(&e.2));
     }
 
     /// Drops what is still queued for `hwnd`, which is being destroyed.
     pub(crate) fn forget(&self, hwnd: HWND) {
-        self.lock().1.retain(|e| e.0 != hwnd.0 as isize);
+        self.remove_matching(|e| e.0 == hwnd.0 as isize);
     }
 }
 

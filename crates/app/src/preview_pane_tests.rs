@@ -346,3 +346,52 @@ fn show_text_folder_and_clear() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn preview_pixel_accounting_releases_only_last_owner() {
+    static TEST_BYTES: AtomicU64 = AtomicU64::new(0);
+    let token = Arc::new(Reservation::acquire(&TEST_BYTES, 16, 12).unwrap());
+    let displayed = token.clone();
+    drop(token);
+    assert!(Reservation::acquire(&TEST_BYTES, 16, 5).is_none());
+    assert_eq!(TEST_BYTES.load(Ordering::Acquire), 12);
+    drop(displayed);
+    assert_eq!(TEST_BYTES.load(Ordering::Acquire), 0);
+    assert!(Reservation::acquire(&TEST_BYTES, 16, 16).is_some());
+    assert_eq!(TEST_BYTES.load(Ordering::Acquire), 0);
+
+    let bm = BITMAP {
+        bmWidth: 5,
+        bmHeight: 3,
+        bmWidthBytes: 32,
+        ..Default::default()
+    };
+    assert_eq!(bitmap_bytes(&bm), Some(96), "actual padded stride");
+    assert_eq!(
+        bitmap_bytes(&BITMAP {
+            bmHeight: i32::MIN,
+            ..bm
+        }),
+        None
+    );
+}
+
+#[test]
+fn preview_queue_coalesces_and_retires_hover_before_selection() {
+    let mut q = Queue::default();
+    let request = |path: &str, notify| Request {
+        work: Work::Dimensions(PathBuf::from(path)),
+        notify,
+        wanted: Arc::new(AtomicBool::new(true)),
+    };
+    q.push(request("hover1", 0));
+    let first = q.take().unwrap();
+    q.push(request("hover2", 0));
+    assert!(!first.wanted.load(Ordering::Acquire));
+    q.push(request("dims1", 1));
+    q.push(request("dims2", 1));
+    assert!(q.hover.is_none());
+    let next = q.take().unwrap();
+    assert!(matches!(next.work, Work::Dimensions(p) if p == std::path::Path::new("dims2")));
+    assert!(q.take().is_none());
+}

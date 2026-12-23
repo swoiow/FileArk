@@ -262,7 +262,7 @@ fn image_budget() {
     // Byte and count guardrails; transient renders have a separate share.
     let q = rexplorer_core::images::IMAGE_RETENTION_BYTES;
     assert_eq!(rexplorer_core::images::slot_cap(q, 96), 1500);
-    assert_eq!(rexplorer_core::images::slot_cap(q, 256), 336);
+    assert_eq!(rexplorer_core::images::slot_cap(q, 256), 264);
     assert_eq!(rexplorer_core::images::slot_cap(q, 4096), 1);
     assert_eq!(rexplorer_core::images::slot_cap(q, 16384), 0);
     assert_eq!(

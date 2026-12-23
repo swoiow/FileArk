@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use rexplorer_core::com::Pidl;
 use rexplorer_core::i18n::{tr, trf, trn};
 use rexplorer_core::{dups, search};
 
@@ -18,6 +19,10 @@ use crate::source::{SearchListing, SearchRow, Source, USN_LIMIT, hit_for_path, r
 /// A duplicate search's progress or result is in DUPS.
 pub(crate) const WM_DUPS: u32 = WM_APP + 22;
 pub(crate) static DUPS: Mailbox<Box<Report>> = Mailbox::new();
+
+pub(crate) fn forget(generation: u64) {
+    DUPS.forget_where(|r| r.generation == generation);
+}
 
 /// The palette's entry for "Find duplicates": a `::` name, which the palette shows without its target.
 pub(crate) const PALETTE: &str = "::rexplorer-find-duplicates";
@@ -35,6 +40,8 @@ pub(crate) struct Dups {
     pub capped: bool,
     /// Escape (or a newer search) stopped the reading: the sets are those confirmed until then.
     pub stopped: bool,
+    pub partial: bool,
+    pub limited: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -46,6 +53,7 @@ pub(crate) enum Phase {
     /// Files read, of those to read.
     Reading(usize, usize),
     Done,
+    Failed,
 }
 
 pub(crate) struct Report {
@@ -55,13 +63,15 @@ pub(crate) struct Report {
 }
 
 /// Sets confirmed since the last report, as rows (their `set` counted from 0 in this batch); `last` ends the run.
-struct Found {
-    rows: Vec<SearchRow>,
+struct Found<R = SearchRow<Pidl>> {
+    rows: Vec<R>,
     labels: Vec<String>,
     last: bool,
     cloud: usize,
     capped: bool,
     stopped: bool,
+    partial: bool,
+    limited: bool,
 }
 
 /// Whether the active tab shows a file-system folder, the only place "Find duplicates" runs from.
@@ -120,6 +130,7 @@ pub(crate) unsafe fn start(app: *mut App, t: usize, push: bool) {
         tab.forward.clear();
     }
     let cancel = Arc::new(AtomicBool::new(false));
+    let retired = Arc::new(AtomicBool::new(false));
     let title = tr("tabs.dups").to_string();
     tab.crumbs = root_crumbs.clone();
     tab.crumbs.push(Crumb {
@@ -136,6 +147,8 @@ pub(crate) unsafe fn start(app: *mut App, t: usize, push: bool) {
         cloud: 0,
         capped: false,
         stopped: false,
+        partial: false,
+        limited: false,
     };
     let listing = SearchListing {
         needle: String::new(),
@@ -148,6 +161,8 @@ pub(crate) unsafe fn start(app: *mut App, t: usize, push: bool) {
         sort,
         generation,
         running: true,
+        outcome: None,
+        retired: retired.clone(),
         shallow: false,
         dups: Some(dups),
         cancel: cancel.clone(),
@@ -171,81 +186,136 @@ pub(crate) unsafe fn start(app: *mut App, t: usize, push: bool) {
         hidden: p.show_hidden,
         protected: p.show_protected,
     };
-    std::thread::spawn(move || {
-        let _com = ComInit::mta();
-        let post = |phase: Option<Phase>, found| {
-            let _ = DUPS.post(
-                hwnd,
-                WM_DUPS,
-                Box::new(Report {
+    let wanted = retired.clone();
+    let started = crate::jobs::submit_duplicates(
+        move || !wanted.load(Ordering::Acquire),
+        move || {
+            let com = ComInit::mta();
+            let post = |phase: Option<Phase>, found| {
+                let wanted = || !crate::jobs::closing() && !retired.load(Ordering::Acquire);
+                let mut report = Box::new(Report {
                     generation,
                     phase,
                     found,
-                }),
-            );
-        };
-        // Progress at most every 150 ms: 100,000 files must not flood the window's queue.
-        let mut last = std::time::Instant::now();
-        let mut due = || {
-            let now = std::time::Instant::now();
-            (now - last >= std::time::Duration::from_millis(150))
-                .then(|| last = now)
-                .is_some()
-        };
-        // A folder that cannot be listed finds nothing.
-        let listed = dups::list(&path, scope, &cancel, &mut |n| {
-            if due() {
-                post(Some(Phase::Listing(n)), None);
-            }
-        })
-        .unwrap_or_default();
-        post(Some(Phase::Sizes(listed.files.len())), None);
-        // Each set goes to the list as soon as it is confirmed; the row limit ends the run (there is no room left).
-        let (mut room, mut capped) = (USN_LIMIT, false);
-        dups::find_on_disk(
-            listed.files,
-            &cancel,
-            &mut |read, to_read| {
-                if due() {
-                    post(Some(Phase::Reading(read, to_read)), None);
+                });
+                while wanted() {
+                    match DUPS.post_bounded(hwnd, WM_DUPS, report, wanted, 16) {
+                        Ok(()) => return,
+                        Err(returned) => report = returned,
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(20));
                 }
-            },
-            &mut |sets| {
-                if capped {
-                    return;
-                }
-                let (rows, labels, cut) = batch(sets, &mut room);
-                if cut {
-                    capped = true;
-                    cancel.store(true, Ordering::Relaxed);
-                }
+            };
+            let fail = || {
                 post(
-                    None,
+                    Some(Phase::Failed),
                     Some(Found {
-                        rows,
-                        labels,
-                        last: false,
+                        rows: Vec::new(),
+                        labels: Vec::new(),
+                        last: true,
                         cloud: 0,
                         capped: false,
                         stopped: false,
+                        partial: false,
+                        limited: false,
                     }),
-                );
-            },
-        );
-        // Read here, not later from the listing: leaving the results (Back, a navigation) stops a finished run too.
-        let stopped = cancel.load(Ordering::Relaxed) && !capped;
-        post(
-            Some(Phase::Done),
-            Some(Found {
-                rows: Vec::new(),
-                labels: Vec::new(),
-                last: true,
-                cloud: listed.cloud,
-                capped,
-                stopped,
+                )
+            };
+            if !com.ok() {
+                fail();
+                return;
+            }
+            // Progress at most every 150 ms: 100,000 files must not flood the window's queue.
+            let mut last = std::time::Instant::now();
+            let mut due = || {
+                let now = std::time::Instant::now();
+                (now - last >= std::time::Duration::from_millis(150))
+                    .then(|| last = now)
+                    .is_some()
+            };
+            let listed = dups::list(&path, scope, &cancel, &mut |n| {
+                if due() {
+                    post(Some(Phase::Listing(n)), None);
+                }
+            });
+            let listed = match listed {
+                Ok(listed) => listed,
+                Err(_) => {
+                    fail();
+                    return;
+                }
+            };
+            post(Some(Phase::Sizes(listed.files.len())), None);
+            // Each set goes to the list as soon as it is confirmed; the row limit ends the run (there is no room left).
+            let (mut room, mut capped) = (USN_LIMIT, false);
+            let (_, unread) = dups::find_on_disk(
+                listed.files,
+                &cancel,
+                &mut |read, to_read| {
+                    if due() {
+                        post(Some(Phase::Reading(read, to_read)), None);
+                    }
+                },
+                &mut |sets| {
+                    if capped {
+                        return;
+                    }
+                    let (rows, labels, cut) = batch(sets, &mut room);
+                    if cut {
+                        capped = true;
+                        cancel.store(true, Ordering::Relaxed);
+                    }
+                    post(
+                        None,
+                        Some(Found {
+                            rows: rows.into_iter().map(SearchRow::into_wire).collect(),
+                            labels,
+                            last: false,
+                            cloud: 0,
+                            capped: false,
+                            stopped: false,
+                            partial: false,
+                            limited: false,
+                        }),
+                    );
+                },
+            );
+            // Read here, not later from the listing: leaving the results (Back, a navigation) stops a finished run too.
+            let stopped = cancel.load(Ordering::Relaxed) && !capped;
+            post(
+                Some(Phase::Done),
+                Some(Found {
+                    rows: Vec::new(),
+                    labels: Vec::new(),
+                    last: true,
+                    cloud: listed.cloud,
+                    capped,
+                    stopped,
+                    partial: listed.skipped > 0 || unread > 0,
+                    limited: listed.limited,
+                }),
+            );
+        },
+    );
+    if started.is_err() && !crate::jobs::closing() {
+        on_report(
+            app,
+            Box::new(Report {
+                generation,
+                phase: Some(Phase::Failed),
+                found: Some(Found {
+                    rows: Vec::new(),
+                    labels: Vec::new(),
+                    last: true,
+                    cloud: 0,
+                    capped: false,
+                    stopped: false,
+                    partial: false,
+                    limited: false,
+                }),
             }),
         );
-    });
+    }
 }
 
 /// Worker side: the rows and labels of `sets`, as many as `room` rows allow (the set it falls in is cut there), and
@@ -294,6 +364,25 @@ pub(crate) unsafe fn on_report(app: *mut App, report: Box<Report>) {
         phase,
         found,
     } = *report;
+    // Bind in the receiving apartment before borrowing tab state;
+    // COM may pump messages, so resolve the generation again afterwards.
+    if !(*app).tabs.iter().any(|t| matches!(&t.source, Some(Source::Search(s)) if s.generation == generation && s.dups.is_some())) {
+        return;
+    }
+    let found = found.map(|wire| {
+        let expected = wire.rows.len();
+        let rows = source::bind_search_rows(wire.rows);
+        Found {
+            partial: wire.partial || expected != rows.len(),
+            rows,
+            labels: wire.labels,
+            last: wire.last,
+            cloud: wire.cloud,
+            capped: wire.capped,
+            stopped: wire.stopped,
+            limited: wire.limited,
+        }
+    });
     let Some(t) = (*app).tabs.iter().position(|t| matches!(&t.source, Some(Source::Search(s)) if s.generation == generation && s.dups.is_some())) else { return };
     if dual::other_tab(app) == Some(t) && t != (*app).active {
         dual::lend(app, |app| report_to_tab(app, t, phase, found));
@@ -303,7 +392,12 @@ pub(crate) unsafe fn on_report(app: *mut App, report: Box<Report>) {
 }
 
 #[allow(clippy::needless_borrow)]
-unsafe fn report_to_tab(app: *mut App, t: usize, phase: Option<Phase>, found: Option<Found>) {
+unsafe fn report_to_tab(
+    app: *mut App,
+    t: usize,
+    phase: Option<Phase>,
+    found: Option<Found<SearchRow>>,
+) {
     let active = t == (*app).active;
     let Some(Source::Search(s)) = &mut (&mut (*app).tabs)[t].source else {
         return;
@@ -315,8 +409,10 @@ unsafe fn report_to_tab(app: *mut App, t: usize, phase: Option<Phase>, found: Op
     if let Some(f) = found {
         let base = d.labels.len();
         d.labels.extend(f.labels);
+        d.partial |= f.partial;
         if f.last {
             (d.cloud, d.capped, d.stopped) = (f.cloud, f.capped, f.stopped);
+            d.limited = f.limited;
             s.running = false;
         }
         let (list, before) = ((*app).list, s.rows.len());
@@ -399,7 +495,7 @@ fn ranks<'a>(n: usize, rows: impl Iterator<Item = (usize, u64, &'a Path)>) -> Ve
         e.1 += 1;
         e.2 = Some(e.2.map_or(path, |p| p.min(path)));
     }
-    let wasted = |i: usize| sets[i].0 * (sets[i].1 as u64).saturating_sub(1);
+    let wasted = |i: usize| sets[i].0.saturating_mul((sets[i].1 as u64).saturating_sub(1));
     let mut order: Vec<usize> = (0..n).collect();
     order.sort_by(|&a, &b| wasted(b).cmp(&wasted(a)).then_with(|| sets[a].2.cmp(&sets[b].2)));
     let mut rank = vec![0; n];
@@ -429,14 +525,16 @@ fn set_runs(sets: impl Iterator<Item = usize>, labels: &[String]) -> Vec<(String
 /// (sets, files, bytes a delete of all but one copy frees) over `groups` of rows sized `sizes`; a set down to one
 /// file no longer counts.
 fn freeable(groups: &[(String, usize)], sizes: &[Option<u64>]) -> (usize, usize, u64) {
-    let mut out = (0, 0, 0);
+    let mut out = (0, 0, 0u64);
     for (id, (_, first)) in groups.iter().enumerate() {
         let end = groups.get(id + 1).map_or(sizes.len(), |g| g.1);
         let n = end.saturating_sub(*first);
         if n > 1 {
             out.0 += 1;
             out.1 += n;
-            out.2 += sizes.get(*first).copied().flatten().unwrap_or(0) * (n as u64 - 1);
+            out.2 = out.2.saturating_add(
+                sizes.get(*first).copied().flatten().unwrap_or(0).saturating_mul(n as u64 - 1),
+            );
         }
     }
     out
@@ -458,6 +556,10 @@ pub(crate) fn status(left: &str, s: &SearchListing) -> String {
         Phase::Reading(read, total) => {
             trf("status.dups.reading", &[("read", &read), ("total", &total)])
         }
+        Phase::Failed => tr("status.dups.error").to_string(),
+        Phase::Done if s.rows.is_empty() && (d.partial || d.limited || d.stopped || d.capped) => {
+            tr("status.dups.none_confirmed").to_string()
+        }
         Phase::Done if s.rows.is_empty() => tr("status.dups.none").to_string(),
         Phase::Done => {
             let sizes: Vec<Option<u64>> = s.rows.iter().map(|r| r.bytes).collect();
@@ -475,8 +577,14 @@ pub(crate) fn status(left: &str, s: &SearchListing) -> String {
         }
     });
     // A run left before its end (Esc, or another search in the tab and Back) never gets its result.
-    if d.stopped || !s.running && !matches!(d.phase, Phase::Done) {
+    if d.stopped || !s.running && !matches!(d.phase, Phase::Done | Phase::Failed) {
         parts.push(tr("status.dups.stopped").to_string());
+    }
+    if d.partial {
+        parts.push(tr("status.dups.incomplete").to_string());
+    }
+    if d.limited {
+        parts.push(tr("status.dups.memory_limit").to_string());
     }
     if d.cloud > 0 {
         parts.push(trn("status.dups.cloud", d.cloud as u64));

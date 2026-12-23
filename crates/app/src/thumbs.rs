@@ -123,6 +123,10 @@ pub struct Done {
     _reservation: Reservation,
 }
 
+// SAFETY: Done exclusively owns an unselected bitmap until the UI takes
+// it. The bitmap can be deleted on either thread and reservation is Send.
+unsafe impl Send for Done {}
+
 impl Drop for Done {
     fn drop(&mut self) {
         if let Some(b) = self.bitmap.take() {

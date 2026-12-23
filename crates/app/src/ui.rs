@@ -2729,7 +2729,12 @@ pub(crate) unsafe fn update_status(app: *mut App) {
             left.push_str(tr(if s.running {
                 "status.search_running"
             } else {
-                "status.search_done"
+                match s.outcome {
+                    Some(crate::source::SearchOutcome::Capped) => "status.search_capped",
+                    Some(crate::source::SearchOutcome::Cancelled) => "status.search_cancelled",
+                    Some(crate::source::SearchOutcome::Partial) => "status.search_partial",
+                    _ => "status.search_done",
+                }
             }));
         }
     }

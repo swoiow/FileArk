@@ -319,3 +319,29 @@ fn content_search_reads_text_files_only() {
         assert_eq!(got[4], ["cp1252.txt"], "Windows-1252 text");
     }
 }
+
+#[test]
+fn names_only_walk_delivers_bounded_batches_and_stops_in_a_large_directory() {
+    let _com = ComInit::mta();
+    let dir = temp_root("bounded-batches");
+    std::fs::create_dir_all(&dir).unwrap();
+    for i in 0..600 {
+        std::fs::write(dir.join(format!("needle-{i:04}.txt")), []).unwrap();
+    }
+    let root = ShellFolder::parse(dir.to_str().unwrap()).unwrap().pidl;
+    let cancel = AtomicBool::new(false);
+    let mut batches = Vec::new();
+    walk(
+        &root,
+        &Query::parse("needle").with_deep(false),
+        Scope::default(),
+        &cancel,
+        &mut |hits| {
+            batches.push(hits.len());
+            cancel.store(true, Ordering::Relaxed);
+        },
+    )
+    .unwrap();
+    std::fs::remove_dir_all(dir).unwrap();
+    assert_eq!(batches, [256]);
+}

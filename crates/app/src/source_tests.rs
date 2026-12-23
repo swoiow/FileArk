@@ -265,6 +265,8 @@ fn leaving_search_results_keeps_them_for_back() {
         shallow: false,
         dups: None,
         cancel: Arc::new(AtomicBool::new(false)),
+        outcome: None,
+        retired: Default::default(),
     };
     let mut tab = nav::Tab {
         name: String::new(),
@@ -546,4 +548,11 @@ fn search_asks_nothing_more_once_the_limit_is_reached() {
         run(deep(), false, false, Ok(()), Ok(()), None),
         (vec![Names, Contents], appdata, true)
     );
+}
+
+#[test]
+fn search_admission_never_exceeds_shared_result_limit() {
+    assert_eq!(search_admission(0, 10_000), USN_LIMIT);
+    assert_eq!(search_admission(4_999, 256), 1);
+    assert_eq!(search_admission(USN_LIMIT, 256), 0);
 }

@@ -383,3 +383,62 @@ fn a_walk_skips_links_cloud_less_and_protected_files_and_finds_hard_links_by_id(
     assert_eq!(stopped, 0);
     assert_eq!(cloud, (1, Err(std::io::ErrorKind::Unsupported)));
 }
+
+#[test]
+fn same_size_groups_cross_digest_block_boundaries() {
+    let make = |i| PathBuf::from(format!("{i:05}"));
+    let files = (0..CHUNK * 3 + 1)
+        .map(|i| File {
+            path: make(i),
+            size: FIRST + 1,
+        })
+        .collect();
+    // Every prefix matches. The only whole-file match is between the first
+    // and last paths, well beyond one digest block; all others are unique.
+    let results = find(
+        files,
+        &mut |_| None,
+        &|p, limit| {
+            let i: usize = p.to_str().unwrap().parse().unwrap();
+            let key = if limit == FIRST || i == CHUNK * 3 {
+                0
+            } else {
+                i
+            };
+            let mut digest = [0; 32];
+            digest[..size_of::<usize>()].copy_from_slice(&key.to_le_bytes());
+            Some(digest)
+        },
+        &AtomicBool::new(false),
+        &mut |_, _| {},
+        &mut |_| {},
+        4,
+    );
+    assert_eq!(
+        results,
+        [Set {
+            size: FIRST + 1,
+            paths: vec![make(0), make(CHUNK * 3)]
+        }]
+    );
+}
+
+#[test]
+fn scan_budget_and_missing_root_are_distinct() {
+    let dir = std::env::temp_dir().join(format!("rex-dups-budget-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("a"), b"x").unwrap();
+    std::fs::write(dir.join("b"), b"x").unwrap();
+    let bounded = list_bounded(
+        &dir,
+        Scope::default(),
+        &AtomicBool::new(false),
+        &mut |_| {},
+        path_cost(&dir.join("a")),
+    )
+    .unwrap();
+    assert!(bounded.limited);
+    assert_eq!(bounded.files.len(), 1);
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert!(list(&dir, Scope::default(), &AtomicBool::new(false), &mut |_| {}).is_err());
+}

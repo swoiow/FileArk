@@ -113,8 +113,17 @@ fn a_login_waits_only_for_the_same_server() {
         logins
             .enter("u@a:22", &|| started.elapsed()
                 > std::time::Duration::from_millis(300))
-            .is_none(),
+            .is_err(),
         "the same server waits"
+    );
+    let e = logins
+        .enter_with_timeout("u@a:22", &|| false, std::time::Duration::from_millis(25))
+        .err()
+        .unwrap();
+    assert_eq!(e.kind(), std::io::ErrorKind::TimedOut);
+    assert!(
+        logins.busy.lock().unwrap().iter().any(|key| key == "u@a:22"),
+        "waiter must not retire owner"
     );
     std::thread::scope(|sc| {
         sc.spawn(|| {
@@ -122,7 +131,7 @@ fn a_login_waits_only_for_the_same_server() {
             drop(a);
         });
         assert!(
-            logins.enter("u@a:22", &|| false).is_some(),
+            logins.enter("u@a:22", &|| false).is_ok(),
             "and goes once that login ends"
         );
     });

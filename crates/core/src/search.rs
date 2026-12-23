@@ -176,9 +176,9 @@ fn hit(item: &ShellItem, attrs: u32, query: &Query) -> bool {
 
 /// Breadth-first search below `root` for `query`. Call it on a worker thread initialized with `ComInit::mta()`.
 ///
-/// `sink` gets each folder's hits as soon as that folder is done. `cancel` is checked before every
-/// folder, and before every file whose contents are read; setting it makes the walk return `Ok(())`. Links are never entered, archives (`SFGAO_STREAM`) and hidden
-/// `C:\$...` system folders only as `scope` says, and subfolders that fail to enumerate are skipped.
+/// Hits stream in batches of at most 256. Cancellation is checked between
+/// entries, including names-only searches. A root error is fatal; an inaccessible
+/// child is skipped and the first provider error is returned after the remaining walk.
 pub fn walk(
     root: &Pidl,
     query: &Query,
@@ -187,7 +187,7 @@ pub fn walk(
     sink: &mut dyn FnMut(Vec<Hit>),
 ) -> Result<()> {
     let mut queue = VecDeque::from([root.clone()]);
-    let reads = query.reads_contents();
+    let mut first_error = None;
     let mut first = true;
     let mut seen: HashSet<String> = HashSet::new();
     while let Some(pidl) = queue.pop_front() {
@@ -197,18 +197,17 @@ pub fn walk(
         let folder = match ShellFolder::from_pidl(&pidl) {
             Ok(f) => f,
             Err(e) if first => return Err(e),
-            Err(_) => continue,
+            Err(e) => {
+                first_error.get_or_insert(e);
+                continue;
+            }
         };
-        let items = match folder.enumerate() {
-            Ok(i) => i,
-            Err(e) if first => return Err(e),
-            Err(_) => continue,
-        };
+        let root = first;
         first = false;
         let mut hits = Vec::new();
-        for item in items {
-            if reads && cancel.load(Ordering::Relaxed) {
-                break;
+        let listed = folder.enumerate_stream(|item| {
+            if cancel.load(Ordering::Relaxed) {
+                return false;
             }
             let mask = SFGAO_FOLDER.0 | SFGAO_STREAM.0 | SFGAO_LINK.0 | SFGAO_HIDDEN.0;
             let attrs = item.attributes(mask);
@@ -216,10 +215,10 @@ pub fn walk(
                 && attrs & SFGAO_HIDDEN.0 != 0
                 && item.parsing_name().starts_with(r"C:\$")
             {
-                continue;
+                return true;
             }
             if attrs & SFGAO_HIDDEN.0 != 0 && !listed(&item, scope) {
-                continue;
+                return true;
             }
             let skip = SFGAO_LINK.0 | if scope.archives { 0 } else { SFGAO_STREAM.0 };
             // Junction loops reach the same folder again under a new path; the visited set ends them. Keyed by the
@@ -238,12 +237,22 @@ pub fn walk(
                     pidl: folder.pidl.clone(),
                 });
             }
-        }
-        if !hits.is_empty() {
+            if hits.len() >= 256 {
+                sink(std::mem::take(&mut hits));
+            }
+            !cancel.load(Ordering::Relaxed)
+        });
+        if !hits.is_empty() && !cancel.load(Ordering::Relaxed) {
             sink(hits);
         }
+        if let Err(e) = listed {
+            if root {
+                return Err(e);
+            }
+            first_error.get_or_insert(e);
+        }
     }
-    Ok(())
+    first_error.map_or(Ok(()), Err)
 }
 
 #[cfg(test)]

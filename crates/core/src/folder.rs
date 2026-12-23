@@ -1,7 +1,14 @@
 use std::collections::HashSet;
 use std::ptr;
 
-use windows::Win32::Foundation::{HWND, LPARAM, PROPERTYKEY, RPC_E_WRONG_THREAD};
+use windows::Win32::Foundation::{
+    E_ABORT,
+    E_UNEXPECTED,
+    HWND,
+    LPARAM,
+    PROPERTYKEY,
+    RPC_E_WRONG_THREAD,
+};
 use windows::Win32::System::Registry::{
     HKEY,
     HKEY_CURRENT_USER,
@@ -212,6 +219,17 @@ impl ShellFolder {
         Self::from_item(item)
     }
 
+    /// Bind an already-enumerated parent on the current COM apartment,
+    /// without reading display names a second time. No COM pointer crosses
+    /// the transport: the PIDL is the stable namespace identity.
+    pub fn bind_pidl(pidl: &Pidl) -> Result<IShellFolder> {
+        let item: IShellItem = unsafe { SHCreateItemFromIDList(pidl.as_ptr())? };
+        if !is_folder_item(&item) {
+            return Err(not_a_place());
+        }
+        unsafe { item.BindToHandler(None, &BHID_SFObject) }
+    }
+
     /// Every ShellFolder is made here: whatever the way in (a name, a PIDL from the history, the embedded view or a
     /// drop), an item the shell does not call a folder is refused.
     fn from_item(item: IShellItem) -> Result<ShellFolder> {
@@ -286,69 +304,117 @@ impl ShellFolder {
 
     /// Lists folders and files, hidden ones included (the UI decides what to show).
     pub fn enumerate(&self) -> Result<Vec<ShellItem>> {
+        self.enumerate_cancellable(&|| false)
+    }
+
+    /// Collect a full listing while checking cancellation between shell batches.
+    pub fn enumerate_cancellable(&self, cancelled: &dyn Fn() -> bool) -> Result<Vec<ShellItem>> {
         self.enumerate_with(
             SHCONTF_FOLDERS.0 | SHCONTF_NONFOLDERS.0,
             usize::MAX,
             HWND::default(),
+            cancelled,
         )
     }
 
-    /// Lists the folder as Explorer's navigation does (`SHCONTF_NAVIGATION_ENUM`: Network then yields its devices as they
-    /// answer, the last one up to 30 s on) and hands each item to `each` the moment the shell returns it; `each`
-    /// says whether to go on. Blocks until the shell is done, so not for a window thread.
-    pub fn enumerate_navigation(&self, mut each: impl FnMut(ShellItem) -> bool) -> Result<()> {
+    /// List Network items as they arrive, including hidden items.
+    pub fn enumerate_navigation(&self, each: impl FnMut(ShellItem) -> bool) -> Result<()> {
         let flags = (SHCONTF_FOLDERS.0
             | SHCONTF_NONFOLDERS.0
             | SHCONTF_INCLUDEHIDDEN.0
             | SHCONTF_NAVIGATION_ENUM.0) as u32;
-        let mut e: Option<IEnumIDList> = None;
-        unsafe { self.folder.EnumObjects(HWND::default(), flags, &mut e).ok()? };
-        let Some(e) = e else { return Ok(()) };
-        loop {
-            let (mut one, mut fetched) = ([ptr::null_mut::<ITEMIDLIST>(); 1], 0u32);
-            if unsafe { e.Next(&mut one, Some(&mut fetched)) }.is_err() || fetched == 0 {
-                return Ok(());
-            }
-            if !each(ShellItem {
-                parent: self.folder.clone(),
-                pidl: unsafe { Pidl::from_raw(one[0]) },
-            }) {
-                return Ok(());
-            }
-        }
+        self.enumerate_raw(flags, HWND::default(), usize::MAX, 1, each).map(|_| ())
     }
 
     /// Streams a bounded passive listing without an owner window (no permission prompts).
     /// Returns true when the raw item budget was reached or the callback stopped enumeration.
-    /// A provider failure is an error, not an empty folder. Used only from a worker apartment.
+    /// A provider failure is an error, not an empty folder.
     pub fn enumerate_preview(
         &self,
         max: usize,
-        mut each: impl FnMut(ShellItem) -> bool,
+        each: impl FnMut(ShellItem) -> bool,
     ) -> Result<bool> {
-        let flags = (SHCONTF_FOLDERS.0
+        self.enumerate_raw(Self::listing_flags(), HWND::default(), max, 1, each)
+    }
+
+    fn listing_flags() -> u32 {
+        (SHCONTF_FOLDERS.0
             | SHCONTF_NONFOLDERS.0
             | SHCONTF_INCLUDEHIDDEN.0
-            | SHCONTF_INCLUDESUPERHIDDEN.0) as u32;
+            | SHCONTF_INCLUDESUPERHIDDEN.0) as u32
+    }
+
+    /// Stream ordinary listings in bounded batches; This PC retains its
+    /// special synthetic registered-folder entries and deduplication.
+    pub fn enumerate_stream(&self, mut each: impl FnMut(ShellItem) -> bool) -> Result<()> {
+        if self.parsing_name == THIS_PC {
+            for item in self.enumerate()? {
+                if !each(item) {
+                    break;
+                }
+            }
+            return Ok(());
+        }
+        self.enumerate_raw(
+            Self::listing_flags(),
+            HWND::default(),
+            usize::MAX,
+            256,
+            each,
+        )
+        .map(|_| ())
+    }
+
+    fn enumerate_raw(
+        &self,
+        flags: u32,
+        owner: HWND,
+        max: usize,
+        batch_size: usize,
+        mut each: impl FnMut(ShellItem) -> bool,
+    ) -> Result<bool> {
+        if max == 0 {
+            return Ok(true);
+        }
         let mut e: Option<IEnumIDList> = None;
-        unsafe { self.folder.EnumObjects(HWND::default(), flags, &mut e).ok()? };
+        // SAFETY: the shell owns the enumerator; out receives the transferred reference.
+        unsafe { self.folder.EnumObjects(owner, flags, &mut e).ok()? };
         let Some(e) = e else { return Ok(false) };
-        // One item at a time: the next call is the only unavoidable provider latency,
-        // and no unprocessed PIDLs remain allocated if the callback cancels.
-        for _ in 0..max {
-            let (mut one, mut fetched) = ([ptr::null_mut::<ITEMIDLIST>(); 1], 0u32);
-            unsafe { e.Next(&mut one, Some(&mut fetched)).ok()? };
-            if fetched == 0 || one[0].is_null() {
+        let mut remaining = max;
+        while remaining != 0 {
+            let mut batch: [*mut ITEMIDLIST; 256] = [ptr::null_mut(); 256];
+            let request = remaining.min(batch_size).min(batch.len());
+            let mut fetched = 0u32;
+            // SAFETY: the initialized output slice holds exactly request pointer slots.
+            let hr = unsafe { e.Next(&mut batch[..request], Some(&mut fetched)) };
+            // Take ownership before examining the HRESULT or invoking callbacks;
+            // early returns (including cancellation) release every returned PIDL.
+            let owned = batch[..request]
+                .iter()
+                .filter(|p| !p.is_null())
+                // SAFETY: non-null slots returned by Next transfer their allocated PIDL to us.
+                .map(|p| unsafe { Pidl::from_raw(*p) })
+                .collect::<Vec<_>>();
+            hr.ok()?;
+            if fetched as usize != owned.len() || owned.len() > request {
+                return Err(E_UNEXPECTED.into());
+            }
+            if owned.is_empty() {
                 return Ok(false);
             }
-            if !each(ShellItem {
-                parent: self.folder.clone(),
-                pidl: unsafe { Pidl::from_raw(one[0]) },
-            }) {
-                return Ok(true);
+            remaining -= owned.len();
+            for pidl in owned {
+                if !each(ShellItem {
+                    parent: self.folder.clone(),
+                    pidl,
+                }) {
+                    return Ok(true);
+                }
             }
+            // Shell namespace providers can return a short, nonempty batch
+            // before the enumeration is exhausted. Continue until Next returns
+            // zero items, the exact budget is reached, or the callback stops.
         }
-        // The conservative truncation indicator avoids making another shell call past the cap.
         Ok(true)
     }
 
@@ -406,7 +472,7 @@ impl ShellFolder {
 
     /// Subfolders only, and no more than `max` of them (UI-thread callers bound their work).
     pub fn subfolders_up_to(&self, max: usize) -> Result<Vec<ShellItem>> {
-        self.enumerate_with(SHCONTF_FOLDERS.0, max, HWND::default())
+        self.enumerate_with(SHCONTF_FOLDERS.0, max, HWND::default(), &|| false)
     }
 
     /// `enumerate` with a window for the questions Windows asks on the way: "You don't currently have permission to
@@ -414,37 +480,41 @@ impl ShellFolder {
     /// apartment: on a multi-threaded one the shell asks nothing (measured 2026-12-16). The question is modal:
     /// `owner` is disabled until it is answered, and Cancel gives ERROR_CANCELLED.
     pub fn enumerate_asking(&self, owner: HWND) -> Result<Vec<ShellItem>> {
-        self.enumerate_with(SHCONTF_FOLDERS.0 | SHCONTF_NONFOLDERS.0, usize::MAX, owner)
+        self.enumerate_with(
+            SHCONTF_FOLDERS.0 | SHCONTF_NONFOLDERS.0,
+            usize::MAX,
+            owner,
+            &|| false,
+        )
     }
 
-    fn enumerate_with(&self, what: i32, max: usize, owner: HWND) -> Result<Vec<ShellItem>> {
-        let mut e: Option<IEnumIDList> = None;
-        // INCLUDEHIDDEN alone leaves out hidden system files (measured: folder tests); `is_shown` decides what the list shows.
-        let flags = (what | SHCONTF_INCLUDEHIDDEN.0 | SHCONTF_INCLUDESUPERHIDDEN.0) as u32;
-        unsafe { self.folder.EnumObjects(owner, flags, &mut e).ok()? };
-        // S_FALSE with no enumerator means an empty folder.
-        let Some(e) = e else { return Ok(Vec::new()) };
-
-        let mut out = Vec::new();
-        let mut batch: [*mut ITEMIDLIST; 256] = [ptr::null_mut(); 256];
-        loop {
-            let mut fetched = 0u32;
-            let hr = unsafe { e.Next(&mut batch, Some(&mut fetched)) };
-            if hr.is_err() || fetched == 0 {
-                break;
-            }
-            for p in &batch[..fetched as usize] {
-                out.push(ShellItem {
-                    parent: self.folder.clone(),
-                    pidl: unsafe { Pidl::from_raw(*p) },
-                });
-            }
-            if out.len() >= max {
-                break;
-            }
+    fn enumerate_with(
+        &self,
+        what: i32,
+        max: usize,
+        owner: HWND,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Vec<ShellItem>> {
+        if cancelled() {
+            return Err(E_ABORT.into());
         }
-        if self.parsing_name == THIS_PC {
-            self.append_known_folders(&mut out);
+        let flags = (what | SHCONTF_INCLUDEHIDDEN.0 | SHCONTF_INCLUDESUPERHIDDEN.0) as u32;
+        let mut out = Vec::new();
+        self.enumerate_raw(flags, owner, max, 256, |item| {
+            if cancelled() {
+                return false;
+            }
+            out.push(item);
+            true
+        })?;
+        if cancelled() {
+            return Err(E_ABORT.into());
+        }
+        if self.parsing_name == THIS_PC && out.len() < max {
+            self.append_known_folders(&mut out, max, cancelled);
+        }
+        if cancelled() {
+            return Err(E_ABORT.into());
         }
         Ok(out)
     }
@@ -452,13 +522,21 @@ impl ShellFolder {
     /// shortcut: EnumObjects on This PC returns drives only; Explorer adds the folders registered under
     /// MyComputer\NameSpace itself, except the ones Windows 11 marks `HiddenByDefault`. Drop this if a Windows build
     /// starts enumerating them.
-    fn append_known_folders(&self, out: &mut Vec<ShellItem>) {
+    fn append_known_folders(
+        &self,
+        out: &mut Vec<ShellItem>,
+        max: usize,
+        cancelled: &dyn Fn() -> bool,
+    ) {
         let mut seen: HashSet<String> = out.iter().map(|i| i.parsing_name()).collect();
         let path = w!(r"SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\MyComputer\NameSpace");
         for guid in [HKEY_LOCAL_MACHINE, HKEY_CURRENT_USER]
             .into_iter()
             .flat_map(|root| visible_namespace_keys(root, path))
         {
+            if out.len() >= max || cancelled() {
+                break;
+            }
             let full = HSTRING::from(format!("{THIS_PC}\\::{guid}"));
             let mut abs = ptr::null_mut();
             if unsafe { SHParseDisplayName(PCWSTR(full.as_ptr()), None, &mut abs, 0, None) }

@@ -51,10 +51,6 @@ static LOGINS: Logins = Logins {
     done: std::sync::Condvar::new(),
 };
 
-fn lock(c: &Conn) -> std::sync::MutexGuard<'_, Session> {
-    c.lock().unwrap_or_else(|e| e.into_inner())
-}
-
 /// The servers a login is under way for.
 struct Logins {
     busy: Mutex<Vec<String>>,
@@ -68,24 +64,44 @@ struct Turn<'a> {
 }
 
 impl Logins {
-    /// Waits while another worker logs in to `key`; None when `stop` gives up first.
-    fn enter(&self, key: &str, stop: &dyn Fn() -> bool) -> Option<Turn<'_>> {
+    /// Waits while another worker logs in to this key. A local timeout or
+    /// cancellation never retires the owner that is still doing its login.
+    fn enter(&self, key: &str, stop: &dyn Fn() -> bool) -> std::io::Result<Turn<'_>> {
+        self.enter_with_timeout(key, stop, sftp::LOGIN_TIMEOUT)
+    }
+
+    fn enter_with_timeout(
+        &self,
+        key: &str,
+        stop: &dyn Fn() -> bool,
+        timeout: std::time::Duration,
+    ) -> std::io::Result<Turn<'_>> {
+        let started = std::time::Instant::now();
         let mut busy = self.busy.lock().unwrap_or_else(|e| e.into_inner());
-        while busy.iter().any(|k| k == key) {
+        loop {
             if stop() {
-                return None;
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::Interrupted,
+                    tr("err.sftp_cancelled"),
+                ));
+            }
+            let left = timeout.saturating_sub(started.elapsed());
+            if left.is_zero() {
+                return Err(std::io::Error::from(std::io::ErrorKind::TimedOut));
+            }
+            if !busy.iter().any(|k| k == key) {
+                busy.push(key.to_string());
+                return Ok(Turn {
+                    logins: self,
+                    key: key.to_string(),
+                });
             }
             busy = self
                 .done
-                .wait_timeout(busy, std::time::Duration::from_millis(200))
+                .wait_timeout(busy, left.min(std::time::Duration::from_millis(200)))
                 .unwrap_or_else(|e| e.into_inner())
                 .0;
         }
-        busy.push(key.to_string());
-        Some(Turn {
-            logins: self,
-            key: key.to_string(),
-        })
     }
 }
 
@@ -320,7 +336,7 @@ fn conn(addr: &Address, stop: &dyn Fn() -> bool) -> std::result::Result<Conn, Jo
     let stop = || stop() || crate::jobs::closing();
     let cancelled =
         || std::io::Error::new(std::io::ErrorKind::Interrupted, tr("err.sftp_cancelled"));
-    let _turn = LOGINS.enter(&key, &stop).ok_or_else(cancelled)?;
+    let _turn = LOGINS.enter(&key, &stop)?;
     if stop() {
         return Err(cancelled().into());
     }
@@ -370,7 +386,7 @@ pub(crate) fn load(name: &str, stop: &dyn Fn() -> bool) -> Result<Loaded> {
     let conn = conn(&addr, stop).map_err(err)?;
     let dir = match addr.path.clone() {
         Some(p) => p,
-        None => lock(&conn).realpath(".").map_err(err)?,
+        None => sftp::lease(&conn, stop).map_err(err)?.realpath(".").map_err(err)?,
     };
     addr.path = Some(dir.clone());
     let l = sftp::list(&conn, &dir, stop).map_err(err)?;
@@ -383,7 +399,11 @@ pub(crate) fn load(name: &str, stop: &dyn Fn() -> bool) -> Result<Loaded> {
         if stop() {
             return Err(err(tr("err.sftp_cancelled")));
         }
-        if lock(&conn).stat(&sftp::join(&dir, &e.name)).is_ok_and(|a| a.is_dir()) {
+        if sftp::lease(&conn, stop)
+            .map_err(err)?
+            .stat(&sftp::join(&dir, &e.name))
+            .is_ok_and(|a| a.is_dir())
+        {
             e.dir = true;
         }
     }
@@ -421,7 +441,6 @@ pub(crate) fn load(name: &str, stop: &dyn Fn() -> bool) -> Result<Loaded> {
         crumbs,
         icon: crate::source::type_icon("x", true),
         unsorted: false,
-        parked: false,
     })
 }
 
@@ -1000,7 +1019,7 @@ fn put(
     }
     if meta.is_dir() {
         if !replace {
-            lock(c).mkdir(&remote)?;
+            sftp::lease(c, &|| cancel_of(bar).load(Ordering::Relaxed))?.mkdir(&remote)?;
         }
         for f in std::fs::read_dir(local)? {
             let f = f?;
@@ -1086,7 +1105,7 @@ pub(crate) unsafe fn new_folder(app: *mut App) {
         sftp::join(v.dir(), &free_name(tr("dlg.sftp_new_folder"), &v.rows)),
     );
     job((*app).hwnd, Some(v.url()), move || {
-        lock(&c).mkdir(&path).map_err(JobError::from)
+        sftp::lease(&c, &crate::jobs::closing)?.mkdir(&path).map_err(JobError::from)
     });
 }
 

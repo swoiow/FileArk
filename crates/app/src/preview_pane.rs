@@ -5,7 +5,7 @@ use std::ffi::c_void;
 use std::io::Read;
 use std::mem::size_of;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Once};
 use std::time::SystemTime;
 
@@ -37,11 +37,12 @@ pub const PVN_FIRST: u32 = 0x9000;
 /// Posted to the pane by a worker that filled the cache for a file (its path waits in READY); the pane shows the
 /// subject again from the cache if it is still that file.
 const PV_READY: u32 = WM_APP + 0x51;
-static READY: crate::mailbox::Mailbox<PathBuf> = crate::mailbox::Mailbox::new();
+static READY: crate::mailbox::Mailbox<(PathBuf, Arc<AtomicBool>)> = crate::mailbox::Mailbox::new();
 
 /// Posted to the pane by the Dimensions worker; the file and its "2 x 3" text wait in DIMS.
 const PV_DIMS: u32 = WM_APP + 0x52;
-static DIMS: crate::mailbox::Mailbox<(PathBuf, String)> = crate::mailbox::Mailbox::new();
+static DIMS: crate::mailbox::Mailbox<(PathBuf, String, Arc<AtomicBool>)> =
+    crate::mailbox::Mailbox::new();
 
 /// Ends a `note`.
 const NOTE_TIMER: usize = 1;
@@ -52,7 +53,9 @@ const NOTE_MS: u32 = 3000;
 const MAX_TEXT: u64 = 64 * 1024;
 
 /// An owned GDI bitmap, shared between the cache and the pane; the last holder deletes it.
-struct Bmp(HBITMAP);
+struct Bmp(HBITMAP, Reservation);
+// SAFETY: only the final Arc deletes the handle; drawing occurs on the UI
+// thread, and no worker mutates bitmap pixels after publication.
 unsafe impl Send for Bmp {}
 unsafe impl Sync for Bmp {}
 impl Drop for Bmp {
@@ -62,6 +65,58 @@ impl Drop for Bmp {
 }
 
 const CACHE_MAX: usize = 16;
+
+// Separate slices of the central image budget. Arc clones keep the retained
+// reservation alive even when the cache evicts a currently displayed image.
+static RETAINED: AtomicU64 = AtomicU64::new(0);
+static RENDERING: AtomicU64 = AtomicU64::new(0);
+
+struct Reservation(&'static AtomicU64, u64);
+
+impl Reservation {
+    fn acquire(counter: &'static AtomicU64, limit: u64, bytes: u64) -> Option<Self> {
+        if bytes == 0 || bytes > limit {
+            return None;
+        }
+        counter
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |used| {
+                used.checked_add(bytes).filter(|&n| n <= limit)
+            })
+            .ok()?;
+        Some(Self(counter, bytes))
+    }
+}
+impl Drop for Reservation {
+    fn drop(&mut self) {
+        self.0.fetch_sub(self.1, Ordering::AcqRel);
+    }
+}
+
+// The Shell may return an oversized image despite the requested edge. Check
+// the actual GDI stride before publishing or touching its pixel buffer.
+fn bitmap_bytes(bm: &BITMAP) -> Option<u64> {
+    let height = u64::try_from(bm.bmHeight.checked_abs()?).ok()?;
+    let width = u64::try_from(bm.bmWidth).ok()?;
+    let stride = u64::try_from(bm.bmWidthBytes).ok()?;
+    if width == 0 || height == 0 || stride == 0 {
+        return None;
+    }
+    stride
+        .checked_mul(height)
+        .map(|n| n.max(width.saturating_mul(height).saturating_mul(4)))
+}
+
+fn reserve_retained(bytes: u64) -> Option<Reservation> {
+    let mut cache = CACHE.lock().ok()?;
+    loop {
+        if let Some(r) = Reservation::acquire(&RETAINED, images::PREVIEW_RETENTION_BYTES, bytes) {
+            return Some(r);
+        }
+        // Evict only bitmap owners; keep cached text. An active pane's Arc
+        // still holds its bytes, so freeing another owner may not help.
+        cache.iter_mut().find(|e| e.thumb.is_some())?.thumb = None;
+    }
+}
 
 type Stamp = (SystemTime, u64);
 type Thumb = (Arc<Bmp>, i32, i32);
@@ -87,8 +142,11 @@ fn lookup<T>(path: &Path, st: Stamp, pick: impl FnOnce(&Entry) -> Option<T>) -> 
     c.iter().find(|e| e.path == path && e.stamp == st).and_then(pick)
 }
 
-fn store(path: &Path, st: Stamp, set: impl FnOnce(&mut Entry)) {
+fn store(path: &Path, st: Stamp, wanted: &AtomicBool, set: impl FnOnce(&mut Entry)) {
     let Ok(mut c) = CACHE.lock() else { return };
+    if !wanted.load(Ordering::Acquire) {
+        return;
+    }
     c.retain(|e| e.path != path || e.stamp == st);
     let i = c.iter().position(|e| e.path == path).unwrap_or_else(|| {
         if c.len() >= CACHE_MAX {
@@ -106,7 +164,7 @@ fn store(path: &Path, st: Stamp, set: impl FnOnce(&mut Entry)) {
 }
 
 /// The file's text (first 64 KB, decoded for the Edit), from the cache when its mtime and size still match.
-fn cached_text(path: &Path) -> Option<String> {
+fn cached_text(path: &Path, wanted: &AtomicBool) -> Option<String> {
     let st = stamp(path);
     if let Some(t) = st.and_then(|st| lookup(path, st, |e| e.text.clone())) {
         return Some(t);
@@ -114,14 +172,19 @@ fn cached_text(path: &Path) -> Option<String> {
     let mut buf = Vec::new();
     std::fs::File::open(path).ok()?.take(MAX_TEXT).read_to_end(&mut buf).ok()?;
     let t = decode_text(&buf);
-    if let Some(st) = st {
-        store(path, st, |e| e.text = Some(t.clone()));
+    if let Some(st) = st.filter(|st| wanted.load(Ordering::Acquire) && stamp(path) == Some(*st)) {
+        store(path, st, wanted, |e| {
+            if wanted.load(Ordering::Acquire) {
+                e.text = Some(t.clone());
+            }
+        });
     }
     Some(t)
 }
 
 /// The premultiplied shell thumbnail; `key` is the file to cache it under (none for folders and non-filesystem items).
-fn cached_thumb(key: Option<&Path>, abs: &Pidl, size: i32) -> Option<Thumb> {
+fn cached_thumb(key: Option<&Path>, abs: &Pidl, size: i32, wanted: &AtomicBool) -> Option<Thumb> {
+    let size = images::preview_edge(size);
     let key = key.and_then(|p| Some((p, stamp(p)?)));
     if let Some((p, st)) = key
         && let Some(t) = lookup(p, st, |e| {
@@ -130,20 +193,58 @@ fn cached_thumb(key: Option<&Path>, abs: &Pidl, size: i32) -> Option<Thumb> {
     {
         return Some(t);
     }
-    let b = images::thumbnail(abs, size).ok()?;
-    // Straight alpha from the shell; AlphaBlend expects premultiplied or the edges halo.
-    images::premultiply(b);
-    let mut bm = BITMAP::default();
-    unsafe {
-        GetObjectW(
-            b.into(),
-            size_of::<BITMAP>() as i32,
-            Some(&mut bm as *mut _ as *mut c_void),
-        )
+    if !wanted.load(Ordering::Acquire) {
+        return None;
+    }
+    let estimate = images::image_bytes(size);
+    let _work = Reservation::acquire(&RENDERING, images::PREVIEW_WORK_BYTES, estimate * 2)?;
+    let mut b = images::thumbnail(abs, size).ok()?;
+    let metadata = |b: HBITMAP| {
+        let mut bm = BITMAP::default();
+        let got = unsafe {
+            GetObjectW(
+                b.into(),
+                size_of::<BITMAP>() as i32,
+                Some(&mut bm as *mut _ as *mut c_void),
+            )
+        };
+        (got != 0).then(|| bitmap_bytes(&bm)).flatten().map(|n| (bm, n))
     };
-    let t = (Arc::new(Bmp(b)), bm.bmWidth, bm.bmHeight);
-    if let Some((p, st)) = key {
-        store(p, st, |e| e.thumb = Some((size, t.clone())));
+    let mut meta = metadata(b);
+    if meta.as_ref().is_none_or(|(_, n)| *n > estimate) {
+        // BIGGERSIZEOK and app icons can exceed the requested edge. Release
+        // the first bitmap before retrying with the strict Shell size flag.
+        let _ = unsafe { DeleteObject(b.into()) };
+        if !wanted.load(Ordering::Acquire) {
+            return None;
+        }
+        b = images::image(abs, size, windows::Win32::UI::Shell::SIIGBF_RESIZETOFIT).ok()?;
+        meta = metadata(b);
+    }
+    let bytes = meta.as_ref().map(|(_, n)| *n);
+    let reservation = bytes
+        .filter(|&n| n <= estimate)
+        .filter(|_| wanted.load(Ordering::Acquire))
+        .and_then(reserve_retained);
+    let Some(reservation) = reservation else {
+        let _ = unsafe { DeleteObject(b.into()) };
+        return None;
+    };
+    let Some((bm, _)) = meta else {
+        let _ = unsafe { DeleteObject(b.into()) };
+        return None;
+    };
+    // Straight alpha from the shell; AlphaBlend expects premultiplied.
+    images::premultiply(b);
+    let t = (Arc::new(Bmp(b, reservation)), bm.bmWidth, bm.bmHeight.abs());
+    if let Some((p, st)) =
+        key.filter(|(p, st)| wanted.load(Ordering::Acquire) && stamp(p) == Some(*st))
+    {
+        store(p, st, wanted, |e| {
+            if wanted.load(Ordering::Acquire) {
+                e.thumb = Some((size, t.clone()));
+            }
+        });
     }
     Some(t)
 }
@@ -163,28 +264,134 @@ fn kind_of(path: &Path) -> Kind {
 pub fn prefetch(path: PathBuf, abs: Pidl, size: i32) {
     let kind = kind_of(&path);
     if matches!(kind, Kind::Text | Kind::Image) {
-        fetch(path, abs, size, kind, 0);
+        fetch(path, abs, size, kind, 0, Arc::new(AtomicBool::new(true)));
     }
 }
 
-/// Reads the file (text) or asks the shell (thumbnail) off the UI thread, so a stalled network file never hangs the
-/// window; `notify` is the pane to post PV_READY (with the file's path) to, or 0 for a speculative hover fetch.
-fn fetch(path: PathBuf, abs: Pidl, size: i32, kind: Kind, notify: isize) {
-    std::thread::spawn(move || {
-        if notify == 0 {
-            crate::ui::background_priority();
+enum Work {
+    Fetch(PathBuf, Pidl, i32, Kind),
+    Dimensions(PathBuf),
+}
+
+struct Request {
+    work: Work,
+    notify: isize,
+    wanted: Arc<AtomicBool>,
+}
+
+#[derive(Default)]
+struct Queue {
+    selected: Option<Request>,
+    dims: Option<Request>,
+    hover: Option<Request>,
+    active_hover: Option<Arc<AtomicBool>>,
+    running: bool,
+}
+static QUEUE: Mutex<Queue> = Mutex::new(Queue {
+    selected: None,
+    dims: None,
+    hover: None,
+    active_hover: None,
+    running: false,
+});
+
+impl Queue {
+    fn take(&mut self) -> Option<Request> {
+        self.active_hover = None;
+        if let Some(r) = self.selected.take().or_else(|| self.dims.take()) {
+            return Some(r);
         }
-        // An STA: a thumbnail asked from an MTA for a file seen through a library crashes thumbcache's worker (an
-        // access violation in Windows.Storage.Search), and the whole process with it.
-        let _com = ComInit::sta();
-        if kind == Kind::Text {
-            let _ = cached_text(&path);
+        let r = self.hover.take()?;
+        self.active_hover = Some(r.wanted.clone());
+        Some(r)
+    }
+
+    fn push(&mut self, r: Request) {
+        if let Some(active) = &self.active_hover {
+            active.store(false, Ordering::Release);
+        }
+        if r.notify == 0 {
+            self.hover = Some(r);
         } else {
-            let _ = cached_thumb(Some(&path), &abs, size);
+            self.hover = None;
+            match r.work {
+                Work::Fetch(..) => self.selected = Some(r),
+                Work::Dimensions(..) => self.dims = Some(r),
+            }
         }
-        if notify != 0 {
-            let _ = READY.post(notify, PV_READY, path);
+    }
+}
+
+fn cancel_hover() {
+    let mut q = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
+    q.hover = None;
+    if let Some(active) = &q.active_hover {
+        active.store(false, Ordering::Release);
+    }
+}
+
+fn enqueue(r: Request) {
+    let mut q = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
+    q.push(r);
+    if q.running {
+        return;
+    }
+    q.running = true;
+    // One admitted worker, one pending request per class. A blocked Shell
+    // provider cannot create a new thread for every hover or selection.
+    if std::thread::Builder::new().name("preview".into()).spawn(drain).is_err() {
+        *q = Queue::default();
+    }
+}
+
+fn drain() {
+    loop {
+        let r = {
+            let mut q = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
+            let Some(r) = q.take() else {
+                q.running = false;
+                return;
+            };
+            r
+        };
+        let wanted = || r.wanted.load(Ordering::Acquire);
+        if !wanted() {
+            continue;
         }
+        match r.work {
+            Work::Fetch(path, abs, size, kind) => {
+                // Shell thumbnails for Libraries require STA, not MTA.
+                let com = ComInit::sta();
+                if !com.ok() {
+                    continue;
+                }
+                if kind == Kind::Text {
+                    let _ = cached_text(&path, &r.wanted);
+                } else {
+                    let _ = cached_thumb(Some(&path), &abs, size, &r.wanted);
+                }
+                if r.notify != 0 {
+                    let _ = READY.post_while(r.notify, PV_READY, (path, r.wanted.clone()), wanted);
+                }
+            }
+            Work::Dimensions(path) => {
+                let com = ComInit::mta();
+                if com.ok()
+                    && let Some(text) = image_dimensions(&path)
+                {
+                    let _ =
+                        DIMS.post_while(r.notify, PV_DIMS, (path, text, r.wanted.clone()), wanted);
+                }
+            }
+        }
+    }
+}
+
+fn fetch(path: PathBuf, abs: Pidl, size: i32, kind: Kind, notify: isize, wanted: Arc<AtomicBool>) {
+    enqueue(Request {
+        work: Work::Fetch(path, abs, size, kind),
+        notify,
+        wanted,
     });
 }
 
@@ -192,7 +399,11 @@ fn fetch(path: PathBuf, abs: Pidl, size: i32, kind: Kind, notify: isize) {
 pub fn request_size(hwnd: HWND) -> i32 {
     unsafe {
         let rc = content_rect(hwnd);
-        thumb_size(rc.right - rc.left, rc.bottom - rc.top, caption_height(hwnd))
+        images::preview_edge(thumb_size(
+            rc.right - rc.left,
+            rc.bottom - rc.top,
+            caption_height(hwnd),
+        ))
     }
 }
 
@@ -227,6 +438,7 @@ struct State {
     preview: Option<Preview>,
     /// What is shown, kept for PV_READY.
     subject: Option<Subject>,
+    wanted: Arc<AtomicBool>,
     /// The shown file's mtime and size when its handler opened or its text was set: both are kept while they still match.
     stamp: Option<Stamp>,
     /// Details mode (Alt+Shift+P): drawn instead of the caption, never with the Edit or a handler.
@@ -328,6 +540,7 @@ pub fn create(parent: HWND, id: usize) -> Result<HWND> {
             detail: String::new(),
             preview: None,
             subject: None,
+            wanted: Arc::new(AtomicBool::new(true)),
             stamp: None,
             details: None,
             acc: None,
@@ -425,14 +638,17 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             LRESULT(0)
         }
         PV_READY => {
-            let Some(ready) = READY.take(hwnd) else {
+            let Some((ready, token)) = READY.take(hwnd) else {
                 return LRESULT(0);
             };
             // Cache only: a file that cannot be cached (vanished) would otherwise spawn a worker per PV_READY.
             // A handler already showing stays (a stale PV_READY must not open a second one), and so does a
             // completion for a file no longer shown (it would re-run a folder thumbnail on the UI thread).
             if let Some(sub) = (*s).subject.take() {
-                if (*s).preview.is_none() && sub.path.as_ref() == Some(&ready) {
+                if Arc::ptr_eq(&token, &(*s).wanted)
+                    && (*s).preview.is_none()
+                    && sub.path.as_ref() == Some(&ready)
+                {
                     present(hwnd, s, &sub, false);
                     announce(hwnd, s);
                     let _ = InvalidateRect(Some(hwnd), None, false);
@@ -442,10 +658,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             LRESULT(0)
         }
         PV_DIMS => {
-            let Some((path, text)) = DIMS.take(hwnd) else {
+            let Some((path, text, token)) = DIMS.take(hwnd) else {
                 return LRESULT(0);
             };
-            let shown = (*s).subject.as_ref().and_then(|sub| sub.path.as_ref()) == Some(&path);
+            let shown = Arc::ptr_eq(&token, &(*s).wanted)
+                && (*s).subject.as_ref().and_then(|sub| sub.path.as_ref()) == Some(&path);
             if let (Some(d), true) = (&mut (*s).details, shown)
                 && !d.rows.iter().any(|r| r.0 == tr("preview.dimensions"))
             {
@@ -456,6 +673,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             LRESULT(0)
         }
         WM_DESTROY => {
+            (*s).wanted.store(false, Ordering::Release);
+            cancel_hover();
             READY.forget(hwnd);
             DIMS.forget(hwnd);
             (*s).preview = None;
@@ -824,6 +1043,9 @@ unsafe fn acc_tree(hwnd: HWND, s: &State, t: &mut access::Tree) {
 
 /// Back to an empty pane: no handler, subject, picture, details or text.
 unsafe fn reset(s: *mut State) {
+    (*s).wanted.store(false, Ordering::Release);
+    cancel_hover();
+    (*s).wanted = Arc::new(AtomicBool::new(true));
     (*s).preview = None;
     (*s).subject = None;
     (*s).stamp = None;
@@ -849,13 +1071,10 @@ pub fn show_details(hwnd: HWND, subject: Option<Subject>, text: DetailsText, dim
             present(hwnd, s, &sub, true);
             if let (true, Some(path)) = (dims, sub.path.clone()) {
                 let notify = hwnd.0 as isize;
-                std::thread::spawn(move || {
-                    crate::ui::background_priority();
-                    let _com = ComInit::mta();
-                    let Some(text) = image_dimensions(&path) else {
-                        return;
-                    };
-                    let _ = DIMS.post(notify, PV_DIMS, (path, text));
+                enqueue(Request {
+                    work: Work::Dimensions(path),
+                    notify,
+                    wanted: (*s).wanted.clone(),
                 });
             }
             (*s).subject = Some(sub);
@@ -911,12 +1130,12 @@ unsafe fn present(hwnd: HWND, s: *mut State, sub: &Subject, spawn: bool) {
     };
     let path = sub.path.as_deref().unwrap_or(Path::new(""));
     let key = sub.path.as_deref().filter(|_| !sub.is_folder);
-    let size = if (*s).details.is_some() {
+    let size = images::preview_edge(if (*s).details.is_some() {
         let c = content_rect(hwnd);
         details_edge(c.right - c.left, c.bottom - c.top, scale(hwnd, 256))
     } else {
         request_size(hwnd)
-    };
+    });
     let start = |kind: Kind| {
         if spawn {
             fetch(
@@ -925,6 +1144,7 @@ unsafe fn present(hwnd: HWND, s: *mut State, sub: &Subject, spawn: bool) {
                 size,
                 kind,
                 hwnd.0 as isize,
+                (*s).wanted.clone(),
             );
         }
     };
@@ -970,7 +1190,7 @@ unsafe fn present(hwnd: HWND, s: *mut State, sub: &Subject, spawn: bool) {
             }
             hit
         }
-        None => cached_thumb(None, &sub.abs_pidl, size),
+        None => cached_thumb(None, &sub.abs_pidl, size, &(*s).wanted),
     };
     (*s).name = sub.name.clone();
     (*s).detail = detail_text(sub.size, &sub.type_text);

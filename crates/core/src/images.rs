@@ -76,7 +76,19 @@ pub const IMAGE_BUDGET_BYTES: u64 = 128 << 20;
 /// Reserve a separate share for pending requests, active renders and mailbox bitmaps.
 /// Old generations still consume these reservations until their work is discarded.
 pub const IMAGE_WORK_BYTES: u64 = 16 << 20;
-pub const IMAGE_RETENTION_BYTES: u64 = IMAGE_BUDGET_BYTES - IMAGE_WORK_BYTES;
+/// The preview cache (including displayed Arc owners) and active preview
+/// renders have their own slices of the same process-wide pixel budget.
+pub const PREVIEW_RETENTION_BYTES: u64 = 16 << 20;
+pub const PREVIEW_WORK_BYTES: u64 = 8 << 20;
+pub const IMAGE_RETENTION_BYTES: u64 =
+    IMAGE_BUDGET_BYTES - IMAGE_WORK_BYTES - PREVIEW_RETENTION_BYTES - PREVIEW_WORK_BYTES;
+
+/// Largest preview edge whose fitted bitmap plus a transient copy fit the
+/// preview work slice (physical pixels, independent of DPI).
+pub fn preview_edge(size: i32) -> i32 {
+    let max = (PREVIEW_WORK_BYTES / 8).isqrt() as i32;
+    size.clamp(1, max)
+}
 /// Count guards limit native list/GDI handles and LRU scan cost even at small sizes.
 const MAX_LIST_SLOTS: usize = 1500;
 const MAX_CACHE_ENTRIES: usize = 512;

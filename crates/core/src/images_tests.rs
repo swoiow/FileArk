@@ -140,8 +140,11 @@ fn cache_forgets_what_it_is_told() {
 fn budget_caps_slots_by_bytes_at_every_size() {
     // Pending render reservations have their own share of the process budget.
     let q = pane_quota(IMAGE_RETENTION_BYTES, 1);
-    assert_eq!(q + IMAGE_WORK_BYTES, IMAGE_BUDGET_BYTES);
-    assert_eq!(cache_cap_bytes(q), 28 << 20);
+    assert_eq!(
+        q + IMAGE_WORK_BYTES + PREVIEW_RETENTION_BYTES + PREVIEW_WORK_BYTES,
+        IMAGE_BUDGET_BYTES
+    );
+    assert_eq!(cache_cap_bytes(q), 22 << 20);
     // 128/256/512/640/768 px: slot bytes never exceed the list share, and
     // the count falls as size grows — no 64-image floor breaking the cap.
     let mut prev = usize::MAX;
@@ -154,17 +157,20 @@ fn budget_caps_slots_by_bytes_at_every_size() {
         );
         prev = cap;
     }
-    assert_eq!(slot_cap(q, 256), 336);
-    assert_eq!(slot_cap(q, 768), 37, "not floored at 64 over budget");
+    assert_eq!(slot_cap(q, 256), 264);
+    assert_eq!(slot_cap(q, 768), 29, "not floored at 64 over budget");
     // Two active panes halve the quota; the sum stays the process total.
     let half = pane_quota(IMAGE_RETENTION_BYTES, 2);
-    assert_eq!(half * 2 + IMAGE_WORK_BYTES, IMAGE_BUDGET_BYTES);
-    assert_eq!(slot_cap(half, 256), 168);
+    assert_eq!(
+        half * 2 + IMAGE_WORK_BYTES + PREVIEW_RETENTION_BYTES + PREVIEW_WORK_BYTES,
+        IMAGE_BUDGET_BYTES
+    );
+    assert_eq!(slot_cap(half, 256), 132);
     // Admission is decided up front and a rejection reserves nothing:
     // the same call keeps rejecting, the boundary slot still admits.
-    assert!(admit(q, 256, 334));
-    assert!(!admit(q, 256, 335));
-    assert!(!admit(q, 256, 335));
+    assert!(admit(q, 256, 262));
+    assert!(!admit(q, 256, 263));
+    assert!(!admit(q, 256, 263));
     // An image larger than the whole quota admits no slots at all.
     assert_eq!(slot_cap(1 << 20, 768), 0);
     assert!(!admit(1 << 20, 768, 0));
@@ -206,4 +212,14 @@ fn small_images_are_bounded_by_count_too() {
     assert_eq!(cache.len(), 512);
     assert!(cache.get("0").is_none());
     assert_eq!(slot_cap(IMAGE_RETENTION_BYTES, 48), 1500);
+}
+
+#[test]
+fn preview_edge_respects_work_share_at_every_dpi() {
+    for size in [0, 128, 512, 1024, 1536, 4096, i32::MAX] {
+        let edge = preview_edge(size);
+        assert!(edge > 0);
+        assert!(image_bytes(edge) * 2 <= PREVIEW_WORK_BYTES);
+        assert_eq!(edge, size.clamp(1, 1024));
+    }
 }

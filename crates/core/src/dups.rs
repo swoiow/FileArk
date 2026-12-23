@@ -1,6 +1,7 @@
 //! Files with identical contents below a folder: listed by size, hard links counted once, then compared by the
 //! SHA-256 of their first 64 KB and, where those match, of the whole file. Call it on a worker thread.
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::os::windows::ffi::OsStrExt;
 use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -34,7 +35,7 @@ pub struct Set {
 impl Set {
     /// What deleting all copies but one frees.
     pub fn wasted(&self) -> u64 {
-        self.size * (self.paths.len() as u64).saturating_sub(1)
+        self.size.saturating_mul((self.paths.len() as u64).saturating_sub(1))
     }
 }
 
@@ -43,6 +44,17 @@ impl Set {
 pub struct Listed {
     pub files: Vec<File>,
     pub cloud: usize,
+    /// Directory/item metadata could not be read; the result is partial.
+    pub skipped: usize,
+    /// Scan stopped at the metadata admission budget.
+    pub limited: bool,
+}
+
+// Conservative admission estimate, not an RSS guarantee. Charge both the
+// Windows path bytes and room for per-entry collections/digest aggregation.
+const SCAN_BUDGET: usize = 128 << 20;
+fn path_cost(path: &Path) -> usize {
+    path.as_os_str().encode_wide().count().saturating_mul(2).saturating_add(256)
 }
 
 /// The files below `root`, by the search's rules (`search::listed`): hidden files always, protected operating system
@@ -55,22 +67,45 @@ pub fn list(
     cancel: &AtomicBool,
     progress: &mut dyn FnMut(usize),
 ) -> std::io::Result<Listed> {
+    list_bounded(root, scope, cancel, progress, SCAN_BUDGET)
+}
+
+fn list_bounded(
+    root: &Path,
+    scope: Scope,
+    cancel: &AtomicBool,
+    progress: &mut dyn FnMut(usize),
+    budget: usize,
+) -> std::io::Result<Listed> {
     let mut out = Listed::default();
     let mut queue = VecDeque::from([root.to_path_buf()]);
+    let mut admitted = path_cost(root);
     let mut first = true;
-    while let Some(dir) = queue.pop_front() {
+    'walk: while let Some(dir) = queue.pop_front() {
+        admitted = admitted.saturating_sub(path_cost(&dir));
         if cancel.load(Ordering::Relaxed) {
             break;
         }
         let entries = match std::fs::read_dir(&dir) {
             Ok(e) => e,
             Err(e) if first => return Err(e),
-            Err(_) => continue,
+            Err(_) => {
+                out.skipped += 1;
+                continue;
+            }
         };
         first = false;
-        for e in entries.flatten() {
+        for e in entries {
+            if cancel.load(Ordering::Relaxed) {
+                break 'walk;
+            }
+            let Ok(e) = e else {
+                out.skipped += 1;
+                continue;
+            };
             // From the directory listing itself: no file is opened.
             let (Ok(kind), Ok(m)) = (e.file_type(), e.metadata()) else {
+                out.skipped += 1;
                 continue;
             };
             let attrs = m.file_attributes();
@@ -88,11 +123,23 @@ pub fn list(
             let path = e.path();
             if kind.is_dir() {
                 if scope.system || !hidden || !path.to_string_lossy().starts_with(r"C:\$") {
+                    let cost = path_cost(&path);
+                    if cost > budget.saturating_sub(admitted) {
+                        out.limited = true;
+                        break 'walk;
+                    }
+                    admitted += cost;
                     queue.push_back(path);
                 }
             } else if attrs & NOT_ON_DEVICE != 0 {
                 out.cloud += 1;
             } else {
+                let cost = path_cost(&path);
+                if cost > budget.saturating_sub(admitted) {
+                    out.limited = true;
+                    break 'walk;
+                }
+                admitted += cost;
                 out.files.push(File {
                     path,
                     size: m.len(),
@@ -150,9 +197,16 @@ pub fn find_on_disk(
     cancel: &AtomicBool,
     progress: &mut dyn FnMut(usize, usize),
     found: &mut dyn FnMut(&[Set]),
-) -> Vec<Set> {
-    let hash = |p: &Path, limit| hash::open(p).and_then(|f| hash::read(&f, limit, cancel)).ok();
-    find(
+) -> (Vec<Set>, usize) {
+    let skipped = AtomicUsize::new(0);
+    let hash = |p: &Path, limit| {
+        let r = hash::open(p).and_then(|f| hash::read(&f, limit, cancel));
+        if r.is_err() && !cancel.load(Ordering::Relaxed) {
+            skipped.fetch_add(1, Ordering::Relaxed);
+        }
+        r.ok()
+    };
+    let sets = find(
         files,
         &mut |p| file_id(p),
         &hash,
@@ -160,7 +214,8 @@ pub fn find_on_disk(
         progress,
         found,
         workers(),
-    )
+    );
+    (sets, skipped.load(Ordering::Relaxed))
 }
 
 /// Files read at once: enough to keep every worker busy, few enough that sets show soon.
@@ -203,59 +258,32 @@ pub fn find(
             n += g.1.len();
             chunk.push(g);
         }
-        let mut each = |paths: &[(&Path, u64)]| {
-            digests(paths, hash, cancel, workers, &mut || {
-                read += 1;
-                progress(read, to_read);
-            })
-        };
-        // A size within the first block is read to its end, not to `FIRST`: a file may have grown since the walk.
-        let firsts = each(
-            &chunk
-                .iter()
-                .flat_map(|g| {
-                    g.1.iter().map(|p| (p.as_path(), if g.0 <= FIRST { u64::MAX } else { FIRST }))
-                })
-                .collect::<Vec<_>>(),
-        );
-        let (mut confirmed, mut whole, mut at) = (Vec::new(), Vec::new(), 0);
-        for (size, paths) in chunk {
-            let n = paths.len();
-            for mut same in split(paths, &firsts[at..at + n]) {
-                // A file whose id cannot be read stays: its contents still decide.
-                let mut seen = HashSet::new();
-                same.retain(|p| id(p).is_none_or(|i| seen.insert(i)));
-                if same.len() > 1 {
-                    if size <= FIRST {
-                        confirmed.push(Set { size, paths: same })
-                    } else {
-                        whole.push((size, same))
-                    }
+        let firsts = split_hashed(chunk, false, hash, cancel, workers, &mut || {
+            read += 1;
+            progress(read, to_read);
+        });
+        let (mut confirmed, mut whole) = (Vec::new(), Vec::new());
+        for (size, mut same) in firsts {
+            // A file whose id cannot be read stays: its contents still decide.
+            let mut seen = HashSet::new();
+            same.retain(|p| id(p).is_none_or(|i| seen.insert(i)));
+            if same.len() > 1 {
+                if size <= FIRST {
+                    confirmed.push(Set { size, paths: same });
+                } else {
+                    whole.push((size, same));
                 }
             }
-            at += n;
         }
         to_read += whole.iter().map(|w| w.1.len()).sum::<usize>();
-        let mut each = |paths: &[(&Path, u64)]| {
-            digests(paths, hash, cancel, workers, &mut || {
+        confirmed.extend(
+            split_hashed(whole, true, hash, cancel, workers, &mut || {
                 read += 1;
                 progress(read, to_read);
             })
-        };
-        let alls = each(
-            &whole
-                .iter()
-                .flat_map(|g| g.1.iter().map(|p| (p.as_path(), u64::MAX)))
-                .collect::<Vec<_>>(),
+            .into_iter()
+            .map(|(size, paths)| Set { size, paths }),
         );
-        at = 0;
-        for (size, paths) in whole {
-            let n = paths.len();
-            confirmed.extend(
-                split(paths, &alls[at..at + n]).into_iter().map(|paths| Set { size, paths }),
-            );
-            at += n;
-        }
         if !confirmed.is_empty() {
             found(&confirmed);
         }
@@ -265,21 +293,57 @@ pub fn find(
     sets
 }
 
-/// `paths` (in order) with their `digests`, as the runs of two or more with one digest, in order; an unread file
-/// (None) is in none.
-fn split(paths: Vec<PathBuf>, digests: &[Option<Digest>]) -> Vec<Vec<PathBuf>> {
-    let mut by: HashMap<Digest, usize> = HashMap::new();
-    let mut out: Vec<Vec<PathBuf>> = Vec::new();
-    for (p, d) in paths.into_iter().zip(digests) {
-        let Some(d) = d else { continue };
-        let k = *by.entry(*d).or_insert_with(|| {
-            out.push(Vec::new());
-            out.len() - 1
-        });
-        out[k].push(p);
+/// Digest work is admitted in hard-bounded blocks, even when one same-size
+/// group has more than CHUNK entries. Keep each source group's digest buckets
+/// across blocks; splitting the grouping itself would lose duplicates.
+fn split_hashed(
+    groups: Vec<(u64, Vec<PathBuf>)>,
+    whole: bool,
+    hash: &(dyn Fn(&Path, u64) -> Option<Digest> + Sync),
+    cancel: &AtomicBool,
+    workers: usize,
+    on_read: &mut dyn FnMut(),
+) -> Vec<(u64, Vec<PathBuf>)> {
+    #[derive(Default)]
+    struct Buckets {
+        by: HashMap<Digest, usize>,
+        runs: Vec<Vec<PathBuf>>,
     }
-    out.retain(|v| v.len() > 1);
-    out
+    let mut buckets: Vec<(u64, Buckets)> =
+        groups.iter().map(|(size, _)| (*size, Buckets::default())).collect();
+    let mut remaining = groups.into_iter().enumerate().flat_map(|(i, (size, paths))| {
+        let limit = if whole || size <= FIRST {
+            u64::MAX
+        } else {
+            FIRST
+        };
+        paths.into_iter().map(move |p| (i, p, limit))
+    });
+    while !cancel.load(Ordering::Relaxed) {
+        let block: Vec<_> = remaining.by_ref().take(CHUNK).collect();
+        if block.is_empty() {
+            break;
+        }
+        let digested = {
+            let jobs: Vec<_> = block.iter().map(|(_, p, limit)| (p.as_path(), *limit)).collect();
+            digests(&jobs, hash, cancel, workers, on_read)
+        };
+        for ((i, path, _), digest) in block.into_iter().zip(digested) {
+            let Some(d) = digest else {
+                continue;
+            };
+            let b = &mut buckets[i].1;
+            let k = *b.by.entry(d).or_insert_with(|| {
+                b.runs.push(Vec::new());
+                b.runs.len() - 1
+            });
+            b.runs[k].push(path);
+        }
+    }
+    buckets
+        .into_iter()
+        .flat_map(|(size, b)| b.runs.into_iter().filter(|v| v.len() > 1).map(move |v| (size, v)))
+        .collect()
 }
 
 /// The digests of `paths` (`hash(path, limit)`), by position, read on `workers` threads; `on_read` runs here, once
@@ -294,8 +358,8 @@ fn digests(
     let mut out = vec![None; paths.len()];
     let next = AtomicUsize::new(0);
     std::thread::scope(|s| {
-        let (tx, rx) = std::sync::mpsc::channel();
-        for _ in 0..workers.min(paths.len()) {
+        let (tx, rx) = std::sync::mpsc::sync_channel(workers.clamp(1, 4) * 2);
+        for _ in 0..workers.clamp(1, 4).min(paths.len()) {
             let (tx, next) = (tx.clone(), &next);
             s.spawn(move || {
                 while !cancel.load(Ordering::Relaxed) {

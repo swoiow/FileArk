@@ -3,16 +3,15 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
 
 use rexplorer_core::archive::{self, Entry};
 use rexplorer_core::browser::{self, EmbeddedBrowser};
 use rexplorer_core::i18n::{tr, trf};
 use rexplorer_core::query::Query;
 use rexplorer_core::search::{self, Hit};
-use rexplorer_core::usn::{self, VolumeIndex};
-use rexplorer_core::wsearch;
+use rexplorer_core::{usn, wsearch};
 use windows::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL};
 use windows::Win32::UI::Shell::Common::{ITEMIDLIST, SHCOLSTATE_TYPE_STR};
 use windows::Win32::UI::Shell::{
@@ -51,9 +50,8 @@ pub(crate) static WORKER_ERROR: Mailbox<String> = Mailbox::new();
 /// Most results the volume index returns per search; also the most rows a duplicate search lists.
 pub(crate) const USN_LIMIT: usize = 5000;
 
-/// Volume indexes per drive letter. Each drive has its own slot, so a build (seconds) stalls only searches of that
-/// drive, which then share its index instead of building their own.
-pub(crate) type UsnCache = Arc<Mutex<HashMap<char, Arc<Mutex<Option<Arc<VolumeIndex>>>>>>>;
+/// Bounded shared cache; concurrent misses use the existing fallback search.
+pub(crate) type UsnCache = Arc<usn::IndexCache>;
 
 // One per tab and never copied: a Box would add a hop to every row the list reads.
 #[allow(clippy::large_enum_variant)]
@@ -75,8 +73,8 @@ pub(crate) struct ArchiveView {
     pub icons: Vec<i32>,
 }
 
-pub(crate) struct SearchRow {
-    pub item: ShellItem,
+pub(crate) struct SearchRow<I = ShellItem> {
+    pub item: I,
     pub name: String,
     pub folder: String,
     pub kind: String,
@@ -90,6 +88,84 @@ pub(crate) struct SearchRow {
     /// A duplicate search's set the row belongs to (`Dups::labels`); 0 in a search.
     pub set: usize,
     pub duplicate_stamp: Option<std::time::SystemTime>,
+}
+
+impl<I> SearchRow<I> {
+    fn map_item<J>(self, map: impl FnOnce(I) -> J) -> SearchRow<J> {
+        let SearchRow {
+            item,
+            name,
+            folder,
+            kind,
+            size,
+            is_folder,
+            icon,
+            bytes,
+            folder_pidl,
+            set,
+            duplicate_stamp,
+        } = self;
+        SearchRow {
+            item: map(item),
+            name,
+            folder,
+            kind,
+            size,
+            is_folder,
+            icon,
+            bytes,
+            folder_pidl,
+            set,
+            duplicate_stamp,
+        }
+    }
+}
+
+impl SearchRow {
+    /// Retain the child and containing-folder PIDLs, not the worker's COM interface.
+    pub(crate) fn into_wire(self) -> SearchRow<Pidl> {
+        self.map_item(|item| item.pidl)
+    }
+}
+
+/// Bind at most once per consecutive folder in a batch, only in the receiving apartment.
+/// A vanished/unbindable folder cannot supply an actionable SearchRow.
+pub(crate) fn bind_search_rows(rows: Vec<SearchRow<Pidl>>) -> Vec<SearchRow> {
+    let mut last: Option<(Pidl, Option<IShellFolder>)> = None;
+    let mut skipped = 0;
+    let rows = rows
+        .into_iter()
+        .filter_map(|row| {
+            if last.as_ref().is_none_or(|(p, _)| {
+                !unsafe { ILIsEqual(p.as_ptr(), row.folder_pidl.as_ptr()) }.as_bool()
+            }) {
+                last = Some((
+                    row.folder_pidl.clone(),
+                    ShellFolder::bind_pidl(&row.folder_pidl).ok(),
+                ));
+            }
+            let Some(parent) = last.as_ref().and_then(|(_, f)| f.as_ref()).cloned() else {
+                skipped += 1;
+                return None;
+            };
+            Some(row.map_item(|pidl| ShellItem { parent, pidl }))
+        })
+        .collect();
+    if skipped != 0 {
+        rexplorer_core::diag::event(
+            "search-bind",
+            format!("{skipped} results could not be bound"),
+        );
+    }
+    rows
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SearchOutcome {
+    Complete,
+    Capped,
+    Cancelled,
+    Partial,
 }
 
 pub(crate) struct SearchListing {
@@ -110,6 +186,8 @@ pub(crate) struct SearchListing {
     /// Set for the results of "Find duplicates" (no needle): files with the same contents, in sets.
     pub dups: Option<crate::dups::Dups>,
     pub(crate) cancel: Arc<AtomicBool>,
+    pub(crate) outcome: Option<SearchOutcome>,
+    pub(crate) retired: Arc<AtomicBool>,
 }
 
 impl SearchListing {
@@ -123,14 +201,31 @@ impl SearchListing {
     }
 
     pub fn stop(&mut self) {
-        self.cancel.store(true, Ordering::Relaxed);
+        self.retire();
+        if self.running {
+            self.outcome = Some(SearchOutcome::Cancelled);
+        }
         self.running = false;
+    }
+
+    fn retire(&self) {
+        self.cancel.store(true, Ordering::Relaxed);
+        self.retired.store(true, Ordering::Release);
+        SEARCH_BATCH.forget_where(|batch| batch.generation == self.generation);
+        SEARCH_DISPATCH.with(|q| {
+            if let Some(q) = q.borrow_mut().as_mut() {
+                q.retain(|batch| batch.generation != self.generation);
+            }
+        });
+        if self.dups.is_some() {
+            crate::dups::forget(self.generation);
+        }
     }
 }
 
 impl Drop for SearchListing {
     fn drop(&mut self) {
-        self.cancel.store(true, Ordering::Relaxed);
+        self.retire();
     }
 }
 
@@ -154,8 +249,8 @@ impl BrowserPlace {
 
 pub(crate) struct SearchBatch {
     generation: u64,
-    rows: Vec<SearchRow>,
-    done: bool,
+    rows: Vec<SearchRow<Pidl>>,
+    outcome: Option<SearchOutcome>,
 }
 
 fn col(index: u32, title: &str, width_chars: i32, right_align: bool) -> Column {
@@ -610,7 +705,6 @@ pub(crate) fn load_archive(
         crumbs,
         icon,
         unsorted: false,
-        parked: false,
     })
 }
 
@@ -1137,6 +1231,7 @@ pub(crate) unsafe fn start_search(app: *mut App, t: usize, needle: &str, push: b
         !shallow && usn::is_elevated() && root_parsing.len() == 3 && root_parsing.ends_with(":\\")
     });
     let root_path = root_parsing.clone();
+    let retired = Arc::new(AtomicBool::new(false));
     let s = SearchListing {
         needle: needle.clone(),
         root: root.clone(),
@@ -1151,6 +1246,8 @@ pub(crate) unsafe fn start_search(app: *mut App, t: usize, needle: &str, push: b
         shallow,
         dups: None,
         cancel: cancel.clone(),
+        outcome: None,
+        retired: retired.clone(),
     };
     tabs::set_title((*app).strip, t, &trf("tabs.search", &[("needle", &needle)]));
     tab.source = Some(Source::Search(s));
@@ -1173,88 +1270,152 @@ pub(crate) unsafe fn start_search(app: *mut App, t: usize, needle: &str, push: b
         hidden: p.show_hidden,
         protected: p.show_protected,
     };
-    std::thread::spawn(move || {
-        let _com = ComInit::mta();
-        let post = |rows: Vec<SearchRow>, done: bool| {
-            let _ = SEARCH_BATCH.post(
-                hwnd,
-                WM_SEARCH_BATCH,
-                Box::new(SearchBatch {
+    let wanted = retired.clone();
+    if crate::jobs::submit_search(
+        move || !wanted.load(Ordering::Acquire),
+        move || {
+            let com = ComInit::mta();
+            let post = |rows: Vec<SearchRow>, outcome: Option<SearchOutcome>| {
+                let wanted = || !crate::jobs::closing() && !retired.load(Ordering::Acquire);
+                let mut batch = Box::new(SearchBatch {
                     generation,
-                    rows,
-                    done,
-                }),
-            );
-        };
-        // The walk has no result limit of its own; stop it where the USN path stops.
-        let mut n = 0usize;
-        let mut sink = |hits: Vec<Hit>| {
-            n += hits.len();
-            if n >= USN_LIMIT {
-                cancel.store(true, Ordering::Relaxed);
+                    rows: rows.into_iter().map(SearchRow::into_wire).collect(),
+                    outcome,
+                });
+                // A full Win32 message queue is transient. Hold at most this
+                // bounded batch until delivery or retirement; a lost terminal
+                // message otherwise leaves the tab's search spinner running.
+                while wanted() {
+                    match SEARCH_BATCH.post_bounded(hwnd, WM_SEARCH_BATCH, batch, wanted, 32) {
+                        Ok(()) => return true,
+                        Err(returned) => batch = returned,
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+                false
+            };
+            if !com.ok() {
+                post(Vec::new(), Some(SearchOutcome::Partial));
+                return;
             }
-            post(rows_of(hits), false)
-        };
-        // The drive's own index knows names only: a `content:` term goes elsewhere, and plain words are never read
-        // there (the Windows index and the walk look in contents).
-        let names_only = query.clone().with_deep(false);
-        // One canonical seen set for every producer (volume index, Windows
-        // index, walk): a hit any of them gave is never listed again.
-        let mut found = HashSet::new();
-        let indexed = drive.is_some_and(|d| {
-            !query.has_content()
-                && usn_search(&usn_cache, d, &names_only, scope, &cancel, &mut |hits| {
-                    found.extend(hits.iter().map(|h| seen_key(&h.item.parsing_name())));
-                    sink(hits)
-                })
-                .is_ok()
-        });
-        let index = ui::is_fs_path(&root_path)
-            .then(wsearch::Index::open)
-            .and_then(|r| r.ok())
-            .filter(|ix| !shallow && ix.covers(&root_path));
-        let walk = match &index {
-            Some(ix) => {
-                let mut ask = |pass| {
-                    ix.query(&root_path, &query, pass, &cancel, &mut |paths| {
-                        sink(index_hits(paths, scope, &mut found))
+            let mut n = 0usize;
+            let capped = std::cell::Cell::new(false);
+            let partial = std::cell::Cell::new(false);
+            let mut sink = |mut hits: Vec<Hit>| {
+                if cancel.load(Ordering::Relaxed) {
+                    return;
+                }
+                let keep = search_admission(n, hits.len());
+                hits.truncate(keep);
+                n += keep;
+                if n == USN_LIMIT {
+                    capped.set(true);
+                    cancel.store(true, Ordering::Relaxed);
+                }
+                if !hits.is_empty() && !post(rows_of(hits), None) {
+                    partial.set(true);
+                    cancel.store(true, Ordering::Relaxed);
+                }
+            };
+            // The drive's own index knows names only: a `content:` term goes elsewhere, and plain words are never read
+            // there (the Windows index and the walk look in contents).
+            let names_only = query.clone().with_deep(false);
+            // One canonical seen set for every producer (volume index, Windows
+            // index, walk): a hit any of them gave is never listed again.
+            let mut found = HashSet::new();
+            let indexed = drive.is_some_and(|d| {
+                !query.has_content()
+                    && usn_search(&usn_cache, d, &names_only, scope, &cancel, &mut |hits| {
+                        found.extend(hits.iter().map(|h| seen_key(&h.item.parsing_name())));
+                        sink(hits)
                     })
-                };
-                index_part(
-                    &query,
-                    indexed,
-                    scope.archives,
-                    &mut ask,
-                    &|| ix.excluded_below(&root_path),
-                    &cancel,
-                )
-            }
-            // Without the Windows index: as an index that answers nothing.
-            None => {
-                let none = || windows::core::Error::from(windows::Win32::Foundation::E_FAIL);
-                index_part(
-                    &query,
-                    indexed,
-                    scope.archives,
-                    &mut |_| Err(none()),
-                    &|| Err(none()),
-                    &cancel,
-                )
-            }
-        };
-        let roots = match walk {
-            Walk::Root => vec![root],
-            Walk::Folders(dirs) => {
-                dirs.iter().filter_map(|d| ShellFolder::parse(d).ok()).map(|f| f.pidl).collect()
-            }
-        };
-        for r in &roots {
-            let _ = search::walk(r, &query, scope, &cancel, &mut |hits| {
-                sink(dedup_hits(hits, &mut found))
+                    .is_ok()
             });
-        }
-        post(Vec::new(), true);
-    });
+            let index = (!cancel.load(Ordering::Relaxed) && ui::is_fs_path(&root_path))
+                .then(wsearch::Index::open)
+                .and_then(|r| r.ok())
+                .filter(|ix| !shallow && ix.covers(&root_path));
+            let walk = match &index {
+                Some(ix) => {
+                    let mut ask = |pass| {
+                        ix.query(&root_path, &query, pass, &cancel, &mut |paths| {
+                            sink(index_hits(paths, scope, &mut found))
+                        })
+                    };
+                    index_part(
+                        &query,
+                        indexed,
+                        scope.archives,
+                        &mut ask,
+                        &|| ix.excluded_below(&root_path),
+                        &cancel,
+                    )
+                }
+                // Without the Windows index: as an index that answers nothing.
+                None => {
+                    let none = || windows::core::Error::from(windows::Win32::Foundation::E_FAIL);
+                    index_part(
+                        &query,
+                        indexed,
+                        scope.archives,
+                        &mut |_| Err(none()),
+                        &|| Err(none()),
+                        &cancel,
+                    )
+                }
+            };
+            let roots = match walk {
+                Walk::Root => vec![root],
+                Walk::Folders(dirs) => dirs
+                    .iter()
+                    .filter_map(|d| match ShellFolder::parse(d) {
+                        Ok(f) => Some(f.pidl),
+                        Err(_) => {
+                            partial.set(true);
+                            None
+                        }
+                    })
+                    .collect(),
+            };
+            for r in &roots {
+                if cancel.load(Ordering::Relaxed) {
+                    break;
+                }
+                if search::walk(r, &query, scope, &cancel, &mut |hits| {
+                    sink(dedup_hits(hits, &mut found))
+                })
+                .is_err()
+                {
+                    partial.set(true);
+                }
+            }
+            let outcome = if partial.get() {
+                SearchOutcome::Partial
+            } else if capped.get() {
+                SearchOutcome::Capped
+            } else if cancel.load(Ordering::Relaxed) {
+                SearchOutcome::Cancelled
+            } else {
+                SearchOutcome::Complete
+            };
+            post(Vec::new(), Some(outcome));
+        },
+    )
+    .is_err()
+    {
+        on_search_batch(
+            app,
+            Box::new(SearchBatch {
+                generation,
+                rows: Vec::new(),
+                outcome: Some(SearchOutcome::Partial),
+            }),
+        );
+    }
+}
+
+fn search_admission(accepted: usize, offered: usize) -> usize {
+    offered.min(USN_LIMIT.saturating_sub(accepted))
 }
 
 /// Search options > "Current folder only" / "All subfolders" on the active tab's results: set, and searched again at once.
@@ -1342,7 +1503,7 @@ fn dedup_hits(hits: Vec<Hit>, found: &mut HashSet<String>) -> Vec<Hit> {
         .collect()
 }
 
-/// Elevated search of a whole NTFS volume through its MFT index (built once per drive, kept for the session).
+/// Elevated search of a whole NTFS volume through a bounded MFT snapshot.
 fn usn_search(
     cache: &UsnCache,
     drive: char,
@@ -1351,26 +1512,13 @@ fn usn_search(
     cancel: &AtomicBool,
     sink: &mut dyn FnMut(Vec<Hit>),
 ) -> Result<()> {
-    let slot = cache
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .entry(drive)
-        .or_default()
-        .clone();
-    let index = {
-        let mut slot = slot.lock().unwrap_or_else(|e| e.into_inner());
-        match &*slot {
-            Some(i) => i.clone(),
-            None if cancel.load(Ordering::Relaxed) => return Ok(()),
-            None => slot.insert(Arc::new(usn::build(drive)?)).clone(),
-        }
-    };
+    let index = cache.get(drive, cancel)?;
     // A superseded search must not scan a whole index it no longer needs.
     if cancel.load(Ordering::Relaxed) {
         return Ok(());
     }
     let mut batch = Vec::new();
-    for path in index.search(query, USN_LIMIT, cancel) {
+    for path in index.paths(query, cancel) {
         if cancel.load(Ordering::Relaxed) {
             break;
         }
@@ -1383,6 +1531,11 @@ fn usn_search(
     }
     if !batch.is_empty() {
         sink(batch);
+    }
+    // If the volume changed while these hits were produced, the snapshot
+    // cannot certify completeness. The shared seen set deduplicates fallback hits.
+    if !cancel.load(Ordering::Relaxed) && !index.is_current()? {
+        return Err(windows::Win32::Foundation::ERROR_RETRY.to_hresult().into());
     }
     Ok(())
 }
@@ -1446,26 +1599,74 @@ pub(crate) fn rows_of(hits: Vec<Hit>) -> Vec<SearchRow> {
         .collect()
 }
 
+// A receiving apartment may pump messages while rebinding a row's Shell
+// folder. Keep the batches in their original FIFO order: in particular a
+// nested terminal batch must not mark the search done before its older rows.
+thread_local! {
+    static SEARCH_DISPATCH: std::cell::RefCell<Option<std::collections::VecDeque<Box<SearchBatch>>>>
+        = const { std::cell::RefCell::new(None) };
+}
+
 /// WM_SEARCH_BATCH: rows join their tab's results; the active tab's list grows in place.
-#[allow(clippy::boxed_local)] // the Box is the posted message payload
 pub(crate) unsafe fn on_search_batch(app: *mut App, batch: Box<SearchBatch>) {
+    let start = SEARCH_DISPATCH.with(|q| {
+        let mut q = q.borrow_mut();
+        if let Some(pending) = q.as_mut() {
+            pending.push_back(batch);
+            false
+        } else {
+            *q = Some(std::collections::VecDeque::from([batch]));
+            true
+        }
+    });
+    if !start {
+        return;
+    }
+    while !crate::jobs::closing() {
+        let batch = SEARCH_DISPATCH.with(|q| q.borrow_mut().as_mut().and_then(|q| q.pop_front()));
+        let Some(batch) = batch else { break };
+        apply_search_batch(app, *batch);
+    }
+    SEARCH_DISPATCH.with(|q| *q.borrow_mut() = None);
+}
+
+unsafe fn apply_search_batch(app: *mut App, batch: SearchBatch) {
     let SearchBatch {
         generation,
         rows,
-        done,
-    } = *batch;
-    let found = (*app)
-        .tabs
-        .iter()
-        .position(|t| matches!(&t.source, Some(Source::Search(s)) if s.generation == generation));
-    let Some(t) = found else { return };
+        outcome,
+    } = batch;
+    // Binding a Shell folder can pump messages. Only proceed with a matching
+    // live generation, and look it up again after the COM calls.
+    let live = |app: *mut App| unsafe {
+        (*app).tabs.iter().position(|t| {
+            matches!(&t.source,
+            Some(Source::Search(s)) if s.generation == generation && s.running)
+        })
+    };
+    if live(app).is_none() {
+        return;
+    }
+    let offered = rows.len();
+    let rows = bind_search_rows(rows);
+    if crate::jobs::closing() {
+        return;
+    }
+    let Some(t) = live(app) else { return };
     let Some(Source::Search(s)) = &mut (&mut (*app).tabs)[t].source else {
         return;
     };
     let before = s.rows.len();
-    s.rows.extend(rows);
+    if rows.len() != offered {
+        s.outcome = Some(SearchOutcome::Partial);
+    }
+    s.rows.extend(rows.into_iter().take(USN_LIMIT.saturating_sub(before)));
+    let done = outcome.is_some();
     s.icons.resize(s.rows.len(), ICON_UNKNOWN);
     if done {
+        if s.outcome != Some(SearchOutcome::Partial) {
+            s.outcome = outcome;
+        }
         s.running = false;
     }
     let count = s.rows.len();
@@ -1688,6 +1889,7 @@ pub(crate) unsafe fn cancel_search(app: *mut App) -> bool {
     match &mut cur(app).source {
         Some(Source::Search(s)) if s.running => {
             s.stop();
+            nav::stop_skeleton(app);
             ui::update_status(app);
             true
         }

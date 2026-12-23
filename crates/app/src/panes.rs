@@ -37,7 +37,7 @@ pub(crate) const WM_TREE_SELECT: u32 = WM_APP + 3;
 pub(crate) static TREE_SELECT: crate::mailbox::Mailbox<Box<Pidl>> = crate::mailbox::Mailbox::new();
 /// The sidebar worker built its rows; they wait in SIDEBAR_ROWS.
 pub(crate) const WM_SIDEBAR_ROWS: u32 = WM_APP + 8;
-pub(crate) static SIDEBAR_ROWS: crate::mailbox::Mailbox<Box<SidebarRows>> =
+pub(crate) static SIDEBAR_ROWS: crate::mailbox::Mailbox<PostedSidebarRows> =
     crate::mailbox::Mailbox::new();
 /// wparam = 1 when the shell ran the pin or unpin verb, 0 when it refused it.
 pub(crate) const WM_QUICK_ACCESS_DONE: u32 = WM_APP + 9;
@@ -771,6 +771,26 @@ pub(crate) struct SidebarRows {
     icon_px: i32,
 }
 
+/// The worker owns these icons exclusively until the UI takes the rows.
+pub(crate) struct PostedSidebarRows(Box<SidebarRows>);
+// SAFETY: the only non-Send field is each owned, unselected HICON; it may
+// be consumed or destroyed by the receiving thread.
+unsafe impl Send for PostedSidebarRows {}
+impl Drop for PostedSidebarRows {
+    fn drop(&mut self) {
+        for row in &mut self.0.rows {
+            if let Some(i) = row.icon.take() {
+                let _ = unsafe { DestroyIcon(i) };
+            }
+        }
+    }
+}
+impl PostedSidebarRows {
+    fn take(mut self) -> SidebarRows {
+        std::mem::take(&mut *self.0)
+    }
+}
+
 impl SidebarRows {
     /// Adds a row (loading its icon) unless its label is empty or, with `dedupe`, its target is already listed.
     fn add(
@@ -1000,11 +1020,7 @@ pub(crate) unsafe fn refresh_sidebar(app: *mut App) {
         let _com = ComInit::mta();
         let rows = Box::new(sidebar_rows(&bookmarks, hwnd));
         SIDEBAR_BUSY.store(false, Ordering::SeqCst);
-        if let Err(rows) = SIDEBAR_ROWS.post(hwnd, WM_SIDEBAR_ROWS, rows) {
-            for i in rows.rows.iter().filter_map(|r| r.icon) {
-                let _ = unsafe { DestroyIcon(i) };
-            }
-        }
+        let _ = SIDEBAR_ROWS.post(hwnd, WM_SIDEBAR_ROWS, PostedSidebarRows(rows));
     });
 }
 
@@ -1020,9 +1036,8 @@ pub(crate) unsafe fn sidebar_changed(app: *mut App) {
     SetTimer(Some((*app).hwnd), TIMER_SIDEBAR, 1000, None);
 }
 
-#[allow(clippy::boxed_local)] // the Box is the posted message payload
-pub(crate) unsafe fn on_sidebar_rows(app: *mut App, rows: Box<SidebarRows>) {
-    let SidebarRows { rows, places, .. } = *rows;
+pub(crate) unsafe fn on_sidebar_rows(app: *mut App, rows: PostedSidebarRows) {
+    let SidebarRows { rows, places, .. } = rows.take();
     (*app).panes.sidebar_places = places;
     sidebar::set_rows((*app).sidebar, rows);
     let a = &*app;

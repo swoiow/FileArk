@@ -806,3 +806,57 @@ fn desktop_root_merges_user_and_public_desktops() {
         }
     }
 }
+
+#[test]
+fn enumeration_caps_and_cancellation_are_exact() {
+    let _com = ComInit::sta();
+    let dir = std::env::temp_dir().join(format!("rexplorer-enum-bound-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for i in 0..258 {
+        std::fs::create_dir_all(dir.join(format!("{i:04}"))).unwrap();
+    }
+    let f = ShellFolder::parse(dir.to_str().unwrap()).unwrap();
+    for max in [0, 1, 255, 256, 257, 258, 259] {
+        assert_eq!(f.subfolders_up_to(max).unwrap().len(), max.min(258));
+    }
+    let checks = std::cell::Cell::new(0);
+    let cancelled = f.enumerate_cancellable(&|| {
+        let n = checks.get() + 1;
+        checks.set(n);
+        n > 3
+    });
+    assert_eq!(
+        cancelled.err().unwrap().code(),
+        windows::Win32::Foundation::E_ABORT
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn short_shell_batches_do_not_truncate_worker_listings() {
+    let _com = ComInit::mta();
+    let dir = std::env::temp_dir().join(format!("rexplorer-enum-short-{}", std::process::id()));
+    for name in ["sub-a", "sub-b"] {
+        std::fs::create_dir_all(dir.join(name)).unwrap();
+    }
+    for name in ["a.txt", "b.txt", "c.txt"] {
+        std::fs::write(dir.join(name), b"x").unwrap();
+    }
+    let f = ShellFolder::parse(dir.to_str().unwrap()).unwrap();
+    let mut listed: Vec<_> = f.enumerate().unwrap().iter().map(|i| i.file_name()).collect();
+    let mut streamed = Vec::new();
+    f.enumerate_stream(|i| {
+        streamed.push(i.file_name());
+        true
+    })
+    .unwrap();
+    let mut folders: Vec<_> =
+        f.subfolders_up_to(10).unwrap().iter().map(|i| i.file_name()).collect();
+    std::fs::remove_dir_all(&dir).unwrap();
+    listed.sort();
+    streamed.sort();
+    folders.sort();
+    assert_eq!(listed, ["a.txt", "b.txt", "c.txt", "sub-a", "sub-b"]);
+    assert_eq!(streamed, listed);
+    assert_eq!(folders, ["sub-a", "sub-b"]);
+}

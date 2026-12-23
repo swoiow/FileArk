@@ -21,7 +21,7 @@ pub const MAX_PACKET: usize = 256 * 1024;
 pub const MAX_ENTRIES: usize = 100_000;
 /// Bytes asked per READ and sent per WRITE.
 pub const CHUNK: u32 = 32 * 1024;
-/// How long one request may wait for its reply.
+/// How long one request may take to write and receive its reply.
 pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 /// How long a login may take: it includes a person reading the host key question or typing a password.
 pub const LOGIN_TIMEOUT: Duration = Duration::from_secs(300);
@@ -736,7 +736,7 @@ pub struct Session {
     child: Option<Spawned>,
     stderr: Arc<Mutex<Vec<u8>>>,
     id: u32,
-    /// How long a write or a reply may take; `REQUEST_TIMEOUT` unless a test sets less.
+    /// Combined write and reply budget; `REQUEST_TIMEOUT` unless a test sets less.
     pub timeout: Duration,
     abort: Arc<AtomicBool>,
     dead: bool,
@@ -790,6 +790,25 @@ fn write_packets(
     }
 }
 
+/// One monotonic budget shared by the write and the reply, not two timers.
+struct Deadline {
+    started: Instant,
+    budget: Duration,
+}
+
+impl Deadline {
+    fn new(budget: Duration) -> Self {
+        Self {
+            started: Instant::now(),
+            budget,
+        }
+    }
+
+    fn left(&self) -> Duration {
+        self.budget.saturating_sub(self.started.elapsed())
+    }
+}
+
 impl Session {
     /// Starts SFTP on `t`: INIT, then the server's VERSION, which must be 3. Waits up to `login` (a person may be
     /// answering ssh's questions meanwhile); `stop` gives up early (the tab went elsewhere), ending the process.
@@ -818,8 +837,10 @@ impl Session {
             dead: false,
             posix_rename: false,
         };
-        s.send(&[1, 0, 0, 0, 3], login, stop)?;
-        let pkt = s.wait(login, stop)?;
+        let deadline = Deadline::new(login);
+        let mut submitted = false;
+        s.send(&[1, 0, 0, 0, 3], &deadline, stop, &mut submitted)?;
+        let pkt = s.wait(&deadline, stop)?;
         match version_extensions(&pkt) {
             Some(posix) => s.posix_rename = posix,
             None => return Err(s.broken("not SFTP version 3").into()),
@@ -851,25 +872,29 @@ impl Session {
     fn send(
         &mut self,
         pkt: &[u8],
-        limit: Duration,
+        deadline: &Deadline,
         stop: &dyn Fn() -> bool,
+        submitted: &mut bool,
     ) -> Result<(), SessionError> {
         if self.dead {
             return Err(fail(crate::i18n::tr("err.sftp_closed")).into());
         }
         // A fast-responding server must not bypass retirement merely by
         // never timing out. Do not start a further request after abort.
-        if let Some(e) = self.gave_up(limit, stop) {
+        if let Some(e) = self.gave_up(deadline.left(), stop) {
             return Err(e.into());
         }
         let mut out = (pkt.len() as u32).to_be_bytes().to_vec();
         out.extend_from_slice(pkt);
-        if self.packets.as_ref().is_none_or(|tx| tx.send(out).is_err()) {
+        if self.packets.as_ref().is_none_or(|tx| tx.try_send(out).is_err()) {
             return Err(self.ended().into());
         }
-        let until = Instant::now() + limit;
+        *submitted = true;
         loop {
-            let left = until.saturating_duration_since(Instant::now());
+            let left = deadline.left();
+            if let Some(e) = self.gave_up(left, stop) {
+                return Err(e.into());
+            }
             match self.written.recv_timeout(left.min(Duration::from_millis(200))) {
                 Ok(Ok(())) => return Ok(()),
                 Ok(Err(_)) | Err(RecvTimeoutError::Disconnected) => {
@@ -935,13 +960,19 @@ impl Session {
         ssh_failure_io(&text)
     }
 
-    fn wait(&mut self, limit: Duration, stop: &dyn Fn() -> bool) -> Result<Vec<u8>, SessionError> {
+    fn wait(
+        &mut self,
+        deadline: &Deadline,
+        stop: &dyn Fn() -> bool,
+    ) -> Result<Vec<u8>, SessionError> {
         if self.dead {
             return Err(fail(crate::i18n::tr("err.sftp_closed")).into());
         }
-        let until = Instant::now() + limit;
         loop {
-            let left = until.saturating_duration_since(Instant::now());
+            let left = deadline.left();
+            if let Some(e) = self.gave_up(left, stop) {
+                return Err(e.into());
+            }
             match self.replies.recv_timeout(left.min(Duration::from_millis(200))) {
                 Ok(Ok(pkt)) => return Ok(pkt),
                 Ok(Err(e))
@@ -970,13 +1001,31 @@ impl Session {
         let mut pkt = vec![t];
         pkt.extend_from_slice(&self.id.to_be_bytes());
         pkt.extend_from_slice(body);
-        self.send(&pkt, self.timeout, &|| false)?;
-        let reply = self.wait(self.timeout, &|| false)?;
-        match parse_reply(&reply) {
-            Some((id, r)) if id == self.id => Ok(r),
-            Some(_) => Err(self.broken("a reply to no request").into()),
-            None => Err(self.broken("a malformed reply").into()),
-        }
+        let deadline = Deadline::new(self.timeout);
+        let mut submitted = false;
+        let result = (|| {
+            self.send(&pkt, &deadline, &|| false, &mut submitted)?;
+            let reply = self.wait(&deadline, &|| false)?;
+            match parse_reply(&reply) {
+                Some((id, r)) if id == self.id => Ok(r),
+                Some(_) => Err(self.broken("a reply to no request").into()),
+                None => Err(self.broken("a malformed reply").into()),
+            }
+        })();
+        // A submitted remove/mkdir/rmdir/rename may already be applied when
+        // the reply is lost. Never surface those as a harmless local Cancel.
+        // Staged file writes have a separate rollback/recovery contract.
+        result.map_err(|e: SessionError| {
+            if submitted && matches!(t, 13 | 14 | 15 | 18 | 200) && self.is_dead() {
+                io::Error::other(format!(
+                    "{}\n{e}",
+                    crate::i18n::tr("err.sftp_commit_unknown")
+                ))
+                .into()
+            } else {
+                e
+            }
+        })
     }
 
     /// A request answered by a status: Ok for FX_OK.
@@ -1145,9 +1194,55 @@ pub struct Listing {
     pub truncated: bool,
 }
 
-/// Locks the session for one request at a time, so a listing from another tab gets in between a transfer's chunks.
+/// Waits for the current request without aborting it when this caller is
+/// cancelled. Each lease covers one request (or an explicitly indivisible
+/// commit/rollback sequence); there is no blocking acquisition on the UI thread.
+pub fn lease<'a>(
+    s: &'a Mutex<Session>,
+    stop: &dyn Fn() -> bool,
+) -> Result<std::sync::MutexGuard<'a, Session>, SessionError> {
+    acquire(s, stop, REQUEST_TIMEOUT)
+}
+
+fn acquire<'a>(
+    s: &'a Mutex<Session>,
+    stop: &dyn Fn() -> bool,
+    timeout: Duration,
+) -> Result<std::sync::MutexGuard<'a, Session>, SessionError> {
+    let deadline = Deadline::new(timeout);
+    loop {
+        if stop() {
+            return Err(cancelled().into());
+        }
+        let left = deadline.left();
+        if left.is_zero() {
+            // This caller never owned the session, so do not say it was closed.
+            return Err(io::Error::from(io::ErrorKind::TimedOut).into());
+        }
+        match s.try_lock() {
+            Ok(g) => return Ok(g),
+            Err(std::sync::TryLockError::Poisoned(e)) => return Ok(e.into_inner()),
+            Err(std::sync::TryLockError::WouldBlock) => {
+                std::thread::sleep(left.min(Duration::from_millis(20)));
+            }
+        }
+    }
+}
+
+#[cfg(test)]
 fn locked(s: &Mutex<Session>) -> std::sync::MutexGuard<'_, Session> {
     s.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Cleanup gets its own bounded lease even after local cancellation, so it
+/// may close our handle without interrupting another tab's pending request.
+fn close_handle(s: &Mutex<Session>, h: &[u8]) -> Result<(), SessionError> {
+    let mut g = lease(s, &|| false)?;
+    if g.is_dead() {
+        Err(fail(crate::i18n::tr("err.sftp_closed")).into())
+    } else {
+        g.close(h)
+    }
 }
 
 /// The rows of folder `dir`. Every READDIR reply counts at least one toward `MAX_ENTRIES`, so a server that answers
@@ -1157,12 +1252,13 @@ pub fn list(
     dir: &str,
     stop: &dyn Fn() -> bool,
 ) -> Result<Listing, SessionError> {
-    let mut g = locked(s);
-    let h = g.open_dir(dir)?;
+    let h = lease(s, stop)?.open_dir(dir)?;
     let mut out = Listing::default();
     let mut budget = MAX_ENTRIES;
     let read = (|| {
-        while let Some(batch) = g.read_dir(&h)? {
+        loop {
+            let batch = lease(s, stop)?.read_dir(&h)?;
+            let Some(batch) = batch else { break };
             if stop() {
                 return Err(cancelled().into());
             }
@@ -1190,10 +1286,16 @@ pub fn list(
         }
         Ok::<(), SessionError>(())
     })();
-    if !g.is_dead() {
-        let _ = g.close(&h);
+    let cleanup = close_handle(s, &h);
+    if read.is_err()
+        && let Err(e) = &cleanup
+    {
+        crate::crash::log(&format!(
+            "sftp: directory handle cleanup failed ({:?})",
+            e.kind()
+        ));
     }
-    read.map(|_| out)
+    read.and(cleanup).map(|_| out)
 }
 
 /// What a transfer reports and how it is stopped: `progress(bytes so far)`; `cancel` set ends it between chunks.
@@ -1220,27 +1322,34 @@ pub fn download(
     max: u64,
     p: &Progress,
 ) -> Result<u64, SessionError> {
-    let h = locked(s).open(path, false)?;
+    let stop = || p.cancel.load(Ordering::Relaxed);
+    let h = lease(s, &stop)?.open(path, false)?;
     let mut done = 0u64;
     let r = (|| loop {
         if p.cancel.load(Ordering::Relaxed) {
             return Err(cancelled().into());
         }
-        let Some(d) = locked(s).read(&h, done)? else {
+        let Some(d) = lease(s, &stop)?.read(&h, done)? else {
             return Ok(done);
         };
-        if done + d.len() as u64 > max {
-            return Err(fail(crate::i18n::tr("err.sftp_too_big")).into());
-        }
+        let next = done
+            .checked_add(d.len() as u64)
+            .filter(|&n| n <= max)
+            .ok_or_else(|| fail(crate::i18n::tr("err.sftp_too_big")))?;
         out.write_all(&d)?;
-        done += d.len() as u64;
+        done = next;
         (p.progress)(done);
     })();
-    let mut g = locked(s);
-    if !g.is_dead() {
-        let _ = g.close(&h);
+    let closed = close_handle(s, &h);
+    if r.is_err()
+        && let Err(e) = &closed
+    {
+        crate::crash::log(&format!(
+            "sftp: download handle cleanup failed ({:?})",
+            e.kind()
+        ));
     }
-    r
+    r.and_then(|n| closed.map(|_| n))
 }
 
 /// Copies `input` to remote file `path`, created or replaced. The session is locked per chunk.
@@ -1250,7 +1359,7 @@ pub fn upload(
     path: &str,
     p: &Progress,
 ) -> Result<u64, SessionError> {
-    let h = locked(s).open(path, true)?;
+    let h = lease(s, &|| p.cancel.load(Ordering::Relaxed))?.open(path, true)?;
     write_handle(s, input, &h, p)
 }
 
@@ -1270,12 +1379,22 @@ fn write_handle(
         if n == 0 {
             return Ok(done);
         }
-        locked(s).write(h, done, &buf[..n])?;
-        done += n as u64;
+        let next = done
+            .checked_add(n as u64)
+            .ok_or_else(|| fail(crate::i18n::tr("err.sftp_too_big")))?;
+        lease(s, &|| p.cancel.load(Ordering::Relaxed))?.write(h, done, &buf[..n])?;
+        done = next;
         (p.progress)(done);
     })();
-    let mut g = locked(s);
-    let closed = if g.is_dead() { Ok(()) } else { g.close(h) };
+    let closed = close_handle(s, h);
+    if r.is_err()
+        && let Err(e) = &closed
+    {
+        crate::crash::log(&format!(
+            "sftp: upload handle cleanup failed ({:?})",
+            e.kind()
+        ));
+    }
     r.and_then(|n| closed.map(|_| n))
 }
 
@@ -1306,9 +1425,10 @@ pub fn put_file(
     let (remote, part, aside) = (join(dir, name), join(dir, &part_name), join(dir, &old_name));
     let mut keep_part = false;
     // WRITE | CREAT | EXCL. A failed open gives us no right to remove an earlier recovery file.
-    let h = locked(s).open_flags(&part, 0x2A)?;
+    let stop = || p.cancel.load(Ordering::Relaxed);
+    let h = lease(s, &stop)?.open_flags(&part, 0x2A)?;
     let r = write_handle(s, input, &h, p).and_then(|n| {
-        let mut g = locked(s);
+        let mut g = lease(s, &stop)?;
         if !replace {
             return g.rename(&part, &remote).map(|_| n);
         }
@@ -1357,8 +1477,22 @@ pub fn put_file(
         let _ = g.remove(&aside);
         Ok(n)
     });
-    if r.is_err() && !keep_part && !locked(s).is_dead() {
-        let _ = locked(s).remove(&part);
+    if r.is_err() && !keep_part {
+        match lease(s, &|| false) {
+            Ok(mut g) if !g.is_dead() => {
+                if let Err(e) = g.remove(&part) {
+                    crate::crash::log(&format!(
+                        "sftp: staged upload cleanup failed ({:?})",
+                        e.kind()
+                    ));
+                }
+            }
+            Err(e) => crate::crash::log(&format!(
+                "sftp: staged upload cleanup not admitted ({:?})",
+                e.kind()
+            )),
+            _ => {}
+        }
     }
     r
 }
@@ -1440,8 +1574,9 @@ pub fn remove_tree(
     if cancel.load(Ordering::Relaxed) {
         return Err(cancelled().into());
     }
-    if !dir || !locked(s).lstat(path)?.is_dir() {
-        return locked(s).remove(path);
+    let stop = || cancel.load(Ordering::Relaxed);
+    if !dir || !lease(s, &stop)?.lstat(path)?.is_dir() {
+        return lease(s, &stop)?.remove(path);
     }
     if depth > MAX_DEPTH {
         return Err(fail(crate::i18n::tr("err.sftp_too_deep")).into());
@@ -1454,7 +1589,7 @@ pub fn remove_tree(
     for e in l.entries {
         remove_tree(s, &join(path, &e.name), e.dir && !e.link, cancel, depth + 1)?;
     }
-    locked(s).rmdir(path)
+    lease(s, &stop)?.rmdir(path)
 }
 
 // ---- ssh.exe ------------------------------------------------------------------------------------------------------

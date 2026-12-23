@@ -29,6 +29,7 @@ use windows::Win32::UI::Shell::{
     SIGDN_FILESYSPATH,
     SIGDN_NORMALDISPLAY,
 };
+use windows::core::Interface;
 
 use super::*;
 use crate::places;
@@ -85,14 +86,12 @@ pub(crate) struct Loaded {
     pub icon: (usize, i32),
     /// The worker left the listing unsorted, ungrouped and without icons: the UI thread sorts it once it holds it.
     pub unsorted: bool,
-    /// The listing's COM objects stayed on the worker (`ShellFolder::park`): the UI thread binds it again.
-    pub parked: bool,
 }
 
 pub(crate) struct EnumDone {
     generation: u64,
     history: History,
-    result: std::result::Result<Loaded, LoadError>,
+    result: std::result::Result<WireLoaded, WireLoadError>,
     /// A reload found the folder gone: where the tab goes instead (`gone_to`).
     gone: Option<String>,
 }
@@ -231,9 +230,9 @@ impl ListingStats {
     }
 }
 
-pub(crate) struct Listing {
-    pub folder: ShellFolder,
-    pub items: Vec<ShellItem>,
+pub(crate) struct Listing<F = ShellFolder, I = ShellItem> {
+    pub folder: F,
+    pub items: Vec<I>,
     /// Counts and file-family composition for this displayed filesystem listing.
     /// None for namespaces, archive-like Shell folders or denied listings.
     stats: Option<ListingStats>,
@@ -253,7 +252,7 @@ pub(crate) struct Listing {
     /// Header filters: per shell column the group labels that pass (never empty), applied by `apply_filters`; not saved.
     pub filters: Vec<(u32, Vec<String>)>,
     /// The items the filters hold back, in no order; `items` is what the list shows.
-    pub held: Vec<ShellItem>,
+    pub held: Vec<I>,
     /// Lowercase file names held back too: the rows a folder compare found the same in the other pane, while
     /// "Differences only" is on (compare_view.rs). Not saved.
     pub hide: std::sync::Arc<std::collections::HashSet<String>>,
@@ -276,6 +275,192 @@ pub(crate) struct Listing {
     /// rows are replaced in place (filter/hide split, rename write-back), so
     /// a same-count replacement never reuses measurements of the old rows.
     pub content_gen: u64,
+}
+
+impl<F, I> Listing<F, I> {
+    fn map_transport<G, J>(
+        self,
+        folder: impl FnOnce(F) -> G,
+        mut item: impl FnMut(I) -> J,
+    ) -> Listing<G, J> {
+        let Listing {
+            folder: f,
+            items,
+            held,
+            stats,
+            columns,
+            icons,
+            cells,
+            sort_col,
+            sort_desc,
+            group,
+            groups,
+            folded,
+            filters,
+            hide,
+            layout,
+            presentation,
+            kind,
+            built_in_view,
+            home,
+            denied,
+            id,
+            content_gen,
+        } = self;
+        Listing {
+            folder: folder(f),
+            items: items.into_iter().map(&mut item).collect(),
+            held: held.into_iter().map(item).collect(),
+            stats,
+            columns,
+            icons,
+            cells,
+            sort_col,
+            sort_desc,
+            group,
+            groups,
+            folded,
+            filters,
+            hide,
+            layout,
+            presentation,
+            kind,
+            built_in_view,
+            home,
+            denied,
+            id,
+            content_gen,
+        }
+    }
+}
+
+// Worker result is pure owned data: relative PIDLs retain their allocations
+// (and thus ListingStats identity), but no COM interface or IErrorInfo crosses.
+struct WireLoadError {
+    name: String,
+    code: windows::core::HRESULT,
+    message: String,
+    password: Option<bool>,
+}
+impl From<LoadError> for WireLoadError {
+    fn from(e: LoadError) -> Self {
+        Self {
+            name: e.name,
+            code: e.err.code(),
+            message: e.err.message(),
+            password: e.password,
+        }
+    }
+}
+impl From<WireLoadError> for LoadError {
+    fn from(e: WireLoadError) -> Self {
+        Self {
+            name: e.name,
+            err: Error::new(e.code, e.message),
+            password: e.password,
+        }
+    }
+}
+struct WireFolder {
+    pidl: Pidl,
+    name: String,
+    parsing_name: String,
+    editing_name: String,
+}
+impl WireFolder {
+    fn freeze(f: ShellFolder) -> Self {
+        Self {
+            pidl: f.pidl,
+            name: f.name,
+            parsing_name: f.parsing_name,
+            editing_name: f.editing_name,
+        }
+    }
+    fn bind(self, folder: windows::Win32::UI::Shell::IShellFolder) -> ShellFolder {
+        ShellFolder {
+            folder,
+            pidl: self.pidl,
+            name: self.name,
+            parsing_name: self.parsing_name,
+            editing_name: self.editing_name,
+        }
+    }
+}
+enum WireSource {
+    Shell(Box<Listing<WireFolder, Pidl>>),
+    Archive(crate::source::ArchiveView),
+    Browser(crate::source::BrowserPlace),
+    Sftp(crate::sftp_view::SftpView),
+}
+struct WireLoaded {
+    source: WireSource,
+    crumbs: Vec<Crumb>,
+    icon: (usize, i32),
+    unsorted: bool,
+}
+impl WireLoaded {
+    fn freeze(loaded: Loaded) -> std::result::Result<Self, WireLoadError> {
+        let Loaded {
+            source,
+            crumbs,
+            icon,
+            unsorted,
+            ..
+        } = loaded;
+        let source = match source {
+            Source::Shell(listing) => {
+                // Every relative PIDL must belong to this folder. Never guess
+                // a parent for a foreign namespace item.
+                if listing
+                    .items
+                    .iter()
+                    .chain(&listing.held)
+                    .any(|i| i.parent.as_raw() != listing.folder.folder.as_raw())
+                {
+                    return Err(LoadError::new(listing.folder.parsing_name, E_FAIL.into()).into());
+                }
+                WireSource::Shell(Box::new(
+                    listing.map_transport(WireFolder::freeze, |i| i.pidl),
+                ))
+            }
+            Source::Archive(a) => WireSource::Archive(a),
+            Source::Browser(b) => WireSource::Browser(b),
+            Source::Sftp(s) => WireSource::Sftp(s),
+            Source::Search(_) | Source::Usage(_) => {
+                return Err(LoadError::new(String::new(), E_FAIL.into()).into());
+            }
+        };
+        Ok(Self {
+            source,
+            crumbs,
+            icon,
+            unsorted,
+        })
+    }
+    fn bind(self) -> std::result::Result<Loaded, LoadError> {
+        let source = match self.source {
+            WireSource::Shell(listing) => {
+                let parent = ShellFolder::bind_pidl(&listing.folder.pidl)
+                    .map_err(|e| LoadError::new(listing.folder.parsing_name.clone(), e))?;
+                Source::Shell(listing.map_transport(
+                    |f| f.bind(parent.clone()),
+                    |pidl| ShellItem {
+                        parent: parent.clone(),
+                        pidl,
+                    },
+                ))
+            }
+            WireSource::Archive(a) => Source::Archive(a),
+            WireSource::Browser(b) => Source::Browser(b),
+            WireSource::Sftp(s) => Source::Sftp(s),
+        };
+        Ok(Loaded {
+            source,
+            crumbs: self.crumbs,
+            icon: self.icon,
+            unsorted: self.unsorted,
+        })
+    }
 }
 
 /// The last `Listing::id` given.
@@ -634,72 +819,104 @@ unsafe fn navigate_with_pick(
         places::on_shown(hwnd, history == History::Refresh);
     }
     let again = (asked && history != History::Refresh && !sta).then(|| target.clone());
-    std::thread::spawn(move || {
-        let _com = if sta { ComInit::sta() } else { ComInit::mta() };
-        let superseded = || latest.load(Ordering::Relaxed) != generation;
-        let mut result = load(target, show, sort, &saved, &superseded);
-        let gone = {
-            let latest = latest.clone();
-            move || latest.load(Ordering::Relaxed) != generation
-        };
-        if let Some(target) = again.filter(|_| may_ask(&result) && !superseded())
-            && ask_again(target.clone(), hwnd, gone)
-        {
-            result = load(target, show, sort, &saved, &superseded);
-        }
-        // The folder shown came back empty or not at all: it may be gone. Asked here, never on the window's thread.
-        let empty = match &result {
-            Err(_)
-            | Ok(Loaded {
-                source: Source::Browser(_),
-                ..
-            }) => true,
-            Ok(Loaded {
-                source: Source::Shell(l),
-                ..
-            }) => l.items.is_empty() && l.denied.is_none(),
-            Ok(_) => false,
-        };
-        let gone = (history == History::Refresh && empty && ui::is_fs_path(&parsing))
-            .then(|| gone_to(&parsing, found))
-            .flatten();
-        // That apartment ends with this thread, so its objects are released here and only IDs travel (`parked`).
-        if sta
-            && let Ok(Loaded {
-                source: Source::Shell(l),
-                parked,
-                ..
-            }) = &mut result
-        {
-            match l.folder.park(&mut l.items) {
-                Ok(()) => *parked = true,
-                Err(err) => result = Err(LoadError::new(l.folder.parsing_name.clone(), err)),
+    // Slow remote / opaque shell providers cannot consume every normal-path
+    // worker. The lane prunes retired requests before they open a provider.
+    let remote = !ui::is_fs_path(&parsing) || ui::is_remote(&parsing);
+    let check = latest.clone();
+    let error_name = crate::connect::redact(&parsing);
+    let started = crate::jobs::submit_navigation(
+        remote,
+        move || check.load(Ordering::Relaxed) == generation && !crate::jobs::closing(),
+        move || {
+            let com = if sta { ComInit::sta() } else { ComInit::mta() };
+            let superseded =
+                || latest.load(Ordering::Relaxed) != generation || crate::jobs::closing();
+            if superseded() {
+                return;
             }
-        }
-        // An error made in that apartment can hold an error object of it (IErrorInfo): only its code travels.
-        if sta && let Err(e) = &mut result {
-            e.err = windows::core::Error::from_hresult(e.err.code());
-        }
-        // A newer load of this tab would make on_enum_done drop this one anyway.
-        if superseded() {
-            rexplorer_core::diag::event(
-                "mailbox-drop",
-                format!("load generation {generation} superseded"),
+            if !com.ok() {
+                let _ = ENUM_DONE.post_while(
+                    hwnd,
+                    WM_ENUM_DONE,
+                    Box::new(EnumDone {
+                        generation,
+                        history,
+                        result: Err(LoadError::new(
+                            crate::connect::redact(&parsing),
+                            E_FAIL.into(),
+                        )
+                        .into()),
+                        gone: None,
+                    }),
+                    || !superseded(),
+                );
+                return;
+            }
+            let mut result = load(target, show, sort, &saved, &superseded);
+            let gone = {
+                let latest = latest.clone();
+                move || latest.load(Ordering::Relaxed) != generation || crate::jobs::closing()
+            };
+            if let Some(target) = again.filter(|_| may_ask(&result) && !superseded())
+                && ask_again(target.clone(), hwnd, gone)
+            {
+                result = load(target, show, sort, &saved, &superseded);
+            }
+            // The folder shown came back empty or not at all: it may be gone. Asked here, never on the window's thread.
+            let empty = match &result {
+                Err(_)
+                | Ok(Loaded {
+                    source: Source::Browser(_),
+                    ..
+                }) => true,
+                Ok(Loaded {
+                    source: Source::Shell(l),
+                    ..
+                }) => l.items.is_empty() && l.denied.is_none(),
+                Ok(_) => false,
+            };
+            let gone = (history == History::Refresh && empty && ui::is_fs_path(&parsing))
+                .then(|| gone_to(&parsing, found))
+                .flatten();
+            // A newer load of this tab would make on_enum_done drop this one anyway.
+            if superseded() {
+                rexplorer_core::diag::event(
+                    "mailbox-drop",
+                    format!("load generation {generation} superseded"),
+                );
+                return;
+            }
+            let _ = ENUM_DONE.post_while(
+                hwnd,
+                WM_ENUM_DONE,
+                Box::new(EnumDone {
+                    generation,
+                    history,
+                    result: result.map_err(WireLoadError::from).and_then(WireLoaded::freeze),
+                    gone,
+                }),
+                || !superseded() && !crate::jobs::closing(),
             );
-            return;
-        }
-        let _ = ENUM_DONE.post_while(
-            hwnd,
-            WM_ENUM_DONE,
+        },
+    );
+    if let Err(error) = started
+        && identity.load(Ordering::Relaxed) == generation
+        && !crate::jobs::closing()
+    {
+        // An admission or spawn failure must finish the pending navigation,
+        // not leave the loading view spinning until another user action.
+        on_enum_done(
+            app,
             Box::new(EnumDone {
                 generation,
                 history,
-                result,
-                gone,
+                result: Err(
+                    LoadError::new(error_name, Error::new(E_FAIL, error.to_string())).into(),
+                ),
+                gone: None,
             }),
-            || !superseded() && !crate::jobs::closing(),
         );
-    });
+    }
     Some(generation)
 }
 
@@ -916,8 +1133,11 @@ fn load(
     let listed = if places::is_network(&folder.parsing_name) {
         Ok(places::devices(&folder))
     } else {
-        folder.enumerate()
+        folder.enumerate_cancellable(superseded)
     };
+    if superseded() {
+        return Err(LoadError::new(String::new(), E_ABORT.into()));
+    }
     let (mut items, mut denied) = match listed {
         Ok(items) => (items, None),
         Err(e) => match why() {
@@ -934,7 +1154,6 @@ fn load(
                     crumbs,
                     icon,
                     unsorted: false,
-                    parked: false,
                 });
             }
         },
@@ -1042,7 +1261,6 @@ fn load(
             crumbs,
             icon,
             unsorted,
-            parked: false,
         });
     }
     // After the Home build: its tiles keep the enumeration order.
@@ -1052,7 +1270,6 @@ fn load(
         crumbs,
         icon,
         unsorted,
-        parked: false,
     })
 }
 
@@ -1265,33 +1482,8 @@ pub(crate) unsafe fn on_enum_done(app: *mut App, done: Box<EnumDone>) {
     let was_loading = (&mut (*app).tabs)[t].loading.take().is_some();
     let hwnd = (*app).hwnd;
     let list = (*app).list;
-    let mut result = done.result;
-    // Bound on the loader's thread: Libraries and .zip folders answer only there until bound again here (a plain
-    // directory answers on any thread). Unbound, every name would show empty: a failed load instead.
-    let unbound = match &mut result {
-        Ok(Loaded {
-            source: Source::Shell(l),
-            unsorted: true,
-            ..
-        }) => l
-            .folder
-            .adopt(&mut l.items)
-            .err()
-            .map(|err| LoadError::new(l.folder.parsing_name.clone(), err)),
-        Ok(Loaded {
-            source: Source::Shell(l),
-            parked: true,
-            ..
-        }) => l
-            .folder
-            .rebind(&mut l.items)
-            .err()
-            .map(|err| LoadError::new(l.folder.parsing_name.clone(), err)),
-        _ => None,
-    };
-    if let Some(e) = unbound {
-        result = Err(e);
-    }
+    // Only now, on the accepting UI apartment, bind the folder again.
+    let result = done.result.map_err(LoadError::from).and_then(WireLoaded::bind);
     if column_transition_guard.identity.load(Ordering::Relaxed) != done.generation {
         return;
     }

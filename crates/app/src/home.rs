@@ -97,7 +97,23 @@ pub const HM_RECT: u32 = WM_APP + 0x54;
 /// Mailbox notification; the generation includes content and icon pixel dimensions.
 const HM_ICON: u32 = WM_APP + 0x50;
 /// The icons HM_ICON announces: (resource generation, slot, bitmap the receiver owns).
-static ICONS: crate::mailbox::Mailbox<(u64, usize, HBITMAP)> = crate::mailbox::Mailbox::new();
+struct PostedBitmap(HBITMAP);
+// SAFETY: an unselected bitmap is exclusively owned and may be destroyed on
+// either thread. Transfer occurs only before a UI DC ever selects it.
+unsafe impl Send for PostedBitmap {}
+impl Drop for PostedBitmap {
+    fn drop(&mut self) {
+        if !self.0.is_invalid() {
+            let _ = unsafe { DeleteObject(self.0.into()) };
+        }
+    }
+}
+impl PostedBitmap {
+    fn take(mut self) -> HBITMAP {
+        std::mem::take(&mut self.0)
+    }
+}
+static ICONS: crate::mailbox::Mailbox<(u64, usize, PostedBitmap)> = crate::mailbox::Mailbox::new();
 /// Coalesces the repaints HM_ICON asks for.
 const ICON_TIMER: usize = 1;
 /// Click-again rename: fires one double-click time after the release.
@@ -1035,9 +1051,7 @@ fn home_icon_sizes(dpi: u32) -> (i32, i32) {
 /// A new content or size epoch retires all queued bitmaps before any new work is published.
 unsafe fn load_icons(hwnd: HWND, s: &State) {
     let generation = s.generation.fetch_add(1, Ordering::SeqCst) + 1;
-    while let Some((_, _, bmp)) = ICONS.take(hwnd) {
-        let _ = DeleteObject(bmp.into());
-    }
+    ICONS.forget(hwnd);
     let n_tiles = s.content.tiles.len();
     let wanted: Vec<(usize, Pidl, i32)> = (0..s.icons.len())
         .filter(|&slot| s.icons[slot].is_none())
@@ -1066,13 +1080,12 @@ unsafe fn load_icons(hwnd: HWND, s: &State) {
                 continue;
             };
             images::premultiply(bmp);
-            if let Err((_, _, bmp)) =
-                ICONS.post_while(target, HM_ICON, (generation, slot, bmp), || {
-                    latest.load(Ordering::SeqCst) == generation
-                })
-            {
-                let _ = DeleteObject(bmp.into());
-            }
+            let _ = ICONS.post_while(
+                target,
+                HM_ICON,
+                (generation, slot, PostedBitmap(bmp)),
+                || latest.load(Ordering::SeqCst) == generation,
+            );
         }
     });
 }
@@ -1784,9 +1797,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             for bmp in s.icons.iter().flatten() {
                 let _ = DeleteObject((*bmp).into());
             }
-            while let Some((_, _, bmp)) = ICONS.take(hwnd) {
-                let _ = DeleteObject(bmp.into());
-            }
+            ICONS.forget(hwnd);
             s.fonts.delete();
             if !s.edit_brush.is_invalid() {
                 let _ = DeleteObject(s.edit_brush.into());
@@ -1890,7 +1901,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 return LRESULT(0);
             };
             if generation == s.generation.load(Ordering::SeqCst) && slot < s.icons.len() {
-                if let Some(old) = s.icons[slot].replace(bmp) {
+                if let Some(old) = s.icons[slot].replace(bmp.take()) {
                     let _ = DeleteObject(old.into());
                 }
                 // One repaint per batch of icons, not per icon; re-arming would postpone it for as long as icons keep coming.
@@ -1900,8 +1911,6 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                         let _ = InvalidateRect(Some(hwnd), None, false);
                     }
                 }
-            } else {
-                let _ = DeleteObject(bmp.into());
             }
         }
         WM_TIMER if wparam.0 == ICON_TIMER => {
