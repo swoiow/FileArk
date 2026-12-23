@@ -112,6 +112,18 @@ fn check(m: &std::fs::Metadata) -> io::Result<()> {
 
 /// The digest of the first `limit` bytes of the file at `path`; see the module's comment.
 pub fn file(path: &Path, limit: u64, cancel: &AtomicBool) -> Result<Digest, HashError> {
+    file_cancellable(path, limit, &|| cancel.load(Ordering::Relaxed))
+}
+
+/// Hash a file with a caller-owned cancellation predicate, checked before any
+/// open and before each read block. A generation change can therefore stop a
+/// compare without a second thread or a separate cancellation token.
+pub fn file_cancellable(
+    path: &Path,
+    limit: u64,
+    stop: &dyn Fn() -> bool,
+) -> Result<Digest, HashError> {
+    check_stop(stop)?;
     let share = FILE_SHARE_READ.0 | FILE_SHARE_WRITE.0 | FILE_SHARE_DELETE.0;
     // The name itself first, for its attributes only: opening a cloud file for its data can already fetch it. A
     // link (`is_file` is false for one) is not followed.
@@ -121,7 +133,8 @@ pub fn file(path: &Path, limit: u64, cancel: &AtomicBool) -> Result<Digest, Hash
         .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0 | FILE_FLAG_OPEN_NO_RECALL.0)
         .open(path)?;
     check(&named.metadata()?)?;
-    read(&open(path)?, limit, cancel)
+    check_stop(stop)?;
+    read_cancellable(&open(path)?, limit, stop)
 }
 
 /// `path` opened for shared reading, never recalled from the cloud (`read`'s callers open it so).
@@ -137,6 +150,19 @@ pub fn open(path: &Path) -> Result<File, HashError> {
 
 /// The digest of the first `limit` bytes of `f`, an open file; see the module's comment.
 pub fn read(f: &File, limit: u64, cancel: &AtomicBool) -> Result<Digest, HashError> {
+    read_cancellable(f, limit, &|| cancel.load(Ordering::Relaxed))
+}
+
+fn check_stop(stop: &dyn Fn() -> bool) -> io::Result<()> {
+    if stop() {
+        Err(io::ErrorKind::Interrupted.into())
+    } else {
+        Ok(())
+    }
+}
+
+fn read_cancellable(f: &File, limit: u64, stop: &dyn Fn() -> bool) -> Result<Digest, HashError> {
+    check_stop(stop)?;
     let m = f.metadata()?;
     check(&m)?;
     let h = Hash::new()?;
@@ -151,9 +177,7 @@ pub fn read(f: &File, limit: u64, cancel: &AtomicBool) -> Result<Digest, HashErr
         let buf = &mut buf[..want];
         let mut f = f.take(limit);
         loop {
-            if cancel.load(Ordering::Relaxed) {
-                return Err(io::ErrorKind::Interrupted.into());
-            }
+            check_stop(stop)?;
             let n = match f.read(buf) {
                 Ok(0) => break,
                 Ok(n) => n,
@@ -164,6 +188,7 @@ pub fn read(f: &File, limit: u64, cancel: &AtomicBool) -> Result<Digest, HashErr
         }
         Ok(())
     })?;
+    check_stop(stop)?;
     let mut out = [0u8; 32];
     unsafe { BCryptFinishHash(h.0, &mut out, 0) }.ok().map_err(io::Error::other)?;
     Ok(out)

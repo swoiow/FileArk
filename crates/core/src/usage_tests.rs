@@ -1,3 +1,5 @@
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use super::*;
 
 fn area() -> Rect {
@@ -273,13 +275,13 @@ fn the_walk_counts_files_skips_links_and_numbers_like_the_tree() {
         .is_ok_and(|o| o.status.success());
     let mut tree = Tree::new("root");
     let cancel = AtomicBool::new(false);
-    let skipped = scan(&dir, &cancel, &mut |batch, _| {
+    let skipped = scan(&dir, &|| cancel.load(Ordering::Relaxed), &mut |batch, _| {
         for f in batch {
             tree.add(f.parent, &f.name, f.size, f.dir);
         }
         true
     });
-    assert_eq!(skipped, Some(0));
+    assert_eq!(skipped, Some(ScanOutcome::default()));
     assert_eq!(tree.node(0).size, 3525);
     assert_eq!(tree.node(0).items, 5, "a.bin, sub, b.bin, deeper, c.bin");
     assert!(made, "mklink /J made the junction");
@@ -295,7 +297,7 @@ fn the_walk_counts_files_skips_links_and_numbers_like_the_tree() {
     );
     cancel.store(true, Ordering::Relaxed);
     assert_eq!(
-        scan(&dir, &cancel, &mut |_, _| true),
+        scan(&dir, &|| cancel.load(Ordering::Relaxed), &mut |_, _| true),
         None,
         "a cancelled walk stops"
     );
@@ -311,7 +313,15 @@ fn an_unreadable_folder_is_counted_as_skipped() {
     let cancel = AtomicBool::new(false);
     let missing =
         std::env::temp_dir().join(format!("rexplorer-usage-missing-{}", std::process::id()));
-    assert_eq!(scan(&missing, &cancel, &mut |_, _| true), Some(1));
+    assert_eq!(
+        scan(&missing, &|| cancel.load(Ordering::Relaxed), &mut |_, _| {
+            true
+        }),
+        Some(ScanOutcome {
+            skipped: 1,
+            limited: false
+        })
+    );
 }
 
 #[test]
@@ -327,4 +337,80 @@ fn long_paths_get_the_long_prefix() {
         PathBuf::from(r"\\?\UNC\srv\share\x")
     );
     assert_eq!(long(Path::new(r"\\?\C:\a")), PathBuf::from(r"\\?\C:\a"));
+}
+
+#[test]
+fn budget_admission_is_atomic_and_releases_frontier() {
+    let dir = Path::new(r"C:\usage\child");
+    let node = tree_metadata_cost("child");
+    let mut b = ScanBudget {
+        tree: 0,
+        frontier: 0,
+        tree_limit: node * 2,
+        frontier_limit: path_bytes(dir),
+    };
+    assert!(b.admit("child", Some(dir)));
+    assert!(!b.admit("child", Some(dir)), "frontier would exceed budget");
+    assert_eq!(
+        b.tree, node,
+        "a rejected entry did not consume tree capacity"
+    );
+    b.visited(dir);
+    assert!(b.admit("child", Some(dir)));
+    b.visited(dir);
+    assert!(!b.admit("child", None), "tree metadata is retained");
+}
+
+#[test]
+fn the_walk_has_a_hard_batch_boundary_inside_one_directory() {
+    let dir = std::env::temp_dir().join(format!("rexplorer-usage-batch-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    for i in 0..BATCH_NODES + 1 {
+        std::fs::write(dir.join(format!("{i:05}")), []).unwrap();
+    }
+    let cancel = AtomicBool::new(false);
+    let mut count = 0;
+    let mut batches = 0;
+    let result = scan(&dir, &|| cancel.load(Ordering::Relaxed), &mut |batch, _| {
+        assert!(batch.len() <= BATCH_NODES);
+        count += batch.len();
+        batches += 1;
+        true
+    });
+    assert_eq!(result, Some(ScanOutcome::default()));
+    assert_eq!(count, BATCH_NODES + 1);
+    assert!(batches >= 2);
+    // Stop with the first admitted slice, before consuming the rest.
+    let mut calls = 0;
+    assert_eq!(
+        scan(&dir, &|| cancel.load(Ordering::Relaxed), &mut |_, _| {
+            calls += 1;
+            false
+        }),
+        None
+    );
+    assert_eq!(calls, 1);
+    let mut tree = Tree::new("root");
+    let result = scan_bounded(
+        &dir,
+        &|| cancel.load(Ordering::Relaxed),
+        &mut |batch, _| {
+            for f in batch {
+                tree.add(f.parent, &f.name, f.size, f.dir);
+            }
+            true
+        },
+        tree_metadata_cost("") + tree_metadata_cost("00000"),
+        FRONTIER_BYTES,
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(
+        result,
+        Some(ScanOutcome {
+            skipped: 0,
+            limited: true
+        })
+    );
+    assert_eq!(tree.len(), 2, "root and exactly one admitted child");
 }

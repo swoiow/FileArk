@@ -8,7 +8,7 @@
 
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use rexplorer_core::access;
 use rexplorer_core::i18n::{tr, trf};
@@ -23,6 +23,7 @@ use rexplorer_core::usage::{
     layout,
     neighbour,
     scan,
+    tree_metadata_cost,
 };
 use windows::Win32::Foundation::COLORREF;
 use windows::Win32::Graphics::Gdi::*;
@@ -50,6 +51,74 @@ struct Batch {
     found: Vec<Found>,
     skipped: u32,
     done: bool,
+    limited: bool,
+    charge: Option<UsageCharge>,
+}
+
+// Account logical tree metadata across all live Disk Usage tabs, not just
+// the one worker: hidden finished tabs can retain large trees.
+const USAGE_BYTES_MAX: usize = 256 << 20;
+struct AggregateBudget {
+    used: AtomicUsize,
+    limit: usize,
+}
+impl AggregateBudget {
+    const fn new(limit: usize) -> Self {
+        Self {
+            used: AtomicUsize::new(0),
+            limit,
+        }
+    }
+}
+static USAGE_BUDGET: AggregateBudget = AggregateBudget::new(USAGE_BYTES_MAX);
+
+struct UsageAllowance {
+    budget: &'static AggregateBudget,
+    reserved: AtomicUsize,
+}
+impl UsageAllowance {
+    fn new(budget: &'static AggregateBudget) -> Self {
+        Self {
+            budget,
+            reserved: AtomicUsize::new(0),
+        }
+    }
+    fn charge(self: &Arc<Self>, bytes: usize) -> Option<UsageCharge> {
+        self.budget
+            .used
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+                n.checked_add(bytes).filter(|&n| n <= self.budget.limit)
+            })
+            .ok()?;
+        self.reserved.fetch_add(bytes, Ordering::Relaxed);
+        Some(UsageCharge {
+            allowance: self.clone(),
+            bytes,
+        })
+    }
+}
+impl Drop for UsageAllowance {
+    fn drop(&mut self) {
+        self.budget.used.fetch_sub(*self.reserved.get_mut(), Ordering::AcqRel);
+    }
+}
+
+/// A queued batch owns its reservation until its view accepts it. Retiring
+/// or discarding queued rows immediately returns unused budget.
+struct UsageCharge {
+    allowance: Arc<UsageAllowance>,
+    bytes: usize,
+}
+impl UsageCharge {
+    fn commit(mut self) {
+        self.bytes = 0;
+    }
+}
+impl Drop for UsageCharge {
+    fn drop(&mut self) {
+        self.allowance.reserved.fetch_sub(self.bytes, Ordering::Relaxed);
+        self.allowance.budget.used.fetch_sub(self.bytes, Ordering::AcqRel);
+    }
 }
 
 /// What a tab shows in Disk usage.
@@ -71,11 +140,14 @@ pub(crate) struct UsageView {
     running: bool,
     /// Escape stopped the walk: the sizes are those read until then.
     stopped: bool,
+    limited: bool,
+    failed: bool,
     skipped: u32,
     pub generation: u64,
     started: Instant,
     took: Option<Duration>,
     cancel: Arc<AtomicBool>,
+    _allowance: Arc<UsageAllowance>,
 }
 
 impl UsageView {
@@ -103,8 +175,13 @@ impl UsageView {
         c
     }
 
+    fn retire(&self) {
+        self.cancel.store(true, Ordering::Release);
+        BATCH.forget_where(|batch| batch.generation == self.generation);
+    }
+
     fn stop(&mut self) {
-        self.cancel.store(true, Ordering::Relaxed);
+        self.retire();
         if self.running {
             self.running = false;
             self.stopped = true;
@@ -115,7 +192,7 @@ impl UsageView {
 
 impl Drop for UsageView {
     fn drop(&mut self) {
-        self.cancel.store(true, Ordering::Relaxed);
+        self.retire();
     }
 }
 
@@ -191,12 +268,24 @@ pub(crate) unsafe fn start(app: *mut App, push: bool) {
     tab.loading = None;
     tab.dirty = false;
     tab.watch = None;
-    if let (true, Some(old)) = (push, tab.source.take()) {
-        let left = tab.leave(old);
-        tab.back.push(left);
-        tab.forward.clear();
-    } // else the view read again stops its walk as it drops
+    if let Some(old) = tab.source.take() {
+        if push {
+            let left = tab.leave(old);
+            tab.back.push(left);
+            tab.forward.clear();
+        } else {
+            // A refresh replaces this tree; retire and release its budget
+            // before admitting the new root (a still-running worker may
+            // briefly own its old allowance).
+            drop(old);
+        }
+    }
     let cancel = Arc::new(AtomicBool::new(false));
+    let allowance = Arc::new(UsageAllowance::new(&USAGE_BUDGET));
+    let can_admit = allowance.charge(tree_metadata_cost(&name)).is_some_and(|charge| {
+        charge.commit();
+        true
+    });
     let v = UsageView {
         tree: Tree::new(&name),
         root: root.clone(),
@@ -208,13 +297,16 @@ pub(crate) unsafe fn start(app: *mut App, push: bool) {
         zoom: Vec::new(),
         focus: None,
         list,
-        running: true,
+        running: can_admit,
         stopped: false,
+        limited: !can_admit,
+        failed: false,
         skipped: 0,
         generation,
         started: Instant::now(),
         took: None,
         cancel: cancel.clone(),
+        _allowance: allowance.clone(),
     };
     tab.name = parsing;
     tab.crumbs = v.trail();
@@ -226,32 +318,80 @@ pub(crate) unsafe fn start(app: *mut App, push: bool) {
     nav::show(app, Show::Fresh(Vec::new()));
     let _ = SetFocus(Some((*app).usage));
     nav::session_changed(app);
+    if !can_admit {
+        crate::ui::update_status(app);
+        return;
+    }
     let ctl = (*app).usage.0 as isize;
-    std::thread::spawn(move || {
-        let post = |found: Vec<Found>, skipped: u32, done: bool| {
-            BATCH
-                .post(
-                    ctl,
-                    UM_BATCH,
-                    Box::new(Batch {
-                        generation,
-                        found,
-                        skipped,
-                        done,
-                    }),
-                )
-                .is_ok()
-        };
-        if let Some(skipped) = scan(&root, &cancel, &mut |found, skipped| {
-            post(found, skipped, false)
-        }) {
-            post(Vec::new(), skipped, true);
+    let wanted = cancel.clone();
+    if crate::jobs::submit_usage(
+        move || !wanted.load(Ordering::Acquire),
+        move || {
+            let wanted = || !crate::jobs::closing() && !cancel.load(Ordering::Acquire);
+            let post = |found: Vec<Found>, skipped: u32, done: bool, limited: bool, charge| {
+                let mut batch = Box::new(Batch {
+                    generation,
+                    found,
+                    skipped,
+                    done,
+                    limited,
+                    charge,
+                });
+                // Keep the exact batch until admitted or retired. Lost data
+                // would break the producer's parent/node numbering.
+                while wanted() && unsafe { IsWindow(Some(HWND(ctl as *mut _))) }.as_bool() {
+                    match BATCH.post_bounded(ctl, UM_BATCH, batch, wanted, 8) {
+                        Ok(()) => return true,
+                        Err(returned) => batch = returned,
+                    }
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                false
+            };
+            let mut aggregate_limited = None;
+            if let Some(outcome) = scan(&root, &|| !wanted(), &mut |found, skipped| {
+                let bytes = found.iter().map(|f| tree_metadata_cost(&f.name)).sum();
+                let Some(charge) = allowance.charge(bytes) else {
+                    aggregate_limited = Some(skipped);
+                    return false;
+                };
+                post(found, skipped, false, false, Some(charge))
+            }) {
+                post(Vec::new(), outcome.skipped, true, outcome.limited, None);
+            } else if let Some(skipped) = aggregate_limited {
+                post(Vec::new(), skipped, true, true, None);
+            }
+        },
+    )
+    .is_err()
+    {
+        // Admission is decided on the UI thread. It must terminally settle
+        // the same generation even if show() pumped messages/changed tabs.
+        let mut active = false;
+        if let Some((ti, v)) =
+            (*app).tabs.iter_mut().enumerate().find_map(|(i, t)| match &mut t.source {
+                Some(Source::Usage(u)) if u.generation == generation => Some((i, u)),
+                _ => None,
+            })
+        {
+            v.retire();
+            v.running = false;
+            v.failed = true;
+            v.took = Some(v.started.elapsed());
+            active = ti == (*app).active;
         }
-    });
+        if active {
+            refresh_control(app);
+            crate::ui::update_status(app);
+        }
+    }
 }
 
 /// The status bar's left text.
 pub(crate) fn status(v: &UsageView) -> String {
+    if v.failed {
+        return tr("usage.status_failed").to_string();
+    }
     let (items, size) = (
         v.tree.node(0).items as u64,
         crate::statusbar::format_size(v.tree.node(0).size),
@@ -277,6 +417,10 @@ pub(crate) fn status(v: &UsageView) -> String {
             &[("n", &items), ("size", &size), ("secs", &secs)],
         )
     };
+    if v.limited {
+        s.push_str("  ·  ");
+        s.push_str(tr("usage.status_limited"));
+    }
     if v.stopped {
         s.push_str("  \u{b7}  ");
         s.push_str(tr("usage.status_stopped"));
@@ -1523,11 +1667,18 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             let Some((ti, v)) = found else {
                 return LRESULT(0);
             };
+            if !v.running {
+                return LRESULT(0);
+            }
             for f in b.found {
                 v.tree.add(f.parent, &f.name, f.size, f.dir);
             }
+            if let Some(charge) = b.charge {
+                charge.commit();
+            }
             v.skipped = b.skipped;
-            if b.done && v.running {
+            if b.done {
+                v.limited = b.limited;
                 v.running = false;
                 v.took = Some(v.started.elapsed());
             }
@@ -1715,4 +1866,26 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         _ => return DefWindowProcW(hwnd, msg, wparam, lparam),
     }
     LRESULT(0)
+}
+
+#[cfg(test)]
+mod allowance_tests {
+    use super::*;
+
+    #[test]
+    fn retained_views_and_discarded_batches_share_one_budget() {
+        static BUDGET: AggregateBudget = AggregateBudget::new(100);
+        let first = Arc::new(UsageAllowance::new(&BUDGET));
+        let other = Arc::new(UsageAllowance::new(&BUDGET));
+        first.charge(60).unwrap().commit();
+        let queued = other.charge(40).unwrap();
+        assert!(other.charge(1).is_none());
+        drop(queued);
+        assert_eq!(BUDGET.used.load(Ordering::Acquire), 60);
+        other.charge(40).unwrap().commit();
+        drop(first);
+        assert_eq!(BUDGET.used.load(Ordering::Acquire), 40);
+        drop(other);
+        assert_eq!(BUDGET.used.load(Ordering::Acquire), 0);
+    }
 }

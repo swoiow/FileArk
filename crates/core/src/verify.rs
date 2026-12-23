@@ -1,7 +1,6 @@
 //! "Verify copies": after a copy rexplorer ran itself (`undo::copy_into`), each file's copy is read back and compared
 //! with its source by SHA-256 (`hash`). Only what the copy engine reported as copied is compared; a file it skipped,
 //! or a folder it made no copy of, is "not verified", never verified. A move is never verified (its source is gone).
-use std::io;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -9,6 +8,7 @@ use windows::Win32::Foundation::S_OK;
 use windows::Win32::UI::Shell::{
     COPYENGINE_S_COLLISIONRESOLVED,
     COPYENGINE_S_KEEP_BOTH,
+    COPYENGINE_S_MERGE,
     COPYENGINE_S_YES,
 };
 use windows::core::HRESULT;
@@ -45,24 +45,37 @@ pub(crate) fn made(hr: HRESULT) -> bool {
 /// What to compare, from what the copy engine reported (`undo::copy_into`): (source, its copy, the engine's result).
 /// Files only: a copied folder's files are reported one by one. A folder the engine made no copy of is one "not
 /// verified" entry, as its files never ran. Each source once; the last report wins (a retried item).
-pub fn plan(reported: &[Copied], is_dir: impl Fn(&str) -> bool) -> Vec<Pair> {
+pub fn plan(
+    reported: Vec<Copied>,
+    cancel: &AtomicBool,
+    is_dir: impl Fn(&str) -> bool,
+) -> Option<Vec<Pair>> {
     let mut out: Vec<Pair> = Vec::new();
     let mut seen = std::collections::HashSet::new();
-    for (from, to, hr) in reported.iter().rev() {
-        let to = to.clone().filter(|_| made(*hr) || hr.is_ok() && is_dir(from));
-        if to.is_some() && is_dir(from) {
-            continue;
+    for (from, to, hr) in reported.into_iter().rev() {
+        if cancel.load(Ordering::Relaxed) {
+            return None;
         }
+        // A later report (including a successfully copied folder) is the
+        // authority before we inspect the source or skip its own row.
         if !seen.insert(from.to_ascii_lowercase()) {
             continue;
         }
+        let to = to.filter(|_| made(hr) || hr == COPYENGINE_S_MERGE);
+        let dir = to.is_some() && is_dir(&from);
+        if cancel.load(Ordering::Relaxed) {
+            return None;
+        }
+        if dir {
+            continue;
+        }
         out.push(Pair {
-            from: from.clone(),
-            to,
+            from,
+            to: to.filter(|_| made(hr)),
         });
     }
     out.reverse();
-    out
+    (!cancel.load(Ordering::Relaxed)).then_some(out)
 }
 
 /// Compares every pair, reading both files; `progress(done, total)` after each. None when `cancel` was set.
@@ -73,18 +86,25 @@ pub fn run(
 ) -> Option<Summary> {
     let mut s = Summary::default();
     for (n, p) in pairs.iter().enumerate() {
+        if cancel.load(Ordering::Relaxed) {
+            return None;
+        }
         let Some(to) = &p.to else {
             s.unverified.push(p.from.clone());
+            progress(n + 1, pairs.len());
             continue;
         };
         let digest = |f: &str| hash::file(Path::new(f), u64::MAX, cancel);
         match digest(&p.from).and_then(|a| Ok((a, digest(to)?))) {
             Ok((a, b)) if a == b => s.verified += 1,
             Ok(_) => s.differ.push(to.clone()),
-            Err(e) if e.kind() == io::ErrorKind::Interrupted || cancel.load(Ordering::Relaxed) => {
+            Err(_) if cancel.load(Ordering::Relaxed) => {
                 return None;
             }
             Err(e) => s.unreadable.push((to.clone(), e.to_string())),
+        }
+        if cancel.load(Ordering::Relaxed) {
+            return None;
         }
         progress(n + 1, pairs.len());
     }

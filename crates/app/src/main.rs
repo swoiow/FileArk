@@ -1674,6 +1674,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             let _op = watchdog::op("close the window (save placement and session)");
             // Retire owner-window work before any teardown pumps messages.
             jobs::begin_close();
+            verify::stop();
             watchdog::stop();
             // A pending navigation must not launch a credential dialog
             // for a window that is already being destroyed.
@@ -1724,6 +1725,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             own_cols::cancel_copy(hwnd);
             own_cols::DONE.forget(hwnd);
             verify::VERIFY.forget(hwnd);
+            compare_view::DONE.forget(hwnd);
             dual::SYNC_DONE.forget(hwnd);
             UPDATE_DONE.forget(hwnd);
             // The shell asks for a window's properties to be cleared before it goes.

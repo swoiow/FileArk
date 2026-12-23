@@ -9,9 +9,9 @@
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+use windows::Win32::Foundation::{ERROR_NO_MORE_FILES, HANDLE};
 use windows::Win32::Storage::FileSystem::{
     FILE_ATTRIBUTE_DIRECTORY,
     FILE_ATTRIBUTE_REPARSE_POINT,
@@ -218,7 +218,62 @@ pub struct Found {
 /// At most this long between two batches, so the map grows a few times a second.
 const BATCH_TIME: Duration = Duration::from_millis(250);
 /// At most this many entries in one batch, so applying one stays short on the window's thread.
-const BATCH_NODES: usize = 20_000;
+const BATCH_NODES: usize = 1024;
+/// Admission estimates (not a process RSS guarantee): retained tree nodes and
+/// names, plus a separate budget for not-yet-visited directory paths.
+const TREE_BYTES: usize = 128 << 20;
+const FRONTIER_BYTES: usize = 32 << 20;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ScanOutcome {
+    pub skipped: u32,
+    /// The scan could not admit another node/path; all published IDs remain valid.
+    pub limited: bool,
+}
+
+fn path_bytes(path: &Path) -> usize {
+    path.as_os_str().as_encoded_bytes().len().saturating_mul(2).saturating_add(64)
+}
+
+/// Conservative retained capacity estimate (including Vec/String growth),
+/// shared by the per-scan budget and the application's multi-tab admission.
+pub fn tree_metadata_cost(name: &str) -> usize {
+    std::mem::size_of::<Node>().saturating_add(name.len()).saturating_mul(2)
+}
+
+struct ScanBudget {
+    tree: usize,
+    frontier: usize,
+    tree_limit: usize,
+    frontier_limit: usize,
+}
+
+impl ScanBudget {
+    fn admit(&mut self, name: &str, directory: Option<&Path>) -> bool {
+        let tree = tree_metadata_cost(name);
+        let frontier = directory.map_or(0, path_bytes);
+        if tree > self.tree_limit.saturating_sub(self.tree)
+            || frontier > self.frontier_limit.saturating_sub(self.frontier)
+        {
+            return false;
+        }
+        self.tree += tree;
+        self.frontier += frontier;
+        true
+    }
+
+    fn visited(&mut self, path: &Path) {
+        self.frontier = self.frontier.saturating_sub(path_bytes(path));
+    }
+}
+
+// Always release the enumeration handle, including cancellation and budget stop.
+struct FindHandle(HANDLE);
+impl Drop for FindHandle {
+    fn drop(&mut self) {
+        let _ = unsafe { FindClose(self.0) };
+    }
+}
 
 /// `\\?\` form of `p`, so paths past MAX_PATH (deep build folders) are read too.
 fn long(p: &Path) -> PathBuf {
@@ -238,20 +293,39 @@ fn is_link(fd: &WIN32_FIND_DATAW) -> bool {
     fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 && fd.dwReserved0 & 0x2000_0000 != 0
 }
 
-/// Walks the folders below `root` breadth-first (the big folders show early). `sink` gets each batch of entries and
-/// the number of folders that could not be read so far; it returns false to stop. Stops too when `cancel` is set.
-/// Returns the unreadable folders' count, or None when it stopped early.
+/// Walks breadth-first; sink receives bounded batches and unreadable-folder count.
+/// None means caller retired the scan. A returned outcome explicitly describes
+/// skipped directories and admission truncation, even when no rows were found.
 pub fn scan(
     root: &Path,
-    cancel: &AtomicBool,
+    cancelled: &dyn Fn() -> bool,
     sink: &mut dyn FnMut(Vec<Found>, u32) -> bool,
-) -> Option<u32> {
-    let mut queue: VecDeque<(u32, PathBuf)> = VecDeque::from([(0, long(root))]);
-    let (mut next, mut skipped) = (1u32, 0u32);
+) -> Option<ScanOutcome> {
+    scan_bounded(root, cancelled, sink, TREE_BYTES, FRONTIER_BYTES)
+}
+
+fn scan_bounded(
+    root: &Path,
+    cancelled: &dyn Fn() -> bool,
+    sink: &mut dyn FnMut(Vec<Found>, u32) -> bool,
+    tree_limit: usize,
+    frontier_limit: usize,
+) -> Option<ScanOutcome> {
+    let root = long(root);
+    let mut budget = ScanBudget {
+        tree: tree_metadata_cost(""),
+        frontier: path_bytes(&root),
+        tree_limit,
+        frontier_limit,
+    };
+    let mut queue: VecDeque<(u32, PathBuf)> = VecDeque::from([(0, root)]);
+    let mut next = 1u32;
+    let mut outcome = ScanOutcome::default();
     let mut batch = Vec::new();
     let mut since = Instant::now();
-    while let Some((id, dir)) = queue.pop_front() {
-        if cancel.load(Ordering::Relaxed) {
+    'walk: while let Some((id, dir)) = queue.pop_front() {
+        budget.visited(&dir);
+        if cancelled() {
             return None;
         }
         let pattern = HSTRING::from(dir.join("*").as_os_str());
@@ -266,12 +340,15 @@ pub fn scan(
                 FIND_FIRST_EX_LARGE_FETCH,
             )
         };
-        // Even an empty folder lists "." first, so a failure is a folder that cannot be read (access denied, gone).
         let Ok(h) = found else {
-            skipped += 1;
+            outcome.skipped = outcome.skipped.saturating_add(1);
             continue;
         };
+        let h = FindHandle(h);
         loop {
+            if cancelled() {
+                return None;
+            }
             let len = fd.cFileName.iter().position(|&c| c == 0).unwrap_or(fd.cFileName.len());
             let name = String::from_utf16_lossy(&fd.cFileName[..len]);
             if name != "." && name != ".." && !is_link(&fd) {
@@ -281,8 +358,15 @@ pub fn scan(
                 } else {
                     ((fd.nFileSizeHigh as u64) << 32) | fd.nFileSizeLow as u64
                 };
-                if is_dir {
-                    queue.push_back((next, dir.join(&name)));
+                let child = is_dir.then(|| dir.join(&name));
+                // Unlike dropping arbitrary rows, stopping here preserves every
+                // parent/child ID relationship already emitted to the receiver.
+                if next == NONE || !budget.admit(&name, child.as_deref()) {
+                    outcome.limited = true;
+                    break 'walk;
+                }
+                if let Some(child) = child {
+                    queue.push_back((next, child));
                 }
                 batch.push(Found {
                     parent: id,
@@ -290,24 +374,29 @@ pub fn scan(
                     size,
                     dir: is_dir,
                 });
-                next = next.saturating_add(1);
+                next += 1;
             }
-            if unsafe { FindNextFileW(h, &mut fd) }.is_err() {
+            if batch.len() >= BATCH_NODES || since.elapsed() >= BATCH_TIME {
+                if !sink(std::mem::take(&mut batch), outcome.skipped) {
+                    return None;
+                }
+                since = Instant::now();
+            }
+            if cancelled() {
+                return None;
+            }
+            if let Err(error) = unsafe { FindNextFileW(h.0, &mut fd) } {
+                if error.code() != ERROR_NO_MORE_FILES.to_hresult() {
+                    outcome.skipped = outcome.skipped.saturating_add(1);
+                }
                 break;
             }
         }
-        let _ = unsafe { FindClose(h) };
-        if batch.len() >= BATCH_NODES || since.elapsed() >= BATCH_TIME {
-            if !sink(std::mem::take(&mut batch), skipped) {
-                return None;
-            }
-            since = Instant::now();
-        }
     }
-    if cancel.load(Ordering::Relaxed) || !sink(batch, skipped) {
+    if cancelled() || !sink(batch, outcome.skipped) {
         return None;
     }
-    Some(skipped)
+    Some(outcome)
 }
 
 // ---- the layout -----------------------------------------------------------------------------------

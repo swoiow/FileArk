@@ -1,5 +1,5 @@
 use windows::Win32::Foundation::E_FAIL;
-use windows::Win32::UI::Shell::{COPYENGINE_S_MERGE, COPYENGINE_S_USER_IGNORED};
+use windows::Win32::UI::Shell::COPYENGINE_S_USER_IGNORED;
 
 use super::*;
 
@@ -40,12 +40,16 @@ fn plan_keeps_each_file_with_its_real_copy_and_never_a_skipped_one() {
             COPYENGINE_S_MERGE,
         ),
         // A skipped folder: none of its files ran.
-        (s("c:\\s\\skipped"), None, COPYENGINE_S_USER_IGNORED),
+        (
+            s("c:\\s\\skipped"),
+            Some(s("c:\\d\\skipped")),
+            COPYENGINE_S_USER_IGNORED,
+        ),
         // A retried item: the last report counts.
         (s("c:\\s\\g.txt"), None, E_FAIL),
         (s("C:\\s\\G.txt"), Some(s("c:\\d\\g.txt")), S_OK),
     ];
-    let got = plan(&reported, |p| dirs.contains(&p));
+    let got = plan(reported, &AtomicBool::new(false), |p| dirs.contains(&p)).unwrap();
     let want = [
         ("c:\\s\\a.txt", Some("c:\\d\\a.txt")),
         ("c:\\s\\b.txt", Some("c:\\d\\b (2).txt")),
@@ -105,8 +109,48 @@ fn run_names_what_differs_what_could_not_be_read_and_what_was_not_copied() {
     );
     assert_eq!(
         seen,
-        [(1, 4), (2, 4), (3, 4)],
-        "a pair with no copy reads nothing"
+        [(1, 4), (2, 4), (3, 4), (4, 4)],
+        "a skipped pair reads nothing but still advances progress"
     );
     assert_eq!(stopped, None, "a cancel reports nothing as verified");
+}
+
+#[test]
+fn a_retried_folder_success_supersedes_its_earlier_failure() {
+    let reports =
+        vec![(s("C:\\s\\sub"), None, E_FAIL), (s("c:\\s\\sub"), Some(s("c:\\d\\sub")), S_OK)];
+    assert!(plan(reports, &AtomicBool::new(false), |_| true).unwrap().is_empty());
+}
+
+#[test]
+fn cancellation_is_checked_during_planning_and_skipped_pairs() {
+    let reports = vec![(s("a"), Some(s("x")), S_OK), (s("b"), Some(s("y")), S_OK)];
+    let cancel = AtomicBool::new(false);
+    assert!(
+        plan(reports, &cancel, |_| {
+            cancel.store(true, Ordering::Relaxed);
+            false
+        })
+        .is_none()
+    );
+    let cancel = AtomicBool::new(false);
+    let pairs = [
+        Pair {
+            from: s("a"),
+            to: None,
+        },
+        Pair {
+            from: s("b"),
+            to: None,
+        },
+    ];
+    let mut progressed = 0;
+    assert!(
+        run(&pairs, &cancel, |n, _| {
+            progressed = n;
+            cancel.store(true, Ordering::Relaxed);
+        })
+        .is_none()
+    );
+    assert_eq!(progressed, 1);
 }

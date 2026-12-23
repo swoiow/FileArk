@@ -191,7 +191,9 @@ fn stop_ends_walk() {
         asked.get() > 2
     };
     assert!(compare(&s.0.join("a"), &s.0.join("b"), &Rules::default(), &stop).is_none());
-    assert_eq!(asked.get(), 3);
+    // The directory reader now asks before its own blocking work. A final
+    // status check after interruption is permitted, but no more work follows.
+    assert!((3..=4).contains(&asked.get()));
 }
 
 #[test]
@@ -546,4 +548,132 @@ fn fold_joins_only_what_the_file_system_joins() {
         &apart_ordinal[..apart_ordinal.len().min(40)]
     );
     assert!(apart_disk.is_empty() && apart_ordinal.is_empty());
+}
+
+#[test]
+fn cancelled_first_content_hash_never_reads_the_second_or_produces_a_plan() {
+    use std::cell::Cell;
+    let stopped = Cell::new(false);
+    let calls = Cell::new(0usize);
+    let entry = Entry {
+        name: "x.bin".into(),
+        dir: false,
+        size: 4,
+        modified: 0,
+    };
+    let read = |_: &Path| Ok(vec![entry.clone()]);
+    let hash = |_: &Path| {
+        calls.set(calls.get() + 1);
+        stopped.set(true);
+        Err(crate::hash::HashError::from(io::Error::from(
+            io::ErrorKind::Interrupted,
+        )))
+    };
+    let rules = Rules {
+        by_content: true,
+        ..Rules::default()
+    };
+    assert!(
+        compare_with(
+            Path::new("a"),
+            Path::new("b"),
+            &rules,
+            &|| stopped.get(),
+            &read,
+            &hash
+        )
+        .is_none()
+    );
+    assert_eq!(calls.get(), 1);
+}
+
+#[test]
+fn cancellation_while_reading_first_directory_does_not_open_second() {
+    use std::cell::Cell;
+    let stopped = Cell::new(false);
+    let calls = Cell::new(0usize);
+    let read = |_: &Path| {
+        calls.set(calls.get() + 1);
+        stopped.set(true);
+        Ok(Vec::new())
+    };
+    assert!(
+        compare_with(
+            Path::new("a"),
+            Path::new("b"),
+            &Rules::default(),
+            &|| stopped.get(),
+            &read,
+            &|_| unreachable!()
+        )
+        .is_none()
+    );
+    assert_eq!(calls.get(), 1);
+}
+
+#[test]
+fn plan_construction_honors_generation_cancellation() {
+    let stopped = std::cell::Cell::new(0usize);
+    let outcome = Outcome {
+        pairs: (0..8)
+            .map(|i| {
+                let name = format!("{i}.txt");
+                Pair {
+                    rel: name.clone(),
+                    first: Some(Entry {
+                        name,
+                        dir: false,
+                        size: 1,
+                        modified: 0,
+                    }),
+                    second: None,
+                    state: State::OnlyFirst,
+                }
+            })
+            .collect(),
+        ..Outcome::default()
+    };
+    assert!(
+        plan_cancellable(
+            &outcome,
+            Path::new("a"),
+            Path::new("b"),
+            Direction::Both,
+            &|| {
+                stopped.set(stopped.get() + 1);
+                stopped.get() > 3
+            }
+        )
+        .is_none()
+    );
+    assert_eq!(
+        plan(&outcome, Path::new("a"), Path::new("b"), Direction::Both).steps.len(),
+        8
+    );
+}
+
+#[test]
+fn comparison_budget_refuses_the_entire_result_not_a_partial_plan() {
+    let s = Scratch::new("compare-budget");
+    s.put("a\\first.txt", b"1");
+    s.put("b\\second.txt", b"2");
+    let a = s.0.join("a");
+    let b = s.0.join("b");
+    for budget in [Budget::new(1, usize::MAX), Budget::new(10, 1)] {
+        assert_eq!(
+            compare_budgeted(&a, &b, &Rules::default(), &|| false, &budget).err(),
+            Some(CompareLimit),
+            "no Outcome means no partial plan"
+        );
+    }
+    let enough = compare_budgeted(
+        &a,
+        &b,
+        &Rules::default(),
+        &|| false,
+        &Budget::new(2, 100_000),
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(enough.pairs.len(), 2);
 }

@@ -48,7 +48,9 @@ fn marks_found_by_name_after_resort() {
         outcome,
         std::path::Path::new("C:\\one"),
         std::path::Path::new("C:\\two"),
-    );
+        &|| false,
+    )
+    .unwrap();
     let first = [
         ("a.txt", Some(Mark::OnlyHere)),
         ("B.txt", Some(Mark::OlderHere)),
@@ -83,4 +85,45 @@ fn folders_apart() {
     assert!(
         !apart("C:\\a", "c:\\A\\") && !apart("C:\\a", "C:\\a\\b") && !apart("C:\\a\\b", "C:\\A")
     );
+}
+
+#[test]
+fn a_plan_is_current_only_for_both_original_listings() {
+    let roots = ["C:\\one".to_string(), "C:\\two".to_string()];
+    let ids = [10, 20];
+    let valid = [Some(("c:\\ONE".into(), 10)), Some(("C:\\two".into(), 20))];
+    assert!(matching_listings(&valid, &roots, &ids));
+    for invalid in [
+        [Some((roots[0].clone(), 11)), Some((roots[1].clone(), 20))],
+        [Some((roots[0].clone(), 10)), Some(("C:\\elsewhere".into(), 20))],
+        [Some((roots[0].clone(), 10)), None],
+    ] {
+        assert!(!matching_listings(&invalid, &roots, &ids));
+    }
+}
+
+#[test]
+fn cancelled_presentation_cannot_create_sync_plans() {
+    assert!(
+        Found::new(
+            Outcome::default(),
+            std::path::Path::new("C:\\one"),
+            std::path::Path::new("C:\\two"),
+            &|| true,
+        )
+        .is_none()
+    );
+}
+
+#[test]
+fn sync_approval_rejects_new_generation_and_distinct_compare_owner() {
+    let owner = Arc::new(AtomicU64::new(12));
+    let approval = PlanToken {
+        owner: owner.clone(),
+        generation: 12,
+    };
+    assert!(approval.matches(&owner));
+    assert!(!approval.matches(&Arc::new(AtomicU64::new(12))));
+    owner.store(13, Ordering::SeqCst);
+    assert!(!approval.matches(&owner));
 }

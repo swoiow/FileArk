@@ -103,7 +103,7 @@ struct State {
     /// Why there is no plan (the compare cannot run), shown in place of the totals.
     why: Option<&'static str>,
     /// The direction chosen on Run.
-    result: Option<Direction>,
+    result: Option<(Direction, crate::compare_view::PlanToken)>,
     done: bool,
     scroll: crate::fit::Scroll,
 }
@@ -244,7 +244,10 @@ unsafe fn refresh(st: &mut State) {
     let (n, text) = match (plan, st.why) {
         (_, Some(why)) => (0, tr(why).to_string()),
         (Some((_, p)), None) => (rows(p), totals(p)),
-        (None, None) => (0, tr("compare.running").to_string()),
+        (None, None) => (
+            0,
+            tr(crate::compare_view::failure(st.app).unwrap_or("compare.running")).to_string(),
+        ),
     };
     let can = plan.is_some_and(|(_, p)| !p.steps.is_empty()) && st.why.is_none();
     SendMessageW(
@@ -658,11 +661,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             match id {
                 x if x == IDOK.0 => {
                     // Enter reaches here while Run is off too.
-                    if crate::compare_view::plan(st.app, direction(st))
-                        .is_some_and(|(_, p)| !p.steps.is_empty())
-                        && st.why.is_none()
+                    let d = direction(st);
+                    if st.why.is_none()
+                        && let Some(token) = crate::compare_view::approve_plan(st.app, d)
                     {
-                        st.result = Some(direction(st));
+                        st.result = Some((d, token));
                         st.done = true;
                     } else {
                         let _ = MessageBeep(MB_OK);
@@ -712,18 +715,20 @@ pub(crate) unsafe fn open(app: *mut App) -> bool {
     } else {
         crate::compare_view::begin(app).err()
     };
-    let Some(direction) = run(app, why) else {
+    let Some((direction, token)) = run(app, why) else {
         return true;
     };
-    let Some(steps) = crate::compare_view::plan(app, direction).map(|(_, p)| p.steps.clone())
-    else {
+    let Some(steps) = crate::compare_view::approved_steps(app, direction, token) else {
         return false;
     };
     crate::dual::run_job(app, steps, true)
 }
 
 /// Shows the dialog over the main window, `why` the reason no compare can run: the direction on Run, None on Cancel.
-unsafe fn run(app: *mut App, why: Option<&'static str>) -> Option<Direction> {
+unsafe fn run(
+    app: *mut App,
+    why: Option<&'static str>,
+) -> Option<(Direction, crate::compare_view::PlanToken)> {
     register();
     let parent = (*app).hwnd;
     let t = (*app).theme.clone();

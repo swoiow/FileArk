@@ -246,17 +246,40 @@ fn view_buttons_stay_clear_of_the_texts_run_their_view_and_are_accessible() {
             crate::CMD_SORT as usize
         );
 
+        // An action accepted while Sort was enabled is posted, not sent.
+        // If the mode disables Sort before the queue drains, its handler
+        // must refuse the stale invocation too.
+        press_details(&acc);
         set_menu_buttons(sb, false);
         let k = kids(&acc);
         assert_ne!(k[2].state & STATE_SYSTEM_UNAVAILABLE.0, 0);
         assert!(menu_anchor(sb, crate::CMD_SORT).is_none());
-        assert_eq!(
-            button_at(sb, &*state(sb), (b0.left + b0.right) / 2, cy),
-            None
-        );
-        press_details(&acc);
+        let disabled_x = (b0.left + b0.right) / 2;
+        assert_eq!(button_at(sb, &*state(sb), disabled_x, cy), None);
         pump();
-        assert_eq!(LAST_COMMAND.swap(0, Ordering::SeqCst), 0);
+        assert_eq!(
+            LAST_COMMAND.swap(0, Ordering::SeqCst),
+            0,
+            "a queued action cannot run after Sort becomes unavailable"
+        );
+        // IAccessible rejects unavailable items synchronously; unlike an
+        // enabled action this returns DISP_E_MEMBERNOTFOUND and posts nothing.
+        assert_eq!(
+            acc.accDoDefaultAction(&VARIANT::from(3)).unwrap_err().code(),
+            windows::Win32::Foundation::DISP_E_MEMBERNOTFOUND
+        );
+        SendMessageW(
+            sb,
+            WM_LBUTTONUP,
+            None,
+            Some(LPARAM(((cy << 16) | disabled_x) as isize)),
+        );
+        pump();
+        assert_eq!(
+            LAST_COMMAND.swap(0, Ordering::SeqCst),
+            0,
+            "neither accessibility nor mouse can invoke disabled Sort"
+        );
 
         set_view_buttons(sb, true, Some(0));
         assert_eq!(kids(&acc)[2].name, tr("menu.view.details"));

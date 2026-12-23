@@ -84,3 +84,23 @@ fn hash_error_keeps_the_kind_and_text() {
     assert_eq!(e.kind(), io::ErrorKind::Interrupted);
     assert_eq!(e.to_string(), "stopped");
 }
+
+#[test]
+fn a_live_predicate_stops_hashing_between_blocks() {
+    // A multi-block file must not finish once the callback retires its generation.
+    // No scheduler, timeout, or concurrent write is needed to make cancellation deterministic.
+    let dir = temp("predicate-cancel");
+    std::fs::create_dir_all(&dir).unwrap();
+    let p = dir.join("big");
+    std::fs::File::create(&p).unwrap().set_len(4 * BLOCK as u64).unwrap();
+    let f = open(&p).unwrap();
+    let checkpoints = std::cell::Cell::new(0usize);
+    let stopped = read_cancellable(&f, u64::MAX, &|| {
+        checkpoints.set(checkpoints.get() + 1);
+        checkpoints.get() == 3
+    });
+    drop(f);
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(stopped.unwrap_err().kind(), io::ErrorKind::Interrupted);
+    assert_eq!(checkpoints.get(), 3, "the next block sees retirement");
+}

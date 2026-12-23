@@ -131,7 +131,7 @@ pub(crate) fn start(kind: Kind) -> Option<Running<'static>> {
 
 pub(crate) fn begin_close() {
     JOBS.begin_close();
-    for lane in [&LOCAL_NAVIGATION, &REMOTE_NAVIGATION, &SEARCH, &DUPLICATES] {
+    for (_, lane) in READ_LANES {
         lane.retire();
     }
 }
@@ -155,13 +155,14 @@ pub(crate) fn active() -> bool {
 // Diagnostics must not include paths, names, remote credentials or error strings.
 pub(crate) fn summary() -> String {
     let [open, extract, sftp, sync] = JOBS.diagnostics();
-    format!(
-        "archive_open_count_age_ms={open:?} archive_extract_count_age_ms={extract:?} sftp_count_age_ms={sftp:?} sync_count_age_ms={sync:?} read_local={:?} read_remote={:?} read_search={:?} read_duplicates={:?}",
-        LOCAL_NAVIGATION.counts(),
-        REMOTE_NAVIGATION.counts(),
-        SEARCH.counts(),
-        DUPLICATES.counts()
-    )
+    use std::fmt::Write as _;
+    let mut summary = format!(
+        "archive_open_count_age_ms={open:?} archive_extract_count_age_ms={extract:?} sftp_count_age_ms={sftp:?} sync_count_age_ms={sync:?}"
+    );
+    for (name, lane) in READ_LANES {
+        let _ = write!(summary, " read_{name}={:?}", lane.counts());
+    }
+    summary
 }
 
 // Read-only tasks do not hold the process ledger. A blocked provider is
@@ -208,13 +209,23 @@ impl ReadLane {
     }
 
     fn submit(&'static self, task: ReadTask) -> std::io::Result<()> {
+        // Retired work may own large buffers or file handles. Its destructors
+        // must run outside the lane lock, including on an early return.
+        let mut discarded = Vec::new();
         let mut state = self.lock();
         if state.retired {
             return Err(std::io::ErrorKind::Interrupted.into());
         }
-        // Predicates only read a generation or cancellation flag. Dropping
-        // pending stale requests releases their owned payloads immediately.
-        state.pending.retain(|t| (t.wanted)());
+        // Predicates only read a generation or cancellation flag.
+        for _ in 0..state.pending.len() {
+            if let Some(t) = state.pending.pop_front() {
+                if (t.wanted)() {
+                    state.pending.push_back(t);
+                } else {
+                    discarded.push(t);
+                }
+            }
+        }
         if !(task.wanted)() {
             return Err(std::io::ErrorKind::Interrupted.into());
         }
@@ -230,7 +241,7 @@ impl ReadLane {
                 state.active -= 1;
                 // No other worker can have removed the task while the
                 // state lock is held. Report this failure to its caller.
-                state.pending.pop_back();
+                discarded.extend(state.pending.pop_back());
                 return Err(err);
             }
         }
@@ -256,9 +267,13 @@ impl ReadLane {
     }
 
     fn retire(&self) {
-        let mut state = self.lock();
-        state.retired = true;
-        state.pending.clear();
+        let pending = {
+            let mut state = self.lock();
+            state.retired = true;
+            std::mem::take(&mut state.pending)
+        };
+        // As with stale admission, drop owned work outside the mutex.
+        drop(pending);
     }
 
     fn counts(&self) -> (usize, usize) {
@@ -275,6 +290,27 @@ static REMOTE_NAVIGATION: ReadLane = ReadLane::new("navigation-provider", 2, 256
 static SEARCH: ReadLane = ReadLane::new("search", 2, 256);
 static DUPLICATES: ReadLane = ReadLane::new("duplicates", 1, 256);
 
+// Disk Usage scans metadata; Compare and Verify may read large sequential
+// contents. Keep each at one on-demand worker so a blocked operation cannot
+// consume another domain's admission. Compare has one current generation;
+// Verify retains every accepted report rather than replacing it with a newer
+// copy. Fixed conservative limits until representative Windows measurements.
+static USAGE: ReadLane = ReadLane::new("disk-usage", 1, 16);
+static COMPARE: ReadLane = ReadLane::new("compare", 1, 1);
+static VERIFY: ReadLane = ReadLane::new("copy-verify", 1, 4);
+
+// One registry for retirement and diagnostics: no added lane can be omitted
+// from one without also being visibly absent from the other.
+const READ_LANES: [(&str, &ReadLane); 7] = [
+    ("local", &LOCAL_NAVIGATION),
+    ("remote", &REMOTE_NAVIGATION),
+    ("search", &SEARCH),
+    ("duplicates", &DUPLICATES),
+    ("usage", &USAGE),
+    ("compare", &COMPARE),
+    ("verify", &VERIFY),
+];
+
 fn submit_read(
     lane: &'static ReadLane,
     wanted: impl Fn() -> bool + Send + 'static,
@@ -284,7 +320,9 @@ fn submit_read(
         return Err(std::io::ErrorKind::Interrupted.into());
     }
     lane.submit(ReadTask {
-        wanted: Box::new(wanted),
+        // Global close wins even if it races a submit between the check
+        // above and the lane's own retirement.
+        wanted: Box::new(move || !closing() && wanted()),
         work: Box::new(work),
     })
 }
@@ -317,6 +355,27 @@ pub(crate) fn submit_duplicates(
     work: impl FnOnce() + Send + 'static,
 ) -> std::io::Result<()> {
     submit_read(&DUPLICATES, wanted, work)
+}
+
+pub(crate) fn submit_usage(
+    wanted: impl Fn() -> bool + Send + 'static,
+    work: impl FnOnce() + Send + 'static,
+) -> std::io::Result<()> {
+    submit_read(&USAGE, wanted, work)
+}
+
+pub(crate) fn submit_compare(
+    wanted: impl Fn() -> bool + Send + 'static,
+    work: impl FnOnce() + Send + 'static,
+) -> std::io::Result<()> {
+    submit_read(&COMPARE, wanted, work)
+}
+
+pub(crate) fn submit_verify(
+    wanted: impl Fn() -> bool + Send + 'static,
+    work: impl FnOnce() + Send + 'static,
+) -> std::io::Result<()> {
+    submit_read(&VERIFY, wanted, work)
 }
 
 #[cfg(test)]
@@ -367,6 +426,89 @@ mod tests {
             })
             .is_err()
         );
+    }
+
+    #[test]
+    fn heavy_work_has_independent_bounded_lanes() {
+        use std::sync::mpsc::channel;
+        use std::time::Duration;
+        let submit = |lane: &'static ReadLane, work: Work| {
+            lane.submit(ReadTask {
+                wanted: Box::new(|| true),
+                work,
+            })
+            .unwrap();
+        };
+        static SCAN: ReadLane = ReadLane::new("test-scan", 1, 1);
+        static HASH: ReadLane = ReadLane::new("test-hash", 1, 1);
+        let (started, started_rx) = channel();
+        let (release, release_rx) = channel();
+        submit(
+            &SCAN,
+            Box::new(move || {
+                started.send(()).unwrap();
+                release_rx.recv().unwrap();
+            }),
+        );
+        started_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        let (done, done_rx) = channel();
+        submit(&HASH, Box::new(move || done.send(()).unwrap()));
+        done_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert_eq!(SCAN.counts(), (1, 0));
+        release.send(()).unwrap();
+        for (_, lane) in READ_LANES {
+            assert!(lane.limit > 0 && lane.capacity > 0);
+        }
+        assert_eq!((USAGE.limit, USAGE.capacity), (1, 16));
+        assert_eq!((COMPARE.limit, COMPARE.capacity), (1, 1));
+        assert_eq!((VERIFY.limit, VERIFY.capacity), (1, 4));
+    }
+
+    #[test]
+    fn stale_and_retired_payloads_release_outside_lane_lock() {
+        use std::sync::Arc;
+        use std::sync::mpsc::channel;
+        use std::time::Duration;
+        static LANE: ReadLane = ReadLane::new("test-drop", 1, 2);
+        struct Probe(std::sync::mpsc::Sender<()>);
+        impl Drop for Probe {
+            fn drop(&mut self) {
+                assert!(LANE.state.try_lock().is_ok(), "drop held the lane mutex");
+                self.0.send(()).unwrap();
+            }
+        }
+        let (started, started_rx) = channel();
+        let (release, release_rx) = channel();
+        LANE.submit(ReadTask {
+            wanted: Box::new(|| true),
+            work: Box::new(move || {
+                started.send(()).unwrap();
+                release_rx.recv().unwrap();
+            }),
+        })
+        .unwrap();
+        started_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        let current = Arc::new(AtomicBool::new(true));
+        let flag = current.clone();
+        let (dropped, dropped_rx) = channel();
+        let probe = Probe(dropped);
+        LANE.submit(ReadTask {
+            wanted: Box::new(move || flag.load(Ordering::Relaxed)),
+            work: Box::new(move || drop(probe)),
+        })
+        .unwrap();
+        current.store(false, Ordering::Relaxed);
+        let (dropped2, dropped2_rx) = channel();
+        let probe2 = Probe(dropped2);
+        LANE.submit(ReadTask {
+            wanted: Box::new(|| true),
+            work: Box::new(move || drop(probe2)),
+        })
+        .unwrap();
+        dropped_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        LANE.retire();
+        dropped2_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        release.send(()).unwrap();
     }
 
     #[test]

@@ -115,6 +115,17 @@ pub fn match_level(
     second: &[Entry],
     rules: &Rules,
 ) -> Vec<(String, Option<Entry>, Option<Entry>, State)> {
+    match_level_cancellable(first, second, rules, &|| false).unwrap_or_default()
+}
+
+type Matched = (String, Option<Entry>, Option<Entry>, State);
+
+fn match_level_cancellable(
+    first: &[Entry],
+    second: &[Entry],
+    rules: &Rules,
+    stop: &dyn Fn() -> bool,
+) -> Option<Vec<Matched>> {
     let key = |e: &Entry| {
         if rules.ignore_case {
             fold(&e.name)
@@ -125,13 +136,22 @@ pub fn match_level(
     let mut by: HashMap<String, (Vec<&Entry>, Vec<&Entry>)> =
         HashMap::with_capacity(first.len().max(second.len()));
     for e in first {
+        if stop() {
+            return None;
+        }
         by.entry(key(e)).or_default().0.push(e);
     }
     for e in second {
+        if stop() {
+            return None;
+        }
         by.entry(key(e)).or_default().1.push(e);
     }
     let mut out = Vec::with_capacity(by.len());
     for (a, b) in by.into_values() {
+        if stop() {
+            return None;
+        }
         // Two names on one side that only differ in case (a case-sensitive folder): none of them is matched.
         if a.len() > 1 || b.len() > 1 {
             out.extend(a.iter().map(|e| {
@@ -167,7 +187,17 @@ pub fn match_level(
         out.push((name.to_lowercase(), name, a.cloned(), b.cloned(), state));
     }
     out.sort_by(|x, y| x.0.cmp(&y.0).then_with(|| x.1.cmp(&y.1)));
-    out.into_iter().map(|(_, n, a, b, s)| (n, a, b, s)).collect()
+    if stop() {
+        return None;
+    }
+    let mut matched = Vec::with_capacity(out.len());
+    for (_, n, a, b, s) in out {
+        if stop() {
+            return None;
+        }
+        matched.push((n, a, b, s));
+    }
+    Some(matched)
 }
 
 /// The state of one file pair, given an optional content verdict: times further apart than the tolerance make the
@@ -186,21 +216,103 @@ pub fn file_state(a: &Entry, b: &Entry, rules: &Rules, same_content: Option<bool
     State::Same
 }
 
+// Admission estimates retained directory rows, pair clones, paths and the
+// three sync plans. It is not an RSS guarantee, but pathological walks cannot
+// keep collecting arbitrary metadata. Both input roots share one budget.
+const MAX_COMPARE_ENTRIES: usize = 250_000;
+const MAX_COMPARE_BYTES: usize = 256 * 1024 * 1024;
+const MAX_COMPARE_DEPTH: usize = 256;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CompareLimit;
+
+struct Budget {
+    entries_left: std::cell::Cell<usize>,
+    bytes_left: std::cell::Cell<usize>,
+    exceeded: std::cell::Cell<bool>,
+}
+
+impl Budget {
+    fn new(entries: usize, bytes: usize) -> Self {
+        Self {
+            entries_left: std::cell::Cell::new(entries),
+            bytes_left: std::cell::Cell::new(bytes),
+            exceeded: std::cell::Cell::new(false),
+        }
+    }
+
+    fn admit(&self, dir_bytes: usize, name_bytes: usize) -> bool {
+        // Multiple copies of each name/path may be held by matching, marks and
+        // plans. Charge their full current path length, not only the basename.
+        let bytes = 512usize.saturating_add(dir_bytes.saturating_add(name_bytes).saturating_mul(8));
+        let entries = self.entries_left.get().checked_sub(1);
+        let remaining = self.bytes_left.get().checked_sub(bytes);
+        if let (Some(entries), Some(remaining)) = (entries, remaining)
+            && !self.exceeded.get()
+        {
+            self.entries_left.set(entries);
+            self.bytes_left.set(remaining);
+            true
+        } else {
+            self.exceeded.set(true);
+            false
+        }
+    }
+}
+
 /// Walks both folders (`std::fs::read_dir`, no shell), level by level when `rules.subfolders`; a folder is `Different`
 /// when any pair below it is not `Same`. Checks `stop` between entries and gives None when it says so. Hashing (when
 /// `by_content`) only runs for pairs of equal size and time. Reparse points (links, junctions) are not followed.
-/// shortcut: a file being hashed is not stopped midway (`stop` is asked between files); pass the caller's AtomicBool
-/// to `hash::file` if huge files make a stop slow.
+/// Directory reads and hashing check the caller's cancellation predicate between entries and blocks.
+/// None also means that the comparison exceeded its metadata budget; use `compare_bounded` to distinguish it.
 pub fn compare(
     first: &Path,
     second: &Path,
     rules: &Rules,
     stop: &dyn Fn() -> bool,
 ) -> Option<Outcome> {
-    let never = std::sync::atomic::AtomicBool::new(false);
-    compare_with(first, second, rules, stop, &read_level, &|p| {
-        crate::hash::file(p, u64::MAX, &never)
-    })
+    compare_bounded(first, second, rules, stop).ok().flatten()
+}
+
+/// The interactive comparison distinguishes cancellation from a metadata
+/// admission failure. A failed budget never returns a partial Outcome, so
+/// callers cannot construct a partial sync plan.
+pub fn compare_bounded(
+    first: &Path,
+    second: &Path,
+    rules: &Rules,
+    stop: &dyn Fn() -> bool,
+) -> Result<Option<Outcome>, CompareLimit> {
+    compare_budgeted(
+        first,
+        second,
+        rules,
+        stop,
+        &Budget::new(MAX_COMPARE_ENTRIES, MAX_COMPARE_BYTES),
+    )
+}
+
+fn compare_budgeted(
+    first: &Path,
+    second: &Path,
+    rules: &Rules,
+    stop: &dyn Fn() -> bool,
+    budget: &Budget,
+) -> Result<Option<Outcome>, CompareLimit> {
+    let stopped = || budget.exceeded.get() || stop();
+    let result = compare_with(
+        first,
+        second,
+        rules,
+        &stopped,
+        &|p| read_level_cancellable(p, &stopped, Some(budget)),
+        &|p| crate::hash::file_cancellable(p, u64::MAX, &stopped),
+    );
+    if budget.exceeded.get() {
+        Err(CompareLimit)
+    } else {
+        Ok(result)
+    }
 }
 
 /// `compare` with the directory reader and the hasher given, so tests can count hashes and fail a read.
@@ -220,11 +332,17 @@ fn compare_with(
         hash,
     };
     io.level(first, second, "", &mut out)?;
+    if stop() {
+        return None;
+    }
     out.pairs.sort_by_cached_key(|p| p.rel.to_lowercase());
     for p in &out.pairs {
+        if stop() {
+            return None;
+        }
         out.counts[p.state as usize] += 1;
     }
-    Some(out)
+    (!stop()).then_some(out)
 }
 
 struct Io<'a> {
@@ -244,11 +362,22 @@ impl Io<'_> {
                 None
             }
         };
-        let (Some(a), Some(b)) = (read(first, out), read(second, out)) else {
+        if (self.stop)() {
+            return None;
+        }
+        let a = read(first, out);
+        if (self.stop)() {
+            return None;
+        }
+        let b = read(second, out);
+        if (self.stop)() {
+            return None;
+        }
+        let (Some(a), Some(b)) = (a, b) else {
             return Some(false);
         };
         let mut same = true;
-        for (name, x, y, mut state) in match_level(&a, &b, self.rules) {
+        for (name, x, y, mut state) in match_level_cancellable(&a, &b, self.rules, self.stop)? {
             if (self.stop)() {
                 return None;
             }
@@ -265,7 +394,18 @@ impl Io<'_> {
                 }
                 (Some(x), Some(y)) if !x.dir && state == State::Same && self.rules.by_content => {
                     let (p, q) = (first.join(&x.name), second.join(&y.name));
-                    match ((self.hash)(&p), (self.hash)(&q)) {
+                    // Cancellation of the first read must never start the second file,
+                    // and an interrupted pair must never be published as a sync result.
+                    let digest = |path: &Path| {
+                        if (self.stop)() {
+                            return None;
+                        }
+                        let value = (self.hash)(path);
+                        if (self.stop)() { None } else { Some(value) }
+                    };
+                    let first = digest(&p)?;
+                    let second = digest(&q)?;
+                    match (first, second) {
                         (Ok(h), Ok(k)) => state = file_state(x, y, self.rules, Some(h == k)),
                         (Err(e), _) | (_, Err(e)) => {
                             out.unread.push((path.clone(), e.to_string()));
@@ -283,7 +423,7 @@ impl Io<'_> {
                 state,
             });
         }
-        Some(same)
+        (!(self.stop)()).then_some(same)
     }
 }
 
@@ -314,6 +454,20 @@ pub struct Plan {
 /// way, else skipped. `Different` files and `Clash` are skipped; a folder that is `Different` only rolls up what is
 /// below it, which is planned on its own. A folder only on one side is one step (its contents are not listed).
 pub fn plan(outcome: &Outcome, first: &Path, second: &Path, direction: Direction) -> Plan {
+    plan_cancellable(outcome, first, second, direction, &|| false).unwrap_or_default()
+}
+
+/// Builds a plan only while its source comparison is wanted.
+pub fn plan_cancellable(
+    outcome: &Outcome,
+    first: &Path,
+    second: &Path,
+    direction: Direction,
+    stop: &dyn Fn() -> bool,
+) -> Option<Plan> {
+    if stop() {
+        return None;
+    }
     let (to_second, to_first) = (
         direction != Direction::SecondToFirst,
         direction != Direction::FirstToSecond,
@@ -324,6 +478,9 @@ pub fn plan(outcome: &Outcome, first: &Path, second: &Path, direction: Direction
     };
     let s = |x: &Path| x.to_string_lossy().into_owned();
     for pair in &outcome.pairs {
+        if stop() {
+            return None;
+        }
         let (a, b) = (pair.first.as_ref(), pair.second.as_ref());
         // The folder an entry of this pair is in, below each root.
         let up = |root: &Path| {
@@ -379,19 +536,47 @@ pub fn plan(outcome: &Outcome, first: &Path, second: &Path, direction: Direction
             p.steps.push(st);
         }
     }
+    if stop() {
+        return None;
+    }
     p.steps.sort_by_cached_key(|st| st.into().to_lowercase());
-    p
+    (!stop()).then_some(p)
 }
 
 /// One folder's entries; a link or junction is an entry of its own (never a folder to walk into).
+#[cfg(test)]
 fn read_level(dir: &Path) -> io::Result<Vec<Entry>> {
+    read_level_cancellable(dir, &|| false, None)
+}
+
+fn read_level_cancellable(
+    dir: &Path,
+    stop: &dyn Fn() -> bool,
+    budget: Option<&Budget>,
+) -> io::Result<Vec<Entry>> {
+    if stop() {
+        return Err(io::ErrorKind::Interrupted.into());
+    }
+    if let Some(budget) = budget
+        && dir.components().count() > MAX_COMPARE_DEPTH
+    {
+        budget.exceeded.set(true);
+        return Err(io::ErrorKind::OutOfMemory.into());
+    }
     let mut v = Vec::new();
     for e in std::fs::read_dir(dir)? {
+        if stop() {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
         let e = e?;
+        let name = e.file_name().to_string_lossy().into_owned();
+        if budget.is_some_and(|budget| !budget.admit(dir.as_os_str().len(), name.len())) {
+            return Err(io::ErrorKind::OutOfMemory.into());
+        }
         // DirEntry::metadata does not follow a link on Windows.
         let m = e.metadata()?;
         v.push(Entry {
-            name: e.file_name().to_string_lossy().into_owned(),
+            name,
             dir: m.is_dir(),
             size: m.file_size(),
             modified: m.last_write_time(),

@@ -43,6 +43,29 @@ thread_local! {
 
 /// Names a message box lists of each kind; the rest are counted.
 const MAX_NAMED: usize = 15;
+/// Bounds the accepted copy-engine snapshot (not the copy itself). Reject
+/// the entire verification explicitly rather than reporting a subset as OK.
+const MAX_REPORTS: usize = 100_000;
+const MAX_REPORT_BYTES: usize = 16 << 20;
+/// Includes completed reports not yet consumed by the UI.
+const MAX_RUNS: usize = 5;
+const MAILBOX_LIMIT: usize = 16;
+
+fn report_fits(reported: &[undo::Copied], capacity: usize) -> bool {
+    if reported.len() > MAX_REPORTS {
+        return false;
+    }
+    let bytes = capacity.saturating_mul(std::mem::size_of::<undo::Copied>());
+    reported
+        .iter()
+        .try_fold(bytes, |used, (from, to, _)| {
+            let used = used
+                .checked_add(from.capacity())?
+                .checked_add(to.as_ref().map_or(0, String::capacity))?;
+            (used <= MAX_REPORT_BYTES).then_some(used)
+        })
+        .is_some_and(|used| used <= MAX_REPORT_BYTES)
+}
 
 /// Ctrl+V or Paste in the open folder, with "Verify copies" on: copies the clipboard's files here through rexplorer's
 /// own copy and verifies them. False (nothing done) when the option is off or this is not such a Paste: the caller
@@ -85,9 +108,18 @@ pub(crate) unsafe fn paste(app: *mut App) -> bool {
 
 /// Reads each reported copy and its source on a worker (after a Paste, or a dual pane copy `dual::on_sync_done`).
 pub(crate) unsafe fn start(app: *mut App, reported: Vec<undo::Copied>) {
+    if crate::jobs::closing() || reported.is_empty() {
+        return;
+    }
+    if !report_fits(&reported, reported.capacity())
+        || RUNS.with_borrow(|(_, runs)| runs.len() >= MAX_RUNS)
+    {
+        admission_failed(app);
+        return;
+    }
     let cancel = Arc::new(AtomicBool::new(false));
     let id = RUNS.with_borrow_mut(|(next, runs)| {
-        *next += 1;
+        *next = next.wrapping_add(1);
         runs.push(Run {
             id: *next,
             step: (0, 0),
@@ -96,15 +128,30 @@ pub(crate) unsafe fn start(app: *mut App, reported: Vec<undo::Copied>) {
         *next
     });
     let hwnd = (*app).hwnd.0 as isize;
-    std::thread::spawn(move || {
-        let pairs = verify::plan(&reported, |p| Path::new(p).is_dir());
-        test_delay();
+    let wanted = {
+        let cancel = cancel.clone();
+        move || !crate::jobs::closing() && !cancel.load(Ordering::Acquire)
+    };
+    let started = crate::jobs::submit_verify(wanted.clone(), move || {
+        // The lane discards retired jobs before touching paths. Plan consumes
+        // the copy report, rather than retaining a second owned snapshot.
+        let Some(pairs) = verify::plan(reported, &cancel, |p| Path::new(p).is_dir()) else {
+            return;
+        };
+        if !wanted() {
+            return;
+        }
+        test_delay(&wanted);
+        if !wanted() {
+            return;
+        }
         let mut last = std::time::Instant::now();
         let summary = verify::run(&pairs, &cancel, |done, total| {
-            // At most a few updates a second: thousands of small files would flood the window.
             if done == total || last.elapsed().as_millis() >= 200 {
                 last = std::time::Instant::now();
-                let _ = VERIFY.post(
+                // Progress may be coalesced/lost when posting fails; the
+                // terminal report below is never dropped for a live owner.
+                let _ = VERIFY.post_bounded(
                     hwnd,
                     WM_VERIFY,
                     Report {
@@ -112,30 +159,69 @@ pub(crate) unsafe fn start(app: *mut App, reported: Vec<undo::Copied>) {
                         step: (done, total),
                         done: None,
                     },
+                    &wanted,
+                    MAILBOX_LIMIT,
                 );
             }
         });
         let total = pairs.len();
-        let _ = VERIFY.post(
-            hwnd,
-            WM_VERIFY,
-            Report {
-                id,
-                step: (total, total),
-                done: Some(summary),
-            },
-        );
+        drop(pairs);
+        let mut report = Report {
+            id,
+            step: (total, total),
+            done: Some(summary),
+        };
+        while wanted() {
+            match VERIFY.post_bounded(hwnd, WM_VERIFY, report, &wanted, MAILBOX_LIMIT) {
+                Ok(()) => break,
+                Err(returned) => {
+                    report = returned;
+                    if wanted() {
+                        // Win32 may temporarily refuse a wake (message queue
+                        // full). Retain the terminal value until admitted or
+                        // explicitly retired; no UI thread waits for this.
+                        std::thread::sleep(std::time::Duration::from_millis(25));
+                    }
+                }
+            }
+        }
     });
+    if started.is_err() {
+        RUNS.with_borrow_mut(|(_, runs)| runs.retain(|r| r.id != id));
+        if !crate::jobs::closing() {
+            admission_failed(app);
+        }
+        return;
+    }
     ui::update_status(app);
 }
 
+unsafe fn admission_failed(app: *mut App) {
+    ui::update_status(app);
+    let text = HSTRING::from(tr("dlg.verify.not_started"));
+    MessageBoxW(
+        Some((*app).hwnd),
+        PCWSTR(text.as_ptr()),
+        &HSTRING::from(tr("dlg.verify.title")),
+        crate::rtl::message_box() | MB_OK | MB_ICONWARNING,
+    );
+}
+
 /// The smoke check changes a copy while this waits, to show that a copy which differs is named. Test use only.
-fn test_delay() {
+fn test_delay(wanted: &dyn Fn() -> bool) {
     if let Some(ms) = std::env::var("REXPLORER_VERIFY_DELAY_MS")
         .ok()
         .and_then(|v| v.parse::<u64>().ok())
     {
-        std::thread::sleep(std::time::Duration::from_millis(ms.min(10_000)));
+        let duration = std::time::Duration::from_millis(ms.min(10_000));
+        let start = std::time::Instant::now();
+        while wanted() {
+            let left = duration.saturating_sub(start.elapsed());
+            if left.is_zero() {
+                break;
+            }
+            std::thread::sleep(left.min(std::time::Duration::from_millis(25)));
+        }
     }
 }
 
@@ -152,8 +238,11 @@ pub(crate) unsafe fn on_report(app: *mut App) {
         }
         Some(())
     });
+    if known.is_none() {
+        return;
+    }
     ui::update_status(app);
-    if let (Some(()), Some(Some(s))) = (known, r.done) {
+    if let Some(Some(s)) = r.done {
         let (text, ok) = message(&s);
         let h = HSTRING::from(text);
         let icon = if ok {
@@ -170,37 +259,43 @@ pub(crate) unsafe fn on_report(app: *mut App) {
     }
 }
 
+fn named_lines(count: usize, lines: impl Iterator<Item = String>) -> String {
+    let mut lines: Vec<_> = lines.take(MAX_NAMED).collect();
+    let more = count.saturating_sub(MAX_NAMED);
+    if more > 0 {
+        lines.push(format!("  {}", trf("dlg.verify.more", &[("count", &more)])));
+    }
+    lines.join("\n")
+}
+
 /// The message box's text, and whether every copy matched.
 fn message(s: &Summary) -> (String, bool) {
-    let list = |v: Vec<String>| {
-        let more = v.len().saturating_sub(MAX_NAMED);
-        let mut lines: Vec<String> =
-            v.into_iter().take(MAX_NAMED).map(|p| format!("  {p}")).collect();
-        if more > 0 {
-            lines.push(format!("  {}", trf("dlg.verify.more", &[("count", &more)])));
-        }
-        lines.join("\n")
-    };
     let mut parts = vec![trn("dlg.verify.verified", s.verified as u64)];
     if !s.differ.is_empty() {
         parts.push(format!(
             "{}\n{}",
             trf("dlg.verify.differ", &[("count", &s.differ.len())]),
-            list(s.differ.clone())
+            named_lines(s.differ.len(), s.differ.iter().map(|p| format!("  {p}")))
         ));
     }
     if !s.unreadable.is_empty() {
         parts.push(format!(
             "{}\n{}",
             trf("dlg.verify.unreadable", &[("count", &s.unreadable.len())]),
-            list(s.unreadable.iter().map(|(p, e)| format!("{p}: {e}")).collect())
+            named_lines(
+                s.unreadable.len(),
+                s.unreadable.iter().map(|(p, e)| format!("  {p}: {e}"))
+            )
         ));
     }
     if !s.unverified.is_empty() {
         parts.push(format!(
             "{}\n{}",
             trf("dlg.verify.unverified", &[("count", &s.unverified.len())]),
-            list(s.unverified.clone())
+            named_lines(
+                s.unverified.len(),
+                s.unverified.iter().map(|p| format!("  {p}"))
+            )
         ));
     }
     let ok = s.differ.is_empty() && s.unreadable.is_empty() && s.unverified.is_empty();
@@ -209,10 +304,12 @@ fn message(s: &Summary) -> (String, bool) {
 
 /// Esc: stops the verifications running. False when none was.
 pub(crate) fn stop() -> bool {
-    RUNS.with_borrow_mut(|(_, runs)| {
-        runs.iter().for_each(|r| r.cancel.store(true, Ordering::SeqCst));
-        !std::mem::take(runs).is_empty()
-    })
+    let retired = RUNS.with_borrow_mut(|(_, runs)| {
+        runs.iter().for_each(|r| r.cancel.store(true, Ordering::Release));
+        std::mem::take(runs)
+    });
+    VERIFY.forget_where(|report| retired.iter().any(|r| r.id == report.id));
+    !retired.is_empty()
 }
 
 /// The status bar's note while copies are being verified: "Verifying copies: 3 of 10".

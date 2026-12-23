@@ -91,22 +91,38 @@ pub(crate) struct Found {
 }
 
 impl Found {
-    fn new(outcome: Outcome, first: &std::path::Path, second: &std::path::Path) -> Found {
-        let marks = marks_of(&outcome);
-        let plans = [Direction::FirstToSecond, Direction::SecondToFirst, Direction::Both]
-            .map(|d| compare::plan(&outcome, first, second, d));
-        let same = [Side::First, Side::Second].map(|side| {
-            let names = marks[side as usize]
-                .iter()
-                .filter(|(_, i)| outcome.pairs.get(**i).is_some_and(|p| p.state == State::Same));
-            Arc::new(names.map(|(n, _)| n.clone()).collect::<HashSet<String>>())
-        });
-        Found {
+    fn new(
+        outcome: Outcome,
+        first: &std::path::Path,
+        second: &std::path::Path,
+        stop: &dyn Fn() -> bool,
+    ) -> Option<Found> {
+        let marks = marks_of(&outcome, stop)?;
+        let plans = [
+            compare::plan_cancellable(&outcome, first, second, Direction::FirstToSecond, stop)?,
+            compare::plan_cancellable(&outcome, first, second, Direction::SecondToFirst, stop)?,
+            compare::plan_cancellable(&outcome, first, second, Direction::Both, stop)?,
+        ];
+        let mut same = [HashSet::new(), HashSet::new()];
+        for side in [Side::First, Side::Second] {
+            for (name, &index) in &marks[side as usize] {
+                if stop() {
+                    return None;
+                }
+                if outcome.pairs.get(index).is_some_and(|p| p.state == State::Same) {
+                    same[side as usize].insert(name.clone());
+                }
+            }
+        }
+        if stop() {
+            return None;
+        }
+        Some(Found {
             outcome,
             marks,
             plans,
-            same,
-        }
+            same: same.map(Arc::new),
+        })
     }
 
     /// The pair of `side`'s entry named `name` (any case) at the compared level.
@@ -127,23 +143,29 @@ impl Found {
 }
 
 /// Each side's entries of the compared level (a `rel` with no `\`) by lowercase name.
-fn marks_of(outcome: &Outcome) -> [HashMap<String, usize>; 2] {
+fn marks_of(outcome: &Outcome, stop: &dyn Fn() -> bool) -> Option<[HashMap<String, usize>; 2]> {
     let mut m: [HashMap<String, usize>; 2] = Default::default();
-    for (i, p) in outcome.pairs.iter().enumerate().filter(|(_, p)| !p.rel.contains('\\')) {
+    for (i, p) in outcome.pairs.iter().enumerate() {
+        if stop() {
+            return None;
+        }
+        if p.rel.contains('\\') {
+            continue;
+        }
         for (side, e) in [(0, &p.first), (1, &p.second)] {
             if let Some(e) = e {
                 m[side].insert(e.name.to_lowercase(), i);
             }
         }
     }
-    m
+    (!stop()).then_some(m)
 }
 
 /// The worker's result, in `DONE`.
 pub(crate) struct Done {
     owner: Arc<AtomicU64>,
     generation: u64,
-    found: Found,
+    result: std::result::Result<Found, &'static str>,
 }
 
 /// The compare shown in dual pane (`Dual.compare`).
@@ -158,6 +180,7 @@ pub(crate) struct Shown {
     /// None until the first result lands; a new compare keeps the last one until it lands.
     pub found: Option<Found>,
     running: bool,
+    failure: Option<&'static str>,
 }
 
 /// The tab the pane on `side` shows.
@@ -174,7 +197,9 @@ unsafe fn tab_on(app: *mut App, side: Side) -> Option<usize> {
 unsafe fn folder_on(app: *mut App, side: Side) -> Option<(String, u64)> {
     let l = nav::listing_of(app, tab_on(app, side)?)?;
     let p = &l.folder.parsing_name;
-    (ui::is_fs_path(p) && std::path::Path::new(p).is_dir()).then(|| (p.clone(), l.id))
+    // The Shell listing already identifies the folder. Never probe the disk
+    // here: that can block the window before the compare even reaches its lane.
+    ui::is_fs_path(p).then(|| (p.clone(), l.id))
 }
 
 pub(crate) unsafe fn shown<'a>(app: *mut App) -> Option<&'a mut Shown> {
@@ -224,6 +249,9 @@ pub(crate) unsafe fn begin(app: *mut App) -> std::result::Result<(), &'static st
     else {
         return Err("compare.not_folders");
     };
+    if !panes_settled(app) {
+        return Err("compare.not_folders");
+    }
     if !apart(&a, &b) {
         return Err("compare.same_folder");
     }
@@ -236,6 +264,7 @@ pub(crate) unsafe fn begin(app: *mut App) -> std::result::Result<(), &'static st
     };
     if let Some(previous) = d.compare.take() {
         previous.generation.fetch_add(1, Ordering::SeqCst);
+        DONE.forget_where(|d| Arc::ptr_eq(&d.owner, &previous.generation));
     }
     d.compare_left = false;
     d.compare = Some(Box::new(Shown {
@@ -245,6 +274,7 @@ pub(crate) unsafe fn begin(app: *mut App) -> std::result::Result<(), &'static st
         ids: [ida, idb],
         found: None,
         running: false,
+        failure: None,
     }));
     each_pane(app, add_column);
     run(app);
@@ -262,27 +292,54 @@ unsafe fn run(app: *mut App) {
     let Some(s) = shown(app) else { return };
     let generation = s.generation.clone();
     let mine = generation.fetch_add(1, Ordering::SeqCst) + 1;
+    DONE.forget_where(|d| Arc::ptr_eq(&d.owner, &generation) && d.generation != mine);
     s.running = true;
     let (rules, [a, b]) = (s.rules, s.roots.clone());
-    std::thread::spawn(move || {
-        ui::background_priority();
-        let stop = || generation.load(Ordering::SeqCst) != mine;
-        let (a, b) = (std::path::PathBuf::from(a), std::path::PathBuf::from(b));
-        let Some(outcome) = compare::compare(&a, &b, &rules, &stop) else {
-            return;
-        };
-        let found = Found::new(outcome, &a, &b);
-        let _ = DONE.post_while(
-            hwnd,
-            WM_COMPARE_DONE,
-            Box::new(Done {
+    s.failure = None;
+    let wanted = generation.clone();
+    let submitted = crate::jobs::submit_compare(
+        move || !crate::jobs::closing() && wanted.load(Ordering::SeqCst) == mine,
+        move || {
+            ui::background_priority();
+            let stop = || crate::jobs::closing() || generation.load(Ordering::SeqCst) != mine;
+            let (a, b) = (std::path::PathBuf::from(a), std::path::PathBuf::from(b));
+            let result = match compare::compare_bounded(&a, &b, &rules, &stop) {
+                Ok(Some(outcome)) => {
+                    let Some(found) = Found::new(outcome, &a, &b, &stop) else {
+                        return;
+                    };
+                    Ok(found)
+                }
+                Ok(None) => return,
+                Err(_) => Err("compare.limit"),
+            };
+            let mut done = Box::new(Done {
                 owner: generation.clone(),
                 generation: mine,
-                found,
-            }),
-            || !stop(),
-        );
-    });
+                result,
+            });
+            // A full Win32 queue is transient. Never lose the terminal
+            // state; keep this one result until it is delivered or retired.
+            while !stop() {
+                match DONE.post_while(hwnd, WM_COMPARE_DONE, done, || !stop()) {
+                    Ok(()) => break,
+                    Err(returned) => done = returned,
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+        },
+    );
+    if submitted.is_err() {
+        if let Some(s) = shown(app) {
+            s.running = false;
+            s.failure = Some("compare.failed");
+            s.found = None;
+        }
+        hide_same(app);
+        repaint(app);
+    }
+    // A previously enabled Run must be disabled while a replacement is in flight.
+    crate::sync_dialog::compared(app);
     ui::update_status(app);
 }
 
@@ -295,8 +352,20 @@ pub(crate) unsafe fn on_done(app: *mut App, done: Box<Done>) {
     }) else {
         return;
     };
+    if crate::jobs::closing() {
+        return;
+    }
     s.running = false;
-    s.found = Some(done.found);
+    match done.result {
+        Ok(found) => {
+            s.failure = None;
+            s.found = Some(found);
+        }
+        Err(why) => {
+            s.failure = Some(why);
+            s.found = None;
+        }
+    }
     hide_same(app);
     repaint(app);
     ui::update_status(app);
@@ -395,6 +464,7 @@ unsafe fn end(app: *mut App, both: bool) {
     let shown = d.compare.take();
     if let Some(s) = &shown {
         s.generation.fetch_add(1, Ordering::SeqCst);
+        DONE.forget_where(|d| Arc::ptr_eq(&d.owner, &s.generation));
     } else if !d.compare_left {
         return;
     }
@@ -610,6 +680,9 @@ fn when(ticks: u64) -> String {
 /// The status bar's compare part for the focused pane: running, or how many rows are in each state.
 pub(crate) unsafe fn status(app: *mut App) -> Option<String> {
     let s = shown(app)?;
+    if let Some(why) = s.failure {
+        return Some(tr(why).to_string());
+    }
     let Some(found) = s.found.as_ref().filter(|_| !s.running) else {
         return Some(tr("compare.running").to_string());
     };
@@ -637,14 +710,88 @@ pub(crate) unsafe fn status(app: *mut App) -> Option<String> {
     Some(text)
 }
 
-/// The compared folders (first, second) and the plan for `direction`, once a result is in.
+/// Admission and sync validation must not depend on the deferred compare-check message.
+unsafe fn panes_settled(app: *mut App) -> bool {
+    [Side::First, Side::Second].into_iter().all(|side| {
+        tab_on(app, side).is_some_and(|i| {
+            let tabs = &(*app).tabs;
+            tabs.get(i)
+                .is_some_and(|tab| tab.pending == 0 && tab.loading.is_none() && !tab.dirty)
+        })
+    })
+}
+
+fn matching_listings(
+    now: &[Option<(String, u64)>; 2],
+    roots: &[String; 2],
+    ids: &[u64; 2],
+) -> bool {
+    now.iter().zip(roots.iter().zip(ids)).all(|(entry, (root, id))| {
+        entry
+            .as_ref()
+            .is_some_and(|(path, listing)| path.eq_ignore_ascii_case(root) && listing == id)
+    })
+}
+
+/// The compared folders and the plan for direction, only if the result still
+/// belongs to the visible settled listings, not to a previous pending reload.
 pub(crate) unsafe fn plan<'a>(
     app: *mut App,
     direction: Direction,
 ) -> Option<(&'a [String; 2], &'a Plan)> {
+    if crate::jobs::closing() || !panes_settled(app) {
+        return None;
+    }
+    let now = [folder_on(app, Side::First), folder_on(app, Side::Second)];
     let s = shown(app)?;
+    if !matching_listings(&now, &s.roots, &s.ids) || s.failure.is_some() {
+        return None;
+    }
     let f = s.found.as_ref().filter(|_| !s.running)?;
     Some((&s.roots, &f.plans[direction as usize]))
+}
+
+/// An open Sync dialog uses the same generation that its user approved;
+/// a newer result appearing during dialog teardown is not an approval of it.
+pub(crate) struct PlanToken {
+    owner: Arc<AtomicU64>,
+    generation: u64,
+}
+
+impl PlanToken {
+    fn matches(&self, owner: &Arc<AtomicU64>) -> bool {
+        Arc::ptr_eq(owner, &self.owner) && owner.load(Ordering::SeqCst) == self.generation
+    }
+}
+
+pub(crate) unsafe fn approve_plan(app: *mut App, direction: Direction) -> Option<PlanToken> {
+    let (_, p) = plan(app, direction)?;
+    if p.steps.is_empty() {
+        return None;
+    }
+    let s = shown(app)?;
+    Some(PlanToken {
+        owner: s.generation.clone(),
+        generation: s.generation.load(Ordering::SeqCst),
+    })
+}
+
+pub(crate) unsafe fn approved_steps(
+    app: *mut App,
+    direction: Direction,
+    token: PlanToken,
+) -> Option<Vec<compare::Step>> {
+    let s = shown(app)?;
+    if !token.matches(&s.generation) {
+        return None;
+    }
+    let (_, p) = plan(app, direction)?;
+    Some(p.steps.clone())
+}
+
+/// A settled admission failure must not leave Sync displaying "Comparing".
+pub(crate) unsafe fn failure(app: *mut App) -> Option<&'static str> {
+    shown(app).and_then(|s| s.failure)
 }
 
 #[cfg(test)]
