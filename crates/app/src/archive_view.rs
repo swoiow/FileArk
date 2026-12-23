@@ -191,16 +191,13 @@ impl ArchiveListing {
         }
     }
 
-    /// Extracts one file under extract_dir() (cached by archive path + mtime) and returns its path.
+    /// Extracts one file under extract_dir() (cached by the archive's
+    /// revision identity, `cache_key`) and returns its path.
     pub fn extract_for_open(&self, e: &Entry) -> Result<PathBuf, Error> {
-        let mtime = std::fs::metadata(&self.archive).and_then(|m| m.modified()).ok();
-        let mut h = DefaultHasher::new();
-        self.archive.hash(&mut h);
-        mtime.hash(&mut h);
         extract_into(
             &self.archive,
             e,
-            &extract_dir().join(format!("{:016x}", h.finish())),
+            &extract_dir().join(cache_key(&self.archive)),
         )
     }
 
@@ -315,11 +312,27 @@ pub fn session_dir() -> PathBuf {
     DIR.get_or_init(|| process_cache("rexplorer-show")).clone()
 }
 
-/// `archive`'s own folder under `session_dir`; removed when a tab showing it closes.
-pub fn show_dir(archive: &Path) -> PathBuf {
+/// The archive's revision identity for every extraction cache: its path
+/// plus the file's identity, size and write/creation times. A same-name,
+/// same-size replacement (a new file, or rewritten in place) is another
+/// revision and never hits the previous archive's cached members; the
+/// member-size check in `cached_member` alone could not tell them apart.
+fn cache_key(archive: &Path) -> String {
+    use std::os::windows::fs::MetadataExt;
     let mut h = DefaultHasher::new();
     archive.hash(&mut h);
-    session_dir().join(format!("{:016x}", h.finish()))
+    if let Ok(m) = std::fs::metadata(archive) {
+        m.len().hash(&mut h);
+        m.last_write_time().hash(&mut h);
+        m.creation_time().hash(&mut h);
+    }
+    rexplorer_core::dups::file_id(archive).hash(&mut h);
+    format!("{:016x}", h.finish())
+}
+
+/// `archive`'s own folder under `session_dir`; removed when a tab showing it closes.
+pub fn show_dir(archive: &Path) -> PathBuf {
+    session_dir().join(cache_key(archive))
 }
 
 /// A PIDL for a file named like member `e` (a folder for a directory) that touches no disk: the shell gives it

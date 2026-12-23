@@ -16,6 +16,8 @@ use crate::layout::{self, ColumnId, ColumnSpec};
 struct Key {
     list: isize,
     count: usize,
+    /// Visible-content generation (`Source::content_generation`).
+    content: (u64, u64),
     columns: Vec<(u32, String, bool)>,
     font: isize,
     face: String,
@@ -81,6 +83,9 @@ unsafe fn roles(app: *mut App, tab: usize, cols: &[Column]) -> Vec<ColumnId> {
     cols.iter()
         .enumerate()
         .map(|(pos, col)| {
+            if col.index == crate::own_cols::Own::Sha256.index() {
+                return ColumnId::Sha256;
+            }
             if pos == 0 {
                 return ColumnId::Name;
             }
@@ -128,6 +133,7 @@ unsafe fn measure(app: *mut App, list: HWND, tab: usize, force: bool) -> Option<
     let key = Key {
         list: list.0 as isize,
         count,
+        content: src.content_generation(),
         columns: cols.iter().map(|c| (c.index, c.title.clone(), c.right_align)).collect(),
         font,
         face: (*app).theme.font.clone(),
@@ -169,6 +175,11 @@ unsafe fn measure(app: *mut App, list: HWND, tab: usize, force: bool) -> Option<
             n * (count - 1) / (sample - 1)
         };
         for (sub, widths) in body.iter_mut().enumerate() {
+            if roles[sub] == ColumnId::Sha256 {
+                // Fixed width below; reading the cell would show pending
+                // text and queue automatic hash work as a side effect.
+                continue;
+            }
             if !current(app, list, tab, &identity)
                 || nav::source_of(app, tab).is_none_or(|s| s.column_count() != cols.len())
             {
@@ -210,6 +221,32 @@ unsafe fn measure(app: *mut App, list: HWND, tab: usize, force: bool) -> Option<
     }
     SelectObject(gdi, old);
     ReleaseDC(Some(list), gdi);
+    // The SHA column's fixed body width: 64 times the widest hex glyph in
+    // the list font, so any digest fits and pending text never sizes it.
+    let sha_px = if roles.contains(&ColumnId::Sha256) {
+        let glyph = "0123456789abcdef"
+            .chars()
+            .map(|c| {
+                let wide = HSTRING::from(c.to_string());
+                SendMessageW(
+                    list,
+                    LVM_GETSTRINGWIDTHW,
+                    None,
+                    Some(LPARAM(wide.as_ptr() as isize)),
+                )
+                .0
+                .max(0) as i32
+            })
+            .max()
+            .unwrap_or(0);
+        if glyph > 0 {
+            glyph * 64
+        } else {
+            (theme::font_em() * 0.6 * 64.0 * dpi as f32 / 96.0).ceil() as i32
+        }
+    } else {
+        0
+    };
     let logical = |px: i32| ((px.max(0) as i64 * 96 + dpi as i64 - 1) / dpi as i64) as i32;
     // The same Name lead the custom header uses. Empty listings still
     // reserve the icon and selected-only checkbox slot.
@@ -239,7 +276,11 @@ unsafe fn measure(app: *mut App, list: HWND, tab: usize, force: bool) -> Option<
             } else {
                 widths.last().copied().unwrap_or(0)
             };
-            let content = logical(measured + lead + pad);
+            let content = if role == ColumnId::Sha256 {
+                logical(sha_px + lead + pad)
+            } else {
+                logical(measured + lead + pad)
+            };
             layout::scale_column(
                 layout::column_spec(role, em, header, content, logical(name_lead)),
                 dpi,
@@ -247,6 +288,7 @@ unsafe fn measure(app: *mut App, list: HWND, tab: usize, force: bool) -> Option<
         })
         .collect::<Vec<_>>();
     if !current(app, list, tab, &identity)
+        || nav::source_of(app, tab).is_none_or(|s| s.content_generation() != key.content)
         || nav::source_of(app, tab).is_none_or(|s| {
             s.columns()
                 .iter()

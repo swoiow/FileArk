@@ -116,7 +116,9 @@ pub(crate) unsafe fn text(
             }
             let path = item.parsing_name();
             let pidl = crate::source::pidl_bytes(&item.pidl).to_vec();
-            let near = near_screen(p.list, i);
+            // A hidden pane asks for nothing: its queued work is retired
+            // when it hides (`State::pause`), and no paint of it re-queues.
+            let near = IsWindowVisible(p.list).as_bool() && near_screen(p.list, i);
             let hwnd = (*app).hwnd.0 as isize;
             match p.views.own.sha(hwnd).show(&path, &pidl, near) {
                 Some(v) => v.text(),
@@ -478,6 +480,16 @@ impl State {
     /// Called before the window drains worker mailboxes on destruction.
     pub(crate) fn stop(&mut self) {
         self.sha = None;
+    }
+
+    /// The pane hid: retire its automatic column work (queued and in
+    /// flight). Known values stay for the resume; an explicit Copy SHA job
+    /// is not column work and finishes independently.
+    pub(crate) fn pause(&mut self) {
+        if let Some(h) = &mut self.sha {
+            h.cancel_all();
+        }
+        self.folder.clear();
     }
 
     fn showing(&mut self, folder: String) {

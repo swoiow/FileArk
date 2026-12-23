@@ -277,6 +277,26 @@ pub(crate) fn stem_len(shown: &str, file: &str) -> Option<usize> {
 }
 
 impl Source {
+    /// Identity of the visible content for measurement caches: (source
+    /// generation, in-place revision). A same-count replacement or filter
+    /// split changes it even when `len` and the columns do not.
+    pub fn content_generation(&self) -> (u64, u64) {
+        use std::collections::hash_map::DefaultHasher;
+        use std::hash::{Hash, Hasher};
+        let hashed = |s: &str| {
+            let mut h = DefaultHasher::new();
+            s.hash(&mut h);
+            h.finish()
+        };
+        match self {
+            Source::Shell(l) => (l.id, l.content_gen),
+            Source::Search(s) => (s.generation, s.rows.len() as u64),
+            Source::Archive(a) => (hashed(&a.listing.editing_name()), a.rows.len() as u64),
+            Source::Sftp(v) => (hashed(&v.url()), v.rows.len() as u64),
+            Source::Browser(_) | Source::Usage(_) => (0, 0),
+        }
+    }
+
     pub fn len(&self) -> usize {
         match self {
             Source::Shell(l) => l.items.len(),
@@ -1168,17 +1188,13 @@ pub(crate) unsafe fn start_search(app: *mut App, t: usize, needle: &str, push: b
         // The drive's own index knows names only: a `content:` term goes elsewhere, and plain words are never read
         // there (the Windows index and the walk look in contents).
         let names_only = query.clone().with_deep(false);
-        let (mut found, track) = (
-            HashSet::new(),
-            wsearch::contents_pass_useful(&query) || query.reads_contents(),
-        );
+        // One canonical seen set for every producer (volume index, Windows
+        // index, walk): a hit any of them gave is never listed again.
+        let mut found = HashSet::new();
         let indexed = drive.is_some_and(|d| {
             !query.has_content()
                 && usn_search(&usn_cache, d, &names_only, scope, &cancel, &mut |hits| {
-                    // Only a contents question or walk after this one needs to know what was listed.
-                    if track {
-                        found.extend(hits.iter().map(|h| h.item.parsing_name()));
-                    }
+                    found.extend(hits.iter().map(|h| seen_key(&h.item.parsing_name())));
                     sink(hits)
                 })
                 .is_ok()
@@ -1224,7 +1240,7 @@ pub(crate) unsafe fn start_search(app: *mut App, t: usize, needle: &str, push: b
         };
         for r in &roots {
             let _ = search::walk(r, &query, scope, &cancel, &mut |hits| {
-                sink(new_hits(hits, &found))
+                sink(dedup_hits(hits, &mut found))
             });
         }
         post(Vec::new(), true);
@@ -1284,23 +1300,36 @@ fn index_part(
     }
 }
 
-/// Index paths not seen yet that the search lists (`search::listed`), as hits; `found` remembers them so the walk does
-/// not list them again. Keyed by the shell's parsing name, which has the case on disk whatever case the index gave:
-/// one file named twice is one row, two files that differ only in case (a case-sensitive folder) are two.
+/// The canonical identity of a search hit in the one seen set every producer
+/// shares. A file-system path canonicalizes (on-disk case, links and 8.3 or
+/// junction spellings resolved), so the same file named by the volume index,
+/// the Windows index and an overlapping walk root is one row, while two
+/// files that differ only in case (a case-sensitive folder) stay two. A
+/// name that is not a plain file-system path (inside an archive, a shell
+/// namespace place) keys by its exact parsing name.
+fn seen_key(parsing: &str) -> String {
+    std::fs::canonicalize(parsing)
+        .map(|p| p.display().to_string())
+        .unwrap_or_else(|_| parsing.to_string())
+}
+
+/// Index paths not seen yet that the search lists (`search::listed`), as hits.
 fn index_hits(paths: Vec<String>, scope: search::Scope, found: &mut HashSet<String>) -> Vec<Hit> {
     paths
         .into_iter()
         .filter_map(|p| hit_for_path(Path::new(&p)))
-        .filter(|h| search::listed(&h.item, scope) && found.insert(h.item.parsing_name()))
+        .filter(|h| {
+            search::listed(&h.item, scope) && found.insert(seen_key(&h.item.parsing_name()))
+        })
         .collect()
 }
 
-/// Walk hits the index did not already give.
-fn new_hits(hits: Vec<Hit>, found: &HashSet<String>) -> Vec<Hit> {
-    if found.is_empty() {
-        return hits;
-    }
-    hits.into_iter().filter(|h| !found.contains(&h.item.parsing_name())).collect()
+/// Walk hits no producer gave yet; each kept hit joins the seen set, so
+/// overlapping excluded roots walked in turn cannot repeat a row either.
+fn dedup_hits(hits: Vec<Hit>, found: &mut HashSet<String>) -> Vec<Hit> {
+    hits.into_iter()
+        .filter(|h| found.insert(seen_key(&h.item.parsing_name())))
+        .collect()
 }
 
 /// Elevated search of a whole NTFS volume through its MFT index (built once per drive, kept for the session).

@@ -1,7 +1,7 @@
 //! Applies a `rexplorer_core::settings::Theme` to the main window and the common controls.
 #![allow(dead_code)]
 
-use rexplorer_core::settings::{Contrast, Theme};
+use rexplorer_core::settings::{CORNER_RADIUS_DEFAULT, Contrast, Theme, valid_corner_radius};
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::*;
 use windows::Win32::Graphics::Gdi::*;
@@ -421,17 +421,42 @@ pub unsafe fn paint_corners(dc: HDC, rect: &RECT, radius: i32, outer: u32) {
     }
 }
 
-/// The single micro radius (UI-POLICY): 3 DIP on cards, fields and pills alike.
-pub fn card_radius(dpi: u32) -> i32 {
-    3 * dpi as i32 / 96
+/// The profile's corner radius in DIP (0, 3 or 6; UI-POLICY), the one radius every card, field,
+/// pill and tab reads. An atomic, like the text scale: painting reads it on the UI thread, and a
+/// settings apply stores the new value before invalidating the windows that paint with it.
+static CORNER_RADIUS_DIP: std::sync::atomic::AtomicU32 =
+    std::sync::atomic::AtomicU32::new(CORNER_RADIUS_DEFAULT);
+
+/// Stores the profile's corner radius (validated: 0, 3 or 6 DIP, else the default 3).
+pub fn set_corner_radius(dip: u32) {
+    CORNER_RADIUS_DIP.store(
+        valid_corner_radius(dip),
+        std::sync::atomic::Ordering::Relaxed,
+    );
 }
 
-/// Fields and segmented commands share the same micro radius.
+/// The corner radius in DIP currently in force.
+pub fn corner_radius_dip() -> u32 {
+    CORNER_RADIUS_DIP.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// `dip` (0, 3 or 6, else the default) at `dpi`, in pixels. Pure, so the three steps are testable
+/// without touching the process-wide setting other tests paint with.
+fn radius_px(dip: u32, dpi: u32) -> i32 {
+    valid_corner_radius(dip) as i32 * dpi as i32 / 96
+}
+
+/// The single corner radius (UI-POLICY): the profile's 0, 3 or 6 DIP on cards, fields and pills alike.
+pub fn card_radius(dpi: u32) -> i32 {
+    radius_px(corner_radius_dip(), dpi)
+}
+
+/// Fields and segmented commands share the same corner radius.
 pub fn chrome_radius(dpi: u32) -> i32 {
     card_radius(dpi)
 }
 
-/// Independent controls, tabs and suggestion cards share the micro radius.
+/// Independent controls, tabs and suggestion cards share the corner radius.
 /// File and navigation rows use a rectangular highlight instead.
 pub fn pill_radius(dpi: u32) -> i32 {
     card_radius(dpi)

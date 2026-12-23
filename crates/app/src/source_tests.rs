@@ -348,7 +348,7 @@ fn index_and_walk_hits_merge_without_duplicates() {
         &Query::parse("needle"),
         search::Scope::default(),
         &AtomicBool::new(false),
-        &mut |h| walked.extend(new_hits(h, &found)),
+        &mut |h| walked.extend(dedup_hits(h, &mut found)),
     )
     .unwrap();
     let walked: Vec<String> = walked.iter().map(|h| h.item.parsing_name()).collect();
@@ -381,6 +381,17 @@ fn index_and_walk_hits_merge_without_duplicates() {
             )
         })
         .flatten();
+    // Overlapping roots: walking the same root again adds nothing.
+    let mut again = Vec::new();
+    search::walk(
+        &root,
+        &Query::parse("needle"),
+        search::Scope::default(),
+        &AtomicBool::new(false),
+        &mut |h| again.extend(dedup_hits(h, &mut found)),
+    )
+    .unwrap();
+    assert!(again.is_empty(), "overlapping roots repeat no row");
     assert_eq!(from_index.len(), 1);
     assert_eq!(
         walked,

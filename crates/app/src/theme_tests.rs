@@ -537,9 +537,26 @@ fn display_scaling_100_to_250() {
         dpis.map(|d| font_height(9, d, 100)),
         [-12, -15, -18, -21, -24, -30]
     );
-    assert_eq!(dpis.map(card_radius), [3, 3, 4, 5, 6, 7]);
-    assert_eq!(dpis.map(chrome_radius), [3, 3, 4, 5, 6, 7]);
-    assert_eq!(dpis.map(pill_radius), [3, 3, 4, 5, 6, 7]);
+    // The default step, through the pure conversion: the process-wide setting is not touched.
+    assert_eq!(dpis.map(|d| radius_px(3, d)), [3, 3, 4, 5, 6, 7]);
+}
+
+#[test]
+fn corner_radius_steps_are_square_default_and_rounder() {
+    let dpis = [96, 120, 144, 168, 192, 240];
+    assert_eq!(
+        dpis.map(|d| radius_px(0, d)),
+        [0; 6],
+        "0 DIP is square at every DPI"
+    );
+    assert_eq!(dpis.map(|d| radius_px(6, d)), [6, 7, 9, 10, 12, 15]);
+    // Anything but 0/3/6 falls back to the default step.
+    assert_eq!(dpis.map(|d| radius_px(5, d)), dpis.map(|d| radius_px(3, d)));
+    // The rounder step fits the shortest pill/field geometry (32 DIP: Home pills, palette
+    // field and rows): its diameter never exceeds that height.
+    for dpi in dpis {
+        assert!(2 * radius_px(6, dpi) <= 32 * dpi as i32 / 96, "dpi {dpi}");
+    }
 }
 
 #[test]

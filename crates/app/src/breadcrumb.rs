@@ -936,7 +936,7 @@ unsafe fn paint(hwnd: HWND, st: &mut State) {
             } else {
                 st.surface
             };
-            crate::theme::focus_ring(mem, &at(c), &st.theme, fill, s(6), dpi as u32);
+            crate::theme::focus_ring(mem, &at(c), &st.theme, fill, radius, dpi as u32);
         }
 
         SelectObject(mem, old_font);

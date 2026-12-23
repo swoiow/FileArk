@@ -38,7 +38,6 @@ const EDIT_AREA: i32 = 48;
 const FIELD_H: i32 = 32;
 const ROW_H: i32 = 32;
 const PAD: i32 = 12;
-const RADIUS: i32 = 12;
 /// Left edge of the typed text and of the result names.
 const TEXT_X: i32 = 20;
 
@@ -242,7 +241,7 @@ pub fn open(
             Some(hinst),
             Some(st as *const c_void),
         )?;
-        theme::round_corners(hwnd, sc(RADIUS, dpi));
+        theme::round_corners(hwnd, theme::card_radius(dpi));
         let _ = ShowWindow(hwnd, SW_SHOWNA);
         let _ = SetFocus(Some((*st).edit));
         // The top result, read as it is when typing changes it: NVDA no longer finds it through the list's accFocus.
@@ -351,7 +350,7 @@ unsafe fn refresh(hwnd: HWND, st: *mut State) {
         h,
         SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
     );
-    theme::round_corners(hwnd, sc(RADIUS, (*st).dpi));
+    theme::round_corners(hwnd, theme::card_radius((*st).dpi));
     let _ = InvalidateRect(Some(hwnd), None, false);
 }
 
@@ -652,7 +651,7 @@ unsafe fn paint(hwnd: HWND, st: *mut State) {
     SetBkMode(mem, TRANSPARENT);
 
     fill(mem, &rc, bg);
-    // The search field: an 8 px rounded edge, 2 px in the focus colour (the typing is always here), the magnifier.
+    // The search field: a rounded edge at the corner radius, 2 px in the focus colour (typing is always here), the magnifier.
     let [field, lens] = field_parts(cw, s.dpi);
     theme::outline_round(
         mem,
@@ -662,7 +661,7 @@ unsafe fn paint(hwnd: HWND, st: *mut State) {
             ..field
         },
         theme::focus_color(&s.theme, bg),
-        sc(8, s.dpi),
+        theme::chrome_radius(s.dpi),
         sc(2, s.dpi).max(1),
     );
     let glyphs = theme::icon_font(s.dpi, theme::glyph_px());
@@ -682,7 +681,7 @@ unsafe fn paint(hwnd: HWND, st: *mut State) {
         let row = row_rect(i, cw, s.dpi);
         let selected = i == s.model.selected();
         if selected {
-            theme::fill_round(mem, &row, sel, sc(6, s.dpi));
+            theme::fill_round(mem, &row, sel, theme::pill_radius(s.dpi));
             let h = sc(16, s.dpi);
             let top = row.top + (row.bottom - row.top - h) / 2;
             theme::fill_round(
@@ -694,7 +693,7 @@ unsafe fn paint(hwnd: HWND, st: *mut State) {
                     bottom: top + h,
                 },
                 theme::on_selection(&s.theme, s.theme.accent),
-                1,
+                0,
             );
         }
         let c = &s.model.cands[ci];
@@ -755,7 +754,7 @@ unsafe fn paint(hwnd: HWND, st: *mut State) {
                 ..rc
             },
             text,
-            sc(RADIUS, s.dpi),
+            theme::card_radius(s.dpi),
             1,
         );
     }

@@ -244,6 +244,18 @@ fn explicit_fit_respects_the_content_and_custom_header_chrome() {
 }
 
 #[test]
+fn sha256_column_has_one_fixed_width_until_manually_overridden() {
+    // Body is the measured 64-hex-digit width; header or budget never move it.
+    let sha = column_spec(ColumnId::Sha256, 13.0, 80, 512, 0);
+    assert_eq!((sha.min, sha.preferred, sha.max), (512, 512, 512));
+    assert_eq!(solve_column_widths(&[sha], 200), [512]);
+    assert_eq!(solve_column_widths(&[sha], 2000), [512]);
+    // A wider header wins; a manual width (drag / Fit One) still overrides.
+    assert_eq!(column_spec(ColumnId::Sha256, 13.0, 600, 512, 0).min, 600);
+    assert_eq!(solve_column_widths(&[fixed_column(sha, 200)], 2000), [200]);
+}
+
+#[test]
 fn size_column_measured_floor_can_exceed_nominal_max_without_compression() {
     let s = spacing(1024, 13.0, 0, Density::Balanced);
     let m = Measurements {

@@ -484,7 +484,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             let mut rc = RECT::default();
             let _ = GetClientRect(hwnd, &mut rc);
             FillRect(dc, &rc, st.bg);
-            let radius = 8 * dpi_of(hwnd) / 96;
+            let radius = theme::chrome_radius(dpi_of(hwnd) as u32);
             let l = layout_of(hwnd, st);
             for (x, y, w, h) in [l.tags, l.note] {
                 let field = RECT {

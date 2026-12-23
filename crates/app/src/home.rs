@@ -2430,7 +2430,7 @@ unsafe fn paint(hwnd: HWND, s: &mut State) {
                     &p,
                     t,
                     if on { t.selection } else { t.surface },
-                    (p.bottom - p.top) / 2,
+                    theme::pill_radius(dpi),
                     dpi,
                 );
             }

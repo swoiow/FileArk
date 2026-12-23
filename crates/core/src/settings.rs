@@ -599,6 +599,17 @@ impl Theme {
 /// The shell's Home ("Inicio"): Quick Access pins and recent files. The default start folder.
 pub const HOME_START: &str = "shell:::{F874310E-B6B7-47DC-BC84-B9E6B38F5903}";
 
+/// The corner radius a profile gets when `corner_radius` is absent (sparse: the default is not written).
+pub const CORNER_RADIUS_DEFAULT: u32 = 3;
+
+/// A corner radius in DIP as the settings accept it: 0 (square), 3 or 6; anything else is the default.
+pub fn valid_corner_radius(dip: u32) -> u32 {
+    match dip {
+        0 | 3 | 6 => dip,
+        _ => CORNER_RADIUS_DEFAULT,
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Profile {
     pub name: String,
@@ -643,6 +654,9 @@ pub struct Profile {
     /// Semantic density preset name: compact | balanced | gallery | roomy.
     /// Empty means derive from `compact_view` (the pre-preset setting).
     pub density: String,
+    /// Corner radius in DIP for cards, fields, pills and tabs: 0, 3 or 6 (see `valid_corner_radius`).
+    /// The default (3) is not written to settings.ini.
+    pub corner_radius: u32,
     /// File icons everywhere, never thumbnails.
     pub never_thumbnails: bool,
     /// The window title shows the folder's full path.
@@ -695,6 +709,7 @@ impl Profile {
             show_protected: false,
             compact_view: false,
             density: String::new(),
+            corner_radius: CORNER_RADIUS_DEFAULT,
             never_thumbnails: false,
             full_path_title: false,
             item_tips: true,
@@ -787,6 +802,11 @@ impl Profile {
             ("check_updates".to_string(), self.check_updates.to_string()),
             ("verify_copies".to_string(), self.verify_copies.to_string()),
         ];
+        // Sparse: only a non-default corner radius is written.
+        k.extend(
+            (valid_corner_radius(self.corner_radius) != CORNER_RADIUS_DEFAULT)
+                .then(|| ("corner_radius".to_string(), self.corner_radius.to_string())),
+        );
         k.extend(self.expand_to_folder.map(|v| ("expand_to_folder".to_string(), v.to_string())));
         k.extend(self.bookmarks.iter().map(|(l, t)| (format!("bookmark.{l}"), t.clone())));
         k.extend(self.extra.iter().cloned());
@@ -795,7 +815,8 @@ impl Profile {
 
     /// The changed serialized profile keys, for the dialog's single atomic write.
     /// Optional settings unset by the dialog are encoded empty; the parser treats
-    /// an empty expand_to_folder as no override. The dialog does not edit bookmarks.
+    /// an empty expand_to_folder as no override and an empty corner_radius as the
+    /// default. The dialog does not edit bookmarks.
     pub fn changed_keys(&self, old: &Profile) -> Vec<(String, String)> {
         let before = old.to_section().1;
         let after = self.to_section().1;
@@ -806,6 +827,12 @@ impl Profile {
             .collect();
         if old.expand_to_folder.is_some() && self.expand_to_folder.is_none() {
             changes.push(("expand_to_folder".into(), String::new()));
+        }
+        // Back to the default: the sparse key is unset (empty), not written as 3.
+        if valid_corner_radius(old.corner_radius) != CORNER_RADIUS_DEFAULT
+            && valid_corner_radius(self.corner_radius) == CORNER_RADIUS_DEFAULT
+        {
+            changes.push(("corner_radius".into(), String::new()));
         }
         changes
     }
@@ -869,6 +896,10 @@ impl Profile {
                 "show_protected" => p.show_protected = parse_bool(v).unwrap_or(p.show_protected),
                 "compact_view" => p.compact_view = parse_bool(v).unwrap_or(p.compact_view),
                 "density" => p.density = v.trim().to_lowercase(),
+                "corner_radius" => {
+                    p.corner_radius =
+                        v.trim().parse().map(valid_corner_radius).unwrap_or(CORNER_RADIUS_DEFAULT)
+                }
                 "never_thumbnails" => {
                     p.never_thumbnails = parse_bool(v).unwrap_or(p.never_thumbnails)
                 }

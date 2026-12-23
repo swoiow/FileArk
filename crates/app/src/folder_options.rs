@@ -94,7 +94,10 @@ const ID_CONFIG: i32 = 156;
 const ID_CATEGORY: i32 = 157;
 const ID_FONT_EDITOR: i32 = 158;
 const ID_DEFAULT_VIEW: i32 = 159;
-const ID_CATEGORY_FIRST: i32 = 160;
+const ID_CATEGORY_FIRST: i32 = 160; // + page, six pages
+const ID_RADIUS_0: i32 = 170;
+const ID_RADIUS_3: i32 = 171;
+const ID_RADIUS_6: i32 = 172;
 const GENERAL: usize = 0;
 const APPEARANCE: usize = 1;
 const VIEWS: usize = 2;
@@ -205,6 +208,28 @@ const CTLS: &[Ctl] = &[
     c(APPEARANCE, Kind::Label, -1, "fo.language", 0),
     c(APPEARANCE, Kind::Combo, ID_LANGUAGE, "", 0),
     c(APPEARANCE, Kind::Hint, -1, "fo.language_hint", 0),
+    c(APPEARANCE, Kind::Header, -1, "fo.corner_radius", 0),
+    c(
+        APPEARANCE,
+        Kind::Radio(5),
+        ID_RADIUS_0,
+        "fo.corner_radius_0",
+        0,
+    ),
+    c(
+        APPEARANCE,
+        Kind::Radio(5),
+        ID_RADIUS_3,
+        "fo.corner_radius_3",
+        0,
+    ),
+    c(
+        APPEARANCE,
+        Kind::Radio(5),
+        ID_RADIUS_6,
+        "fo.corner_radius_6",
+        0,
+    ),
     c(APPEARANCE, Kind::Hint, -1, "fo.edit_font_hint", 0),
     c(APPEARANCE, Kind::Push, ID_FONT_EDITOR, "fo.edit_font", 0),
     c(
@@ -1160,6 +1185,18 @@ unsafe fn load(st: &mut State, p: &Profile, page: Option<usize>) {
             crate::layout::Density::resolve(&p.density, p.compact_view)
                 == crate::layout::Density::Roomy,
         ),
+        (
+            ID_RADIUS_0,
+            rexplorer_core::settings::valid_corner_radius(p.corner_radius) == 0,
+        ),
+        (
+            ID_RADIUS_3,
+            rexplorer_core::settings::valid_corner_radius(p.corner_radius) == 3,
+        ),
+        (
+            ID_RADIUS_6,
+            rexplorer_core::settings::valid_corner_radius(p.corner_radius) == 6,
+        ),
         (ID_SYSTEM, p.search_system),
         (ID_ARCHIVES, p.search_archives),
         (ID_CONTENTS, p.search_contents),
@@ -1233,6 +1270,13 @@ unsafe fn profile_of(st: &State, base: &Profile) -> Profile {
             "compact".to_string()
         } else {
             "balanced".to_string()
+        },
+        corner_radius: if get_on(st, ID_RADIUS_0) {
+            0
+        } else if get_on(st, ID_RADIUS_6) {
+            6
+        } else {
+            3
         },
         tab_reuse: if get_on(st, ID_TAB_REUSE) {
             "focus".to_string()
@@ -1449,7 +1493,7 @@ unsafe fn draw_push(st: &State, di: &DRAWITEMSTRUCT) {
     // The keyboard focus shows once the keyboard is in use (ODS_NOFOCUSRECT clear).
     let focus =
         di.itemState.0 & ODS_FOCUS.0 != 0 && di.itemState.0 & 0x0200 /* ODS_NOFOCUSRECT */ == 0;
-    let radius = 3 * dpi / 96;
+    let radius = theme::pill_radius(dpi as u32);
     let (border, fill) = if primary && !disabled {
         let a = theme::primary_fill(t, false, pressed);
         (a, a)
@@ -1637,7 +1681,7 @@ unsafe fn paint_background(hwnd: HWND, dc: HDC, st: &State) {
             }
             Kind::Edit => {
                 let (border, fill) = field_colors(t);
-                field(dc, &r, border, fill, 3 * dpi / 96);
+                field(dc, &r, border, fill, theme::chrome_radius(dpi as u32));
             }
             _ => {}
         }
@@ -2145,6 +2189,7 @@ pub(crate) fn sync(p: &Profile) {
     home::SHOW_CLOUD.store(p.show_cloud_files, Ordering::Relaxed);
     preview_pane::HANDLERS.store(p.preview_handlers, Ordering::Relaxed);
     views::set_profile_density(crate::layout::Density::resolve(&p.density, p.compact_view));
+    theme::set_corner_radius(p.corner_radius);
     rexplorer_core::diag::set_enabled(p.diag_log);
 }
 
@@ -2162,9 +2207,20 @@ unsafe fn apply_profile_with_language(
     let old = (*app).profile.clone();
     let changed = new.changed_keys(&old);
     let section = format!("profile {}", new.name);
+    // An empty value for a sparse key (expand_to_folder, corner_radius) unsets it: the key is
+    // deleted from settings.ini, not written empty.
     let mut edits: Vec<_> = changed
         .iter()
-        .map(|(key, value)| (section.as_str(), key.as_str(), Some(value.as_str())))
+        .map(|(key, value)| {
+            let value = if value.is_empty()
+                && matches!(key.as_str(), "expand_to_folder" | "corner_radius")
+            {
+                None
+            } else {
+                Some(value.as_str())
+            };
+            (section.as_str(), key.as_str(), value)
+        })
         .collect();
     if let Some(language) = language {
         edits.push(("general", "language", Some(language)));
@@ -2210,6 +2266,19 @@ unsafe fn apply_profile_with_language(
     }
     let _ = InvalidateRect(Some((*app).list), None, true);
     ui::layout(app);
+    if old.corner_radius != new.corner_radius {
+        // Every card, field, pill and tab repaints at the new radius: the whole main window
+        // with its children and frame (card corners live in the frame), and the dialog itself.
+        // `layout` above already re-clipped the embedded Explorer card to the new radius.
+        for hwnd in [(*app).hwnd, owner] {
+            let _ = RedrawWindow(
+                Some(hwnd),
+                None,
+                None,
+                RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN | RDW_FRAME,
+            );
+        }
+    }
     panes::schedule_preview(app);
     nav::refresh(app);
     true

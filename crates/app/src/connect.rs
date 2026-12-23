@@ -675,7 +675,7 @@ pub(crate) unsafe fn draw_pill(t: &Theme, font: HFONT, text: &str, di: &DRAWITEM
     FillRect(dc, &di.rcItem, surface);
     let _ = DeleteObject(surface.into());
     let dpi = dpi_of(di.hwndItem);
-    let radius = 6 * GetDpiForWindow(di.hwndItem) as i32 / 96;
+    let radius = theme::pill_radius(GetDpiForWindow(di.hwndItem));
     // One pixel in: the outline includes its right and bottom edge.
     let inner = RECT {
         right: di.rcItem.right - 1,
@@ -841,7 +841,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             let _ = GetClientRect(hwnd, &mut rc);
             FillRect(dc, &rc, st.bg);
             let dpi = GetDpiForWindow(hwnd);
-            let radius = 8 * dpi as i32 / 96;
+            let radius = theme::chrome_radius(dpi);
             let focus = GetFocus();
             // Each field: the surface with a 1 px field edge, 2 px in the focus colour on the one taking typing.
             // The drop-down list's row comes first and draws its own frame.

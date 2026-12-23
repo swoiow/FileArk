@@ -301,3 +301,27 @@ fn digest_of_a_changed_file_is_not_published() {
         (value, Some(test_stamp(1, 1)))
     );
 }
+
+#[test]
+fn pausing_a_hidden_pane_retires_column_work_but_not_an_explicit_copy() {
+    let mut h = Hashes::idle(0, Arc::default(), Arc::default());
+    h.show("C:\\column", b"p", true);
+    let ticket = Arc::new(AtomicBool::new(false));
+    h.submit_copy(CopyJob {
+        ticket: ticket.clone(),
+        files: Vec::new(),
+    });
+    h.show("C:\\another", b"p", true);
+    // What State::pause does to the worker when its pane hides.
+    h.cancel_all();
+    assert!(
+        !ticket.load(Ordering::SeqCst),
+        "the copy ticket is untouched"
+    );
+    assert!(
+        matches!(next(&h.queue, &h.stop), Some(Work::Copy(job)) if Arc::ptr_eq(&job.ticket, &ticket)),
+        "the explicit copy still runs"
+    );
+    h.stop.store(true, Ordering::SeqCst);
+    assert!(next(&h.queue, &h.stop).is_none(), "no column work remains");
+}

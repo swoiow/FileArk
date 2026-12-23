@@ -223,6 +223,7 @@ fn save_then_load() {
         show_protected: true,
         compact_view: true,
         density: "gallery".to_string(),
+        corner_radius: 6,
         never_thumbnails: true,
         full_path_title: true,
         item_tips: false,
@@ -297,6 +298,29 @@ fn missing_new_keys_take_defaults() {
     assert_eq!(
         Profile::from_section("x", &[("underline_titles".into(), "junk".into())]).underline_titles,
         "hover"
+    );
+    // Corner radius: absent, empty or anything but 0/3/6 is the default 3, which is not written.
+    assert_eq!(p.corner_radius, CORNER_RADIUS_DEFAULT);
+    for (value, want) in [("0", 0), ("3", 3), ("6", 6), ("5", 3), ("-1", 3), ("junk", 3), ("", 3)] {
+        assert_eq!(
+            Profile::from_section("x", &[("corner_radius".into(), value.into())]).corner_radius,
+            want,
+            "corner_radius={value}"
+        );
+    }
+    assert!(
+        !Profile::default_profile()
+            .to_section()
+            .1
+            .iter()
+            .any(|(k, _)| k == "corner_radius"),
+        "the default radius is sparse: not written"
+    );
+    let mut square = Profile::default_profile();
+    square.corner_radius = 0;
+    assert!(
+        square.to_section().1.iter().any(|(k, v)| k == "corner_radius" && v == "0"),
+        "a non-default radius is written"
     );
     assert_eq!(p.tab_reuse, "off");
     assert_eq!(
@@ -776,6 +800,22 @@ fn folder_options_persists_all_serialized_changes_once() {
     assert_eq!(changes["diag_log"], "true");
     assert_eq!(changes["expand_to_folder"], "");
     assert!(new.changed_keys(&new).is_empty());
+}
+
+#[test]
+fn corner_radius_changed_keys_are_sparse() {
+    let old = Profile::default_profile();
+    let mut rounder = old.clone();
+    rounder.corner_radius = 6;
+    let changes: std::collections::BTreeMap<_, _> =
+        rounder.changed_keys(&old).into_iter().collect();
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes["corner_radius"], "6");
+    // Back to the default unsets the key (empty), it does not write 3.
+    let back: std::collections::BTreeMap<_, _> = old.changed_keys(&rounder).into_iter().collect();
+    assert_eq!(back.len(), 1);
+    assert_eq!(back["corner_radius"], "");
+    assert!(old.changed_keys(&old).is_empty());
 }
 
 #[test]

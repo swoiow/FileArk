@@ -300,39 +300,53 @@ pub(crate) unsafe fn set_preview_fonts(app: *mut App) {
     a.panes.mono = mono;
 }
 
+/// One navigation surface's toggle, in two layers: the persistent intent
+/// (`show_sidebar`/`show_tree`) and the transient drawer visibility. In an
+/// overlay, toggling a surface whose intent is on but whose drawer is shut
+/// only reveals the drawer; toggling a surface whose intent is off (the
+/// tree-only drawer and Ctrl+B) turns the intent on and opens the drawer.
+/// Turning the last surface off closes the drawer with it.
+/// Returns (intent, drawer_open).
+fn nav_toggle(intent: bool, other_intent: bool, overlay: bool, drawer_open: bool) -> (bool, bool) {
+    if overlay && intent && !drawer_open {
+        return (true, true);
+    }
+    let intent = !intent;
+    (intent, intent || (other_intent && drawer_open))
+}
+
 /// Folder tree: shown right of the sidebar, or alone when the sidebar is off.
 pub(crate) unsafe fn toggle_tree(app: *mut App) {
-    if (*app).panes.left_overlay
-        && (*app).session.show_tree
-        && (*app).panes.drawer != Some(Drawer::Navigation)
-    {
-        (*app).panes.drawer = Some(Drawer::Navigation);
-        show_left(app);
-        return;
-    }
-    let s = &mut (*app).session;
-    s.show_tree = !s.show_tree;
-    if s.show_tree {
-        (*app).panes.drawer = Some(Drawer::Navigation);
+    let a = &mut *app;
+    let (intent, open) = nav_toggle(
+        a.session.show_tree,
+        a.session.show_sidebar,
+        a.panes.left_overlay,
+        a.panes.drawer == Some(Drawer::Navigation),
+    );
+    a.session.show_tree = intent;
+    a.panes.drawer = open.then_some(Drawer::Navigation);
+    if intent {
         ensure_tree(app);
         sync_tree(app);
     }
     show_left(app);
 }
 
-/// Ctrl+B toggles a docked preference or the transient navigation drawer.
+/// Ctrl+B toggles the sidebar intent, or reveals the transient navigation
+/// drawer when the sidebar is already wanted but the drawer is shut.
 pub(crate) unsafe fn toggle_sidebar(app: *mut App) {
-    if (*app).panes.left_overlay {
-        (*app).panes.drawer = toggle_drawer((*app).panes.drawer, Drawer::Navigation);
-        ui::layout(app);
-        commands::update(app);
-        return;
-    }
-    (*app).session.show_sidebar = !(*app).session.show_sidebar;
-    if (*app).session.show_sidebar {
-        (*app).panes.drawer = Some(Drawer::Navigation);
-    }
+    let a = &mut *app;
+    let (intent, open) = nav_toggle(
+        a.session.show_sidebar,
+        a.session.show_tree,
+        a.panes.left_overlay,
+        a.panes.drawer == Some(Drawer::Navigation),
+    );
+    a.session.show_sidebar = intent;
+    a.panes.drawer = open.then_some(Drawer::Navigation);
     show_left(app);
+    commands::update(app);
 }
 
 /// Esc closes the current transient layer without rewriting the user's
@@ -477,11 +491,6 @@ unsafe fn nav_label_width(app: *mut App, dpi: u32) -> i32 {
 pub(crate) unsafe fn layout(app: *mut App, top: i32, bottom: i32, w: i32) {
     let old_preview_visible =
         GetWindowLongW((*app).panes.preview, GWL_STYLE) as u32 & WS_VISIBLE.0 != 0;
-    let focus = GetFocus();
-    let inside = |h: HWND| focus == h || IsChild(h, focus).as_bool();
-    let focus_in_preview = inside((*app).panes.preview);
-    let focus_in_navigation =
-        inside((*app).sidebar) || (*app).panes.tree.as_ref().is_some_and(|t| inside(t.hwnd()));
     let a = &mut *app;
     let dpi = GetDpiForWindow(a.hwnd);
     let h = (bottom - top).max(0);
@@ -697,8 +706,15 @@ pub(crate) unsafe fn layout(app: *mut App, top: i32, bottom: i32, w: i32) {
             };
         }
     }
-    // Resize/switch can hide the window that previously held keyboard focus.
-    if (focus_in_preview && !show_inspector) || (focus_in_navigation && !show_left) {
+    // Resize/switch can hide the surface that holds keyboard focus: check
+    // the actual focus now, per sub-region (the sidebar can hide while the
+    // tree stays, and the other way round), and migrate it to the content.
+    let focus = GetFocus();
+    let inside = |h: HWND| focus == h || IsChild(h, focus).as_bool();
+    if (inside(a.panes.preview) && !show_inspector)
+        || (inside(a.sidebar) && !side_visible)
+        || (a.panes.tree.as_ref().is_some_and(|t| inside(t.hwnd())) && !tree_visible)
+    {
         let _ = SetFocus(Some(
             source::browser_hwnd(app).unwrap_or_else(|| ui::view_hwnd(app)),
         ));

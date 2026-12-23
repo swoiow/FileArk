@@ -248,3 +248,22 @@ fn extract_into_refuses_existing_unsafe_cache_leaf() {
     assert_eq!(std::fs::read(&target).unwrap(), b"bad");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_same_size_replacement_is_another_cache_revision() {
+    let dir =
+        std::env::temp_dir().join(format!("rexplorer-archive_view-rev-{}", std::process::id()));
+    let rar = fixture(&dir);
+    let before = show_dir(&rar);
+    assert_eq!(before, show_dir(&rar), "unchanged archive, same cache");
+    // Replace in place with different bytes of exactly the same size.
+    let mut bytes = std::fs::read(&rar).unwrap();
+    let n = bytes.len();
+    bytes[n - 10] ^= 0xFF;
+    let next = dir.join("next.rar");
+    std::fs::write(&next, &bytes).unwrap();
+    std::fs::rename(&next, &rar).unwrap();
+    assert_eq!(std::fs::metadata(&rar).unwrap().len(), n as u64);
+    assert_ne!(before, show_dir(&rar), "same name and size, new revision");
+    let _ = std::fs::remove_dir_all(&dir);
+}

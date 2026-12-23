@@ -457,3 +457,20 @@ fn the_copies_are_of_one_listing_and_cannot_be_written_over() {
     );
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn nav_toggle_separates_intent_from_drawer_visibility() {
+    // Tree-only overlay: Ctrl+B turns the sidebar intent on and opens the drawer.
+    assert_eq!(nav_toggle(false, true, true, true), (true, true));
+    assert_eq!(nav_toggle(false, true, true, false), (true, true));
+    // Intent on, drawer shut: the toggle only reveals, intent unchanged.
+    assert_eq!(nav_toggle(true, false, true, false), (true, true));
+    assert_eq!(nav_toggle(true, true, true, false), (true, true));
+    // Drawer open: toggling one of two surfaces off keeps the drawer for the other.
+    assert_eq!(nav_toggle(true, true, true, true), (false, true));
+    // Turning the last surface off closes the drawer with it.
+    assert_eq!(nav_toggle(true, false, true, true), (false, false));
+    // Docked: plain intent toggle.
+    assert_eq!(nav_toggle(false, false, false, false), (true, true));
+    assert_eq!(nav_toggle(true, false, false, false), (false, false));
+}

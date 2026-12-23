@@ -273,6 +273,10 @@ pub(crate) struct Listing {
     pub denied: Option<String>,
     /// This listing's own number: a reload (F5) is another listing.
     pub id: u64,
+    /// Visible-content revision within this listing: bumped when the shown
+    /// rows are replaced in place (filter/hide split, rename write-back), so
+    /// a same-count replacement never reuses measurements of the old rows.
+    pub content_gen: u64,
 }
 
 /// The last `Listing::id` given.
@@ -1028,6 +1032,7 @@ fn load(
         home: None,
         denied,
         id: LISTINGS.fetch_add(1, Ordering::Relaxed) + 1,
+        content_gen: 0,
     };
     if is_home(&l) {
         l.home = Some(home::build(&l.folder, &l.items));
@@ -2323,6 +2328,7 @@ impl Listing {
             stats.replace_shown(&self.items[i], &target, renamed_name);
         }
         self.items[i] = target;
+        self.content_gen = self.content_gen.wrapping_add(1);
     }
 
     /// The header text of group `id`.
@@ -2397,6 +2403,8 @@ fn present_labels(ranks: &[usize], table: &[String]) -> Vec<String> {
 /// What the filters (`l.filters`) hold back: puts `held` back, splits the items by the filters, sorts and groups the
 /// rest. A filter of a column the folder no longer has is dropped. The caller keeps the list in step (`list::refilter`).
 pub(crate) unsafe fn apply_filters(l: &mut Listing) {
+    // The shown set is re-split below, possibly to a same-count subset.
+    l.content_gen = l.content_gen.wrapping_add(1);
     let known = known_icons(l);
     l.items.append(&mut l.held);
     let mut asked = Vec::new();

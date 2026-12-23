@@ -35,6 +35,13 @@ fn each_preference_has_one_control_and_every_category_has_a_form() {
     assert_eq!(CTLS[at(ID_DEFAULT_VIEW)].page, VIEWS);
     assert_eq!(CTLS[at(ID_THEME)].page, APPEARANCE);
     assert_eq!(CTLS[at(ID_LANGUAGE)].page, APPEARANCE);
+    for id in [ID_RADIUS_0, ID_RADIUS_3, ID_RADIUS_6] {
+        assert_eq!(CTLS[at(id)].page, APPEARANCE);
+        assert!(
+            CTLS[at(id)].kind == Kind::Radio(5),
+            "one radio group for the three steps"
+        );
+    }
     assert_eq!(CTLS[at(ID_DENSITY_COMPACT)].page, VIEWS);
     assert_eq!(CTLS[at(ID_MENU_EDITOR)].page, CONTEXT_MENU);
     assert_eq!(CTLS[at(ID_SHORTCUT_EDITOR)].page, SHORTCUTS);

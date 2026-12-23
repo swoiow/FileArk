@@ -10,6 +10,8 @@ pub(crate) enum ColumnId {
     Path,
     Other,
     Numeric,
+    /// A SHA-256 digest: 64 hex digits, one fixed display width.
+    Sha256,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -42,6 +44,21 @@ pub(crate) fn column_spec(
     body: i32,
     lead: i32,
 ) -> ColumnSpec {
+    if id == ColumnId::Sha256 {
+        // Fixed-width contract: `body` is the measured 64-hex-digit width
+        // (never a pending placeholder), so the column neither grows when a
+        // digest arrives nor shrinks to the placeholder. A manual width or
+        // Fit One still overrides through `fixed_column`.
+        let fixed = header.max(body).max(1);
+        return ColumnSpec {
+            id,
+            min: fixed,
+            preferred: fixed,
+            max: fixed,
+            weight: 1,
+            priority: 2,
+        };
+    }
     let f = effective_font(font_em);
     let (min_em, max_em, weight, priority, non_eliding) = match id {
         ColumnId::Name => (12., 42., 6, 4, false),
@@ -51,6 +68,7 @@ pub(crate) fn column_spec(
         ColumnId::Size => (5., 10., 1, 3, true),
         ColumnId::Numeric => (5., 14., 1, 3, true),
         ColumnId::Other => (5., 24., 1, 1, false),
+        ColumnId::Sha256 => unreachable!("fixed-width contract above"),
     };
     let chrome = if id == ColumnId::Name { lead.max(0) } else { 0 };
     let nominal_min = (min_em * f).ceil() as i32 + chrome;

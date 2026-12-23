@@ -551,6 +551,11 @@ unsafe fn turn_off(app: *mut App) -> bool {
         crate::views::release_images(&mut d.views, d.list);
         ui::layout(app);
     }
+    // The hidden pane's automatic column hash retires with it; an explicit
+    // Copy SHA already submitted still completes on its own ticket.
+    if let Some(d) = (*app).dual.as_deref_mut() {
+        d.views.own.pause();
+    }
     views::reconcile_images(app);
     let _ = rexplorer_core::access::set_name((*app).list, tr("tb.items_name"));
     mark_partner(app);
@@ -652,6 +657,20 @@ fn ratio_at(start: i32, end: i32, gap: i32, min: i32, at: i32) -> u16 {
     let room = (end - start - gap).max(1);
     let first = (at - gap / 2 - start).clamp(min.min(room / 2), (room - min).max(room / 2));
     (1000 - first * 1000 / room).clamp(100, 900) as u16
+}
+
+/// The first pane's share of a split span, one minimum-task-space contract
+/// on both axes: each pane keeps `min` while the span affords it, and a span
+/// too small for two minima splits evenly instead of compressing a pane to
+/// zero. `ratio` is the second pane's share in thousandths.
+fn split_first(span: i32, gap: i32, min: i32, ratio: i32) -> i32 {
+    let room = (span - gap).max(0);
+    let first = room - room * ratio.clamp(100, 900) / 1000;
+    if room >= 2 * min {
+        first.clamp(min, room - min)
+    } else {
+        room / 2
+    }
 }
 
 /// Alt+F9: the focused pane takes a tenth more of the width (or height); false (a beep) when it has all it can have.
@@ -876,7 +895,7 @@ pub(crate) unsafe fn place(app: *mut App, card: RECT) -> RECT {
     let (w, h) = (card.right - card.left, card.bottom - card.top);
     let ratio = d.ratio.clamp(100, 900) as i32;
     let (first, second, split) = if w >= 2 * min + gap {
-        let fw = ((w - gap) - (w - gap) * ratio / 1000).clamp(min, w - gap - min);
+        let fw = split_first(w, gap, min, ratio);
         let x = card.left + fw;
         (
             RECT { right: x, ..card },
@@ -891,7 +910,7 @@ pub(crate) unsafe fn place(app: *mut App, card: RECT) -> RECT {
             },
         )
     } else {
-        let fh = ((h - gap) - (h - gap) * ratio / 1000).clamp(0, (h - gap).max(0));
+        let fh = split_first(h, gap, min, ratio);
         let y = card.top + fh;
         (
             RECT { bottom: y, ..card },

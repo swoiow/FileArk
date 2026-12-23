@@ -1,8 +1,8 @@
 //! Custom-drawn tab strip, window class "RexTabs". Tab geometry follows the
 //! design v0.4/v0.5 prototype: 3 DIP between tabs, 12 DIP padding, tab
 //! min-width 132 (90 in a narrow window), the active tab on the surface
-//! colour with a border. Two as-built deviations stay: the single micro
-//! radius 3 (the prototype's square active tab predates that decision) and
+//! colour with a border. Two as-built deviations stay: the profile's corner
+//! radius (the prototype's square active tab predates that decision) and
 //! the All-button overflow with an equal-width cap, which the prototype
 //! does not model.
 //! The parent receives WM_NOTIFY with an `NmTab` (TN_SELECT / TN_CLOSE / TN_NEW); it owns adding and removing tabs.

@@ -1373,7 +1373,7 @@ unsafe fn paint_list(hwnd: HWND, dc: HDC, s: &State, v: &UsageView, t: &Theme, f
                     &r,
                     t,
                     t.selection,
-                    6 * GetDpiForWindow(hwnd) as i32 / 96,
+                    theme::pill_radius(GetDpiForWindow(hwnd)),
                     GetDpiForWindow(hwnd),
                 );
             }
