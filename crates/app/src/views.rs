@@ -441,31 +441,6 @@ impl Views {
     }
 }
 
-/// Resolved profile density for the sidebar and shared chrome. File rows
-/// and grids instead resolve the listing's override for their own pane.
-static PROFILE_DENSITY: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(1);
-
-pub(crate) fn set_profile_density(density: crate::layout::Density) {
-    use crate::layout::Density;
-    let value = match density {
-        Density::Compact => 0,
-        Density::Balanced => 1,
-        Density::Gallery => 2,
-        Density::Roomy => 3,
-    };
-    PROFILE_DENSITY.store(value, std::sync::atomic::Ordering::Relaxed);
-}
-
-fn profile_density() -> crate::layout::Density {
-    use crate::layout::Density;
-    match PROFILE_DENSITY.load(std::sync::atomic::Ordering::Relaxed) {
-        0 => Density::Compact,
-        2 => Density::Gallery,
-        3 => Density::Roomy,
-        _ => Density::Balanced,
-    }
-}
-
 fn measured_row_px(dpi: u32, density: crate::layout::Density) -> i32 {
     crate::layout::Metrics {
         dpi,
@@ -481,10 +456,6 @@ pub(crate) unsafe fn active_row_px(app: *mut App) -> i32 {
         GetDpiForWindow((*app).hwnd),
         pane_density(app, (*app).active),
     )
-}
-
-pub(crate) fn row_px(dpi: u32) -> i32 {
-    measured_row_px(dpi, profile_density())
 }
 
 /// What the list adds to its image height for a row, in pixels.

@@ -26,9 +26,30 @@ impl Metrics {
         DpiScale::new(self.dpi, 100).geometry_floor(dip)
     }
 
+    /// Project the row floor, then protect the real measured content and each
+    /// independently rounded side at fractional display DPI.
+    fn row_floor_px(self, dip: i32, icon_px: i32, pad_dip: i32) -> i32 {
+        let scale = DpiScale::new(self.dpi, 100);
+        scale.geometry_round(dip).max(
+            self.line_px.max(icon_px)
+                + 2 * scale.geometry_round(pad_dip)
+                + 2 * scale.geometry_round(1),
+        )
+    }
+
     pub(crate) fn row_px(self, density: Density) -> i32 {
         let s = spacing(0, self.font_em, self.dip_min(self.line_px), density);
-        DpiScale::new(self.dpi, 100).geometry_round(s.row_height)
+        self.row_floor_px(s.row_height, small_icon_px(self.dpi), s.row_pad_y)
+    }
+
+    pub(crate) fn nav_row_px(self) -> i32 {
+        let s = spacing(
+            0,
+            self.font_em,
+            self.dip_min(self.line_px),
+            Density::Balanced,
+        );
+        self.row_floor_px(s.nav_row_height, self.px(s.nav_icon).max(1), s.nav_pad_y)
     }
 }
 
@@ -97,10 +118,14 @@ pub(crate) fn window_plan(input: &WindowInput) -> WindowPlan {
     let (w, h) = (input.width_px.max(0), input.height_px.max(0));
     let d = m.dip(w);
     let s = spacing(d, m.font_em, m.dip_min(m.line_px), input.chrome_density);
-    let c = chrome(m.dip(h), m.font_em, &s);
+    let c = chrome(m.dip(h), &s);
     let pad = m.px(s.outer_x).min(w / 2);
-    let sh = if input.status {
-        m.px(c.status).min(h)
+    // At extreme short heights, first reduce status whitespace, then hide
+    // this secondary band rather than clipping its measured text or giving
+    // it the last line of primary chrome. The profile preference is unchanged.
+    let status_room = (h - m.px(s.line)).max(0);
+    let sh = if input.status && status_room >= m.px(c.status_min) {
+        m.px(c.status).min(status_room)
     } else {
         0
     };

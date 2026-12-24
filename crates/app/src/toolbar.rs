@@ -28,14 +28,20 @@ use windows::core::{PCWSTR, PWSTR, Result, w};
 
 use crate::theme;
 
+#[path = "toolbar_layout.rs"]
+mod layout;
+#[cfg(test)]
+use layout::edges;
+use layout::{Kind, Plan, Slot};
+
 const CLASS: PCWSTR = w!("FileboxToolbar");
 
 /// Entry for `create`: a 1 px vertical line between groups of buttons.
 pub const SEPARATOR: (u32, u16, &str) = (0, 0, "");
 /// Entry for `create`: empty space taking whatever width is left, pushing the following buttons right.
 pub const SPACER: (u32, u16, &str) = (1, 0, "");
-/// Test hook (the smoke test reads button states): wparam = cmd; returns -1 when no button sends it, else
-/// 1 if enabled plus 2 if checked.
+/// Test hook: wparam = cmd; -1 for a business-hidden or unknown command, else
+/// 1 if enabled plus 2 if checked (including a command in More).
 pub const TBM_STATE: u32 = WM_APP + 0x44;
 /// Test hook (the smoke test clicks buttons): wparam = cmd; returns the client x of the button's center, or -1.
 pub const TBM_CENTER: u32 = WM_APP + 0x45;
@@ -58,6 +64,8 @@ struct Button {
     hold: bool,
     /// Takes no room, is not drawn, tabbed to or read: a button the page shows only sometimes (`set_visible`).
     hidden: bool,
+    /// The effective command is projected into the bar rather than More.
+    projected: bool,
 }
 
 /// Timer of a press that may become a hold.
@@ -72,6 +80,10 @@ impl Button {
 
     /// A button a person can reach: it sends a command and is not hidden.
     fn is_item(&self) -> bool {
+        self.is_command() && self.projected
+    }
+
+    fn is_command(&self) -> bool {
         self.cmd != 0 && !self.hidden
     }
 
@@ -102,6 +114,9 @@ struct State {
     /// Keyboard focus: the button (index into `buttons`) the arrow keys moved to, drawn while `focused`.
     focus: usize,
     focused: bool,
+    plan: Plan,
+    /// Existing More button and least-important-first commands; only the commandbar opts in.
+    overflow: Option<(u16, Vec<u16>)>,
 }
 
 fn scale(px: i32, dpi: u32) -> i32 {
@@ -126,30 +141,15 @@ fn labelled_width(text_w: i32, dropdown: bool, dpi: u32) -> i32 {
     scale(12 + g, dpi) + text + if dropdown { scale(6 + dd, dpi) } else { 0 } + scale(12, dpi)
 }
 
-/// Left edge of each entry and the total width: entries side by side, `gap` wherever a group starts or ends.
-fn edges(widths: &[i32], groups: &[Option<usize>], gap: i32) -> (Vec<i32>, i32) {
-    let mut x = 0;
-    let mut lefts = Vec::with_capacity(groups.len());
-    for (i, g) in groups.iter().enumerate() {
-        if i > 0 && groups[i - 1] != *g && (g.is_some() || groups[i - 1].is_some()) {
-            x += gap;
-        }
-        lefts.push(x);
-        x += widths[i];
-    }
-    (lefts, x)
-}
-
 /// Entry under client-space `x`.
 fn hit(x: i32, lefts: &[i32], widths: &[i32]) -> Option<usize> {
     lefts.iter().zip(widths).position(|(&l, &w)| x >= l && x < l + w)
 }
 
-/// Left edges, widths and the width the entries need with every label (the spacer at zero). The spacer takes the
-/// client width left over; when the entries need more than there is, labels go, the last first, so that every button
-/// stays in view in a narrow window or at a large text size (its name is in its tip).
-unsafe fn geometry(hwnd: HWND, s: &State) -> (Vec<i32>, Vec<i32>, i32) {
-    let dpi = GetDpiForWindow(hwnd);
+/// Measure each semantic slot once per projection, not per hit-test, tooltip,
+/// or accessible item. All these consumers then share the same solved Plan.
+unsafe fn geometry(hwnd: HWND, s: &State) -> Plan {
+    let dpi = GetDpiForWindow(hwnd).max(1);
     let dc = GetDC(Some(hwnd));
     let font = if s.ui_font.is_invalid() {
         HFONT(GetStockObject(DEFAULT_GUI_FONT).0)
@@ -157,58 +157,102 @@ unsafe fn geometry(hwnd: HWND, s: &State) -> (Vec<i32>, Vec<i32>, i32) {
         s.ui_font
     };
     let old = SelectObject(dc, font.into());
-    let mut widths: Vec<i32> = s
+    let slots: Vec<_> = s
         .buttons
         .iter()
         .map(|b| {
-            if b.hidden {
-                0
-            } else if b.is_separator() {
-                scale(17, dpi)
+            let kind = if b.is_separator() {
+                Kind::Separator
             } else if b.is_spacer() {
-                0
+                Kind::Spacer
+            } else {
+                Kind::Command(b.cmd)
+            };
+            let (full, bare) = if b.hidden || b.is_spacer() {
+                (0, 0)
+            } else if b.is_separator() {
+                let w = scale(17, dpi);
+                (w, w)
             } else {
                 let mut size = windows::Win32::Foundation::SIZE::default();
                 if !b.label.is_empty() {
                     let _ = GetTextExtentPoint32W(dc, &b.label, &mut size);
                 }
-                labelled_width(size.cx, b.dropdown, dpi)
+                (
+                    labelled_width(size.cx, b.dropdown, dpi),
+                    labelled_width(0, b.dropdown, dpi),
+                )
+            };
+            let saving = (2 * (scale(12, dpi) - scale(8, dpi))).min((full - bare - 1).max(0));
+            Slot {
+                kind,
+                group: b.group,
+                full,
+                compact: full - saving,
+                bare,
             }
         })
         .collect();
     SelectObject(dc, old);
     ReleaseDC(Some(hwnd), dc);
-    let groups: Vec<Option<usize>> = s.buttons.iter().map(|b| b.group).collect();
-    let (_, need) = edges(&widths, &groups, scale(8, dpi));
     let mut rc = RECT::default();
     let _ = GetClientRect(hwnd, &mut rc);
-    let mut over = need - rc.right;
-    if over > 0 && rc.right > 0 {
-        for (w, b) in widths.iter_mut().zip(&s.buttons) {
-            if !b.hidden && !b.label.is_empty() {
-                let saving = (2 * (scale(12, dpi) - scale(8, dpi)))
-                    .min((*w - labelled_width(0, b.dropdown, dpi) - 1).max(0));
-                *w -= saving;
-                over -= saving;
-            }
-        }
+    layout::solve(
+        &slots,
+        rc.right,
+        scale(8, dpi),
+        s.overflow.as_ref().map(|(more, order)| (*more, order.as_slice())),
+    )
+}
+
+fn repair_focus(s: &mut State) -> bool {
+    if s.buttons.get(s.focus).is_some_and(|b| b.is_item() && b.enabled) {
+        return false;
     }
-    for (w, b) in widths.iter_mut().zip(&s.buttons).rev() {
-        // No client width: not laid out yet.
-        if over <= 0 || rc.right == 0 {
-            break;
-        }
-        if !b.hidden && !b.label.is_empty() {
-            let bare = labelled_width(0, b.dropdown, dpi);
-            over -= *w - bare;
-            *w = bare;
-        }
+    // If a focused command just moved into More, keep keyboard access to it.
+    let first = s
+        .overflow
+        .as_ref()
+        .and_then(|(more, _)| {
+            s.buttons.iter().position(|b| b.cmd == *more && b.is_item() && b.enabled)
+        })
+        .or_else(|| s.buttons.iter().position(|b| b.is_item() && b.enabled));
+    if let Some(i) = first {
+        let changed = i != s.focus;
+        s.focus = i;
+        changed
+    } else {
+        false
     }
-    if let Some(i) = s.buttons.iter().position(Button::is_spacer) {
-        widths[i] = (-over).max(0);
+}
+
+unsafe fn refresh_geometry(hwnd: HWND, s: &mut State) {
+    let plan = geometry(hwnd, s);
+    let mut changed = false;
+    for (i, b) in s.buttons.iter_mut().enumerate() {
+        let projected = b.is_command() && plan.widths[i] > 0;
+        changed |= projected != b.projected;
+        b.projected = projected;
     }
-    let (lefts, _) = edges(&widths, &groups, scale(8, dpi));
-    (lefts, widths, need)
+    if plan != s.plan {
+        // Never click a command that moved underneath the mouse while held.
+        s.pressed = None;
+        s.hover = None;
+        let _ = KillTimer(Some(hwnd), HOLD_TIMER);
+        s.plan = plan;
+    }
+    let focus_changed = repair_focus(s);
+    update_tool_rects(hwnd, s);
+    let _ = InvalidateRect(Some(hwnd), None, false);
+    if changed && s.acc.is_some() {
+        access::event(EVENT_OBJECT_REORDER, hwnd, None);
+    }
+    if s.focused
+        && (changed || focus_changed)
+        && s.buttons.get(s.focus).is_some_and(Button::is_item)
+    {
+        access::event(EVENT_OBJECT_FOCUS, hwnd, Some(item_of(&s.buttons, s.focus)));
+    }
 }
 
 unsafe fn state<'a>(hwnd: HWND) -> Option<&'a mut State> {
@@ -245,6 +289,7 @@ pub fn create(parent: HWND, id: usize, buttons: &[(u32, u16, &str)]) -> Result<H
                     menu: false,
                     hold: false,
                     hidden: false,
+                    projected: cmd != 0,
                 })
                 .collect(),
             groups: 0,
@@ -260,6 +305,12 @@ pub fn create(parent: HWND, id: usize, buttons: &[(u32, u16, &str)]) -> Result<H
             acc: None,
             focus: 0,
             focused: false,
+            plan: Plan {
+                lefts: vec![0; buttons.len()],
+                widths: vec![0; buttons.len()],
+                need: 0,
+            },
+            overflow: None,
         }));
         let hwnd = CreateWindowExW(
             WINDOW_EX_STYLE(0),
@@ -276,13 +327,90 @@ pub fn create(parent: HWND, id: usize, buttons: &[(u32, u16, &str)]) -> Result<H
             Some(st as *const c_void),
         )?;
         add_tooltips(hwnd);
+        if let Some(s) = state(hwnd) {
+            refresh_geometry(hwnd, s);
+        }
         Ok(hwnd)
     }
 }
 
 /// Width that shows every button.
 pub fn width(hwnd: HWND) -> i32 {
-    unsafe { state(hwnd).map_or(0, |s| geometry(hwnd, s).2) }
+    unsafe { state(hwnd).map_or(0, |s| s.plan.need) }
+}
+
+/// Enable responsive overflow for the command bar only. Commands remain in
+/// their original order in More; `evict` changes priority, not command order.
+pub(crate) fn set_overflow(hwnd: HWND, more: u16, evict: &[u16]) {
+    unsafe {
+        if let Some(s) = state(hwnd) {
+            debug_assert!(s.buttons.iter().any(|b| b.cmd == more));
+            s.overflow = Some((more, evict.to_vec()));
+            refresh_geometry(hwnd, s);
+        }
+    }
+}
+
+pub(crate) struct OverflowItem {
+    pub cmd: u16,
+    pub text: String,
+    pub glyph: u16,
+    pub enabled: bool,
+    pub checked: bool,
+}
+
+/// Owned menu entries for commands that moved into More, in visual order.
+/// Use the original live enabled/checked state, not another command policy.
+pub(crate) fn overflow_entries(hwnd: HWND) -> Vec<OverflowItem> {
+    let mut entries = Vec::new();
+    unsafe {
+        let Some(s) = state(hwnd) else { return entries };
+        if s.overflow.is_none() {
+            return entries;
+        }
+        let mut separator = false;
+        for b in &s.buttons {
+            if b.is_separator() || b.is_spacer() {
+                separator = !entries.is_empty();
+            } else if b.is_command() && !b.projected {
+                if separator {
+                    entries.push(OverflowItem {
+                        cmd: 0,
+                        text: String::new(),
+                        glyph: 0,
+                        enabled: false,
+                        checked: false,
+                    });
+                }
+                separator = false;
+                let (mut name, shortcut) = spoken_tip(b);
+                if b.opens_menu() && !name.ends_with('…') && !name.ends_with("...") {
+                    name.push_str("...");
+                }
+                if !shortcut.is_empty() {
+                    name.push('\t');
+                    name.push_str(&shortcut);
+                }
+                entries.push(OverflowItem {
+                    cmd: b.cmd,
+                    text: name,
+                    glyph: b.glyph as u16,
+                    enabled: b.enabled,
+                    checked: b.checked,
+                });
+            }
+        }
+    }
+    entries
+}
+
+/// Revalidate after a native menu pumps messages. A resized command may
+/// have reappeared on the bar, but its semantic state remains the owner.
+pub(crate) fn command_enabled(hwnd: HWND, cmd: u16) -> bool {
+    unsafe {
+        state(hwnd)
+            .is_some_and(|s| s.buttons.iter().any(|b| b.cmd == cmd && b.is_command() && b.enabled))
+    }
 }
 
 /// Marks the button that sends `cmd` as one that opens a menu, without a chevron.
@@ -334,8 +462,7 @@ pub fn set_label(hwnd: HWND, cmd: u16, label: &str, dropdown: bool) {
                 b.label = label.encode_utf16().collect();
                 b.dropdown = dropdown;
             }
-            update_tool_rects(hwnd, s);
-            let _ = InvalidateRect(Some(hwnd), None, false);
+            refresh_geometry(hwnd, s);
         }
     }
 }
@@ -349,8 +476,7 @@ pub fn set_group(hwnd: HWND, cmds: &[u16]) {
             for b in s.buttons.iter_mut().filter(|b| cmds.contains(&b.cmd)) {
                 b.group = Some(g);
             }
-            update_tool_rects(hwnd, s);
-            let _ = InvalidateRect(Some(hwnd), None, false);
+            refresh_geometry(hwnd, s);
         }
     }
 }
@@ -396,12 +522,7 @@ pub fn set_visible(hwnd: HWND, cmd: u16, visible: bool) {
         if !changed {
             return;
         }
-        if !s.buttons.get(s.focus).is_some_and(Button::is_item) {
-            s.focus = focusable(&s.buttons).iter().position(|&b| b).unwrap_or(0);
-        }
-        s.hover = None;
-        update_tool_rects(hwnd, s);
-        let _ = InvalidateRect(Some(hwnd), None, false);
+        refresh_geometry(hwnd, s);
     }
 }
 
@@ -418,6 +539,9 @@ pub fn set_enabled(hwnd: HWND, cmd: u16, enabled: bool) {
                 b.enabled = enabled;
                 changed.push(i);
                 let _ = InvalidateRect(Some(hwnd), None, false);
+            }
+            if repair_focus(s) && s.focused {
+                access::event(EVENT_OBJECT_FOCUS, hwnd, Some(item_of(&s.buttons, s.focus)));
             }
             state_changed(hwnd, &changed);
         }
@@ -467,6 +591,15 @@ fn focusable(buttons: &[Button]) -> Vec<bool> {
     buttons.iter().map(|b| b.is_item() && b.enabled).collect()
 }
 
+fn spoken_tip(b: &Button) -> (String, String) {
+    let tip = String::from_utf16_lossy(b.tip.split(|&c| c == 0).next().unwrap_or_default());
+    // "Back (Alt+Left)": use the name and shortcut as separate accessible/menu fields.
+    match tip.strip_suffix(')').and_then(|t| t.rsplit_once(" (")) {
+        Some((n, k)) => (n.to_string(), k.to_string()),
+        None => (tip, String::new()),
+    }
+}
+
 unsafe fn acc_tree(hwnd: HWND, s: &State, t: &mut access::Tree) {
     let mut buf = [0u16; 64];
     let n = GetWindowTextW(hwnd, &mut buf) as usize;
@@ -476,12 +609,7 @@ unsafe fn acc_tree(hwnd: HWND, s: &State, t: &mut access::Tree) {
     t.focus = (s.focused && s.focus < s.buttons.len() && s.buttons[s.focus].is_item())
         .then(|| item_of(&s.buttons, s.focus));
     for (i, b) in s.buttons.iter().enumerate().filter(|(_, b)| b.is_item()) {
-        let tip = String::from_utf16_lossy(b.tip.split(|&c| c == 0).next().unwrap_or_default());
-        // "Back (Alt+Left)": a reader says the name, and the key hint only as the shortcut.
-        let (name, shortcut) = match tip.strip_suffix(')').and_then(|t| t.rsplit_once(" (")) {
-            Some((n, k)) => (n.to_string(), k.to_string()),
-            None => (tip, String::new()),
-        };
+        let (name, shortcut) = spoken_tip(b);
         let mut state = 0;
         if !b.enabled {
             state |= STATE_SYSTEM_UNAVAILABLE.0;
@@ -527,6 +655,12 @@ pub(crate) fn take_by_key() -> bool {
     BY_KEY.take()
 }
 
+/// A More menu may reveal another command's popup. Preserve keyboard
+/// invocation for that second popup, too, after the first consumes BY_KEY.
+pub(crate) fn is_by_key() -> bool {
+    BY_KEY.get()
+}
+
 /// What a click on a button does; no state reference may be used after it (the parent may destroy us).
 unsafe fn command(hwnd: HWND, cmd: u16) {
     if let Ok(parent) = GetParent(hwnd) {
@@ -543,7 +677,7 @@ unsafe fn command(hwnd: HWND, cmd: u16) {
 pub fn button_rect(hwnd: HWND, cmd: u16) -> Option<RECT> {
     unsafe {
         let s = state(hwnd)?;
-        let i = s.buttons.iter().position(|b| b.cmd == cmd)?;
+        let i = s.buttons.iter().position(|b| b.cmd == cmd && b.is_item())?;
         let r = rect(hwnd, s, i);
         let mut pts = [
             POINT {
@@ -568,11 +702,10 @@ pub fn button_rect(hwnd: HWND, cmd: u16) -> Option<RECT> {
 unsafe fn rect(hwnd: HWND, s: &State, i: usize) -> RECT {
     let mut rc = RECT::default();
     let _ = GetClientRect(hwnd, &mut rc);
-    let (lefts, widths, _) = geometry(hwnd, s);
     RECT {
-        left: lefts[i],
+        left: s.plan.lefts[i],
         top: 0,
-        right: lefts[i] + widths[i],
+        right: s.plan.lefts[i] + s.plan.widths[i],
         bottom: rc.bottom,
     }
 }
@@ -624,12 +757,19 @@ unsafe fn add_tooltips(hwnd: HWND) {
 }
 
 unsafe fn update_tool_rects(hwnd: HWND, s: &State) {
+    if s.tip.is_invalid() {
+        return;
+    }
     for i in 0..s.buttons.len() {
         let ti = TTTOOLINFOW {
             cbSize: size_of::<TTTOOLINFOW>() as u32,
             hwnd,
             uId: i,
-            rect: rect(hwnd, s, i),
+            rect: if s.buttons[i].is_item() {
+                rect(hwnd, s, i)
+            } else {
+                RECT::default()
+            },
             ..Default::default()
         };
         SendMessageW(
@@ -695,7 +835,11 @@ unsafe fn paint(hwnd: HWND, s: &mut State) {
         s.small = theme::icon_font(dpi, theme::chevron_px(gpx));
         s.font_dpi = dpi * 100 + gpx as u32;
     }
-    let (lefts, widths, need) = geometry(hwnd, s);
+    let Plan {
+        lefts,
+        widths,
+        need,
+    } = &s.plan;
     let rect = |i: usize| RECT {
         left: lefts[i],
         top: 0,
@@ -734,7 +878,7 @@ unsafe fn paint(hwnd: HWND, s: &mut State) {
     let mut ring = None;
     for (i, b) in s.buttons.iter().enumerate() {
         let r = rect(i);
-        if b.is_spacer() || b.hidden {
+        if b.is_spacer() || widths[i] == 0 {
             continue;
         }
         if b.is_separator() {
@@ -825,7 +969,7 @@ unsafe fn paint(hwnd: HWND, s: &mut State) {
             continue;
         }
         // Glyph, label, chevron, left to right.
-        let mut x = r.left + scale(if label && need > cw { 8 } else { 12 }, dpi);
+        let mut x = r.left + scale(if label && *need > cw { 8 } else { 12 }, dpi);
         let mut tr = RECT {
             left: x,
             right: x + scale(gpx, dpi),
@@ -876,9 +1020,8 @@ unsafe fn paint(hwnd: HWND, s: &mut State) {
 }
 
 /// The button (not a separator or the spacer) under the mouse position in `lparam`.
-unsafe fn hit_at(hwnd: HWND, s: &State, lparam: LPARAM) -> Option<usize> {
-    let (lefts, widths, _) = geometry(hwnd, s);
-    hit(lparam.0 as i16 as i32, &lefts, &widths).filter(|&i| s.buttons[i].is_item())
+fn hit_at(s: &State, lparam: LPARAM) -> Option<usize> {
+    hit(lparam.0 as i16 as i32, &s.plan.lefts, &s.plan.widths).filter(|&i| s.buttons[i].is_item())
 }
 
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
@@ -974,11 +1117,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             if !s.tip.is_invalid() {
                 SendMessageW(s.tip, WM_SETFONT, Some(wparam), Some(LPARAM(1)));
             }
-            update_tool_rects(hwnd, s);
-            let _ = InvalidateRect(Some(hwnd), None, false);
+            refresh_geometry(hwnd, s);
         }
         TBM_STATE => {
-            let Some(b) = s.buttons.iter().find(|b| b.is_item() && b.cmd as usize == wparam.0)
+            let Some(b) = s.buttons.iter().find(|b| b.is_command() && b.cmd as usize == wparam.0)
             else {
                 return LRESULT(-1);
             };
@@ -992,9 +1134,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             let r = rect(hwnd, s, i);
             return LRESULT(((r.left + r.right) / 2) as isize);
         }
-        WM_SIZE => {
-            update_tool_rects(hwnd, s);
-            let _ = InvalidateRect(Some(hwnd), None, false);
+        WM_SIZE | WM_DPICHANGED_AFTERPARENT => {
+            refresh_geometry(hwnd, s);
         }
         WM_MOUSEMOVE => {
             if !s.tracking {
@@ -1006,7 +1147,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 };
                 s.tracking = TrackMouseEvent(&mut tme).is_ok();
             }
-            let h = hit_at(hwnd, s, lparam);
+            let h = hit_at(s, lparam);
             if s.hover != h {
                 s.hover = h;
                 let _ = InvalidateRect(Some(hwnd), None, false);
@@ -1018,7 +1159,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             let _ = InvalidateRect(Some(hwnd), None, false);
         }
         WM_LBUTTONDOWN => {
-            s.pressed = hit_at(hwnd, s, lparam).filter(|&i| s.buttons[i].enabled);
+            s.pressed = hit_at(s, lparam).filter(|&i| s.buttons[i].enabled);
             if let Some(i) = s.pressed {
                 SetCapture(hwnd);
                 if s.buttons[i].hold {
@@ -1040,8 +1181,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         WM_LBUTTONUP => {
             let _ = KillTimer(Some(hwnd), HOLD_TIMER);
             let pressed = s.pressed.take();
-            let over = hit_at(hwnd, s, lparam);
-            let cmd = pressed.filter(|&i| over == Some(i)).map(|i| s.buttons[i].cmd);
+            let over = hit_at(s, lparam);
+            let cmd = pressed
+                .filter(|&i| over == Some(i) && s.buttons[i].enabled)
+                .map(|i| s.buttons[i].cmd);
             let _ = ReleaseCapture();
             let _ = InvalidateRect(Some(hwnd), None, false);
             // No state reference is used after this: the parent may do anything, including destroying us.

@@ -92,6 +92,11 @@ fn scale(v: i32, dpi: u32) -> i32 {
 
 /// The two buttons' rectangles (client coordinates) in a bar `w` by `h`: squares at the right end, Details first.
 fn button_rects(w: i32, h: i32, dpi: u32) -> [RECT; 2] {
+    // The window plan can temporarily hide the whole band. No synthetic
+    // one-pixel target should survive while its client has no area.
+    if w <= 0 || h <= 0 {
+        return [RECT::default(); 2];
+    }
     let (side, gap, pad) = (side(h, dpi), scale(2, dpi), scale(PAD, dpi));
     let top = (h - side) / 2;
     let right = |i: i32| w - pad - i * (side + gap);
@@ -239,6 +244,10 @@ unsafe fn press(hwnd: HWND, i: usize) {
     if st.is_null() || i >= BUTTONS.len() || !(*st).enabled(i) {
         return;
     }
+    let mut rc = RECT::default();
+    if GetClientRect(hwnd, &mut rc).is_err() || rc.right <= 0 || rc.bottom <= 0 {
+        return;
+    }
     let cmd = (*st).definitions()[i].1;
     let origin = if (*st).menus { hwnd.0 as isize } else { 0 };
     if let Ok(parent) = GetParent(hwnd) {
@@ -264,6 +273,9 @@ pub(crate) unsafe fn menu_anchor(hwnd: HWND, cmd: u16) -> Option<(i32, i32)> {
     }
     let mut rc = RECT::default();
     GetClientRect(hwnd, &mut rc).ok()?;
+    if rc.right <= 0 || rc.bottom <= 0 {
+        return None;
+    }
     let r = button_rects(rc.right, rc.bottom, GetDpiForWindow(hwnd).max(96))[i];
     let mut pts = [
         POINT {
@@ -409,6 +421,9 @@ fn set_buttons(hwnd: HWND, shown: bool, menus: bool, active: Option<usize>, sort
 
 /// The left text's area and the right text's rect, as painted.
 unsafe fn text_rects(dc: HDC, st: &State, w: i32, h: i32, dpi: u32) -> (RECT, RECT) {
+    if w <= 0 || h <= 0 {
+        return (RECT::default(), RECT::default());
+    }
     let pad = scale(PAD, dpi);
     let flags = DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS;
     // The right text ends where the view buttons begin.
@@ -495,7 +510,7 @@ unsafe fn acc_tree(hwnd: HWND, st: &State, t: &mut access::Tree) {
             name: text.clone(),
             role: ROLE_SYSTEM_STATICTEXT,
             state: STATE_SYSTEM_READONLY
-                | if text.is_empty() {
+                | if text.is_empty() || rect.bottom <= rect.top {
                     STATE_SYSTEM_INVISIBLE.0
                 } else {
                     0
@@ -517,7 +532,9 @@ unsafe fn acc_tree(hwnd: HWND, st: &State, t: &mut access::Tree) {
                     ROLE_SYSTEM_PUSHBUTTON
                 },
                 state: (if st.menus { STATE_SYSTEM_HASPOPUP } else { 0 })
-                    | (if st.enabled(i) {
+                    | (if rect.bottom <= rect.top {
+                        STATE_SYSTEM_INVISIBLE.0 | STATE_SYSTEM_UNAVAILABLE.0
+                    } else if st.enabled(i) {
                         STATE_SYSTEM_FOCUSABLE.0
                     } else {
                         STATE_SYSTEM_UNAVAILABLE.0

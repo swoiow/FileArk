@@ -421,7 +421,7 @@ fn icon_slot_placement_preserves_visible_rows() {
 }
 
 #[test]
-fn row_density_is_not_a_binary_flag() {
+fn rectangular_rows_use_three_densities_and_gallery_keeps_balanced() {
     use crate::layout::Density;
     let heights =
         [Density::Compact, Density::Balanced, Density::Gallery, Density::Roomy].map(|d| {
@@ -432,7 +432,7 @@ fn row_density_is_not_a_binary_flag() {
             }
             .row_px(d)
         });
-    assert!(heights[0] < heights[1] && heights[1] < heights[2] && heights[1] < heights[3]);
+    assert_eq!(heights, [24, 28, 28, 32]);
 }
 
 #[test]

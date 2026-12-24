@@ -1008,7 +1008,7 @@ unsafe fn sync_scroll(hwnd: HWND, s: &mut State) {
         nPos: s.scroll,
         nTrackPos: 0,
     };
-    SetScrollInfo(hwnd, SB_VERT, &si, true);
+    crate::scrollbar::set_scroll_info(hwnd, SB_VERT, &si);
 }
 
 unsafe fn scroll_to(hwnd: HWND, s: &mut State, top: i32) {

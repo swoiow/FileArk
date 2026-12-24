@@ -11,7 +11,6 @@ use windows::Win32::Graphics::Gdi::{
     MapWindowPoints,
     MonitorFromRect,
 };
-use windows::Win32::UI::Controls::SetScrollInfo;
 use windows::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetSystemMetricsForDpi};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
@@ -127,7 +126,7 @@ impl Scroll {
                 nPos: pos,
                 ..Default::default()
             };
-            let now = SetScrollInfo(hwnd, bar, &si, true);
+            let now = crate::scrollbar::set_scroll_info(hwnd, bar, &si);
             if bar == SB_VERT {
                 self.y = now;
             } else {
@@ -144,7 +143,7 @@ impl Scroll {
             nPos: to,
             ..Default::default()
         };
-        let now = SetScrollInfo(hwnd, bar, &si, true);
+        let now = crate::scrollbar::set_scroll_info(hwnd, bar, &si);
         let pos = if bar == SB_VERT {
             &mut self.y
         } else {

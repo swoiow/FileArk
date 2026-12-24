@@ -5,7 +5,7 @@ use super::*;
 // A test surface with a specified physical band, not a made-up runtime client.
 fn height(dpi: u32) -> i32 {
     let s = crate::layout::spacing(800, 13.0, 18, crate::layout::Density::Balanced);
-    crate::layout::chrome(600, 13.0, &s).status * dpi as i32 / 96
+    crate::layout::chrome(600, &s).status * dpi as i32 / 96
 }
 
 fn pump() {
@@ -79,8 +79,8 @@ fn window_roundtrip() {
         )
         .unwrap();
         let sb = create(parent, 7).unwrap();
-        assert_eq!(height(96), 24);
-        assert_eq!(height(192), 48);
+        assert_eq!(height(96), 26);
+        assert_eq!(height(192), 52);
         set_theme(sb, &Theme::dark());
         set_text(sb, "3 items", "Details");
         set_text(sb, "3 items", "Details");
@@ -280,6 +280,22 @@ fn view_buttons_stay_clear_of_the_texts_run_their_view_and_are_accessible() {
             0,
             "neither accessibility nor mouse can invoke disabled Sort"
         );
+
+        // A queued action or mouse hit cannot survive the layout hiding a
+        // too-short status band. Restoring its height restores the same targets.
+        set_menu_buttons(sb, true);
+        press_details(&acc);
+        let _ = MoveWindow(sb, 0, 0, 400, 0, true);
+        assert_eq!(button_rects(400, 0, dpi), [RECT::default(); 2]);
+        assert!(menu_anchor(sb, crate::CMD_SORT).is_none());
+        assert_eq!(button_at(sb, &*state(sb), cx, 0), None);
+        pump();
+        assert_eq!(LAST_COMMAND.swap(0, Ordering::SeqCst), 0);
+        assert_eq!(
+            acc.accDoDefaultAction(&VARIANT::from(3)).unwrap_err().code(),
+            windows::Win32::Foundation::DISP_E_MEMBERNOTFOUND
+        );
+        let _ = MoveWindow(sb, 0, 0, 400, height(dpi), true);
 
         set_view_buttons(sb, true, Some(0));
         assert_eq!(kids(&acc)[2].name, tr("menu.view.details"));

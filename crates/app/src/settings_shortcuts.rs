@@ -181,17 +181,22 @@ unsafe fn load_current(st: *mut State) {
 unsafe fn form_metrics(hwnd: HWND) -> (i32, i32, i32) {
     let dpi = GetDpiForWindow(hwnd).max(96);
     let line = theme::line(dpi);
+    let font = theme::font_em();
     let s = crate::layout::spacing(
         0,
-        theme::font_em(),
+        font,
         (line * 96 / dpi as i32).max(1),
         crate::layout::Density::Balanced,
     );
     let px = |n: i32| ((n * dpi as i32 + 48) / 96).max(1);
+    // Preserve the form-control role: changing file row density must not
+    // shrink the native fields and action buttons of the shortcuts editor.
+    let control_pad = (7.0 * crate::layout::effective_font(font) / 13.0).round() as i32;
+    let control_height = s.line.max(s.nav_icon) + 2 * control_pad + 2;
     (
         px(4 * s.unit),
         px(2 * s.unit),
-        px(s.row_height).max(line + px(6)),
+        px(control_height).max(line + px(6)),
     )
 }
 

@@ -15,7 +15,7 @@ use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, W
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Accessibility::{ROLE_SYSTEM_LIST, ROLE_SYSTEM_LISTITEM};
-use windows::Win32::UI::Controls::{NMHDR, SetScrollInfo, WM_MOUSELEAVE};
+use windows::Win32::UI::Controls::{NMHDR, WM_MOUSELEAVE};
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetFocus,
@@ -93,18 +93,32 @@ fn highlight_rect(cw: i32, top: i32, bottom: i32, dpi: u32) -> Option<RECT> {
     (r.right > r.left && r.bottom > r.top).then_some(r)
 }
 
-/// Nav spacing is semantic and is independent of the active file view.
+/// Nav spacing is semantic and independent of the active file view.
+fn nav_metrics(dpi: u32) -> crate::layout::Metrics {
+    crate::layout::Metrics {
+        dpi,
+        font_em: theme::font_em(),
+        line_px: theme::line(dpi),
+    }
+}
+
 fn nav_spacing(dpi: u32) -> crate::layout::Spacing {
+    let metrics = nav_metrics(dpi);
     crate::layout::spacing(
         0,
-        theme::font_em(),
-        theme::line(dpi) * 96 / dpi.max(1) as i32,
+        metrics.font_em,
+        metrics.dip_min(metrics.line_px),
         crate::layout::Density::Balanced,
     )
 }
 
-/// The DPI the rows' heights (`layout`, scrolling) are measured at; the Windows text size grows only their line
-/// (`views::row_px`, `theme::band`).
+/// All navigation paint/hit/scroll/UIA rectangles use the same measured row.
+fn nav_row_h(dpi: u32) -> i32 {
+    nav_metrics(dpi).nav_row_px()
+}
+
+/// The display DPI used for the row geometry; accessibility text scaling is
+/// separately included in the measured font line.
 fn row_dpi(hwnd: HWND) -> u32 {
     unsafe { GetDpiForWindow(hwnd) }
 }
@@ -137,7 +151,7 @@ pub fn layout_with(rows: &[Row], dpi: u32, row_h: i32, header_h: i32) -> Vec<REC
 }
 
 pub fn layout(rows: &[Row], dpi: u32) -> Vec<RECT> {
-    layout_with(rows, dpi, crate::views::row_px(dpi), header_h(dpi))
+    layout_with(rows, dpi, nav_row_h(dpi), header_h(dpi))
 }
 
 /// The keyboard row after `key`: Up / Down by one, Home / End, PageUp / PageDown by `page` rows, all clamped (no
@@ -230,12 +244,12 @@ impl State {
     unsafe fn sync(&mut self, hwnd: HWND) {
         let dpi = row_dpi(hwnd);
         if self.rects_dpi != dpi
-            || self.rects_row != crate::views::row_px(dpi)
+            || self.rects_row != nav_row_h(dpi)
             || self.rects.len() != self.rows.len()
         {
             self.rects = layout(&self.rows, dpi);
             self.rects_dpi = dpi;
-            self.rects_row = crate::views::row_px(dpi);
+            self.rects_row = nav_row_h(dpi);
         }
         // Keep the scroll inside the content.
         let mut rc = RECT::default();
@@ -256,7 +270,7 @@ impl State {
                 nPos: self.scroll,
                 ..Default::default()
             };
-            SetScrollInfo(hwnd, SB_VERT, &si, true);
+            crate::scrollbar::set_scroll_info(hwnd, SB_VERT, &si);
         }
     }
 
@@ -729,7 +743,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         WM_VSCROLL => {
             let mut bar = crate::fit::Scroll::default();
             bar.y = s.scroll;
-            if bar.on_message(hwnd, msg, wparam, crate::views::row_px(row_dpi(hwnd))) {
+            if bar.on_message(hwnd, msg, wparam, nav_row_h(row_dpi(hwnd))) {
                 s.scroll = bar.y;
                 s.sync(hwnd);
                 let _ = InvalidateRect(Some(hwnd), None, false);
@@ -737,7 +751,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         }
         WM_MOUSEWHEEL => {
             let delta = (wparam.0 >> 16) as i16 as i32;
-            s.scroll -= delta * 3 * crate::views::row_px(row_dpi(hwnd)) / 120;
+            s.scroll -= delta * 3 * nav_row_h(row_dpi(hwnd)) / 120;
             s.sync(hwnd);
             let _ = InvalidateRect(Some(hwnd), None, false);
         }
@@ -830,7 +844,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             } else {
                 let mut rc = RECT::default();
                 let _ = GetClientRect(hwnd, &mut rc);
-                let page = (rc.bottom / crate::views::row_px(row_dpi(hwnd)).max(1)).max(1) as usize;
+                let page = (rc.bottom / nav_row_h(row_dpi(hwnd)).max(1)).max(1) as usize;
                 // Keys it does not handle (Shift+F10 among them) go on to DefWindowProc.
                 let Some(f) = step(s.rows.len(), s.focus, key, page) else {
                     return DefWindowProcW(hwnd, msg, wparam, lparam);

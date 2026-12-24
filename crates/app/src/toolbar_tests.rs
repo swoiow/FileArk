@@ -732,6 +732,7 @@ fn nth_button_skips_separators_and_spacer() {
         menu: false,
         hold: false,
         hidden: false,
+        projected: cmd != 0,
     };
     let v = [b(1, 11), b(0, 0), b(2, 12), b(1, 0), b(3, 13)];
     assert_eq!(
@@ -782,4 +783,95 @@ fn grouped_controls_keep_system_high_contrast_selection() {
         button_fill(&t, true, false, true, true, true),
         Some(t.selection)
     );
+}
+
+#[test]
+fn overflow_projects_live_commands_into_more_and_reflows_focus() {
+    use crate::acc_test::*;
+    let _com = fm_core::com::ComInit::sta();
+    unsafe {
+        let parent = CreateWindowExW(
+            WINDOW_EX_STYLE(0),
+            w!("STATIC"),
+            PCWSTR::null(),
+            WS_OVERLAPPEDWINDOW,
+            0,
+            0,
+            800,
+            200,
+            None,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        let bar = create(
+            parent,
+            7,
+            &[
+                (0xE710, 1, "New"),
+                SEPARATOR,
+                (0xE8C6, 2, "Copy (Ctrl+C)"),
+                (0xE8CB, 3, "Sort"),
+                SEPARATOR,
+                (0xE712, 4, "More"),
+                SPACER,
+                (0xE7B3, 5, "Preview"),
+            ],
+        )
+        .unwrap();
+        set_label(bar, 3, "Sort", true);
+        set_menu(bar, 4);
+        set_overflow(bar, 4, &[2, 3, 5, 1]);
+        let dip = GetDpiForWindow(bar);
+        let bw = button_width(dip);
+        let _ = MoveWindow(bar, 0, 0, 600 * dip as i32 / 96, 32, false);
+        assert!(overflow_entries(bar).is_empty());
+        let acc = object(bar);
+        assert_eq!(acc.accChildCount().unwrap(), 5);
+        set_checked(bar, 2, true);
+        set_enabled(bar, 3, false);
+        let _ = SendMessageW(bar, WM_SETFOCUS, None, None);
+        let _ = SendMessageW(bar, WM_KEYDOWN, Some(WPARAM(VK_RIGHT.0 as usize)), None);
+        {
+            let s = state(bar).unwrap();
+            assert_eq!(s.buttons[s.focus].cmd, 2);
+        }
+        let _ = MoveWindow(bar, 0, 0, 2 * bw + scale(17, dip), 32, false);
+        // Both Copy and Sort are still business commands but have no hit or
+        // accessible rectangle. Their checked/disabled state survives in More.
+        let hidden = overflow_entries(bar);
+        assert_eq!(
+            hidden.iter().filter(|b| b.cmd != 0).map(|b| b.cmd).collect::<Vec<_>>(),
+            [2, 3, 5]
+        );
+        assert!(hidden[0].checked && hidden[0].enabled);
+        assert_eq!(hidden[0].text, "Copy\tCtrl+C");
+        assert!(!hidden[1].enabled);
+        assert_eq!(hidden[1].text, "Sort...");
+        assert_eq!(SendMessageW(bar, TBM_STATE, Some(WPARAM(2)), None).0, 3);
+        assert_eq!(SendMessageW(bar, TBM_CENTER, Some(WPARAM(2)), None).0, -1);
+        assert!(button_rect(bar, 2).is_none());
+        assert_eq!(
+            kids(&acc).iter().map(|k| k.name.as_str()).collect::<Vec<_>>(),
+            ["New", "More"]
+        );
+        let s = state(bar).unwrap();
+        assert_eq!(
+            s.buttons[s.focus].cmd, 4,
+            "focus moves to the reachable More button"
+        );
+        assert_eq!(focusable(&s.buttons).iter().filter(|&&b| b).count(), 2);
+        set_visible(bar, 3, false);
+        assert!(overflow_entries(bar).iter().all(|b| b.cmd != 3));
+        assert!(!command_enabled(bar, 3));
+        set_enabled(bar, 3, true);
+        set_visible(bar, 3, true);
+        assert!(overflow_entries(bar).iter().any(|b| b.cmd == 3 && b.enabled));
+        let _ = MoveWindow(bar, 0, 0, 600 * dip as i32 / 96, 32, false);
+        assert!(overflow_entries(bar).is_empty());
+        assert_eq!(acc.accChildCount().unwrap(), 5);
+        assert_eq!(SendMessageW(bar, TBM_STATE, Some(WPARAM(2)), None).0, 3);
+        DestroyWindow(parent).unwrap();
+    }
 }

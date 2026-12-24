@@ -162,7 +162,7 @@ fn layout_sections_and_hit() {
     let rows = [row("Favorites", "a"), row("Favorites", "b"), row("This PC", "C:\\")];
     // Mock measurements: row 30, header 28 at 96 dpi. No real font is consulted.
     let r = layout_with(&rows, 96, 30, 28);
-    // 8 top + 28 header, then rows of 30 (the layout solver's Balanced row); the next section adds 8 + 28.
+    // 8 top + 28 header, then rows of 30 (the injected test height); the next section adds 8 + 28.
     assert_eq!((r[0].top, r[0].bottom), (36, 66));
     assert_eq!(r[1].top, 66);
     assert_eq!(r[2].top, 96 + 8 + 28);

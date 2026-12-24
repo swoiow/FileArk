@@ -46,12 +46,14 @@ pub(crate) struct Chrome {
     pub header: i32,
     pub control: i32,
     pub status: i32,
+    /// Minimum visible status band, including the measured text and a
+    /// 22-DIP button hit square with breathing room.
+    pub status_min: i32,
 }
 
 /// Chrome bands from the spacing solution: one line of text plus solved padding,
 /// never a per-bar constant. The full-window solver handles short-window pressure.
-pub(crate) fn chrome(height: i32, font_em: f32, s: &Spacing) -> Chrome {
-    let f = effective_font(font_em);
+pub(crate) fn chrome(height: i32, s: &Spacing) -> Chrome {
     let pad = clamp_f(
         s.unit as f32,
         height.max(1) as f32 / 160.0,
@@ -62,7 +64,8 @@ pub(crate) fn chrome(height: i32, font_em: f32, s: &Spacing) -> Chrome {
         tabs: 30.max(s.line + 2 * pad + 2),
         header: 38.max(s.line + 2 * pad + 10),
         control: 28.max(s.line + 2 * pad + 4),
-        status: 24.max(f.round() as i32 + 2 * pad),
+        status: 24.max(s.line + 2 * pad),
+        status_min: 24.max(s.line + 2),
     }
 }
 

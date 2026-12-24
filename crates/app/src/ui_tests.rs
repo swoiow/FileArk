@@ -424,7 +424,11 @@ fn filebox_menu_bitmap_minimum_does_not_change_native_command_or_check_state() {
             Entry::new(3, "Disabled", 0).enabled(false),
         ];
         let mut bitmaps = Vec::new();
-        let g = crate::layout::menu_bitmap_geometry(120, 20, true);
+        let g = crate::layout::menu_bitmap_geometry(
+            120,
+            20,
+            crate::layout::MenuMetricPolicy::AppOwned(crate::layout::Density::Balanced),
+        );
         let menu = build_menu_with_geometry(&entries, &mut bitmaps, g, 120, true, &mut None);
         assert_eq!(GetMenuItemCount(Some(menu)), 5);
         let info = |m, pos| {
@@ -496,5 +500,72 @@ fn filebox_menu_bitmap_minimum_does_not_change_native_command_or_check_state() {
         for b in bitmaps {
             let _ = DeleteObject(b.into());
         }
+    }
+}
+
+#[test]
+fn text_popup_uses_owned_request_without_changing_native_state_or_ids() {
+    use windows::Win32::Graphics::Gdi::DeleteObject;
+    use windows::Win32::UI::WindowsAndMessaging::*;
+
+    use super::{HEADING, build_text_menu_with_geometry};
+    use crate::layout::{Density, MenuMetricPolicy, menu_bitmap_geometry};
+
+    unsafe {
+        let entries = [
+            (HEADING, "Heading".into()),
+            (7, "Checked".into()),
+            (0, String::new()),
+            (8, "Plain".into()),
+        ];
+        let info = |menu, pos| {
+            let mut i = MENUITEMINFOW {
+                cbSize: size_of::<MENUITEMINFOW>() as u32,
+                fMask: MIIM_BITMAP | MIIM_ID | MIIM_STATE | MIIM_FTYPE,
+                ..Default::default()
+            };
+            GetMenuItemInfoW(menu, pos, true, &mut i).unwrap();
+            i
+        };
+        let native = menu_bitmap_geometry(120, 20, MenuMetricPolicy::NativeShell);
+        let mut native_bitmaps = Vec::new();
+        let reference = build_text_menu_with_geometry(&entries, &[7], native, &mut native_bitmaps);
+        assert!(native_bitmaps.is_empty());
+        assert_eq!(GetMenuItemCount(Some(reference)), 4);
+        assert_ne!(info(reference, 0).fState.0 & MFS_DISABLED.0, 0);
+        assert_eq!(info(reference, 1).wID, 7);
+        assert!(info(reference, 1).fState.contains(MFS_CHECKED));
+        assert!(info(reference, 2).fType.contains(MFT_SEPARATOR));
+        assert_eq!(info(reference, 3).wID, 8);
+        for policy in [
+            MenuMetricPolicy::AppOwned(Density::Compact),
+            MenuMetricPolicy::AppOwned(Density::Balanced),
+            MenuMetricPolicy::AppOwned(Density::Roomy),
+            MenuMetricPolicy::MixedShell,
+            MenuMetricPolicy::AppOwned(Density::Balanced).with_high_contrast(true),
+        ] {
+            let mut bitmaps = Vec::new();
+            let geometry = menu_bitmap_geometry(120, 20, policy);
+            let menu = build_text_menu_with_geometry(&entries, &[7], geometry, &mut bitmaps);
+            assert_eq!(GetMenuItemCount(Some(menu)), 4);
+            for pos in 0..4 {
+                let want = info(reference, pos);
+                let got = info(menu, pos);
+                assert_eq!(got.wID, want.wID);
+                assert_eq!(got.fState, want.fState);
+                assert_eq!(got.fType, want.fType);
+                if pos == 2 || !policy.needs_menu_line() {
+                    assert!(got.hbmpItem.is_invalid());
+                } else {
+                    assert_eq!(got.hbmpItem, bitmaps[0]);
+                }
+            }
+            assert_eq!(bitmaps.len(), usize::from(policy.needs_menu_line()));
+            DestroyMenu(menu).unwrap();
+            for b in bitmaps {
+                let _ = DeleteObject(b.into());
+            }
+        }
+        DestroyMenu(reference).unwrap();
     }
 }

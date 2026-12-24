@@ -2333,7 +2333,6 @@ pub(crate) fn sync(p: &Profile) {
     home::SHOW_FREQUENT.store(p.show_frequent, Ordering::Relaxed);
     home::SHOW_CLOUD.store(p.show_cloud_files, Ordering::Relaxed);
     preview_pane::HANDLERS.store(p.preview_handlers, Ordering::Relaxed);
-    views::set_profile_density(crate::layout::Density::resolve(&p.density, p.compact_view));
     theme::set_corner_radius(p.corner_radius);
     fm_core::diag::set_enabled(p.diag_log);
 }

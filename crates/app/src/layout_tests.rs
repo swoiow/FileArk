@@ -23,22 +23,61 @@ fn spacing_follows_the_contract() {
     let s = spacing(1024, 13.0, 0, Density::Compact);
     assert_eq!((s.unit, s.outer_x, s.outer_y, s.content_pad), (3, 12, 6, 3));
     assert_eq!(
-        (
-            s.row_pad_x,
-            s.row_pad_y,
-            s.row_gap,
-            s.row_icon_gap,
-            s.column_gap
-        ),
-        (6, 4, 0, 4, 9)
+        (s.row_pad_x, s.row_pad_y, s.row_icon_gap, s.column_gap),
+        (6, 2, 4, 9)
     );
-    assert_eq!((s.line, s.row_height), (18, 28));
+    assert_eq!((s.line, s.row_height), (18, 24));
     let b = spacing(1024, 13.0, 0, Density::Balanced);
-    assert_eq!((b.row_pad_y, b.icon, b.row_height), (7, 18, 34));
+    assert_eq!((b.row_pad_y, b.icon, b.row_height), (4, 18, 28));
+    let gallery = spacing(1024, 13.0, 0, Density::Gallery);
+    let roomy = spacing(1024, 13.0, 0, Density::Roomy);
+    assert_eq!((gallery.row_pad_y, gallery.row_height), (4, 28));
+    assert_eq!((roomy.row_pad_y, roomy.row_height), (6, 32));
+    assert_eq!(s.nav_row_height, 26);
+    assert!([b, gallery, roomy].iter().all(|other| other.nav_row_height == s.nav_row_height));
     // A measured line bound taller than 1.35F wins; outer X clamps at both ends.
     assert_eq!(spacing(1024, 13.0, 22, Density::Compact).line, 22);
     assert_eq!(spacing(240, 13.0, 0, Density::Compact).outer_x, 6);
     assert_eq!(spacing(3840, 13.0, 0, Density::Compact).outer_x, 15);
+}
+
+#[test]
+fn row_roles_keep_minima_and_real_content_at_fractional_dpi() {
+    let densities = [Density::Compact, Density::Balanced, Density::Gallery, Density::Roomy];
+    let minima = [24, 28, 28, 32];
+    for dpi in [96, 120, 144, 168, 192, 384] {
+        let scale = DpiScale::new(dpi, 100);
+        for (font_em, line_dip) in [(8.0, 10), (13.0, 18), (30.0, 36), (48.0, 57), (160.0, 195)] {
+            // Actual measured physical line rather than nominal face size.
+            let metrics = Metrics {
+                dpi,
+                font_em,
+                line_px: scale.geometry_round(line_dip),
+            };
+            let rows = densities.map(|density| metrics.row_px(density));
+            assert!(rows[0] < rows[1] && rows[1] == rows[2] && rows[2] < rows[3]);
+            let nav = metrics.nav_row_px();
+            for (i, density) in densities.into_iter().enumerate() {
+                let s = spacing(1024, font_em, metrics.dip_min(metrics.line_px), density);
+                let row = rows[i];
+                assert!(row >= scale.geometry_round(minima[i]));
+                assert!(
+                    row >= metrics.line_px.max(small_icon_px(dpi))
+                        + 2 * scale.geometry_round(s.row_pad_y)
+                        + 2 * scale.geometry_round(1)
+                );
+                assert!(
+                    nav >= metrics.line_px.max(metrics.px(s.nav_icon))
+                        + 2 * scale.geometry_round(s.nav_pad_y)
+                        + 2 * scale.geometry_round(1)
+                );
+            }
+        }
+    }
+    // Gallery keeps the existing grid width/gap, even though its file rows
+    // use Balanced. The unrelated column-width resolver remains unchanged.
+    let gallery = grid(1600, 13.0, Density::Gallery, None);
+    assert_eq!((gallery.tile_min, gallery.tile_gap), (200, 16));
 }
 
 #[test]
@@ -183,10 +222,17 @@ fn invariants_hold_across_the_design_matrix() {
                             s.outer_x >= 0
                                 && s.row_pad_x >= 0
                                 && s.row_pad_y >= 0
-                                && s.row_gap >= 0
                                 && s.column_gap >= 0
                         );
-                        assert_eq!(s.row_height, s.line.max(s.icon) + 2 * s.row_pad_y + 2);
+                        let (minimum, _, _, _, _) = density.preset();
+                        assert_eq!(
+                            s.row_height,
+                            minimum.max(s.line.max(SMALL_ICON_DIP) + 2 * s.row_pad_y + 2)
+                        );
+                        assert_eq!(
+                            s.nav_row_height,
+                            s.line.max(s.nav_icon) + 2 * s.nav_pad_y + 2
+                        );
                         if sol.left.mode == RegionMode::Dock {
                             assert!((sol.left.min..=sol.left.max).contains(&sol.left.width));
                         }
@@ -554,6 +600,49 @@ fn full_window_plan_is_bounded_at_all_scales_and_short_heights() {
 }
 
 #[test]
+fn status_band_uses_measured_line_and_shrinks_or_hides_without_clipping() {
+    // Includes a 10-pt font at 225% text scale, plus larger custom fonts.
+    for (font_em, line_dip, status_dip) in [(13.0, 18, 28), (30.0, 36, 46), (48.0, 57, 67)] {
+        for dpi in [96, 120, 144, 192] {
+            let mut i = window_input(1440, 800, dpi);
+            i.metrics.font_em = font_em;
+            i.metrics.line_px = (line_dip * dpi as i32 + 95) / 96;
+            let m = i.metrics;
+            i.width_px = m.px(1440);
+            i.height_px = m.px(800);
+            let p = window_plan(&i);
+            // At fractional display scales, rounding the measured minimum
+            // upward to DIP may add a pixel. It must never subtract one.
+            assert!(p.status.h >= m.px(status_dip));
+            assert!(p.status.h >= i.metrics.line_px + m.px(2));
+            assert_eq!(p.status.bottom(), i.height_px);
+            assert!(p.workspace.card.bottom() <= p.status.y);
+
+            let s = spacing(
+                1440,
+                font_em,
+                m.dip_min(i.metrics.line_px),
+                Density::Balanced,
+            );
+            let c = chrome(800, &s);
+            let min = m.px(c.status_min);
+            let primary_line = m.px(s.line);
+            // Only the minimum fits. A reduced band still holds text and hit area.
+            i.height_px = min + primary_line;
+            assert_eq!(window_plan(&i).status.h, min);
+            i.height_px -= 1;
+            assert_eq!(window_plan(&i).status.h, 0);
+            assert_eq!(window_plan(&i).status.y, i.height_px);
+            // Visibility remains presentation state; growing the window restores it.
+            i.height_px = m.px(800);
+            assert_eq!(window_plan(&i).status, p.status);
+            i.status = false;
+            assert_eq!(window_plan(&i).status.h, 0);
+        }
+    }
+}
+
+#[test]
 fn actual_task_floor_and_title_intent_feed_the_same_plan() {
     let mut i = window_input(1440, 800, 96);
     i.tree = false;
@@ -692,17 +781,54 @@ fn browser_drag_zones_use_the_exact_projected_gaps_in_both_directions() {
 
 #[test]
 fn context_menu_bitmap_spacing_uses_raw_dpi_and_measured_menu_lines() {
-    for (dpi, icon, height) in
-        [(0, 16, 22), (96, 16, 22), (120, 20, 28), (144, 24, 34), (192, 32, 44)]
-    {
-        let g = menu_bitmap_geometry(dpi, 0, true);
-        assert_eq!((g.icon, g.height), (icon, height));
-        assert_eq!(g.top * 2 + g.icon, g.height);
-        let native = menu_bitmap_geometry(dpi, 40, false);
-        assert_eq!((native.icon, native.height, native.top), (icon, icon, 0));
+    for (density, target, pad) in [
+        (Density::Compact, 24, 2),
+        (Density::Balanced, 28, 4),
+        (Density::Gallery, 28, 4),
+        (Density::Roomy, 36, 6),
+    ] {
+        for dpi in [0, 96, 120, 144, 192, 216, 768] {
+            let scale = DpiScale::new(dpi, 100);
+            let policy = MenuMetricPolicy::AppOwned(density);
+            let g = menu_bitmap_geometry(dpi, scale.geometry_round(18), policy);
+            assert_eq!(g.icon, scale.geometry_round(16));
+            assert_eq!(g.height, scale.geometry_round(target));
+            assert!(g.height - 2 * g.top - g.icon <= 1);
+            assert!(policy.needs_menu_line());
+            // Measured accessible menu text grows the request beyond the floor.
+            let line = scale.geometry_round(40);
+            let big = menu_bitmap_geometry(dpi, line, policy);
+            assert_eq!(big.height, line + 2 * scale.geometry_round(pad));
+        }
     }
-    assert_eq!(menu_bitmap_geometry(120, 44, true).height, 52);
-    assert_eq!(menu_bitmap_geometry(96, i32::MAX, true).height, 70);
+    let balanced = MenuMetricPolicy::AppOwned(Density::Balanced);
+    assert_eq!(menu_bitmap_geometry(120, 44, balanced).height, 54);
+    assert_eq!(menu_bitmap_geometry(96, i32::MAX, balanced).height, 72);
+}
+
+#[test]
+fn context_menu_native_mixed_and_high_contrast_keep_native_geometry() {
+    for dpi in [0, 96, 110, 120, 144, 192, 216] {
+        let icon = DpiScale::new(dpi, 100).geometry_floor(16);
+        for policy in [
+            MenuMetricPolicy::NativeShell,
+            MenuMetricPolicy::MixedShell,
+            MenuMetricPolicy::HighContrast,
+            MenuMetricPolicy::AppOwned(Density::Roomy).with_high_contrast(true),
+        ] {
+            assert!(!policy.needs_menu_line());
+            let g = menu_bitmap_geometry(dpi, 400, policy);
+            assert_eq!((g.icon, g.height, g.top), (icon, icon, 0));
+        }
+    }
+    assert_eq!(
+        MenuMetricPolicy::MixedShell.with_high_contrast(false),
+        MenuMetricPolicy::MixedShell
+    );
+    assert_eq!(
+        MenuMetricPolicy::NativeShell.with_high_contrast(true),
+        MenuMetricPolicy::HighContrast
+    );
 }
 
 #[test]

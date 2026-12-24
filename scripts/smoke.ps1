@@ -3895,8 +3895,8 @@ Run-Check 'desktop-send-to-zip' {
 }
 
 Run-Check 'search-options-narrow' {
-  # The narrowest window at 225 % text size, with the extra button of search results: labels go, every button stays
-  # inside the bar and More opens its menu; widened, the labels are back.
+  # Narrow at 225 % text size with the extra Search options command. Each live command is either in bounds
+  # or represented by More, never clipped. Widening restores every command's hit target.
   if (-not ('FileboxSmoke.Move' -as [type])) { Add-Type -Namespace FileboxSmoke -Name Move -MemberDefinition '[DllImport("user32.dll")] public static extern bool MoveWindow(IntPtr h, int x, int y, int w, int hh, bool repaint);' }
   $dir = Join-Path $env:TEMP "filebox-smoke-narrow-$PID"
   New-Item -ItemType Directory -Path $dir -Force | Out-Null
@@ -3911,16 +3911,37 @@ Run-Check 'search-options-narrow' {
     $null = [W]::PostMessage($box, 0x100, [IntPtr]0x0D, [IntPtr]::Zero)
     if (-not (Wait-Until { (Get-Title $script:main).StartsWith('Search') -and (Get-Count $script:main) -eq 1 } 8000)) { return @('FAIL', "no result: '$(Get-Title $script:main)'") }
     $bar = Get-CmdBar
-    $at = { $r = New-Object W+RECT; $null = [W]::GetClientRect($bar, [ref]$r); $c = @(41, 47, 81, 18, 24 | ForEach-Object { [int][W]::SendMessage($bar, 0x8045, [IntPtr]$_, [IntPtr]::Zero) }); @{ width = $r.R; centers = $c } }
-    $null = [FileboxSmoke.Move]::MoveWindow($script:main, 20, 20, 400, 700, $true); Start-Sleep -Milliseconds 400
+    $names = [ordered]@{ '41'='New folder or file...'; '42'='Cut'; '43'='Copy'; '44'='Paste'; '45'='Rename'; '49'='Share'; '46'='Delete'; '47'='Sort...'; '48'='View and panes...'; '90'='Auto view by folder contents'; '25'='Details'; '26'='Grid view (large icons)'; '92'='Columns'; '91'='View settings'; '81'='Search options...'; '18'='More'; '24'='Preview pane' }
+    $at = {
+      $r = New-Object W+RECT; $null = [W]::GetClientRect($bar, [ref]$r)
+      $c = @{}; foreach ($cmd in $names.Keys) { $c[$cmd] = [int][W]::SendMessage($bar, 0x8045, [IntPtr][int]$cmd, [IntPtr]::Zero) }
+      @{ width = $r.R; centers = $c }
+    }
+    $dpi = [W]::GetDpiForWindow($script:main)
+    $null = [FileboxSmoke.Move]::MoveWindow($script:main, 20, 20, [int](640*$dpi/96), 700, $true); Start-Sleep -Milliseconds 400
     $narrow = & $at
     if ($env:FILEBOX_SHOT) { $s = Get-WindowBitmap $script:main; $s.Save($env:FILEBOX_SHOT); $s.Dispose() }
-    $inside = @($narrow.centers | Where-Object { $_ -ge 0 -and ($_ + 10) -le $narrow.width }).Count
-    Click-Button $bar 18; $menu = (Wait-Menu 3000) -ne [IntPtr]::Zero; if ($menu) { Close-Menu }
-    $null = [FileboxSmoke.Move]::MoveWindow($script:main, 20, 20, 1500, 700, $true); Start-Sleep -Milliseconds 400
+    $overflow = @($names.Keys | Where-Object { $narrow.centers[$_] -eq -1 -and (Get-ButtonState $bar ([int]$_)) -ge 0 })
+    $inside = @($names.Keys | Where-Object { $narrow.centers[$_] -ge 0 -and $narrow.centers[$_] -lt $narrow.width })
+    if ($narrow.centers['18'] -lt 0 -or $narrow.centers['18'] -ge $narrow.width) { return @('FAIL', 'More is outside the bar') }
+    Click-Button $bar 18; $menu = (Wait-Menu 3000) -ne [IntPtr]::Zero
+    $missing = @($overflow); $dispatch = $false
+    if ($menu) {
+      $e = @([W]::MenuEntries($script:menu) | ForEach-Object { $_.TrimStart('*') })
+      $missing = @($overflow | Where-Object { $e -notcontains $names[$_] })
+      # Pick the overflowed View settings through the real More dispatch,
+      # not its accelerator. The existing View settings dialog must open.
+      if ($overflow -contains '91' -and (Menu-Pick $names['91'])) {
+        $script:dlg = [IntPtr]::Zero
+        $dispatch = Wait-Until { $script:dlg = [W]::VisibleOfProcess([uint32]$script:cur.Id, 'FileboxFolderOptions'); $script:dlg -ne [IntPtr]::Zero } 5000
+        if ($dispatch) { $null = [W]::PostMessage($script:dlg, 0x10, [IntPtr]::Zero); $dispatch = Wait-Until { [W]::VisibleOfProcess([uint32]$script:cur.Id, 'FileboxFolderOptions') -eq [IntPtr]::Zero } 3000 }
+      } else { Close-Menu }
+    }
+    $null = [FileboxSmoke.Move]::MoveWindow($script:main, 20, 20, [int](1500*$dpi/96), 700, $true); Start-Sleep -Milliseconds 400
     $wide = & $at
-    $d = "narrow bar $($narrow.width) px, centers $($narrow.centers -join ','); More's menu=$menu; wide $($wide.width) px, centers $($wide.centers -join ',')"
-    if ($inside -eq 5 -and $menu -and $wide.centers[1] -gt $narrow.centers[1]) { @('PASS', $d) } else { @('FAIL', $d) }
+    $restored = @($names.Keys | Where-Object { $wide.centers[$_] -ge 0 -and $wide.centers[$_] -lt $wide.width }).Count
+    $d = "narrow bar $($narrow.width) px, $($inside.Count) in bounds; overflow [$($overflow -join ',')] missing from More [$($missing -join ',')]; View settings dispatch=$dispatch; wide $($wide.width) px, $restored restored"
+    if ($overflow.Count -gt 0 -and ($inside.Count+$overflow.Count) -eq $names.Count -and $menu -and $missing.Count -eq 0 -and $dispatch -and $restored -eq $names.Count) { @('PASS', $d) } else { @('FAIL', $d) }
   } finally { Remove-Fresh; Remove-Item $dir -Recurse -Force -ErrorAction SilentlyContinue }
 }
 

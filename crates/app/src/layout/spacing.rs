@@ -74,18 +74,20 @@ pub(crate) struct Spacing {
     pub outer_y: i32,
     pub row_pad_x: i32,
     pub row_pad_y: i32,
-    pub row_gap: i32,
+    /// Nominal column-width icon reservation; actual file-row icon is SMALL_ICON_DIP.
     pub icon: i32,
     pub row_icon_gap: i32,
     pub column_gap: i32,
     /// Line height: ceil(max(1.35F, measured line bound)).
     pub line: i32,
-    /// max(line, icon) + 2*row_pad_y + 2*border; the gap lives outside the row.
+    /// Density floor or measured line/icon + vertical padding and border, whichever is taller.
     pub row_height: i32,
     pub nav_outer_x: i32,
     pub nav_pad_x: i32,
     pub nav_pad_y: i32,
     pub nav_icon: i32,
+    /// Independent navigation content height, never a file-density row.
+    pub nav_row_height: i32,
     pub nav_icon_gap: i32,
     pub nav_indent: i32,
     pub card_pad_x: i32,
@@ -112,17 +114,18 @@ pub(crate) fn spacing(width: i32, font_em: f32, measured_line: i32, density: Den
     let f = effective_font(font_em);
     let u = f / 13.0;
     let unit = clamp_f(2.0, f / 4.0, 5.0).round() as i32;
-    let (pad, gap, icon, _, _) = density.preset();
+    let (row_min, pad, icon, _, _) = density.preset();
     let line = (f * 1.35).max(measured_line as f32).ceil() as i32;
     let row_pad_y = (pad * u).round().max(0.0) as i32;
     let icon = (icon * u).round() as i32;
+    let nav_pad_y = unit;
+    let nav_icon = (18.0 * u).round() as i32;
     Spacing {
         unit,
         outer_x: clamp_f(2.0 * unit as f32, width as f32 * 0.012, 5.0 * unit as f32).round() as i32,
         outer_y: 2 * unit,
         row_pad_x: 2 * unit,
         row_pad_y,
-        row_gap: (gap * u).round().max(0.0) as i32,
         icon,
         row_icon_gap: if density == Density::Compact {
             (4 * unit + 1) / 3
@@ -131,11 +134,12 @@ pub(crate) fn spacing(width: i32, font_em: f32, measured_line: i32, density: Den
         },
         column_gap: 3 * unit,
         line,
-        row_height: line.max(icon) + 2 * row_pad_y + 2,
+        row_height: row_min.max(line.max(SMALL_ICON_DIP) + 2 * row_pad_y + 2),
         nav_outer_x: 2 * unit,
         nav_pad_x: 2 * unit,
-        nav_pad_y: unit,
-        nav_icon: (18.0 * u).round() as i32,
+        nav_pad_y,
+        nav_icon,
+        nav_row_height: line.max(nav_icon) + 2 * nav_pad_y + 2,
         nav_icon_gap: 2 * unit,
         nav_indent: 4 * unit,
         card_pad_x: 2 * unit,
@@ -164,6 +168,27 @@ pub(crate) fn image_origin(start: i32, span: i32, image_size: i32) -> i32 {
     start + (span - image_size) / 2
 }
 
+/// Ownership determines whether Filebox may request extra native popup space.
+/// Shell extensions and third-party menu items must retain USER32's native
+/// metrics, including those added alongside Filebox entries.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum MenuMetricPolicy {
+    AppOwned(Density),
+    MixedShell,
+    NativeShell,
+    HighContrast,
+}
+
+impl MenuMetricPolicy {
+    pub(crate) fn with_high_contrast(self, enabled: bool) -> Self {
+        if enabled { Self::HighContrast } else { self }
+    }
+
+    pub(crate) fn needs_menu_line(self) -> bool {
+        matches!(self, Self::AppOwned(_))
+    }
+}
+
 /// Native popup icons keep their original width and shape. A taller
 /// transparent canvas is only a minimum-height request to USER32; the system
 /// still measures labels, checkmarks, separators and submenu arrows.
@@ -177,21 +202,35 @@ pub(crate) struct MenuBitmapGeometry {
 pub(crate) fn menu_bitmap_geometry(
     dpi: u32,
     measured_line_px: i32,
-    padded: bool,
+    policy: MenuMetricPolicy,
 ) -> MenuBitmapGeometry {
     let scale = DpiScale::new(dpi, 100);
     let scale = DpiScale::new(scale.raw().clamp(48, 768), 100);
-    let icon = if padded {
-        scale.geometry_round(16)
-    } else {
-        scale.geometry_floor(16)
-    };
-    let height = if padded {
-        // Bound the bitmap allocation even for an abnormal native menu font.
-        // USER32 remains responsible for larger label bounds.
-        icon.max(measured_line_px.clamp(0, scale.geometry_round(64))) + 2 * scale.geometry_round(3)
-    } else {
-        icon
+    let (icon, height) = match policy {
+        MenuMetricPolicy::AppOwned(density) => {
+            let (minimum, pad) = match density {
+                Density::Compact => (24, 2),
+                // Gallery is a grid role, not a separate menu density.
+                Density::Balanced | Density::Gallery => (28, 4),
+                Density::Roomy => (36, 6),
+            };
+            let icon = scale.geometry_round(16);
+            // Bound the bitmap allocation even for an abnormal native menu font.
+            // USER32 remains responsible for larger label bounds.
+            let line = measured_line_px.clamp(0, scale.geometry_round(64));
+            (
+                icon,
+                scale
+                    .geometry_round(minimum)
+                    .max(icon.max(line) + 2 * scale.geometry_round(pad)),
+            )
+        }
+        MenuMetricPolicy::NativeShell
+        | MenuMetricPolicy::MixedShell
+        | MenuMetricPolicy::HighContrast => {
+            let icon = scale.geometry_floor(16);
+            (icon, icon)
+        }
     };
     MenuBitmapGeometry {
         icon,

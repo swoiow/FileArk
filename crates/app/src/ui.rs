@@ -880,7 +880,10 @@ unsafe fn layout_once(app: *mut App) {
     }
     place((*app).search, plan.search);
     place((*app).cmdbar, plan.commands);
-    let _ = ShowWindow((*app).status, if show_status { SW_SHOW } else { SW_HIDE });
+    let _ = ShowWindow(
+        (*app).status,
+        if plan.status.h > 0 { SW_SHOW } else { SW_HIDE },
+    );
     place((*app).status, plan.status);
     let lists = [Some((*app).list), crate::dual::other_list(app)]
         .map(|l| l.filter(|&l| IsWindowVisible(l).as_bool()));
@@ -1284,28 +1287,62 @@ pub(crate) unsafe fn popup_aligned(
     y: i32,
     above: bool,
 ) -> usize {
-    let Ok(menu) = CreatePopupMenu() else {
-        return 0;
+    let owner = (*app).hwnd;
+    let dpi = theme::point_dpi(POINT { x, y }, owner);
+    let geometry = owned_menu_geometry(app, dpi);
+    let mut bitmaps = Vec::new();
+    let menu = build_text_menu_with_geometry(entries, checked, geometry, &mut bitmaps);
+    let picked = if menu.is_invalid() {
+        0
+    } else {
+        let picked = track_aligned(menu, owner, x, y, above);
+        let _ = DestroyMenu(menu);
+        picked
     };
+    for b in bitmaps {
+        let _ = DeleteObject(b.into());
+    }
+    picked
+}
+
+/// Text-only menus keep their unshifted command IDs, including their native
+/// checked/disabled states, and share the owned menu's bitmap request.
+unsafe fn build_text_menu_with_geometry(
+    entries: &[(usize, String)],
+    checked: &[usize],
+    geometry: crate::layout::MenuBitmapGeometry,
+    bitmaps: &mut Vec<HBITMAP>,
+) -> HMENU {
+    let Ok(menu) = CreatePopupMenu() else {
+        return HMENU::default();
+    };
+    let mut spacer = None;
     for (id, text) in entries {
         if *id == 0 {
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
-        } else if *id == HEADING {
-            let h = HSTRING::from(text.as_str());
-            let _ = AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, PCWSTR(h.as_ptr()));
+            continue;
+        }
+        let h = HSTRING::from(text.as_str());
+        let (flags, command) = if *id == HEADING {
+            (MF_STRING | MF_GRAYED, 0)
         } else {
-            let h = HSTRING::from(text.as_str());
             let mark = if checked.contains(id) {
                 MF_CHECKED
             } else {
                 MF_UNCHECKED
             };
-            let _ = AppendMenuW(menu, MF_STRING | mark, *id, PCWSTR(h.as_ptr()));
+            (MF_STRING | mark, *id)
+        };
+        if AppendMenuW(menu, flags, command, PCWSTR(h.as_ptr())).is_ok()
+            && let Some(b) = menu_spacer(geometry, bitmaps, &mut spacer)
+        {
+            let pos = GetMenuItemCount(Some(menu)) - 1;
+            if pos >= 0 {
+                attach_menu_bitmap(menu, pos as u32, b);
+            }
         }
     }
-    let picked = track_aligned(menu, (*app).hwnd, x, y, above);
-    let _ = DestroyMenu(menu);
-    picked
+    menu
 }
 
 /// Shows our own popup `menu` and returns the picked id, 0 when dismissed. Opened by a key on a toolbar button
@@ -1407,6 +1444,27 @@ impl Entry {
     }
 }
 
+/// The menu font belongs to USER32, not to the content density or app font.
+unsafe fn menu_geometry(
+    dpi: u32,
+    policy: crate::layout::MenuMetricPolicy,
+) -> crate::layout::MenuBitmapGeometry {
+    let policy = policy.with_high_contrast(theme::high_contrast_on());
+    let line = if policy.needs_menu_line() {
+        menu_line_height(dpi)
+    } else {
+        0
+    };
+    crate::layout::menu_bitmap_geometry(dpi, line, policy)
+}
+
+unsafe fn owned_menu_geometry(app: *mut App, dpi: u32) -> crate::layout::MenuBitmapGeometry {
+    use crate::layout::{Density, MenuMetricPolicy};
+    // Use the profile density, not a transient automatic file-view preset.
+    let density = Density::resolve(&(*app).profile.density, (*app).profile.compact_view);
+    menu_geometry(dpi, MenuMetricPolicy::AppOwned(density))
+}
+
 /// A popup menu of `entries`, every non-zero id offset by `menu::OWN_FIRST` so the shell's own ids (below it)
 /// can share the menu. Glyph bitmaps are pushed to `bitmaps`: delete them after the menu closes.
 pub(crate) unsafe fn build_menu(
@@ -1415,7 +1473,13 @@ pub(crate) unsafe fn build_menu(
     bitmaps: &mut Vec<HBITMAP>,
 ) -> HMENU {
     let dpi = GetDpiForWindow(owner);
-    let geometry = crate::layout::menu_bitmap_geometry(dpi, 0, false);
+    use crate::layout::MenuMetricPolicy;
+    let policy = if entries.is_empty() {
+        MenuMetricPolicy::NativeShell
+    } else {
+        MenuMetricPolicy::MixedShell
+    };
+    let geometry = menu_geometry(dpi, policy);
     build_menu_with_geometry(
         entries,
         bitmaps,
@@ -1449,7 +1513,7 @@ pub(crate) unsafe fn insert_entries(
     bitmaps: &mut Vec<HBITMAP>,
 ) {
     let dpi = GetDpiForWindow(owner);
-    let geometry = crate::layout::menu_bitmap_geometry(dpi, 0, false);
+    let geometry = menu_geometry(dpi, crate::layout::MenuMetricPolicy::MixedShell);
     insert_entries_with_geometry(
         menu,
         entries,
@@ -1504,28 +1568,42 @@ unsafe fn insert_entries_with_geometry(
                 geometry,
             )
             .inspect(|&b| bitmaps.push(b))
-        } else if geometry.height > geometry.icon {
-            // All ordinary rows share the same minimum-height request,
-            // including a checked item or one without its own icon.
-            if spacer.is_none() {
-                *spacer = views::dib(geometry.icon, geometry.height)
-                    .map(|(b, _)| b)
-                    .inspect(|&b| bitmaps.push(b));
-            }
-            *spacer
         } else {
-            None
+            menu_spacer(geometry, bitmaps, spacer)
         };
         if let Some(b) = bitmap {
-            let mii = MENUITEMINFOW {
-                cbSize: size_of::<MENUITEMINFOW>() as u32,
-                fMask: MIIM_BITMAP,
-                hbmpItem: b,
-                ..Default::default()
-            };
-            let _ = SetMenuItemInfoW(menu, at, true, &mii);
+            attach_menu_bitmap(menu, at, b);
         }
     }
+}
+
+/// Share one transparent request across all ordinary non-glyph rows and
+/// submenus. Native/mixed/high-contrast menus request no spacer at all.
+unsafe fn menu_spacer(
+    geometry: crate::layout::MenuBitmapGeometry,
+    bitmaps: &mut Vec<HBITMAP>,
+    spacer: &mut Option<HBITMAP>,
+) -> Option<HBITMAP> {
+    if geometry.height <= geometry.icon {
+        return None;
+    }
+    if spacer.is_none() {
+        *spacer = views::dib(geometry.icon, geometry.height)
+            .map(|(b, _)| b)
+            .inspect(|&b| bitmaps.push(b));
+    }
+    *spacer
+}
+
+/// Attaching a bitmap does not write command IDs, check marks or state.
+unsafe fn attach_menu_bitmap(menu: HMENU, pos: u32, b: HBITMAP) {
+    let mii = MENUITEMINFOW {
+        cbSize: size_of::<MENUITEMINFOW>() as u32,
+        fMask: MIIM_BITMAP,
+        hbmpItem: b,
+        ..Default::default()
+    };
+    let _ = SetMenuItemInfoW(menu, pos, true, &mii);
 }
 
 /// Measure the system's menu font, not Filebox's content font. USER32 will
@@ -1582,12 +1660,7 @@ pub(crate) unsafe fn pick_entries(
     let mut bitmaps = Vec::new();
     let owner = (*app).hwnd;
     let dpi = theme::point_dpi(POINT { x, y }, owner);
-    let padded = !theme::high_contrast_on();
-    let geometry = crate::layout::menu_bitmap_geometry(
-        dpi,
-        if padded { menu_line_height(dpi) } else { 0 },
-        padded,
-    );
+    let geometry = owned_menu_geometry(app, dpi);
     let menu = build_menu_with_geometry(
         entries,
         &mut bitmaps,
@@ -1941,10 +2014,57 @@ pub(crate) unsafe fn more_menu(app: *mut App) {
     } else {
         &[]
     };
-    let picked = popup(app, &entries, tree_on, crate::rtl::menu_x(&r), r.bottom);
-    if let Some((_, target)) = picked.checked_sub(QUICK).and_then(|i| quick.get(i)) {
+    let keyboard = toolbar::is_by_key();
+    let overflow = toolbar::overflow_entries((*app).cmdbar);
+    // Keep the pre-existing More commands and their order. Overflow is a
+    // projection of the toolbar's live semantic commands; native menus own
+    // their keyboard/accessibility/checked/disabled presentation.
+    let mut menu: Vec<Entry> = overflow
+        .iter()
+        .map(|b| {
+            if b.cmd == 0 {
+                Entry::sep()
+            } else {
+                Entry {
+                    checked: b.checked,
+                    ..Entry::new(b.cmd as usize, &b.text, b.glyph).enabled(b.enabled)
+                }
+            }
+        })
+        .collect();
+    if !menu.is_empty() {
+        menu.push(Entry::sep());
+    }
+    menu.extend(entries.into_iter().map(|(id, text)| match id {
+        0 => Entry::sep(),
+        // A safe, non-command ID for the disabled quick-access heading.
+        HEADING => Entry::new(QUICK - 1, &text, 0).enabled(false),
+        id => Entry {
+            checked: tree_on.contains(&id),
+            ..Entry::new(id, &text, 0)
+        },
+    }));
+    let identity = ((*app).active, (*app).generation, (*app).list);
+    let Some(picked) = pick_entries(app, &menu, crate::rtl::menu_x(&r), r.bottom) else {
+        return;
+    };
+    if let Some(item) = overflow.iter().find(|b| b.cmd != 0 && b.cmd as usize == picked) {
+        // The native menu pumps messages. Never send a file command to a
+        // different active tab or reuse a stale enabled state after that loop.
+        if identity != ((*app).active, (*app).generation, (*app).list)
+            || !item.enabled
+            || !toolbar::command_enabled((*app).cmdbar, item.cmd)
+        {
+            return;
+        }
+        if keyboard {
+            toolbar::by_key(|| on_command(app, item.cmd));
+        } else {
+            on_command(app, item.cmd);
+        }
+    } else if let Some((_, target)) = picked.checked_sub(QUICK).and_then(|i| quick.get(i)) {
         go(app, Target::Name(target.clone()), nav::History::Push);
-    } else if picked != 0 {
+    } else if picked != QUICK - 1 && picked != 0 {
         on_command(app, picked as u16);
     }
 }

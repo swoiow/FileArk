@@ -40,7 +40,7 @@ use windows::Win32::UI::Accessibility::{
     ROLE_SYSTEM_LISTITEM,
     ROLE_SYSTEM_PAGETAB,
 };
-use windows::Win32::UI::Controls::{NMHDR, SetScrollInfo, WC_EDITW, WM_MOUSELEAVE};
+use windows::Win32::UI::Controls::{NMHDR, WC_EDITW, WM_MOUSELEAVE};
 use windows::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetDoubleClickTime,
@@ -1700,7 +1700,7 @@ unsafe fn sync_scroll(hwnd: HWND, s: &mut State) {
         nPos: s.scroll,
         ..Default::default()
     };
-    SetScrollInfo(hwnd, SB_VERT, &si, true);
+    crate::scrollbar::set_scroll_info(hwnd, SB_VERT, &si);
 }
 
 unsafe fn scroll_to(hwnd: HWND, s: &mut State, y: i32) {

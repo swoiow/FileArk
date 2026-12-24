@@ -1,5 +1,5 @@
-/// Semantic density. `compact_view` maps to `Compact`, otherwise `Balanced`; the other
-/// prototype presets (Gallery/Roomy) arrive with a preset surface, not before.
+/// Semantic density. `compact_view` maps to `Compact`, otherwise `Balanced`.
+/// Gallery selects a larger grid preset; rectangular file rows use Balanced.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Density {
     Compact,
@@ -44,13 +44,15 @@ impl Density {
         }
     }
 
-    /// (row padding Y, row gap, icon, card min width, card gap) at font 13, scaled by F/13.
-    pub(super) fn preset(self) -> (f32, f32, f32, f32, f32) {
+    /// (File-row minimum, vertical padding, nominal column icon reservation,
+    /// grid card minimum width, grid gap) at font 13. Gallery only changes grid
+    /// and width-estimate geometry, not actual rectangular row height.
+    pub(super) fn preset(self) -> (i32, f32, f32, f32, f32) {
         match self {
-            Density::Compact => (4.0, 0.0, 16.0, 140.0, 8.0),
-            Density::Balanced => (7.0, 0.0, 18.0, 160.0, 12.0),
-            Density::Gallery => (10.0, 4.0, 24.0, 200.0, 16.0),
-            Density::Roomy => (12.0, 6.0, 20.0, 180.0, 16.0),
+            Density::Compact => (24, 2.0, 16.0, 140.0, 8.0),
+            Density::Balanced => (28, 4.0, 18.0, 160.0, 12.0),
+            Density::Gallery => (28, 4.0, 24.0, 200.0, 16.0),
+            Density::Roomy => (32, 6.0, 20.0, 180.0, 16.0),
         }
     }
 }

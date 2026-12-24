@@ -75,6 +75,31 @@ pub(crate) unsafe fn create(hwnd: HWND) -> Result<HWND> {
     toolbar::set_group(bar, &[CMD_VIEW1, CMD_VIEW1 + 1, CMD_COLUMN_BROWSER]);
     toolbar::set_label(bar, CMD_TOGGLE_PREVIEW, tr("tb.preview_label"), false);
     toolbar::set_menu(bar, CMD_MORE);
+    // More is the existing command dispatcher and popup anchor, not a
+    // second toolbar. Retain the high-frequency actions longest. Search
+    // options, when present, shares the priority of New/Sort/View.
+    toolbar::set_overflow(
+        bar,
+        CMD_MORE,
+        &[
+            CMD_SHARE,
+            CMD_VIEW_SETTINGS,
+            CMD_AUTO_VIEW,
+            CMD_COLUMN_BROWSER,
+            CMD_VIEW1 + 1,
+            CMD_VIEW1,
+            CMD_TOGGLE_PREVIEW,
+            CMD_RENAME,
+            CMD_DELETE,
+            CMD_CUT,
+            CMD_SEARCH_OPTIONS,
+            CMD_NEW,
+            CMD_SORT,
+            CMD_VIEW_MENU,
+            CMD_COPY,
+            CMD_PASTE,
+        ],
+    );
     Ok(bar)
 }
 
@@ -260,7 +285,11 @@ unsafe fn share_files(hwnd: HWND, paths: Vec<String>) -> windows::core::Result<(
 
 /// Below the button that sends `cmd`.
 unsafe fn anchor(app: *mut App, cmd: u16) -> (i32, i32) {
-    let r = toolbar::button_rect((*app).cmdbar, cmd).unwrap_or_default();
+    // A dropdown reached through More opens the same menu under the
+    // current More anchor. No shadow submenu/command owner is required.
+    let r = toolbar::button_rect((*app).cmdbar, cmd)
+        .or_else(|| toolbar::button_rect((*app).cmdbar, CMD_MORE))
+        .unwrap_or_default();
     (crate::rtl::menu_x(&r), r.bottom)
 }
 

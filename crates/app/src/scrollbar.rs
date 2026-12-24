@@ -15,6 +15,7 @@ use windows::Win32::UI::Controls::{
     STATE_SYSTEM_OFFSCREEN,
     STATE_SYSTEM_PRESSED,
     STATE_SYSTEM_UNAVAILABLE,
+    SetScrollInfo,
 };
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -41,18 +42,43 @@ struct Palette {
     hot: u32,
     outer: u32,
     card: bool,
+    owned_frame: bool,
 }
 
 impl Palette {
-    fn new(t: &Theme, surface: u32, card: bool) -> Self {
+    fn new(t: &Theme, surface: u32, card: bool, owned_frame: bool) -> Self {
         Self {
             surface,
             rest: theme::blend(surface, t.text, 0.38),
             hot: theme::blend(surface, t.text, 0.60),
             outer: t.background,
             card,
+            owned_frame,
         }
     }
+}
+
+// Only these Filebox WndProcs are known to forward WM_NCPAINT directly to
+// DefWindowProcW. The copied region is borrowed on that path. A common
+// control may instead hand its HRGN to GetDCEx (which takes ownership), so
+// never substitute a region through an unfamiliar native WndProc.
+unsafe fn owns_frame(hwnd: HWND) -> bool {
+    let mut class = [0u16; 64];
+    let n = GetClassNameW(hwnd, &mut class).max(0) as usize;
+    matches!(
+        String::from_utf16_lossy(&class[..n]).as_str(),
+        "FileboxHome"
+            | "FileboxSidebar"
+            | "FileboxUsage"
+            | "FileboxFolderOptions"
+            | "FileboxConnect"
+            | "FileboxRenameSeveral"
+            | "FileboxSync"
+            | "FileboxSetup"
+            | "FileboxTagsNote"
+            | "FileboxShortcutSettings"
+            | "FileboxMenuSettings"
+    )
 }
 
 unsafe fn state(hwnd: HWND) -> Option<*mut Palette> {
@@ -78,11 +104,12 @@ pub(crate) fn apply(hwnd: HWND, t: &Theme, surface: u32, card: bool) {
             }
             return;
         }
-        let palette = Palette::new(t, surface, card);
+        let palette = Palette::new(t, surface, card, owns_frame(hwnd));
         if let Some(ptr) = previous {
-            if *ptr != palette {
-                *ptr = palette;
+            if *ptr == palette {
+                return;
             }
+            *ptr = palette;
         } else {
             let data = Box::into_raw(Box::new(palette));
             if !SetWindowSubclass(hwnd, Some(subclass), ID, data as usize).as_bool() {
@@ -100,7 +127,7 @@ fn contains(r: RECT, p: POINT) -> bool {
 
 // Paint native arrow affordances only when the lane is engaged. The OS still
 // owns their line-scroll hits. No invisible extra thumb area, synthetic input,
-// SetScrollInfo, arbitrary timer or per-file resource allocation.
+// scroll position synthesis, arbitrary timer or per-file resource allocation.
 unsafe fn arrow(dc: HDC, r: RECT, vertical: bool, forwards: bool, color: u32, dpi: u32) {
     let scale = layout::DpiScale::new(dpi, 100);
     let d = scale.geometry_round(2).max(1);
@@ -137,13 +164,20 @@ struct Frame {
     dpi: u32,
 }
 
-unsafe fn paint_lane(hwnd: HWND, dc: HDC, p: Palette, vertical: bool, frame: Frame) -> bool {
-    let Frame {
-        origin,
-        mirrored,
-        cursor,
-        dpi,
-    } = frame;
+/// The geometry accepted by the renderer is also the geometry we may exclude
+/// from WM_NCPAINT. Never hide a lane that is too small, unavailable or invalid.
+#[derive(Clone, Copy)]
+struct Lane {
+    info: SCROLLBARINFO,
+    thumb: layout::Rect,
+    hot: bool,
+}
+
+unsafe fn lane(hwnd: HWND, vertical: bool, dpi: u32, cursor: Option<POINT>) -> Option<Lane> {
+    let style = GetWindowLongW(hwnd, GWL_STYLE) as u32;
+    if style & (if vertical { WS_VSCROLL.0 } else { WS_HSCROLL.0 }) == 0 {
+        return None;
+    }
     let mut info = SCROLLBARINFO {
         cbSize: size_of::<SCROLLBARINFO>() as u32,
         ..Default::default()
@@ -161,41 +195,115 @@ unsafe fn paint_lane(hwnd: HWND, dc: HDC, p: Palette, vertical: bool, frame: Fra
             & (STATE_SYSTEM_INVISIBLE.0 | STATE_SYSTEM_OFFSCREEN.0 | STATE_SYSTEM_UNAVAILABLE.0)
             != 0
     {
-        return false;
+        return None;
     }
     let r = info.rcScrollBar;
     let pressed = info.rgstate.iter().any(|s| s & STATE_SYSTEM_PRESSED.0 != 0);
     let hot = pressed || cursor.is_some_and(|pt| contains(r, pt));
-    let lane = layout::Rect::from_edges(r.left, r.top, r.right, r.bottom);
-    let Some(thumb) = layout::scroll_thumb(
-        lane,
+    let thumb = layout::scroll_thumb(
+        layout::Rect::from_edges(r.left, r.top, r.right, r.bottom),
         vertical,
         info.xyThumbTop,
         info.xyThumbBottom,
         dpi,
         hot,
-    ) else {
-        return false;
+    )?;
+    Some(Lane { info, thumb, hot })
+}
+
+/// Draw the entire lane into a tiny compatible bitmap before copying once.
+/// The previous direct FillRect/round/arrow sequence exposed a blank track
+/// (and often the native thumb) between operations during fast scrolling.
+unsafe fn paint_lane(
+    hwnd: HWND,
+    dc: HDC,
+    p: Palette,
+    vertical: bool,
+    frame: Frame,
+) -> Option<RECT> {
+    let Frame {
+        origin,
+        mirrored,
+        cursor,
+        dpi,
+    } = frame;
+    let lane = lane(hwnd, vertical, dpi, cursor)?;
+    let r = lane.info.rcScrollBar;
+    let bar = rtl::screen_to_local(r, origin, mirrored);
+    let (width, height) = (bar.right - bar.left, bar.bottom - bar.top);
+
+    let mem = CreateCompatibleDC(Some(dc));
+    if mem.is_invalid() {
+        return None;
+    }
+    let bmp = CreateCompatibleBitmap(dc, width, height);
+    if bmp.is_invalid() {
+        let _ = DeleteDC(mem);
+        return None;
+    }
+    let old = SelectObject(mem, bmp.into());
+    if old.is_invalid() {
+        let _ = DeleteObject(bmp.into());
+        let _ = DeleteDC(mem);
+        return None;
+    }
+    // Memory and destination DC must agree in mirrored windows.
+    let layout = GetLayout(dc);
+    let copied = layout != u32::MAX
+        && SetLayout(mem, DC_LAYOUT(layout)) != u32::MAX
+        && draw_lane(mem, p, vertical, lane, dpi, mirrored)
+        && BitBlt(
+            dc,
+            bar.left,
+            bar.top,
+            width,
+            height,
+            Some(mem),
+            0,
+            0,
+            SRCCOPY,
+        )
+        .is_ok();
+    SelectObject(mem, old);
+    let _ = DeleteObject(bmp.into());
+    let _ = DeleteDC(mem);
+    copied.then_some(r)
+}
+
+unsafe fn draw_lane(
+    dc: HDC,
+    p: Palette,
+    vertical: bool,
+    lane: Lane,
+    dpi: u32,
+    mirrored: bool,
+) -> bool {
+    let Lane { info, thumb, hot } = lane;
+    let r = info.rcScrollBar;
+    let origin = POINT {
+        x: if mirrored { r.right } else { r.left },
+        y: r.top,
     };
     let local = |r: RECT| rtl::screen_to_local(r, origin, mirrored);
     let bar = local(r);
-    let saved = SaveDC(dc);
-    if saved == 0 {
-        return false;
-    }
-    let _ = IntersectClipRect(dc, bar.left, bar.top, bar.right, bar.bottom);
     let brush = CreateSolidBrush(COLORREF(p.surface));
     if brush.is_invalid() {
-        let _ = RestoreDC(dc, saved);
         return false;
     }
-    let _ = FillRect(dc, &bar, brush);
+    let filled = FillRect(dc, &bar, brush) != 0;
     let _ = DeleteObject(brush.into());
+    if !filled {
+        return false;
+    }
     let thumb = local(crate::ui::native_rect(thumb));
     let radius = ((thumb.right - thumb.left).min(thumb.bottom - thumb.top)) / 2;
     theme::fill_round(dc, &thumb, if hot { p.hot } else { p.rest }, radius);
     if hot {
-        let extent = if vertical { lane.h } else { lane.w };
+        let extent = if vertical {
+            r.bottom - r.top
+        } else {
+            r.right - r.left
+        };
         let n = info.dxyLineButton.clamp(0, extent / 2);
         if n > 0 {
             let (first, last) = if vertical {
@@ -231,21 +339,23 @@ unsafe fn paint_lane(hwnd: HWND, dc: HDC, p: Palette, vertical: bool, frame: Fra
             }
         }
     }
-    let _ = RestoreDC(dc, saved);
     true
 }
 
-unsafe fn paint(hwnd: HWND, palette: Palette) {
+/// Actual painted screen rectangles for the vertical and horizontal lanes.
+type Painted = [Option<RECT>; 2];
+
+unsafe fn paint(hwnd: HWND, palette: Palette) -> Painted {
     if !IsWindowVisible(hwnd).as_bool() {
-        return;
+        return [None, None];
     }
     let style = GetWindowLongW(hwnd, GWL_STYLE) as u32;
     if style & (WS_VSCROLL.0 | WS_HSCROLL.0) == 0 {
-        return;
+        return [None, None];
     }
     let mut bounds = RECT::default();
     if GetWindowRect(hwnd, &mut bounds).is_err() {
-        return;
+        return [None, None];
     }
     let dpi = GetDpiForWindow(hwnd);
     let mirrored = rtl::mirrored(hwnd);
@@ -263,24 +373,102 @@ unsafe fn paint(hwnd: HWND, palette: Palette) {
     };
     let dc = GetWindowDC(Some(hwnd));
     if dc.is_invalid() {
-        return;
+        return [None, None];
     }
-    // Limit our paint to the native scrollbar objects, not the client or
-    // sibling divider. Their measured non-client rectangles exclude each other.
-    let mut painted = false;
-    if style & WS_VSCROLL.0 != 0 {
-        painted |= paint_lane(hwnd, dc, palette, true, frame);
-    }
-    if style & WS_HSCROLL.0 != 0 {
-        painted |= paint_lane(hwnd, dc, palette, false, frame);
-    }
+    // The actual native rectangles exclude each other. Nothing outside the
+    // lane is drawn until the existing card-corner pass below.
+    let painted = [
+        paint_lane(hwnd, dc, palette, true, frame),
+        paint_lane(hwnd, dc, palette, false, frame),
+    ];
     ReleaseDC(Some(hwnd), dc);
-    if painted && palette.card {
+    if painted.iter().any(Option::is_some) && palette.card {
         let radius = theme::card_radius(dpi);
         if radius > 0 {
             theme::paint_frame_corners(hwnd, radius, palette.outer);
         }
     }
+    painted
+}
+
+/// A separate, caller-owned screen-space region (never mutate the incoming
+/// WM_NCPAINT region). Subtract only lanes we have already drawn successfully;
+/// the default proc retains ownership of the caption, border, native fallback
+/// lanes and the horizontal/vertical junction.
+unsafe fn native_frame_region(hwnd: HWND, wp: WPARAM, painted: Painted) -> Option<HRGN> {
+    if wp.0 == 0 || painted.iter().all(Option::is_none) {
+        return None;
+    }
+    let mut bounds = RECT::default();
+    if GetWindowRect(hwnd, &mut bounds).is_err() {
+        return None;
+    }
+    let region = CreateRectRgnIndirect(&bounds);
+    if region.is_invalid() {
+        return None;
+    }
+    // The special value 1 means the entire frame.
+    let mut ok =
+        wp.0 == 1 || CombineRgn(Some(region), Some(HRGN(wp.0 as *mut _)), None, RGN_COPY).0 != 0;
+    for r in painted.into_iter().flatten() {
+        if !ok {
+            break;
+        }
+        let cut = CreateRectRgnIndirect(&r);
+        if cut.is_invalid() {
+            ok = false;
+            break;
+        }
+        ok = CombineRgn(Some(region), Some(region), Some(cut), RGN_DIFF).0 != 0;
+        let _ = DeleteObject(cut.into());
+    }
+    if ok {
+        Some(region)
+    } else {
+        let _ = DeleteObject(region.into());
+        None
+    }
+}
+
+/// Only Filebox's own SetScrollInfo calls use this path. A range/page change
+/// can show/hide a bar and resize the client; leave that transition to Win32.
+/// For steady-position updates on an already valid custom lane, ask the OS
+/// to update its state without drawing a competing classic thumb, then blit
+/// the rounded lane. High contrast and all unsupported lanes stay native.
+pub(crate) unsafe fn set_scroll_info(hwnd: HWND, bar: SCROLLBAR_CONSTANTS, si: &SCROLLINFO) -> i32 {
+    let vertical = bar == SB_VERT;
+    let mut current = SCROLLINFO {
+        cbSize: size_of::<SCROLLINFO>() as u32,
+        fMask: SIF_RANGE | SIF_PAGE,
+        ..Default::default()
+    };
+    let custom = (vertical || bar == SB_HORZ)
+        && state(hwnd).is_some()
+        && IsWindowVisible(hwnd).as_bool()
+        && GetScrollInfo(hwnd, bar, &mut current).is_ok()
+        && unchanged_extent(si, &current)
+        && lane(hwnd, vertical, GetDpiForWindow(hwnd), None).is_some();
+    let pos = SetScrollInfo(hwnd, bar, si, !custom);
+    if custom {
+        // SetScrollInfo may synchronously resize, destroy or retheme. Resolve
+        // again; never hold a pointer to the palette over it.
+        if let Some(ptr) = state(hwnd)
+            && paint(hwnd, *ptr)[if vertical { 0 } else { 1 }].is_some()
+        {
+            return pos;
+        }
+        // A geometry/resource transition might invalidate a formerly valid
+        // lane. Schedule the normal frame paint instead of leaving it stale.
+        let _ = RedrawWindow(Some(hwnd), None, None, RDW_INVALIDATE | RDW_FRAME);
+    }
+    pos
+}
+
+fn unchanged_extent(request: &SCROLLINFO, current: &SCROLLINFO) -> bool {
+    request.fMask.0 & SIF_DISABLENOSCROLL.0 == 0
+        && (request.fMask.0 & SIF_RANGE.0 == 0
+            || (request.nMin, request.nMax) == (current.nMin, current.nMax))
+        && (request.fMask.0 & SIF_PAGE.0 == 0 || request.nPage == current.nPage)
 }
 
 unsafe extern "system" fn subclass(
@@ -307,6 +495,20 @@ unsafe extern "system" fn subclass(
         };
         let _ = TrackMouseEvent(&mut tracking);
     }
+    if msg == WM_NCPAINT
+        && let Some(ptr) = state(hwnd)
+        && (*ptr).owned_frame
+    {
+        // Claim supported lanes before default frame painting on our own
+        // WndProcs. Native controls keep their full original procedure chain;
+        // only the buffered post-paint below is used there.
+        let painted = paint(hwnd, *ptr);
+        if let Some(region) = native_frame_region(hwnd, wp, painted) {
+            let result = DefSubclassProc(hwnd, msg, WPARAM(region.0 as usize), lp);
+            let _ = DeleteObject(region.into());
+            return result;
+        }
+    }
     let result = DefSubclassProc(hwnd, msg, wp, lp);
     // Native sends may destroy/retheme/re-enter the window. Never retain a
     // borrowed palette across them; resolve the current subclass afterwards.
@@ -317,6 +519,8 @@ unsafe extern "system" fn subclass(
             | WM_SIZE
             | WM_SHOWWINDOW
             | WM_STYLECHANGED
+            | WM_ENABLE
+            | WM_NCACTIVATE
             | WM_THEMECHANGED
             | WM_DPICHANGED
             | WM_DPICHANGED_AFTERPARENT
@@ -345,10 +549,83 @@ unsafe extern "system" fn subclass(
 
 #[cfg(test)]
 mod tests {
-    use windows::Win32::UI::Controls::SetScrollInfo;
     use windows::core::{PCWSTR, w};
 
     use super::*;
+
+    #[test]
+    fn native_scroll_extent_changes_keep_native_redraw() {
+        let original = SCROLLINFO {
+            nMin: 2,
+            nMax: 1000,
+            nPage: 20,
+            ..Default::default()
+        };
+        let mut request = SCROLLINFO {
+            fMask: SIF_POS,
+            nPos: 35,
+            ..Default::default()
+        };
+        assert!(unchanged_extent(&request, &original));
+        request.fMask = SIF_ALL;
+        assert!(!unchanged_extent(&request, &original));
+        request.nMin = original.nMin;
+        request.nMax = original.nMax;
+        request.nPage = original.nPage;
+        assert!(unchanged_extent(&request, &original));
+        request.nPage += 1;
+        assert!(!unchanged_extent(&request, &original));
+        request.nPage -= 1;
+        request.nMax -= 1;
+        assert!(!unchanged_extent(&request, &original));
+        request.nMax += 1;
+        request.fMask = SIF_ALL | SIF_DISABLENOSCROLL;
+        assert!(!unchanged_extent(&request, &original));
+    }
+
+    #[test]
+    fn native_frame_keeps_unpainted_lanes_and_preserves_original_region() {
+        unsafe {
+            let hwnd = CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                w!("STATIC"),
+                PCWSTR::null(),
+                WS_OVERLAPPEDWINDOW,
+                40,
+                80,
+                320,
+                240,
+                None,
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+            let mut bounds = RECT::default();
+            GetWindowRect(hwnd, &mut bounds).unwrap();
+            let lane = RECT {
+                left: bounds.right - 17,
+                top: bounds.top + 20,
+                right: bounds.right,
+                bottom: bounds.bottom - 17,
+            };
+            let original = CreateRectRgnIndirect(&bounds);
+            assert!(!original.is_invalid());
+            let wp = WPARAM(original.0 as usize);
+            assert!(native_frame_region(hwnd, wp, [None, None]).is_none());
+            for wp in [wp, WPARAM(1)] {
+                let rest = native_frame_region(hwnd, wp, [Some(lane), None]).unwrap();
+                assert!(!PtInRegion(rest, lane.left + 1, lane.top + 1).as_bool());
+                // The other lane, caption and original region are untouched.
+                assert!(PtInRegion(rest, bounds.left + 1, bounds.bottom - 1).as_bool());
+                assert!(PtInRegion(rest, bounds.left + 1, bounds.top + 1).as_bool());
+                assert!(PtInRegion(original, lane.left + 1, lane.top + 1).as_bool());
+                let _ = DeleteObject(rest.into());
+            }
+            let _ = DeleteObject(original.into());
+            DestroyWindow(hwnd).unwrap();
+        }
+    }
 
     #[test]
     fn theme_updates_reuse_subclass_and_do_not_touch_native_scroll_range() {
@@ -394,8 +671,18 @@ mod tests {
             let dark = Theme::dark();
             apply(hwnd, &dark, dark.surface, false);
             assert_eq!(state(hwnd), Some(attached));
-            assert_eq!(*attached, Palette::new(&dark, dark.surface, false));
+            assert!(!owns_frame(hwnd));
+            assert_eq!(*attached, Palette::new(&dark, dark.surface, false, false));
             assert_eq!(read(), initial);
+            let move_to = SCROLLINFO {
+                cbSize: size_of::<SCROLLINFO>() as u32,
+                fMask: SIF_POS,
+                nPos: 1456,
+                ..Default::default()
+            };
+            assert_eq!(set_scroll_info(hwnd, SB_VERT, &move_to), 1456);
+            assert_eq!(read(), (initial.0, initial.1, initial.2, 1456));
+            SetScrollInfo(hwnd, SB_VERT, &si, false);
             let contrast = theme::effective_theme(&light, true, |_| 0);
             apply(hwnd, &contrast, contrast.surface, false);
             assert!(state(hwnd).is_none());
