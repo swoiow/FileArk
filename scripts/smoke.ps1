@@ -2968,6 +2968,39 @@ function Get-Rect($list, $msg, $w, $a0) {
 
 function Gstate($list) { "g0=" + [int][W]::SendMessage($list, 0x8061, [IntPtr]0, [IntPtr]::Zero) + " g1=" + [int][W]::SendMessage($list, 0x8061, [IntPtr]1, [IntPtr]::Zero) }
 function Click-At($list, $v) { $at = [IntPtr]$v; $null = [W]::PostMessage($list, 0x201, [IntPtr]1, $at); $null = [W]::PostMessage($list, 0x202, [IntPtr]0, $at); Start-Sleep -Milliseconds 300 }
+Run-Check 'tile-padding' {
+  # This PC: an actual native cell with an app-owned checkbox. Selecting
+  # and clearing the projected slot must not shift the allocated tile.
+  $script:fake = Join-Path $env:TEMP "filebox-smoke-appdata-$PID"
+  New-Profile $script:fake
+  Add-Content (Join-Path $script:fake 'filebox\settings.ini') -Value "[profile default]`r`nitem_checkboxes=true`r`n"
+  $appdata = $env:APPDATA
+  try {
+    $env:APPDATA = $script:fake
+    if (-not (Launch 'shell:MyComputerFolder')) { return @('FAIL', 'no main window') }
+    $env:APPDATA = $appdata
+    if (-not (Wait-Until { (Get-Count $script:main) -gt 0 } 5000)) { return @('FAIL', 'no drive rows') }
+    $list = Get-List $script:main
+    $dpi = [W]::GetDpiForWindow($list)
+    $px = { param($v) [int][Math]::Floor(($v * $dpi + 48) / 96) }
+    [W]::SetItemState($list, -1, 0, 2)
+    $r = Get-Rect $list 0x100E 0 0
+    $info = $null; $ok = [P]::Call($list, 0x10A3, 0, @(40,7,0,0,0,0,0,0,0,0), [ref]$info)
+    if ($r.ok -eq 0 -or $ok -eq 0) { return @('FAIL', 'no native tile geometry') }
+    $x = $r.L + (& $px 2) + (& $px 8) + [int][Math]::Floor((& $px 16) / 2)
+    $y = [int][Math]::Floor(($r.T + $r.B) / 2)
+    $hit = ($y -shl 16) -bor $x
+    $selected = { ([int][W]::SendMessage($list, 0x102C, [IntPtr]0, [IntPtr]2) -band 2) -ne 0 }
+    Click-At $list $hit
+    $on = & $selected
+    $after = Get-Rect $list 0x100E 0 0
+    Click-At $list $hit
+    $off = -not (& $selected)
+    $same = ($r.L -eq $after.L -and $r.R -eq $after.R -and $r.T -eq $after.T -and $r.B -eq $after.B)
+    $d = "native size=$($info[3])x$($info[4]); fixed=$($info[2] -band 3); checked=$on; unchecked=$off; same bounds=$same"
+    if (($info[2] -band 3) -eq 3 -and $info[4] -gt 0 -and $on -and $off -and $same) { @('PASS', $d) } else { @('FAIL', $d) }
+  } finally { $env:APPDATA = $appdata; Remove-Fresh }
+}
 # Picks the first entry of the open popup ($script:menu) that matches $pattern, by the keys a user would press.
 function Menu-Pick($pattern) {
   $e = @([W]::MenuEntries($script:menu) | ForEach-Object { $_ -replace '^\*', '' })
@@ -2984,7 +3017,7 @@ function Menu-Pick($pattern) {
 Run-Check 'look-text-size' {
   # At 225 % text size (forced with FILEBOX_TEXT_SCALE): This PC in a 900x620 window opens at the top of its drive
   # tile, a group header is as tall as its text and its chevron grew with it, a tile in a narrow window is no
-  # wider than the list, and the View menu's check mark stays the system's own (restyle F17: no app-only enlargement).
+  # wider than the list, and the View menu's check mark keeps its raw-DPI geometry (no text-scale enlargement).
   # The chevron and the mark are measured at 100 % too.
   if (-not ('FileboxSmoke.Move' -as [type])) { Add-Type -Namespace FileboxSmoke -Name Move -MemberDefinition '[DllImport("user32.dll")] public static extern bool MoveWindow(IntPtr h, int x, int y, int w, int hh, bool repaint);' }
   if (-not ('FileboxSmoke.MenuRect' -as [type])) { Add-Type -Namespace FileboxSmoke -Name MenuRect -MemberDefinition '[DllImport("user32.dll")] public static extern bool GetMenuItemRect(IntPtr h, IntPtr m, uint i, int[] r);' }
@@ -3055,6 +3088,46 @@ Run-Check 'look-text-size' {
   } finally { Remove-Item $dir -Recurse -Force -ErrorAction SilentlyContinue }
 }
 
+Run-Check 'owned-menu-spacing' {
+  # Native popup interaction, Filebox-owned row geometry. Measure the real opened menu, not a bitmap guess.
+  if (-not ('FileboxSmoke.MenuProbe' -as [type])) {
+    Add-Type -Namespace FileboxSmoke -Name MenuProbe -MemberDefinition @'
+[DllImport("user32.dll")] public static extern uint GetMenuState(IntPtr m, uint i, uint flags);
+[DllImport("user32.dll")] public static extern bool GetMenuItemRect(IntPtr h, IntPtr m, uint i, int[] r);
+[DllImport("user32.dll")] public static extern int GetMenuItemCount(IntPtr m);
+[DllImport("user32.dll")] public static extern bool SystemParametersInfoW(uint action, uint param, out int value, uint flags);
+'@
+  }
+  $reader = 0
+  if ([System.Windows.Forms.SystemInformation]::HighContrast -or ([FileboxSmoke.MenuProbe]::SystemParametersInfoW(70, 0, [ref]$reader, 0) -and $reader -ne 0)) {
+    return @('SKIP', 'system high contrast or screen reader requires native menu metrics')
+  }
+  try {
+    if (-not (Launch-Fresh 'C:\Windows')) { return @('FAIL','no main window') }
+    $null = Wait-Until { (Get-Count $script:main) -gt 0 } 5000
+    $null = Send-Command 48
+    if ((Wait-Menu 3000) -eq [IntPtr]::Zero) { return @('FAIL','no View menu') }
+    $hm = [W]::SendMessage($script:menu, 0x1E1, [IntPtr]::Zero, [IntPtr]::Zero)
+    $dpi = [W]::GetDpiForWindow($script:menu)
+    $minRow = [int][Math]::Ceiling(32*$dpi/96)
+    $minGap = [int][Math]::Ceiling(8*$dpi/96)
+    $row = -1; $gap = -1; $owner = $false; $count = [FileboxSmoke.MenuProbe]::GetMenuItemCount($hm)
+    for ($i = 0; $i -lt $count; $i++) {
+      $state = [FileboxSmoke.MenuProbe]::GetMenuState($hm,[uint32]$i,0x400)
+      $rect = [int[]]::new(4)
+      if (-not [FileboxSmoke.MenuProbe]::GetMenuItemRect([IntPtr]::Zero,$hm,[uint32]$i,$rect)) { continue }
+      if ($state -band 0x800) { if ($gap -lt 0) { $gap = $rect[3]-$rect[1] } }
+      elseif ($row -lt 0) { $row = $rect[3]-$rect[1]; $owner = ($state -band 0x100) -ne 0 }
+    }
+    $names = @([W]::MenuEntries($script:menu) | ForEach-Object { $_.TrimStart('*') })
+    $picked = Menu-Pick 'Details'
+    if (-not $picked) { Close-Menu }
+    $closed = Wait-Until { [W]::VisibleOfProcess([uint32]$script:cur.Id, '#32768') -eq [IntPtr]::Zero } 3000
+    $d = "owned=$owner, action row=$row (min $minRow), separator=$gap (min $minGap), names present=$($names -contains 'Details'), command via keyboard=$picked, dismissed=$closed"
+    if ($owner -and $row -ge $minRow -and $gap -ge $minGap -and ($names -contains 'Details') -and $picked -and $closed) { @('PASS',$d) } else { @('FAIL',$d) }
+  } finally { Close-Menu; Remove-Fresh }
+}
+
 Run-Check 'text-size-live' {
   # A Windows text size change with a grouped folder open (FILEBOX_TEXT_SCALE read from a file, then WM_SETTINGCHANGE
   # as Windows sends it): the group header grows to 225 % and shrinks back, and at 225 % the sidebar is wide enough for
@@ -3111,7 +3184,12 @@ public static int Widest(uint dpi, string[] texts) {
     $out.text225 = [FileboxSmoke.TextLive]::Widest([uint32][Math]::Floor(($dpi * 225 + 50) / 100), @('Downloads', 'Documents'))
     $out.min100 = & $s ([Math]::Ceiling(11 * $f100)); $out.max100 = & $s ([Math]::Ceiling(20 * $f100))
     $d = ($out.GetEnumerator() | ForEach-Object { "$($_.Key)=$($_.Value)" }) -join ' '
-    $ok = $out.header225 * 2 -ge $out.row225 -and $out.header225 -gt $out.header100 -and $out.header100b -eq $out.header100 -and $out.row100b -eq $out.row100 -and $out.side100 -ge $out.min100 -and $out.side100 -le $out.max100 -and $out.side225 -ge $out.side100 -and $out.side100b -eq $out.side100 -and $out.text225 -le $out.room225
+    # Filebox group band includes measured content plus 12/6 DIP insets;
+    # even a 12 DIP chevron sets a lower bound. Test the real control, not
+    # the requested image-list height, so a native layout refusal is visible.
+    $groupMin100 = (& $s 12) + (& $s 12) + (& $s 6)
+    $d += " groupMin100=$groupMin100"
+    $ok = $out.header100 -ge $groupMin100 -and $out.header225 * 2 -ge $out.row225 -and $out.header225 -gt $out.header100 -and $out.header100b -eq $out.header100 -and $out.row100b -eq $out.row100 -and $out.side100 -ge $out.min100 -and $out.side100 -le $out.max100 -and $out.side225 -ge $out.side100 -and $out.side100b -eq $out.side100 -and $out.text225 -le $out.room225
     if ($ok) { @('PASS', $d) } else { @('FAIL', $d) }
   } finally { Remove-Fresh; Remove-Item $dir, $file -Recurse -Force -ErrorAction SilentlyContinue }
 }

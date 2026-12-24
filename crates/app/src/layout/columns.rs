@@ -273,12 +273,9 @@ pub(crate) fn grid(
     }
 }
 
-/// Native Tile renderer label and selection geometry in logical DIP. The
-/// control still owns the actual row height and hit rectangle.
-pub(crate) const TILE_LABEL_X: i32 = 8;
-pub(crate) const TILE_LABEL_Y: i32 = 4;
+/// Reserve the native inter-column gutter when solving the tile width.
+/// This is not a visual inset or content padding.
 pub(crate) const TILE_GAP_X: i32 = 8;
-pub(crate) const TILE_GAP_Y: i32 = 4;
 
 /// A native tile width family with a bounded preferred width, independent of
 /// the longest item. Content uses the available width as one row.

@@ -1288,6 +1288,19 @@ pub(crate) unsafe fn popup_aligned(
     above: bool,
 ) -> usize {
     let owner = (*app).hwnd;
+    if (*app).active_menu.is_none()
+        && let Some(picked) = crate::owned_menu::show_text(
+            owner,
+            POINT { x, y },
+            owned_menu_density(app),
+            &(*app).theme,
+            entries,
+            checked,
+            |menu| track_aligned(menu, owner, x, y, above),
+        )
+    {
+        return picked;
+    }
     let dpi = theme::point_dpi(POINT { x, y }, owner);
     let geometry = owned_menu_geometry(app, dpi);
     let mut bitmaps = Vec::new();
@@ -1458,11 +1471,19 @@ unsafe fn menu_geometry(
     crate::layout::menu_bitmap_geometry(dpi, line, policy)
 }
 
-unsafe fn owned_menu_geometry(app: *mut App, dpi: u32) -> crate::layout::MenuBitmapGeometry {
-    use crate::layout::{Density, MenuMetricPolicy};
+unsafe fn owned_menu_density(app: *mut App) -> crate::layout::Density {
     // Use the profile density, not a transient automatic file-view preset.
-    let density = Density::resolve(&(*app).profile.density, (*app).profile.compact_view);
-    menu_geometry(dpi, MenuMetricPolicy::AppOwned(density))
+    crate::layout::Density::resolve(&(*app).profile.density, (*app).profile.compact_view)
+}
+
+unsafe fn owned_menu_geometry(app: *mut App, dpi: u32) -> crate::layout::MenuBitmapGeometry {
+    use crate::layout::MenuMetricPolicy;
+    let policy = if crate::owned_menu::native_required() || (*app).active_menu.is_some() {
+        MenuMetricPolicy::NativeShell
+    } else {
+        MenuMetricPolicy::AppOwned(owned_menu_density(app))
+    };
+    menu_geometry(dpi, policy)
 }
 
 /// A popup menu of `entries`, every non-zero id offset by `menu::OWN_FIRST` so the shell's own ids (below it)
@@ -1657,8 +1678,20 @@ pub(crate) unsafe fn pick_entries(
     x: i32,
     y: i32,
 ) -> Option<usize> {
-    let mut bitmaps = Vec::new();
     let owner = (*app).hwnd;
+    if (*app).active_menu.is_none()
+        && let Some(picked) = crate::owned_menu::show_entries(
+            owner,
+            POINT { x, y },
+            owned_menu_density(app),
+            &(*app).theme,
+            entries,
+            |menu| track(menu, owner, x, y),
+        )
+    {
+        return picked.checked_sub(fm_core::menu::OWN_FIRST as usize);
+    }
+    let mut bitmaps = Vec::new();
     let dpi = theme::point_dpi(POINT { x, y }, owner);
     let geometry = owned_menu_geometry(app, dpi);
     let menu = build_menu_with_geometry(

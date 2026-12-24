@@ -8,20 +8,26 @@
 //! Inputs are measured by the caller (font em and line bound, nav label width, column
 //! content widths from bounded sampling); this module only does arithmetic.
 
+mod color_footer;
 mod columns;
 mod density;
 mod dpi;
+mod menu;
 mod regions;
 mod scrollbar;
 mod spacing;
+mod tile;
 mod window;
 
+pub(crate) use color_footer::*;
 pub(crate) use columns::*;
 pub(crate) use density::*;
 pub(crate) use dpi::*;
+pub(crate) use menu::*;
 pub(crate) use regions::*;
 pub(crate) use scrollbar::*;
 pub(crate) use spacing::*;
+pub(crate) use tile::*;
 pub(crate) use window::*;
 
 #[cfg(test)]

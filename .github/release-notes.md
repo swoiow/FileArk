@@ -4,7 +4,7 @@ Filebox is a native Windows file manager forked from [CodingDiego/rexplorer](htt
 
 ### What changed in 1.7.1
 
-- Refined status and command bar layout, density, context-menu metrics and scrollbar painting. See `UI-1.7.1.md` for implementation and verification details.
+- Refined status and command bar layout, density, context-menu metrics and scrollbar painting. See `UI-POLICY.md` for the single UI design contract.
 
 ### Filebox baseline
 

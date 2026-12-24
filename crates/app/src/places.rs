@@ -314,12 +314,8 @@ pub(crate) unsafe fn has_bar(app: *mut App, p: &crate::dual::PaneRef, i: usize) 
 /// A flat storage gauge in the tile's middle label line. Used fill never
 /// exceeds the measured ratio; in contrast themes retain an outlined track.
 pub(crate) unsafe fn draw_bar(app: *mut App, p: &crate::dual::PaneRef, cd: &NMLVCUSTOMDRAW) {
-    use windows::Win32::Graphics::Gdi::{CreateSolidBrush, DeleteObject, FillRect};
     let i = cd.nmcd.dwItemSpec;
-    let Some(s) = row_space(app, p, i).filter(|s| s.total > 0) else {
-        return;
-    };
-    let (list, t) = (p.list, &(*app).theme);
+    let list = p.list;
     let mut label = RECT {
         left: LVIR_LABEL as i32,
         ..Default::default()
@@ -337,20 +333,12 @@ pub(crate) unsafe fn draw_bar(app: *mut App, p: &crate::dual::PaneRef, cd: &NMLV
     let dpi = GetDpiForWindow(list) as i32;
     let px = |dip: i32| ((dip * dpi + 48) / 96).max(1);
     let line = (label.bottom - label.top) / 3;
-    let h = px(7).min(line.saturating_sub(2));
-    if h <= 0 {
-        return;
-    }
-    let top = label.top + line + (line - h) / 2;
-    let track = RECT {
-        left: label.left,
-        top,
+    let line = RECT {
+        top: label.top + line,
+        bottom: label.top + 2 * line,
         right: label.right - px(4),
-        bottom: top + h,
+        ..label
     };
-    if track.right <= track.left {
-        return;
-    }
     let selected = SendMessageW(
         list,
         windows::Win32::UI::Controls::LVM_GETITEMSTATE,
@@ -360,7 +348,37 @@ pub(crate) unsafe fn draw_bar(app: *mut App, p: &crate::dual::PaneRef, cd: &NMLV
         )),
     )
     .0 != 0;
-    let dc = cd.nmcd.hdc;
+    draw_bar_in_line(app, p, i, cd.nmcd.hdc, line, selected);
+}
+
+/// Paint the existing capacity model inside its resolved label line.
+/// Native fallback and Filebox-owned tiles share the ratio/color rules.
+pub(crate) unsafe fn draw_bar_in_line(
+    app: *mut App,
+    p: &crate::dual::PaneRef,
+    i: usize,
+    dc: windows::Win32::Graphics::Gdi::HDC,
+    line: RECT,
+    selected: bool,
+) {
+    use windows::Win32::Graphics::Gdi::{CreateSolidBrush, DeleteObject, FillRect};
+    let Some(s) = row_space(app, p, i).filter(|s| s.total > 0) else {
+        return;
+    };
+    let t = &(*app).theme;
+    let dpi = GetDpiForWindow(p.list) as i32;
+    let px = |dip: i32| ((dip * dpi + 48) / 96).max(1);
+    let line_height = line.bottom - line.top;
+    let h = px(7).min(line_height.saturating_sub(2));
+    if h <= 0 || line.right <= line.left {
+        return;
+    }
+    let top = line.top + (line_height - h) / 2;
+    let track = RECT {
+        top,
+        bottom: top + h,
+        ..line
+    };
     let solid = |r: &RECT, color: u32| {
         if r.right <= r.left || r.bottom <= r.top {
             return;

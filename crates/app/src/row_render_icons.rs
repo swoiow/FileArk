@@ -159,16 +159,69 @@ unsafe fn checkbox_rect(
     (valid(r) && r.right - r.left >= w / 2 && r.bottom - r.top >= h / 2).then_some(r)
 }
 
-/// Native label area split into its actual number of lines. The final
-/// line gets any remainder, preserving the same geometry at fractional DPI.
-fn tile_line(label: RECT, line: usize, count: usize) -> RECT {
-    let h = label.bottom - label.top;
-    let count = count.max(1) as i32;
-    RECT {
-        top: label.top + h * line as i32 / count,
-        bottom: label.top + h * (line as i32 + 1) / count,
-        ..label
+fn layout_rect(r: RECT) -> crate::layout::Rect {
+    crate::layout::Rect::from_edges(r.left, r.top, r.right, r.bottom)
+}
+
+unsafe fn tile_plan(
+    list: HWND,
+    row: usize,
+    metrics: crate::layout::TileMetrics,
+) -> Option<(RECT, crate::layout::TilePlan)> {
+    let bounds = item_rect(list, row, LVIR_BOUNDS)?;
+    let plan = metrics.solve(layout_rect(bounds))?;
+    Some((bounds, plan))
+}
+
+/// Same solved checkbox rectangle used by the painter. Probe the native
+/// item at the pointer and, if necessary, just inside its icon; never scan
+/// the listing or use an estimated checkbox location for a hit.
+pub(super) unsafe fn tile_checkbox_at(
+    list: HWND,
+    metrics: crate::layout::TileMetrics,
+    point: POINT,
+    hit: &LVHITTESTINFO,
+) -> Option<usize> {
+    let normal = HIMAGELIST(
+        SendMessageW(
+            list,
+            LVM_GETIMAGELIST,
+            Some(WPARAM(LVSIL_NORMAL as usize)),
+            None,
+        )
+        .0,
+    );
+    if normal.is_invalid() {
+        return (hit.iItem >= 0 && hit.flags.0 & LVHT_ONITEMSTATEICON.0 != 0)
+            .then_some(hit.iItem as usize);
     }
+    let contains = |plan: crate::layout::TilePlan| {
+        plan.checkbox.is_some_and(|r| {
+            (r.x..r.right()).contains(&point.x) && (r.y..r.bottom()).contains(&point.y)
+        })
+    };
+    if let Ok(row) = usize::try_from(hit.iItem) {
+        match tile_plan(list, row, metrics) {
+            Some((_, plan)) if contains(plan) => return Some(row),
+            None if hit.flags.0 & LVHT_ONITEMSTATEICON.0 != 0 => return Some(row),
+            _ => {}
+        }
+    }
+    let mut inset = LVHITTESTINFO {
+        pt: POINT {
+            x: point.x + metrics.check.0 + metrics.icon.0 / 2,
+            y: point.y,
+        },
+        ..Default::default()
+    };
+    SendMessageW(
+        list,
+        LVM_HITTEST,
+        None,
+        Some(LPARAM(&mut inset as *mut _ as isize)),
+    );
+    let row = usize::try_from(inset.iItem).ok()?;
+    tile_plan(list, row, metrics).filter(|&(_, plan)| contains(plan)).map(|_| row)
 }
 
 /// Returning false is only allowed before any pixel is written. The
@@ -181,41 +234,42 @@ pub(super) unsafe fn draw(
 ) -> bool {
     use views::View;
     let view = p.views.view;
+    let tiles = matches!(view, View::Tiles | View::Content);
     if view == View::Details {
         return false;
     }
     let row = visual.row;
     let list = p.list;
     let dc = cd.nmcd.hdc;
-    let Some(bounds) = item_rect(list, row, LVIR_BOUNDS) else {
-        return false;
-    };
-    let Some(native_icon) = item_rect(list, row, LVIR_ICON) else {
-        return false;
-    };
-    let Some(native_label) = item_rect(list, row, LVIR_LABEL) else {
-        return false;
-    };
-    // Preserve the original origins; clipping a partially visible item
-    // must not shift its text or scale the image down to the visible part.
-    let label = native_label;
-    let icon = native_icon;
-    if !valid(intersect(icon, bounds)) || !valid(intersect(label, bounds)) || !valid(visual.rect) {
+    // The native grid and horizontal views retain their actual image
+    // and label anchors. Tiles solve their content from the cell itself.
+    if !valid(visual.rect) {
         return false;
     }
-    let checks = ui::file_check_slot(list) > 0;
-    // The native image list retains the same measured checkbox slot even
-    // when blank. LVIR_ICON is the icon slot after that reservation:
-    // never move its origin based on checkbox visibility. Probe the actual
-    // state hit region only when a glyph or non-surface fill must cover it,
-    // not for every newly owner-drawn ordinary icon.
+    let (bounds, icon, label) = if tiles {
+        (RECT::default(), RECT::default(), RECT::default())
+    } else {
+        let Some(bounds) = item_rect(list, row, LVIR_BOUNDS) else {
+            return false;
+        };
+        let Some(icon) = item_rect(list, row, LVIR_ICON) else {
+            return false;
+        };
+        let Some(label) = item_rect(list, row, LVIR_LABEL) else {
+            return false;
+        };
+        if !valid(intersect(icon, bounds)) || !valid(intersect(label, bounds)) {
+            return false;
+        }
+        (bounds, icon, label)
+    };
     let cover = visual.checked
         || visual.hot
         || visual.selected
         || visual.focus
         || visual.ring
         || visual.fill != (*app).theme.surface;
-    let check = if checks && cover {
+    let check = if !tiles && cover && ui::file_check_slot(list) > 0 {
         let r = checkbox_rect(list, row, bounds, icon, visual.dpi);
         if visual.checked && r.is_none() {
             return false;
@@ -239,7 +293,6 @@ pub(super) unsafe fn draw(
     }) else {
         return false;
     };
-    let tiles = matches!(view, View::Tiles | View::Content);
     let cols = if tiles {
         views::tile_columns(view, src.column_count())
     } else {
@@ -293,28 +346,60 @@ pub(super) unsafe fn draw(
     {
         return false;
     }
+    // Tile/Content rows use the same measured plan in every state. The
+    // native rectangle remains the hit allocation; no state-dependent
+    // expansion into adjacent cells is permitted.
+    let (bounds, icon, label, check, plan) = if tiles {
+        let metrics = views::tile_metrics(list, view, count);
+        if metrics.icon != (prepared.width, prepared.height) {
+            return false;
+        }
+        let Some((bounds, plan)) = tile_plan(list, row, metrics) else {
+            return false;
+        };
+        (
+            bounds,
+            ui::native_rect(plan.icon),
+            ui::native_rect(plan.label),
+            plan.checkbox.map(ui::native_rect),
+            Some(plan),
+        )
+    } else {
+        (bounds, icon, label, check, None)
+    };
+    let mut visual = *visual;
+    if let Some(plan) = plan {
+        let mut client = RECT::default();
+        let _ = GetClientRect(list, &mut client);
+        visual.rect = intersect(ui::native_rect(plan.background), client);
+        if !valid(visual.rect) {
+            return false;
+        }
+    } else if let Some(slot) = check {
+        // Grid/horizontal native state slots can protrude from the
+        // native bounds; Tiles never use this state-dependent extension.
+        let (pad, _) = crate::layout::row_highlight_inset(visual.dpi.max(0) as u32);
+        visual.rect = cover_checkbox(visual.rect, slot, pad);
+    }
     let saved = SaveDC(dc);
     if saved == 0 {
         return false;
     }
-    // The native item rect can exclude the checkbox strip (tiles past the
-    // first column park it in the inter-tile gap), so the fill rect unions
-    // the strip in; otherwise the checkbox sits on bare surface beside its
-    // own selection. Details needs no union: its fill starts at the client
-    // edge. Pad by the Details highlight inset so the glyph is not flush
-    // with the fill edge.
-    let (pad, _) = crate::layout::row_highlight_inset(visual.dpi.max(0) as u32);
-    let mut visual = *visual;
-    if let Some(slot) = check {
-        visual.rect = cover_checkbox(visual.rect, slot, pad);
-    }
     // Preserve the caller's paint clip and keep all file content inside
     // the actual item plus its checkbox strip. Do not clip to the smaller
     // rounded highlight fill.
-    let clip = union(bounds, visual.rect);
+    let clip = if tiles {
+        bounds
+    } else {
+        union(bounds, visual.rect)
+    };
     let _ = IntersectClipRect(dc, clip.left, clip.top, clip.right, clip.bottom);
     let theme = &(*app).theme;
     paint_row_background(dc, theme, &visual);
+    if let Some(plan) = plan {
+        let r = ui::native_rect(plan.content);
+        let _ = IntersectClipRect(dc, r.left, r.top, r.right, r.bottom);
+    }
     draw_row_icon(dc, &prepared, icon, visual.dim);
     draw_color_badge(dc, &prepared, icon, &visual, theme);
     if let Some(slot) = check {
@@ -329,11 +414,7 @@ pub(super) unsafe fn draw(
     }
     SetBkMode(dc, TRANSPARENT);
     SetTextColor(dc, COLORREF(row_ink(theme, &visual, 0)));
-    let mut name_rect = if tiles {
-        tile_line(label, 0, count)
-    } else {
-        label
-    };
+    let mut name_rect = plan.map_or(label, |p| ui::native_rect(p.line(0)));
     // Small/List names are horizontal rows. Grid/Tiles have their own
     // native label topology; do not confuse their gaps with row spacing.
     if view.horizontal_name() {
@@ -362,25 +443,21 @@ pub(super) unsafe fn draw(
     if font != 0 {
         SelectObject(dc, HFONT(font as *mut c_void).into());
     }
-    for (i, (sub, text, bar)) in lines.iter().enumerate() {
-        if *bar {
-            continue;
+    if let Some(plan) = plan {
+        for (i, (sub, text, bar)) in lines.iter().enumerate() {
+            let mut r = ui::native_rect(plan.line(i + 1));
+            if *bar {
+                crate::places::draw_bar_in_line(app, p, row, dc, r, visual.checked);
+            } else if valid(r) {
+                SetTextColor(dc, COLORREF(row_ink(theme, &visual, *sub)));
+                theme::draw_text(
+                    dc,
+                    text,
+                    &mut r,
+                    DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX,
+                );
+            }
         }
-        let mut r = tile_line(label, i + 1, count);
-        if valid(r) {
-            SetTextColor(dc, COLORREF(row_ink(theme, &visual, *sub)));
-            theme::draw_text(
-                dc,
-                text,
-                &mut r,
-                DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX,
-            );
-        }
-    }
-    // Reuse the actual drive capacity painter rather than inventing
-    // another ratio or color policy.
-    if lines.iter().any(|(_, _, bar)| *bar) {
-        crate::places::draw_bar(app, p, cd);
     }
     let _ = RestoreDC(dc, saved);
     true
@@ -389,25 +466,6 @@ pub(super) unsafe fn draw(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn tile_lines_preserve_remainder_and_bounds() {
-        let label = RECT {
-            left: 12,
-            top: 5,
-            right: 130,
-            bottom: 72,
-        };
-        let lines: Vec<_> = (0..4).map(|i| tile_line(label, i, 4)).collect();
-        assert_eq!(lines[0].top, label.top);
-        assert_eq!(lines[3].bottom, label.bottom);
-        assert!(
-            lines
-                .iter()
-                .all(|r| valid(*r) && r.left == label.left && r.right == label.right)
-        );
-        assert!(lines.windows(2).all(|r| r[0].bottom == r[1].top));
-    }
 
     #[test]
     fn fill_covers_the_checkbox_strip() {

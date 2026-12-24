@@ -42,16 +42,12 @@ pub(crate) fn row_highlight_inset(dpi: u32) -> (i32, i32) {
     (scale(ROW_HIGHLIGHT_X_DIP), scale(ROW_HIGHLIGHT_Y_DIP))
 }
 
-/// Visual row backgrounds share one inset/clipping operation. The native
-/// bounds themselves remain the authority for hit-testing and selection.
-/// Tiles use half their grid gap, not the rectangular file-row inset.
+/// Visual row backgrounds share one inset/clipping operation. Native
+/// bounds remain the authority for hit-testing and selection.
 pub(crate) fn row_highlight_rect(bounds: Rect, clip: Rect, dpi: u32, tile: bool) -> Rect {
     let (x, y) = if tile {
-        let d = dpi.max(1) as i64;
-        (
-            ((i64::from(TILE_GAP_X) * d + 96) / 192) as i32,
-            ((i64::from(TILE_GAP_Y) * d + 96) / 192) as i32,
-        )
+        let inset = TileMetrics::outer(dpi);
+        (inset, inset)
     } else {
         row_highlight_inset(dpi)
     };
@@ -61,6 +57,67 @@ pub(crate) fn row_highlight_rect(bounds: Rect, clip: Rect, dpi: u32, tile: bool)
         (bounds.right() - x).clamp(clip.x, clip.right()),
         (bounds.bottom() - y).clamp(clip.y, clip.bottom()),
     )
+}
+
+/// File-group heading spacing is independent of file-row and menu density.
+/// All values below are physical pixels projected from the semantic DIP tokens.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct GroupHeaderSpacing {
+    before: i32,
+    after: i32,
+    rule_gap: i32,
+    trailing: i32,
+}
+
+impl GroupHeaderSpacing {
+    pub(crate) fn new(dpi: u32) -> Self {
+        let scale = DpiScale::new(dpi, 100);
+        Self {
+            before: scale.geometry_round(12),
+            after: scale.geometry_round(6),
+            rule_gap: scale.geometry_round(8),
+            trailing: scale.geometry_round(12),
+        }
+    }
+
+    pub(crate) fn band_height(self, measured_line: i32, chevron: i32) -> i32 {
+        measured_line.max(chevron).max(1) + self.before + self.after
+    }
+
+    /// Preserve real text and chevron height before whitespace. The native
+    /// header rectangle is the clip/hit authority, so never grow it in paint.
+    pub(crate) fn content(self, band: Rect, measured_height: i32) -> Rect {
+        let available = (band.h - measured_height.max(1)).max(0);
+        let total = self.before + self.after;
+        let before = if available >= total {
+            self.before
+        } else if total > 0 {
+            (available * self.before) / total
+        } else {
+            0
+        };
+        let after = self.after.min(available - before);
+        Rect::from_edges(band.x, band.y + before, band.right(), band.bottom() - after)
+    }
+
+    /// The text consumes the entire usable width; draw the inline rule only
+    /// when the untruncated measured label and its gap fit. One physical pixel.
+    pub(crate) fn label_and_rule(
+        self,
+        content: Rect,
+        text_start: i32,
+        measured_width: Option<i32>,
+    ) -> (Rect, Option<Rect>) {
+        let start = text_start.clamp(content.x, content.right());
+        let end = (content.right() - self.trailing).max(start);
+        let label = Rect::from_edges(start, content.y, end, content.bottom());
+        let rule = measured_width.filter(|&w| w > 0 && w <= label.w).and_then(|w| {
+            let x = start + w + self.rule_gap;
+            let y = content.y + content.h / 2;
+            (x < end && content.h > 0).then(|| Rect::from_edges(x, y, end, y + 1))
+        });
+        (label, rule)
+    }
 }
 
 /// The Spacing Resolver's output: every margin, padding, gap and row metric, derived
@@ -208,22 +265,11 @@ pub(crate) fn menu_bitmap_geometry(
     let scale = DpiScale::new(scale.raw().clamp(48, 768), 100);
     let (icon, height) = match policy {
         MenuMetricPolicy::AppOwned(density) => {
-            let (minimum, pad) = match density {
-                Density::Compact => (24, 2),
-                // Gallery is a grid role, not a separate menu density.
-                Density::Balanced | Density::Gallery => (28, 4),
-                Density::Roomy => (36, 6),
-            };
-            let icon = scale.geometry_round(16);
-            // Bound the bitmap allocation even for an abnormal native menu font.
-            // USER32 remains responsible for larger label bounds.
+            let tokens = MenuTokens::at(dpi, density);
+            // Native fallback only: the same policy may request a taller
+            // transparent bitmap; USER32 still owns the real item rectangle.
             let line = measured_line_px.clamp(0, scale.geometry_round(64));
-            (
-                icon,
-                scale
-                    .geometry_round(minimum)
-                    .max(icon.max(line) + 2 * scale.geometry_round(pad)),
-            )
+            (tokens.icon, tokens.action_height(line))
         }
         MenuMetricPolicy::NativeShell
         | MenuMetricPolicy::MixedShell

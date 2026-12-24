@@ -832,36 +832,70 @@ pub(crate) unsafe fn set_groups(app: *mut App, on: bool) {
     }
 }
 
-/// comctl32 sizes a group header by a font of its own (21 px measured, whatever the list's font): at a larger text size
-/// the list's text would be cut. A title image as tall as that text makes the band so tall; `draw_group` paints the
-/// header, so the image never shows. At 100 % nothing changes. True when the groups must name the image.
+/// The existing native title-image adapter requests the measured Filebox
+/// heading band without changing LVGROUPMETRICS.Top (a selectable border).
+/// The transparent 1px-wide image is a size carrier, never visible content.
+unsafe fn group_band(list: HWND) -> HIMAGELIST {
+    HIMAGELIST(
+        SendMessageW(
+            list,
+            LVM_GETIMAGELIST,
+            Some(WPARAM(LVSIL_GROUPHEADER as usize)),
+            None,
+        )
+        .0,
+    )
+}
+
+unsafe fn release_group_band(list: HWND) {
+    if !group_band(list).is_invalid() {
+        let old = HIMAGELIST(
+            SendMessageW(
+                list,
+                LVM_SETIMAGELIST,
+                Some(WPARAM(LVSIL_GROUPHEADER as usize)),
+                Some(LPARAM(0)),
+            )
+            .0,
+        );
+        if !old.is_invalid() {
+            let _ = ImageList_Destroy(Some(old));
+        }
+    }
+}
+
 unsafe fn set_group_band(list: HWND) -> bool {
-    use windows::Win32::Graphics::Gdi::{GetDC, GetTextMetricsW, ReleaseDC, TEXTMETRICW};
-    use windows::Win32::UI::Controls::{
-        ILC_COLOR32,
-        ImageList_Create,
-        ImageList_Destroy,
-        LVSIL_GROUPHEADER,
-    };
-    let mut band = HIMAGELIST::default();
-    if theme::text_scale() > 100 {
-        let dc = GetDC(Some(list));
-        let font = SendMessageW(list, WM_GETFONT, None, None).0;
-        let old = SelectObject(
-            dc,
-            windows::Win32::Graphics::Gdi::HGDIOBJ(font as *mut c_void),
-        );
-        let mut tm = TEXTMETRICW::default();
-        let _ = GetTextMetricsW(dc, &mut tm);
-        SelectObject(dc, old);
-        ReleaseDC(Some(list), dc);
-        band = ImageList_Create(
-            1,
-            tm.tmHeight + 8 * GetDpiForWindow(list) as i32 / 96,
-            ILC_COLOR32,
-            0,
-            1,
-        );
+    let dpi = GetDpiForWindow(list);
+    let tdpi = theme::text_dpi(dpi) as i32;
+    let height = crate::layout::GroupHeaderSpacing::new(dpi)
+        .band_height(theme::line(dpi), (12 * tdpi / 96).max(1));
+    let previous = group_band(list);
+    let (mut width, mut old_height) = (0, 0);
+    if !previous.is_invalid()
+        && ImageList_GetIconSize(previous, Some(&mut width), Some(&mut old_height)).as_bool()
+        && width == 1
+        && old_height == height
+        && ImageList_GetImageCount(previous) == 1
+    {
+        return true;
+    }
+    let band = ImageList_Create(1, height, ILC_COLOR32, 1, 1);
+    if band.is_invalid() {
+        release_group_band(list);
+        return false;
+    }
+    // An actual transparent image makes title index 0 valid on every
+    // comctl version. The shared-image-list owner releases it on teardown.
+    let added = views::dib(1, height).is_some_and(|(bitmap, bits)| {
+        *bits.add(3) = 1;
+        let index = ImageList_Add(band, bitmap, None);
+        let _ = DeleteObject(bitmap.into());
+        index == 0
+    });
+    if !added {
+        let _ = ImageList_Destroy(Some(band));
+        release_group_band(list);
+        return false;
     }
     let old = HIMAGELIST(
         SendMessageW(
@@ -872,10 +906,15 @@ unsafe fn set_group_band(list: HWND) -> bool {
         )
         .0,
     );
+    if group_band(list) != band {
+        let _ = ImageList_Destroy(Some(band));
+        release_group_band(list);
+        return false;
+    }
     if !old.is_invalid() && old != band {
         let _ = ImageList_Destroy(Some(old));
     }
-    !band.is_invalid()
+    true
 }
 
 /// After a Windows text size change: the shown groups' header band at the new size, without taking the groups off.
@@ -3748,14 +3787,6 @@ fn owner_draw_result(drawn: bool) -> u32 {
     }
 }
 
-/// Both states of a row or vertical icon grid use the same content projection.
-/// Native ordinary grid painting and custom selected painting do not agree
-/// on the icon origin once a state image slot is attached. Tiles/Content
-/// retain their specialized native ordinary painting.
-fn owns_row_content(view: views::View, interaction: bool) -> bool {
-    view.horizontal_name() || view.is_grid() || interaction
-}
-
 /// The native control retains layout, selection and hit testing; Filebox
 /// projects measured icon and label slots with one painter. Only failed
 /// geometry preflight leaves native painting in charge.
@@ -3824,11 +3855,7 @@ unsafe fn draw_item(app: *mut App, p: &mut dual::PaneRef, cd: &mut NMLVCUSTOMDRA
             let fill = theme::row_fill(t, t.surface, selected, hot, tint);
             let dim = is_cut(app, p.tab, i);
             p.view.dim_row = dim.then_some(i);
-            let native_highlight =
-                cd.nmcd.uItemState.0 & (CDIS_SELECTED.0 | CDIS_HOT.0 | CDIS_FOCUS.0) != 0;
-            let interaction =
-                selected || hot || focus || ring || tint.is_some() || native_highlight;
-            if owns_row_content(p.views.view, interaction || color_label.is_some()) {
+            {
                 // nmcd.rc is the item's rect; asking the list for it here (LVM_GETITEMRECT) stops it drawing the item.
                 let r = cd.nmcd.rc;
                 let mut client = RECT::default();
@@ -3836,9 +3863,8 @@ unsafe fn draw_item(app: *mut App, p: &mut dual::PaneRef, cd: &mut NMLVCUSTOMDRA
                 let dpi = GetDpiForWindow(list) as i32;
                 // A details row spans the visible width, whatever the columns add up to.
                 let details = p.views.view == views::View::Details;
-                // A tile's native hit rect remains unchanged. Inset only
-                // its visual fill to leave an 8 DIP horizontal / 4 DIP
-                // vertical gap between adjacent highlighted tiles.
+                // Tiles later replace this initial visual with the same
+                // measured plan used by their checkbox and label layout.
                 let tiles = matches!(p.views.view, views::View::Tiles | views::View::Content);
                 let (left, right) = if details {
                     // Fill stops at the columns' edge, not the client edge:
@@ -3874,10 +3900,12 @@ unsafe fn draw_item(app: *mut App, p: &mut dual::PaneRef, cd: &mut NMLVCUSTOMDRA
                 } else {
                     row_render_icons::draw(app, p, cd, &visual)
                 };
-                return owner_draw_result(drawn);
+                if drawn || !tiles {
+                    return owner_draw_result(drawn);
+                }
             }
-            // Ordinary Tiles/Content rows retain native content and specialized
-            // postpaint for storage gauges.
+            // Tile geometry failure keeps the native layer and its gauge
+            // postpaint rather than mixing partially drawn content.
             SEL_ROW.set(selected.then_some((list.0 as isize, i)));
             let ink = if dim { t.secondary_text } else { t.text };
             cd.clrText = COLORREF(if selected {
@@ -4104,8 +4132,8 @@ pub(crate) fn fit_path(path: &str, fits: impl Fn(&str) -> bool) -> String {
         .unwrap_or_default()
 }
 
-/// A date group's header band (rcText): its label in the theme's text colour over a thin rule. The system draws
-/// it for a light background whatever the theme.
+/// Group heading: one Filebox-owned text/chevron/rule projection inside
+/// the native header rectangle. Native selection and folding stay unchanged.
 unsafe fn draw_group(app: *mut App, p: &dual::PaneRef, cd: &NMLVCUSTOMDRAW) -> u32 {
     let id = cd.nmcd.dwItemSpec;
     let Some((groups, rows)) = shown_groups_of(app, p.tab) else {
@@ -4117,21 +4145,34 @@ unsafe fn draw_group(app: *mut App, p: &dual::PaneRef, cd: &NMLVCUSTOMDRAW) -> u
     let header = nav::group_header(label, *first, groups.get(id + 1).map_or(rows, |g| g.1));
     // None: a duplicate search's set, which does not fold and has no chevron.
     let folded = nav::listing_of(app, p.tab).map(|l| l.folded.contains(label));
-    let (list, t, dc, r) = (p.list, &(*app).theme, cd.nmcd.hdc, cd.rcText);
-    let dpi = GetDpiForWindow(list) as i32;
-    let pad = 12 * dpi / 96;
-    // The chevron grows with the text it heads, and so does the zone a click folds it in (`chevron_hit`).
-    let tdpi = theme::text_dpi(dpi as u32) as i32;
-    let chevron = group_chevron(group_header_rect(list, id).map_or(r.left, |h| h.left), tdpi);
+    let (list, t, dc) = (p.list, &(*app).theme, cd.nmcd.hdc);
+    let dpi = GetDpiForWindow(list);
+    let tdpi = theme::text_dpi(dpi) as i32;
+    let band = group_header_rect(list, id).unwrap_or(cd.rcText);
+    let spacing = crate::layout::GroupHeaderSpacing::new(dpi);
+    let geom = spacing.content(
+        crate::layout::Rect::from_edges(band.left, band.top, band.right, band.bottom),
+        theme::line(dpi).max((12 * tdpi / 96).max(1)),
+    );
+    if geom.w == 0 || geom.h == 0 {
+        return CDRF_SKIPDEFAULT;
+    }
+    let r = RECT {
+        left: geom.x,
+        top: geom.y,
+        right: geom.right(),
+        bottom: geom.bottom(),
+    };
+    let chevron = group_chevron(band.left, tdpi);
     let icons = theme::icon_font(tdpi as u32, 12);
     let old = SelectObject(dc, icons.into());
     SetBkMode(dc, TRANSPARENT);
     SetTextColor(dc, COLORREF(t.secondary_text));
-    if let Some(folded) = folded {
+    if let Some(folded) = folded.filter(|_| chevron.0 < r.right) {
         let mut glyph = [crate::rtl::glyph(if folded { '\u{E76C}' } else { '\u{E70D}' }) as u16];
         let mut bounds = RECT {
             left: chevron.0,
-            right: chevron.1,
+            right: chevron.1.min(r.right),
             ..r
         };
         if t.contrast.is_some()
@@ -4158,29 +4199,45 @@ unsafe fn draw_group(app: *mut App, p: &dual::PaneRef, cd: &NMLVCUSTOMDRAW) -> u
         dc,
         windows::Win32::Graphics::Gdi::HGDIOBJ(font as *mut c_void),
     );
+    let wide: Vec<u16> = header.encode_utf16().collect();
+    let mut measured = windows::Win32::Foundation::SIZE::default();
+    let width = windows::Win32::Graphics::Gdi::GetTextExtentPoint32W(dc, &wide, &mut measured)
+        .as_bool()
+        .then_some(measured.cx);
+    let (label, rule) = spacing.label_and_rule(
+        geom,
+        chevron.1 + crate::layout::DpiScale::new(dpi, 100).geometry_round(6),
+        width,
+    );
     SetTextColor(dc, COLORREF(t.secondary_text));
-    crate::theme::draw_text(
-        dc,
-        &header,
-        &mut RECT {
-            left: chevron.1 + pad / 2,
-            ..r
-        },
-        DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX,
-    );
+    if label.w > 0 {
+        crate::theme::draw_text(
+            dc,
+            &header,
+            &mut RECT {
+                left: label.x,
+                top: label.y,
+                right: label.right(),
+                bottom: label.bottom(),
+            },
+            DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX,
+        );
+    }
     SelectObject(dc, old);
-    let b = CreateSolidBrush(COLORREF(t.border));
-    FillRect(
-        dc,
-        &RECT {
-            left: r.left + pad,
-            top: r.bottom - (dpi / 96).max(1),
-            right: r.right - pad,
-            bottom: r.bottom,
-        },
-        b,
-    );
-    let _ = DeleteObject(b.into());
+    if let Some(rule) = rule {
+        let b = CreateSolidBrush(COLORREF(t.border));
+        FillRect(
+            dc,
+            &RECT {
+                left: rule.x,
+                top: rule.y,
+                right: rule.right(),
+                bottom: rule.bottom(),
+            },
+            b,
+        );
+        let _ = DeleteObject(b.into());
+    }
     CDRF_SKIPDEFAULT
 }
 
@@ -4936,6 +4993,33 @@ impl Drop for UserInput {
 /// matching up is eaten too (including the second press of a double click).
 const CHECK_PRESS: PCWSTR = w!("Filebox.CheckPress");
 
+/// Native hit-testing still identifies the item; the Tile plan owns
+/// its checkbox slot. Other views retain the native state-image hit zone.
+unsafe fn checkbox_row_at(app: *mut App, list: HWND, point: POINT) -> Option<usize> {
+    let mut hit = LVHITTESTINFO {
+        pt: point,
+        ..Default::default()
+    };
+    SendMessageW(
+        list,
+        LVM_HITTEST,
+        None,
+        Some(LPARAM(&mut hit as *mut _ as isize)),
+    );
+    if let Some(p) = dual::pane_of(app, list)
+        && matches!(p.views.view, views::View::Tiles | views::View::Content)
+    {
+        let cols = nav::source_of(app, p.tab)?.column_count();
+        let metrics = views::tile_metrics(
+            list,
+            p.views.view,
+            1 + views::tile_columns(p.views.view, cols).len(),
+        );
+        return row_render_icons::tile_checkbox_at(list, metrics, point, &hit);
+    }
+    (hit.iItem >= 0 && hit.flags.0 & LVHT_ONITEMSTATEICON.0 != 0).then_some(hit.iItem as usize)
+}
+
 unsafe fn check_input(app: *mut App, list: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> bool {
     match msg {
         WM_LBUTTONUP => {
@@ -4960,22 +5044,13 @@ unsafe fn check_input(app: *mut App, list: HWND, msg: u32, wparam: WPARAM, lpara
     if wparam.0 & windows::Win32::System::SystemServices::MK_SHIFT.0 as usize != 0 {
         return false;
     }
-    let mut hit = LVHITTESTINFO {
-        pt: POINT {
-            x: lparam.0 as i16 as i32,
-            y: (lparam.0 >> 16) as i16 as i32,
-        },
-        ..Default::default()
+    let point = POINT {
+        x: lparam.0 as i16 as i32,
+        y: (lparam.0 >> 16) as i16 as i32,
     };
-    SendMessageW(
-        list,
-        LVM_HITTEST,
-        None,
-        Some(LPARAM(&mut hit as *mut _ as isize)),
-    );
-    if hit.iItem < 0 || hit.flags.0 & LVHT_ONITEMSTATEICON.0 == 0 {
+    let Some(row) = checkbox_row_at(app, list, point) else {
         return false;
-    }
+    };
     let _ = SetPropW(
         list,
         CHECK_PRESS,
@@ -4987,7 +5062,6 @@ unsafe fn check_input(app: *mut App, list: HWND, msg: u32, wparam: WPARAM, lpara
         let Some(tab) = crate::context_menu::TabIdentity::capture(cur(app)) else {
             return true;
         };
-        let row = hit.iItem as usize;
         let Some(identity) = source(app).and_then(|s| crate::context_menu::row(s, row)) else {
             return true;
         };
@@ -4995,15 +5069,7 @@ unsafe fn check_input(app: *mut App, list: HWND, msg: u32, wparam: WPARAM, lpara
         if (*app).list != list || !tab.matches(cur(app)) {
             return true;
         }
-        SendMessageW(
-            list,
-            LVM_HITTEST,
-            None,
-            Some(LPARAM(&mut hit as *mut _ as isize)),
-        );
-        if hit.iItem < 0
-            || hit.iItem as usize != row
-            || hit.flags.0 & LVHT_ONITEMSTATEICON.0 == 0
+        if checkbox_row_at(app, list, point) != Some(row)
             || source(app).and_then(|s| crate::context_menu::row(s, row)).as_ref()
                 != Some(&identity)
         {
@@ -5070,6 +5136,7 @@ pub(crate) unsafe extern "system" fn subclass(
     }
     if msg == WM_DESTROY || msg == WM_NCDESTROY {
         ui::release_file_checks(hwnd);
+        release_group_band(hwnd);
         nav::clear_column_width_mark(hwnd);
         let _ = RemovePropW(hwnd, CHECK_PRESS);
     }

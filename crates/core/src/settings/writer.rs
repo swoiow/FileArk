@@ -136,6 +136,24 @@ pub(super) fn publish(path: &Path, text: &[u8]) -> io::Result<()> {
     })
 }
 
+/// Tests of configuration contents need ownership, not a particular wait time.
+/// Keep the production SID-scoped mutex and its timeout unchanged. Only retry
+/// acquisition; never retry an edit, migration, or assertion after it has run.
+#[cfg(test)]
+pub(super) fn fixture_transaction(root: &Path) -> Transaction {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    loop {
+        match lock(root) {
+            Err(e)
+                if e.kind() == io::ErrorKind::TimedOut && std::time::Instant::now() < deadline =>
+            {
+                continue;
+            }
+            result => return result.expect("acquire configuration fixture writer"),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -173,6 +191,7 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
         assert!(root.join("child-go").exists());
+        let _fixture_guard = fixture_transaction(&root);
         super::super::edit_keys(&root, &[("general", "language", Some("zh"))]).unwrap();
     }
 
@@ -186,6 +205,9 @@ mod tests {
             "[general]\r\nprofile=default\r\nlanguage=en\r\n; kept\r\n",
         )
         .unwrap();
+        // Acquire before spawning: the child must not spend its handshake
+        // deadline waiting for an unrelated fixture to release the mutex.
+        let held = fixture_transaction(root);
         let mut child = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "settings::writer::tests::writer_child", "--ignored"])
             .env("FILEBOX_TEST_WRITER_ROOT", root)
@@ -197,14 +219,13 @@ mod tests {
         }
         let ready = root.join("child-ready").exists();
         if ready {
-            let held = lock(root).unwrap();
             fs::write(root.join("child-go"), "").unwrap();
             // Give the child a chance to reach the blocked acquisition. The
             // parent commits a separate key while still holding the mutex.
             std::thread::sleep(std::time::Duration::from_millis(50));
             super::super::edit_keys(root, &[("general", "profile", Some("other"))]).unwrap();
-            drop(held);
         }
+        drop(held);
         if !ready {
             let _ = child.kill();
         }
@@ -229,6 +250,7 @@ mod tests {
             }
             panic!("symlink: {e}");
         }
+        let _fixture_guard = fixture_transaction(&f.0);
         super::super::edit_keys(&f.0, &[("general", "language", Some("zh"))]).unwrap();
         assert!(link.is_symlink());
         assert_eq!(

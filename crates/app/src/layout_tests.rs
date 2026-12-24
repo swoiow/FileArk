@@ -781,29 +781,25 @@ fn browser_drag_zones_use_the_exact_projected_gaps_in_both_directions() {
 
 #[test]
 fn context_menu_bitmap_spacing_uses_raw_dpi_and_measured_menu_lines() {
-    for (density, target, pad) in [
-        (Density::Compact, 24, 2),
-        (Density::Balanced, 28, 4),
-        (Density::Gallery, 28, 4),
-        (Density::Roomy, 36, 6),
-    ] {
+    for density in [Density::Compact, Density::Balanced, Density::Gallery, Density::Roomy] {
         for dpi in [0, 96, 120, 144, 192, 216, 768] {
             let scale = DpiScale::new(dpi, 100);
+            let tokens = MenuTokens::at(dpi, density);
             let policy = MenuMetricPolicy::AppOwned(density);
-            let g = menu_bitmap_geometry(dpi, scale.geometry_round(18), policy);
-            assert_eq!(g.icon, scale.geometry_round(16));
-            assert_eq!(g.height, scale.geometry_round(target));
+            let line = scale.geometry_round(18);
+            let g = menu_bitmap_geometry(dpi, line, policy);
+            assert_eq!(g.icon, tokens.icon);
+            assert_eq!(g.height, tokens.action_height(line));
             assert!(g.height - 2 * g.top - g.icon <= 1);
             assert!(policy.needs_menu_line());
-            // Measured accessible menu text grows the request beyond the floor.
             let line = scale.geometry_round(40);
             let big = menu_bitmap_geometry(dpi, line, policy);
-            assert_eq!(big.height, line + 2 * scale.geometry_round(pad));
+            assert_eq!(big.height, tokens.action_height(line));
         }
     }
     let balanced = MenuMetricPolicy::AppOwned(Density::Balanced);
-    assert_eq!(menu_bitmap_geometry(120, 44, balanced).height, 54);
-    assert_eq!(menu_bitmap_geometry(96, i32::MAX, balanced).height, 72);
+    assert_eq!(menu_bitmap_geometry(120, 44, balanced).height, 60);
+    assert_eq!(menu_bitmap_geometry(96, i32::MAX, balanced).height, 76);
 }
 
 #[test]
@@ -872,4 +868,150 @@ fn color_column_has_one_header_and_label_based_width_at_every_dpi() {
         assert_eq!(solve_column_widths(&[name, color], 6000)[1], color.min);
     }
     assert!(column_spec(ColumnId::Color, 13.0, 1, 1, 0).min >= HEADER_FILTER_MIN_DIP);
+}
+
+#[test]
+fn group_headings_reserve_space_by_role_and_scale() {
+    for dpi in [96, 120, 144, 192, 216] {
+        let scale = DpiScale::new(dpi, 100);
+        let spacing = GroupHeaderSpacing::new(dpi);
+        let measured_line = scale.geometry_round(19);
+        let height = spacing.band_height(measured_line, scale.geometry_round(12));
+        let band = Rect::from_edges(10, 30, 310, 30 + height);
+        let content = spacing.content(band, measured_line);
+        assert_eq!(content.y - band.y, scale.geometry_round(12));
+        assert_eq!(band.bottom() - content.bottom(), scale.geometry_round(6));
+        assert_eq!(content.h, measured_line);
+        let (label, rule) = spacing.label_and_rule(content, 40, Some(60));
+        let rule = rule.unwrap();
+        assert_eq!(rule.x, label.x + 60 + scale.geometry_round(8));
+        assert_eq!(rule.y, content.y + content.h / 2);
+        assert_eq!(rule.h, 1, "hairline is physical, not DPI-scaled");
+        assert_eq!(band.right() - rule.right(), scale.geometry_round(12));
+    }
+}
+
+#[test]
+fn group_headings_preserve_content_before_spacing_and_hide_a_rule_when_narrow() {
+    let spacing = GroupHeaderSpacing::new(96);
+    // If native layout has only 22 px, protect its 20 px measured line first.
+    let band = Rect::from_edges(0, 30, 100, 52);
+    let content = spacing.content(band, 20);
+    assert_eq!(content, Rect::from_edges(0, 31, 100, 51));
+    let (label, rule) = spacing.label_and_rule(content, 28, Some(61));
+    assert_eq!(label.w, 60);
+    assert!(rule.is_none(), "ellipsized label has no rule");
+    assert!(spacing.label_and_rule(content, 28, None).1.is_none());
+    assert!(spacing.label_and_rule(content, 28, Some(53)).1.is_none());
+    let (label, rule) = spacing.label_and_rule(content, 120, Some(10));
+    assert_eq!(label.w, 0);
+    assert!(rule.is_none());
+    let tiny = Rect::from_edges(0, 0, 10, 5);
+    assert_eq!(spacing.content(tiny, 20), tiny);
+}
+
+#[test]
+fn tile_selection_padding_projects_measured_content_without_state() {
+    for dpi in [96, 120, 144, 192, 216] {
+        let scale = DpiScale::new(dpi, 100);
+        let px = |v| scale.geometry_round(v);
+        for lines in [1, 3, 4] {
+            let m = TileMetrics {
+                dpi,
+                line: px(18),
+                lines,
+                icon: (px(48), px(48)),
+                check: (px(16), px(16)),
+            };
+            let bounds = Rect::from_edges(10, 20, 10 + px(288), 20 + m.height());
+            let p = m.solve(bounds).unwrap();
+            assert_eq!(p.background.x - bounds.x, px(2));
+            assert_eq!(bounds.right() - p.background.right(), px(2));
+            assert_eq!(p.content.x - p.background.x, px(8));
+            assert_eq!(p.background.right() - p.content.right(), px(8));
+            assert_eq!(p.content.y - p.background.y, px(6));
+            assert_eq!(p.background.bottom() - p.content.bottom(), px(6));
+            let check = p.checkbox.unwrap();
+            assert_eq!((check.w, check.h), m.check);
+            assert_eq!((p.icon.w, p.icon.h), m.icon);
+            assert_eq!(p.icon.x - check.right(), px(4));
+            assert_eq!(p.label.x - p.icon.right(), px(8));
+            for index in 0..lines {
+                assert!(p.line(index).h >= m.line);
+                assert_eq!(p.line(index).right(), p.content.right());
+                if index > 0 {
+                    assert_eq!(p.line(index - 1).bottom(), p.line(index).y);
+                }
+            }
+            assert_eq!(p.line(0).y, p.content.y);
+            assert_eq!(p.line(lines - 1).bottom(), p.content.bottom());
+            let next = m
+                .solve(Rect {
+                    x: bounds.right(),
+                    ..bounds
+                })
+                .unwrap();
+            assert_eq!(next.background.x - p.background.right(), 2 * px(2));
+        }
+    }
+}
+
+#[test]
+fn tiles_reduce_padding_before_content_and_refuse_an_impossible_cell() {
+    let m = TileMetrics {
+        dpi: 96,
+        line: 18,
+        lines: 3,
+        icon: (48, 48),
+        check: (16, 16),
+    };
+    let narrow = Rect::from_edges(0, 0, 90, m.height() - 8);
+    let p = m.solve(narrow).unwrap();
+    assert_eq!(p.icon.w, 48);
+    assert_eq!(p.checkbox.unwrap().w, 16);
+    assert!(p.content.x - p.background.x < 8);
+    assert!(p.content.y - p.background.y < 6);
+    assert!(p.line(2).h >= 18);
+    assert!(m.solve(Rect { w: 70, ..narrow }).is_none());
+    assert!(m.solve(Rect { h: 40, ..narrow }).is_none());
+    let no_checks = TileMetrics { check: (0, 0), ..m };
+    let p = no_checks.solve(Rect::from_edges(0, 0, 288, no_checks.height())).unwrap();
+    assert!(p.checkbox.is_none());
+    assert_eq!(p.icon.x, p.content.x);
+}
+
+#[test]
+fn footer_cells_are_anchored_and_wrap_without_hiding_colors() {
+    let large_text = ColorFooter::solve(220, 300, 96, 40, 7).unwrap();
+    assert!(large_text.heading.h >= 40);
+    assert!(large_text.cell(0).unwrap().h >= 40);
+    for dpi in [96, 120, 144, 192] {
+        let px = |v| DpiScale::new(dpi, 100).geometry_round(v);
+        for width in [125, 180, 230] {
+            for height in [60, 200, 600] {
+                let f = ColorFooter::solve(px(width), px(height), dpi, px(18), 7).unwrap();
+                assert_eq!(f.band.bottom(), px(height));
+                if width == 125 && height == 600 {
+                    assert!(f.columns < 7);
+                }
+                for i in 0..7 {
+                    let r = f.cell(i).unwrap();
+                    assert!(r.x >= f.band.x && r.right() <= f.band.right());
+                    assert!(r.y >= f.band.y && r.bottom() <= f.band.bottom());
+                    assert_eq!(f.hit(r.x + r.w / 2, r.y + r.h / 2), Some(i));
+                    for j in 0..i {
+                        let other = f.cell(j).unwrap();
+                        assert!(
+                            r.right() <= other.x
+                                || r.x >= other.right()
+                                || r.bottom() <= other.y
+                                || r.y >= other.bottom()
+                        );
+                    }
+                }
+                assert!(f.hit(0, f.band.y - 1).is_none());
+                assert!(f.cell(7).is_none());
+            }
+        }
+    }
 }

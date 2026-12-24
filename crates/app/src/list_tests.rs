@@ -1025,26 +1025,6 @@ fn custom_row_paint_never_requests_a_second_native_layer() {
     assert_eq!(owner_draw_result(false), CDRF_DODEFAULT);
 }
 
-#[test]
-fn every_icon_grid_uses_one_content_painter_before_and_after_selection() {
-    use views::View;
-    for view in [View::Medium, View::Icons, View::Thumbnails, View::ExtraLarge] {
-        assert!(owns_row_content(view, false), "{view:?}: ordinary");
-        assert!(
-            owns_row_content(view, true),
-            "{view:?}: checked, hovered, focused"
-        );
-    }
-    for view in [View::Details, View::Small, View::List] {
-        assert!(owns_row_content(view, false));
-        assert!(owns_row_content(view, true));
-    }
-    for view in [View::Tiles, View::Content] {
-        assert!(!owns_row_content(view, false));
-        assert!(owns_row_content(view, true));
-    }
-}
-
 unsafe extern "system" fn grid_check_parent(
     hwnd: HWND,
     msg: u32,

@@ -152,7 +152,7 @@ impl View {
     }
 
     /// Horizontal file-row name spacing does not govern vertical grid
-    /// labels or the native multi-line tile layout.
+    /// labels or the Filebox multi-line tile layout.
     pub(crate) fn horizontal_name(self) -> bool {
         matches!(self, Self::Details | Self::Small | Self::List)
     }
@@ -200,7 +200,7 @@ fn per_row(x0: i32, x1: i32, y0: i32, y1: i32, width: i32) -> i32 {
 /// scaled with the effective text size. Content is intentionally one wide
 /// row, bounded by the current pane. Narrow panes degrade without a floor
 /// that would force horizontal scrolling. The native control still chooses
-/// tile height, column pitch and text wrapping.
+/// cell pitch and scrolling; the height is measured separately.
 fn tile_width(client: i32, scrollbar: i32, dpi: i32, font_em: f32, content: bool) -> i32 {
     let scale = dpi.max(1) as f32 / 96.0;
     let available =
@@ -209,10 +209,43 @@ fn tile_width(client: i32, scrollbar: i32, dpi: i32, font_em: f32, content: bool
     ((w * scale).floor() as i32).clamp(1, available)
 }
 
-/// Configures the actual target pane. LVTVIF_FIXEDWIDTH prevents the
-/// native AUTOSIZE mode from expanding every tile to the longest filename.
-/// Label margins leave room around the native text. Heights, wrapping and
-/// inter-item layout are native comctl32 decisions, not a custom grid.
+/// Measure the attached slots once at the native boundary. The same
+/// inputs feed tile allocation, drawing and checkbox hit testing.
+pub(crate) unsafe fn tile_metrics(
+    list: HWND,
+    view: View,
+    lines: usize,
+) -> crate::layout::TileMetrics {
+    let dpi = GetDpiForWindow(list).max(1);
+    let size_of = |images: HIMAGELIST| {
+        let (mut w, mut h) = (0, 0);
+        (!images.is_invalid()
+            && ImageList_GetIconSize(images, Some(&mut w), Some(&mut h)).as_bool()
+            && w > 0
+            && h > 0)
+            .then_some((w, h))
+    };
+    let normal = HIMAGELIST(
+        SendMessageW(
+            list,
+            LVM_GETIMAGELIST,
+            Some(WPARAM(LVSIL_NORMAL as usize)),
+            None,
+        )
+        .0,
+    );
+    let nominal = (view.px() * dpi as i32 / 96).max(1);
+    crate::layout::TileMetrics {
+        dpi,
+        line: theme::line(dpi),
+        lines,
+        icon: size_of(normal).unwrap_or((nominal, nominal)),
+        check: ui::file_check_images(list).and_then(size_of).unwrap_or((0, 0)),
+    }
+}
+
+/// Configure the native cell from the measured tile geometry; comctl32
+/// continues to own allocation, scrolling, selection and edit controls.
 pub(crate) unsafe fn set_tile_info(app: *mut App, list: HWND) {
     let Some(p) = dual::pane_of(app, list) else {
         return;
@@ -229,12 +262,13 @@ pub(crate) unsafe fn set_tile_info(app: *mut App, list: HWND) {
     if rc.right <= rc.left {
         return;
     }
-    let dip = |v: i32| (v * dpi as i32 + 48) / 96;
+    let cols = nav::source_of(app, p.tab).map_or(usize::MAX, |s| s.column_count());
+    let metrics = tile_metrics(list, view, 1 + tile_columns(view, cols).len());
     let info = LVTILEVIEWINFO {
         cbSize: size_of::<LVTILEVIEWINFO>() as u32,
         dwMask: LVTVIM_COLUMNS | LVTVIM_TILESIZE | LVTVIM_LABELMARGIN,
-        dwFlags: LVTVIF_FIXEDWIDTH,
-        cLines: tile_columns(view, usize::MAX).len() as i32,
+        dwFlags: LVTVIF_FIXEDSIZE,
+        cLines: (metrics.lines - 1) as i32,
         sizeTile: SIZE {
             cx: tile_width(
                 rc.right - rc.left,
@@ -248,13 +282,13 @@ pub(crate) unsafe fn set_tile_info(app: *mut App, list: HWND) {
                 theme::font_em(),
                 view == View::Content,
             ),
-            cy: 0, // automatic height, respecting the actual font and lines
+            cy: metrics.height(),
         },
         rcLabelMargin: RECT {
-            left: dip(crate::layout::TILE_LABEL_X),
-            top: dip(crate::layout::TILE_LABEL_Y),
-            right: dip(crate::layout::TILE_LABEL_X),
-            bottom: dip(crate::layout::TILE_LABEL_Y),
+            left: metrics.pad_x(),
+            top: metrics.pad_y(),
+            right: metrics.pad_x(),
+            bottom: metrics.pad_y(),
         },
     };
     // Both WM_SIZE and layout may arrive for the same dimensions. Don't
@@ -272,7 +306,7 @@ pub(crate) unsafe fn set_tile_info(app: *mut App, list: HWND) {
     )
     .0 != 0
         && old.dwFlags == info.dwFlags
-        && old.sizeTile.cx == info.sizeTile.cx
+        && old.sizeTile == info.sizeTile
         && old.cLines == info.cLines
         && old.rcLabelMargin == info.rcLabelMargin
     {

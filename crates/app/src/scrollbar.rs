@@ -42,43 +42,40 @@ struct Palette {
     hot: u32,
     outer: u32,
     card: bool,
-    owned_frame: bool,
+    clip_child_candidate: bool,
 }
 
 impl Palette {
-    fn new(t: &Theme, surface: u32, card: bool, owned_frame: bool) -> Self {
+    fn new(t: &Theme, surface: u32, card: bool, clip_child_candidate: bool) -> Self {
         Self {
             surface,
             rest: theme::blend(surface, t.text, 0.38),
             hot: theme::blend(surface, t.text, 0.60),
             outer: t.background,
             card,
-            owned_frame,
+            clip_child_candidate,
         }
     }
 }
 
-// Only these Filebox WndProcs are known to forward WM_NCPAINT directly to
-// DefWindowProcW. The copied region is borrowed on that path. A common
-// control may instead hand its HRGN to GetDCEx (which takes ownership), so
-// never substitute a region through an unfamiliar native WndProc.
-unsafe fn owns_frame(hwnd: HWND) -> bool {
+// Only these captionless child WndProcs are known to forward WM_NCPAINT
+// directly to DefWindowProcW. Never substitute a region through a native
+// control (which may consume the HRGN) or a DWM-owned top-level frame.
+fn known_scroll_child_class(class: &str) -> bool {
+    matches!(class, "FileboxHome" | "FileboxSidebar" | "FileboxUsage")
+}
+
+unsafe fn known_scroll_child(hwnd: HWND) -> bool {
     let mut class = [0u16; 64];
     let n = GetClassNameW(hwnd, &mut class).max(0) as usize;
-    matches!(
-        String::from_utf16_lossy(&class[..n]).as_str(),
-        "FileboxHome"
-            | "FileboxSidebar"
-            | "FileboxUsage"
-            | "FileboxFolderOptions"
-            | "FileboxConnect"
-            | "FileboxRenameSeveral"
-            | "FileboxSync"
-            | "FileboxSetup"
-            | "FileboxTagsNote"
-            | "FileboxShortcutSettings"
-            | "FileboxMenuSettings"
-    )
+    known_scroll_child_class(&String::from_utf16_lossy(&class[..n]))
+}
+
+fn clip_frame_allowed(candidate: bool, style: WINDOW_STYLE) -> bool {
+    candidate
+        && style.contains(WS_CHILD)
+        && !style.contains(WS_POPUP)
+        && !style.contains(WS_CAPTION)
 }
 
 unsafe fn state(hwnd: HWND) -> Option<*mut Palette> {
@@ -104,7 +101,7 @@ pub(crate) fn apply(hwnd: HWND, t: &Theme, surface: u32, card: bool) {
             }
             return;
         }
-        let palette = Palette::new(t, surface, card, owns_frame(hwnd));
+        let palette = Palette::new(t, surface, card, known_scroll_child(hwnd));
         if let Some(ptr) = previous {
             if *ptr == palette {
                 return;
@@ -497,11 +494,16 @@ unsafe extern "system" fn subclass(
     }
     if msg == WM_NCPAINT
         && let Some(ptr) = state(hwnd)
-        && (*ptr).owned_frame
+        && clip_frame_allowed(
+            (*ptr).clip_child_candidate,
+            WINDOW_STYLE(GetWindowLongW(hwnd, GWL_STYLE) as u32),
+        )
     {
-        // Claim supported lanes before default frame painting on our own
-        // WndProcs. Native controls keep their full original procedure chain;
-        // only the buffered post-paint below is used there.
+        // Claim supported lanes only on known captionless child WndProcs.
+        // Read the live style here, not at theme attachment. On Windows 10,
+        // replacing the top-level WM_NCPAINT HRGN disabled DWM caption
+        // rendering in a controlled A/B test. Top-level windows and native
+        // controls must receive the original message, then use post-paint.
         let painted = paint(hwnd, *ptr);
         if let Some(region) = native_frame_region(hwnd, wp, painted) {
             let result = DefSubclassProc(hwnd, msg, WPARAM(region.0 as usize), lp);
@@ -552,6 +554,43 @@ mod tests {
     use windows::core::{PCWSTR, w};
 
     use super::*;
+
+    #[test]
+    fn frame_region_clipping_is_exclusive_to_known_captionless_children() {
+        for class in ["FileboxHome", "FileboxSidebar", "FileboxUsage"] {
+            let candidate = known_scroll_child_class(class);
+            assert!(clip_frame_allowed(candidate, WS_CHILD | WS_VSCROLL));
+            // Even an allowlisted class loses clipping rights if its live
+            // style becomes a top-level or caption-bearing window.
+            for style in [
+                WS_OVERLAPPEDWINDOW | WS_VSCROLL,
+                WS_POPUP | WS_VSCROLL,
+                WS_CHILD | WS_CAPTION | WS_VSCROLL,
+                WS_CHILD | WS_POPUP | WS_VSCROLL,
+                WINDOW_STYLE(0),
+            ] {
+                assert!(!clip_frame_allowed(candidate, style));
+            }
+        }
+        for class in [
+            "FileboxFolderOptions",
+            "FileboxConnect",
+            "FileboxRenameSeveral",
+            "FileboxSync",
+            "FileboxSetup",
+            "FileboxTagsNote",
+            "FileboxShortcutSettings",
+            "FileboxMenuSettings",
+            "SysListView32",
+            "Edit",
+            "",
+        ] {
+            assert!(!clip_frame_allowed(
+                known_scroll_child_class(class),
+                WS_CHILD | WS_VSCROLL,
+            ));
+        }
+    }
 
     #[test]
     fn native_scroll_extent_changes_keep_native_redraw() {
@@ -671,7 +710,7 @@ mod tests {
             let dark = Theme::dark();
             apply(hwnd, &dark, dark.surface, false);
             assert_eq!(state(hwnd), Some(attached));
-            assert!(!owns_frame(hwnd));
+            assert!(!known_scroll_child(hwnd));
             assert_eq!(*attached, Palette::new(&dark, dark.surface, false, false));
             assert_eq!(read(), initial);
             let move_to = SCROLLINFO {

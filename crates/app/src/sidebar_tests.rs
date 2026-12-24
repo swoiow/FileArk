@@ -595,18 +595,101 @@ fn keyboard_moves_focus_without_changing_current_navigation() {
 }
 
 #[test]
-fn color_shortcuts_have_explicit_roles_and_collapse_without_shell_rows() {
-    let rows = color_rows(false);
-    assert_eq!(rows.len(), 1 + ColorLabel::ALL.len());
+fn color_shortcuts_have_explicit_roles_without_a_collapse_row() {
+    let rows = color_rows();
+    assert_eq!(rows.len(), ColorLabel::ALL.len());
     assert!(rows.iter().all(|r| r.plain && r.icon.is_none()));
-    assert_eq!(rows[0].target, "");
-    assert_eq!(color_rows(true).len(), 1);
     for (i, color) in ColorLabel::ALL.into_iter().enumerate() {
-        assert_eq!(rows[i + 1].target, color_target(color));
-        assert_eq!(color_at(3, 4 + i, false), Some(color));
-        assert_eq!(color_at(3, 4 + i, true), None);
+        assert_eq!(rows[i].target, color_target(color));
+        assert_eq!(color_at(3, 3 + i), Some(color));
     }
-    assert_eq!(color_at(3, 3, false), None);
-    assert_eq!(color_at(3, 2, false), None);
-    assert_eq!(color_at(usize::MAX, 0, false), None);
+    assert_eq!(color_at(3, 2), None);
+    assert_eq!(color_at(usize::MAX, 0), None);
+}
+
+#[test]
+fn color_footer_is_pinned_hit_tested_and_accessible_while_places_scroll() {
+    unsafe {
+        let parent = CreateWindowExW(
+            WINDOW_EX_STYLE(0),
+            w!("STATIC"),
+            PCWSTR::null(),
+            WS_OVERLAPPEDWINDOW,
+            0,
+            0,
+            800,
+            600,
+            None,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        let sb = create(parent, 7).unwrap();
+        let _ = MoveWindow(sb, 0, 0, 220, 300, false);
+        let places = |n| (0..n).map(|i| row("Favorites", &format!("C:\\r{i}"))).collect();
+        set_places(sb, places(40));
+        let _ = SendMessageW(sb, WM_SIZE, None, None);
+        let before = state(sb).unwrap().footer.unwrap();
+        assert_eq!(state(sb).unwrap().rows.len(), 40 + ColorLabel::ALL.len());
+        assert_eq!(state(sb).unwrap().rects.len(), 40);
+        let first_top = SendMessageW(sb, SM_ROW_TOP, Some(WPARAM(0)), None).0;
+        let _ = SendMessageW(sb, WM_VSCROLL, Some(WPARAM(SB_PAGEDOWN.0 as usize)), None);
+        assert!(state(sb).unwrap().scroll > 0);
+        assert_ne!(
+            SendMessageW(sb, SM_ROW_TOP, Some(WPARAM(0)), None).0,
+            first_top
+        );
+        assert_eq!(state(sb).unwrap().footer, Some(before));
+        let mut t = access::Tree::default();
+        acc_tree(sb, state(sb).unwrap(), &mut t);
+        for (i, color) in ColorLabel::ALL.into_iter().enumerate() {
+            let index = 40 + i;
+            let cell = before.cell(i).unwrap();
+            let mut point = POINT {
+                x: cell.x + cell.w / 2,
+                y: cell.y + cell.h / 2,
+            };
+            let _ = ClientToScreen(sb, &mut point);
+            assert_eq!(row_at_screen(sb, point.x, point.y), Some(index));
+            assert_eq!(pick_color(sb, index), ColorPick::Color(color));
+            assert!(is_plain(sb, index));
+            assert_eq!(t.items[index].rect, crate::ui::native_rect(cell));
+            assert_eq!(t.items[index].name, crate::tags::color_name(Some(color)));
+        }
+        select_current(sb, "", Some(ColorLabel::Blue));
+        let s = state(sb).unwrap();
+        let blue = ColorLabel::ALL.iter().position(|&c| c == ColorLabel::Blue).unwrap();
+        assert_eq!(s.selected, Some(40 + blue));
+        s.focus = Some(40 + blue);
+        set_places(sb, places(41));
+        assert_eq!(state(sb).unwrap().focus, Some(41 + blue));
+        assert_eq!(state(sb).unwrap().selected, Some(41 + blue));
+        // Keyboard End and leading arrow stay in the footer and do not
+        // scroll the file tree. Enter remains the same SN_PICK action.
+        let before_scroll = state(sb).unwrap().scroll;
+        let _ = SendMessageW(sb, WM_KEYDOWN, Some(WPARAM(VK_END.0 as usize)), None);
+        assert_eq!(
+            state(sb).unwrap().focus,
+            Some(41 + ColorLabel::ALL.len() - 1)
+        );
+        let key = crate::rtl::key(VK_LEFT);
+        let _ = SendMessageW(sb, WM_KEYDOWN, Some(WPARAM(key.0 as usize)), None);
+        assert_eq!(
+            state(sb).unwrap().focus,
+            Some(41 + ColorLabel::ALL.len() - 2)
+        );
+        assert_eq!(state(sb).unwrap().scroll, before_scroll);
+
+        // A narrower sidebar wraps instead of dropping buttons.
+        let _ = MoveWindow(sb, 0, 0, 125, 300, false);
+        let s = state(sb).unwrap();
+        s.sync(sb);
+        let compact = s.footer.unwrap();
+        assert!(compact.columns < ColorLabel::ALL.len());
+        for i in 0..ColorLabel::ALL.len() {
+            assert!(compact.cell(i).is_some());
+        }
+        let _ = DestroyWindow(parent);
+    }
 }

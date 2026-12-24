@@ -36,6 +36,7 @@ mod list;
 mod mailbox;
 mod nav;
 mod own_cols;
+mod owned_menu;
 mod palette;
 mod panes;
 mod places;
@@ -1663,6 +1664,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             }
         }
         WM_INITMENUPOPUP | WM_DRAWITEM | WM_MEASUREITEM | WM_MENUCHAR => {
+            if let Some(result) = owned_menu::handle_message(hwnd, msg, wparam, lparam) {
+                return result;
+            }
             if let Some(menu) = &(*app).active_menu
                 && let Some(result) = menu.handle_message(msg, wparam, lparam)
             {
@@ -1867,7 +1871,6 @@ unsafe fn on_notify(app: *mut App, lparam: LPARAM) -> LRESULT {
         let nm = &*(lparam.0 as *const sidebar::NmSidebar);
         match sidebar::pick_color(from, nm.index) {
             sidebar::ColorPick::Color(color) => source::start_color(app, color, true),
-            sidebar::ColorPick::Toggled => {}
             sidebar::ColorPick::Place => {
                 let target = sidebar::target(from, nm.index);
                 if !target.is_empty() {

@@ -15,7 +15,7 @@ use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, W
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Accessibility::{ROLE_SYSTEM_LIST, ROLE_SYSTEM_LISTITEM};
-use windows::Win32::UI::Controls::{NMHDR, WM_MOUSELEAVE};
+use windows::Win32::UI::Controls::{NMHDR, STATE_SYSTEM_OFFSCREEN, WM_MOUSELEAVE};
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetFocus,
@@ -28,9 +28,11 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     VK_END,
     VK_ESCAPE,
     VK_HOME,
+    VK_LEFT,
     VK_NEXT,
     VK_PRIOR,
     VK_RETURN,
+    VK_RIGHT,
     VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -123,6 +125,27 @@ fn row_dpi(hwnd: HWND) -> u32 {
     unsafe { GetDpiForWindow(hwnd) }
 }
 
+/// Arrow navigation among the visible footer cells follows their
+/// projected columns; Home/End and Page keys keep the existing list contract.
+fn footer_step(s: &State, key: VIRTUAL_KEY) -> Option<usize> {
+    let focus = s.focus?;
+    let index = focus.checked_sub(s.places)?;
+    let footer = s.footer?;
+    let count = s.rows.len().checked_sub(s.places)?;
+    if index >= count || count == 0 {
+        return None;
+    }
+    let key = crate::rtl::key(key);
+    match key {
+        VK_LEFT => Some(s.places + index.saturating_sub(1)),
+        VK_RIGHT => Some(s.places + (index + 1).min(count - 1)),
+        VK_UP if index < footer.columns => Some(s.places.saturating_sub(1)),
+        VK_UP => Some(s.places + index - footer.columns),
+        VK_DOWN => Some(s.places + (index + footer.columns).min(count - 1)),
+        _ => None,
+    }
+}
+
 /// A section heading's height at `dpi`: 28 px, or the measured line plus 8.
 fn header_h(dpi: u32) -> i32 {
     scale(HEADER, dpi).max(theme::heading_line(dpi) + scale(8, dpi))
@@ -213,12 +236,13 @@ struct State {
     rows: Vec<Row>,
     /// Only these rows have matching Shell Place records in panes.
     places: usize,
-    colors_collapsed: bool,
+    footer: Option<crate::layout::ColorFooter>,
     rects: Vec<RECT>,
     rects_dpi: u32,
     /// The row height `rects` were made for (the compact view changes it).
     rects_row: i32,
     current: String,
+    current_color: Option<ColorLabel>,
     selected: Option<usize>,
     /// The keyboard row, independent of the current navigation place.
     focus: Option<usize>,
@@ -241,32 +265,75 @@ struct State {
 }
 
 impl State {
+    fn place_count(&self) -> usize {
+        self.places.min(self.rows.len())
+    }
+
+    fn footer_for(&self, rc: RECT, dpi: u32) -> Option<crate::layout::ColorFooter> {
+        crate::layout::ColorFooter::solve(
+            rc.right,
+            rc.bottom,
+            dpi,
+            theme::heading_line(dpi),
+            self.rows.len() - self.place_count(),
+        )
+    }
+
+    fn page(&self, client_height: i32) -> i32 {
+        self.footer.map_or(client_height, |f| f.band.y)
+    }
+
+    fn row_rect(&self, index: usize, rc: RECT) -> Option<RECT> {
+        if index < self.place_count() {
+            let r = self.rects.get(index)?;
+            Some(RECT {
+                left: rc.left,
+                right: rc.right,
+                top: r.top - self.scroll,
+                bottom: r.bottom - self.scroll,
+            })
+        } else {
+            self.footer?.cell(index.checked_sub(self.places)?).map(crate::ui::native_rect)
+        }
+    }
+
+    fn hit_client(&self, x: i32, y: i32, rc: RECT) -> Option<usize> {
+        if x < rc.left || x >= rc.right || y < rc.top || y >= rc.bottom {
+            return None;
+        }
+        if let Some(footer) = self.footer
+            && y >= footer.band.y
+        {
+            return footer.hit(x, y).map(|i| self.places + i);
+        }
+        hit(&self.rects, y + self.scroll)
+    }
+
     unsafe fn sync(&mut self, hwnd: HWND) {
         let dpi = row_dpi(hwnd);
-        if self.rects_dpi != dpi
-            || self.rects_row != nav_row_h(dpi)
-            || self.rects.len() != self.rows.len()
-        {
-            self.rects = layout(&self.rows, dpi);
+        let places = self.place_count();
+        if self.rects_dpi != dpi || self.rects_row != nav_row_h(dpi) || self.rects.len() != places {
+            self.rects = layout(&self.rows[..places], dpi);
             self.rects_dpi = dpi;
             self.rects_row = nav_row_h(dpi);
         }
-        // Keep the scroll inside the content.
+        // Only ordinary navigation has a scroll range. The seven colors
+        // are a bottom-anchored footer of this same window.
         let mut rc = RECT::default();
         let _ = GetClientRect(hwnd, &mut rc);
+        self.footer = self.footer_for(rc, dpi);
+        let page = self.page(rc.bottom).max(1);
         let content = self.rects.last().map_or(0, |r| r.bottom + scale(TOP, dpi));
-        self.scroll = self.scroll.clamp(0, (content - rc.bottom).max(0));
-        // The bar shows only while the rows do not fit, as the list's. Showing or hiding it changes the client's width,
-        // not its height, so the WM_SIZE it sends (back into `sync`) finds nothing changed. Last: that WM_SIZE re-enters.
-        let bar = (content, rc.bottom, self.scroll);
+        self.scroll = self.scroll.clamp(0, (content - page).max(0));
+        let bar = (content, page, self.scroll);
         if bar != self.bar {
             self.bar = bar;
             let si = SCROLLINFO {
                 cbSize: size_of::<SCROLLINFO>() as u32,
                 fMask: SIF_RANGE | SIF_PAGE | SIF_POS,
                 nMin: 0,
-                nMax: content - 1,
-                nPage: rc.bottom.max(0) as u32,
+                nMax: (content - 1).max(0),
+                nPage: page as u32,
                 nPos: self.scroll,
                 ..Default::default()
             };
@@ -275,7 +342,18 @@ impl State {
     }
 
     fn reselect(&mut self) {
-        self.selected = best_match(self.rows.iter().map(|r| r.target.as_str()), &self.current);
+        self.selected = if let Some(color) = self.current_color {
+            ColorLabel::ALL
+                .iter()
+                .position(|&c| c == color)
+                .and_then(|i| self.places.checked_add(i))
+                .filter(|&i| i < self.rows.len())
+        } else {
+            best_match(
+                self.rows[..self.place_count()].iter().map(|r| r.target.as_str()),
+                &self.current,
+            )
+        };
     }
 }
 
@@ -308,11 +386,12 @@ pub fn create(parent: HWND, id: usize) -> Result<HWND> {
         let st = Box::into_raw(Box::new(State {
             rows: Vec::new(),
             places: usize::MAX,
-            colors_collapsed: false,
+            footer: None,
             rects: Vec::new(),
             rects_dpi: 0,
             rects_row: 0,
             current: String::new(),
+            current_color: None,
             selected: None,
             focus: None,
             keyboard_focus: false,
@@ -395,28 +474,20 @@ pub fn set_rows(hwnd: HWND, mut rows: Vec<Row>) {
     }
 }
 
-/// The color section is a purely app-owned list of shortcuts, not Shell
-/// Places. Its entries are appended after all ordinary rows; no PIDLs or
-/// icons are synthesized, and their `plain` flag denies folder drops.
-fn color_rows(collapsed: bool) -> Vec<Row> {
-    let row = |label: String, target: String| Row {
-        section: "",
-        label,
-        target,
-        icon: None,
-        pinned: false,
-        plain: true,
-    };
-    let mut rows = vec![row(tr("side.colors").to_string(), String::new())];
-    if !collapsed {
-        rows.extend(ColorLabel::ALL.into_iter().map(|color| {
-            row(
-                crate::tags::color_name(Some(color)).to_string(),
-                color_target(color),
-            )
-        }));
-    }
-    rows
+/// Seven app-owned footer shortcuts. They are not Shell places or
+/// expandable rows and have no synthesized PIDLs, icons or drop targets.
+fn color_rows() -> Vec<Row> {
+    ColorLabel::ALL
+        .into_iter()
+        .map(|color| Row {
+            section: "",
+            label: crate::tags::color_name(Some(color)).to_string(),
+            target: color_target(color),
+            icon: None,
+            pinned: false,
+            plain: true,
+        })
+        .collect()
 }
 
 fn color_target(color: ColorLabel) -> String {
@@ -426,28 +497,28 @@ fn color_target(color: ColorLabel) -> String {
 #[derive(Debug, PartialEq, Eq)]
 pub enum ColorPick {
     Place,
-    Toggled,
     Color(ColorLabel),
 }
 
-/// Set the actual Shell places and keep the app-owned section's expansion
-/// state across sidebar refreshes. No extra Shell probes are needed.
+/// Set the actual Shell places. The footer's stable color identities
+/// survive ordinary sidebar refreshes, including delayed bookmark answers.
 pub fn set_places(hwnd: HWND, mut rows: Vec<Row>) {
     unsafe {
         let Some(s) = state(hwnd) else {
             return destroy_icons(&rows);
         };
+        let focused_color = s.focus.and_then(|i| color_at(s.places, i));
         s.places = rows.len();
-        rows.extend(color_rows(s.colors_collapsed));
+        if let Some(color) = focused_color {
+            s.focus = ColorLabel::ALL.iter().position(|&c| c == color).map(|i| s.places + i);
+        }
+        rows.extend(color_rows());
     }
     set_rows(hwnd, rows);
 }
 
-fn color_at(places: usize, index: usize, collapsed: bool) -> Option<ColorLabel> {
-    if collapsed {
-        return None;
-    }
-    ColorLabel::ALL.get(index.checked_sub(places.checked_add(1)?)?).copied()
+fn color_at(places: usize, index: usize) -> Option<ColorLabel> {
+    ColorLabel::ALL.get(index.checked_sub(places)?).copied()
 }
 
 /// Pick by index, not by interpreting a user's bookmark path as a command.
@@ -456,48 +527,25 @@ pub fn pick_color(hwnd: HWND, index: usize) -> ColorPick {
         let Some(s) = state(hwnd) else {
             return ColorPick::Place;
         };
-        if index < s.places || index >= s.rows.len() {
+        if index >= s.rows.len() {
             return ColorPick::Place;
         }
-        if index == s.places {
-            s.colors_collapsed = !s.colors_collapsed;
-            s.rows.truncate(s.places);
-            s.rows.extend(color_rows(s.colors_collapsed));
-            s.rects.clear();
-            s.focus = Some(index);
-            s.pressed = None;
-            s.hover = None;
-            s.reselect();
-            reveal(hwnd, s);
-            let _ = InvalidateRect(Some(hwnd), None, false);
-            access::event(EVENT_OBJECT_REORDER, hwnd, None);
-            return ColorPick::Toggled;
-        }
-        color_at(s.places, index, s.colors_collapsed).map_or(ColorPick::Place, ColorPick::Color)
+        color_at(s.places, index).map_or(ColorPick::Place, ColorPick::Color)
     }
 }
 
-/// Show the collection's color as the selected place; ordinary paths keep
-/// the same longest-prefix matching as before.
+/// Show a collection's semantic color as the current shortcut; ordinary
+/// paths never compete with a color's synthetic target.
 pub fn select_current(hwnd: HWND, current: &str, color: Option<ColorLabel>) {
-    if let Some(color) = color {
-        select(hwnd, &color_target(color));
-    } else {
-        select(hwnd, current);
-    }
-}
-
-/// Marks the row for `current` (a parsing name) or its nearest ancestor.
-pub fn select(hwnd: HWND, current: &str) {
     unsafe {
         if let Some(s) = state(hwnd) {
             s.current = current.to_string();
+            s.current_color = color;
             let before = s.selected;
             s.reselect();
             if s.selected != before {
                 let _ = InvalidateRect(Some(hwnd), None, false);
                 if let Some(i) = s.selected {
-                    // Enter on the row went there and the keyboard stayed: read the row, not only "selected".
                     if s.focus == Some(i) && GetFocus() == hwnd {
                         access::reread(hwnd, Some(i));
                     }
@@ -506,6 +554,11 @@ pub fn select(hwnd: HWND, current: &str) {
             }
         }
     }
+}
+
+/// Marks the row for an ordinary parsing name or its nearest ancestor.
+pub fn select(hwnd: HWND, current: &str) {
+    select_current(hwnd, current, None);
 }
 
 /// The parsing name behind row `index`, empty when there is no such row.
@@ -543,7 +596,9 @@ pub fn row_at_screen(hwnd: HWND, x: i32, y: i32) -> Option<usize> {
         let mut p = POINT { x, y };
         let _ = ScreenToClient(hwnd, &mut p);
         s.sync(hwnd);
-        hit(&s.rects, p.y + s.scroll)
+        let mut rc = RECT::default();
+        let _ = GetClientRect(hwnd, &mut rc);
+        s.hit_client(p.x, p.y, rc)
     }
 }
 
@@ -556,17 +611,14 @@ pub fn menu_point(hwnd: HWND, index: usize) -> POINT {
             s.sync(hwnd);
             let mut rc = RECT::default();
             let _ = GetClientRect(hwnd, &mut rc);
-            if let Some(r) = s
-                .rects
-                .get(index)
-                .filter(|r| r.bottom - s.scroll > 0 && r.top - s.scroll < rc.bottom)
-            {
+            if let Some(r) = s.row_rect(index, rc).filter(|r| r.bottom > 0 && r.top < rc.bottom) {
                 p = POINT {
-                    x: scale(
-                        nav_spacing(GetDpiForWindow(hwnd)).nav_outer_x,
-                        GetDpiForWindow(hwnd),
-                    ),
-                    y: r.bottom - s.scroll,
+                    x: if index < s.place_count() {
+                        scale(nav_spacing(row_dpi(hwnd)).nav_outer_x, row_dpi(hwnd))
+                    } else {
+                        r.left
+                    },
+                    y: r.bottom,
                 };
             }
         }
@@ -607,6 +659,7 @@ unsafe fn reveal(hwnd: HWND, s: &mut State) {
         (i == 0 || s.rows[i - 1].section != s.rows[i].section) && !s.rows[i].section.is_empty();
     let mut rc = RECT::default();
     let _ = GetClientRect(hwnd, &mut rc);
+    let page = s.page(rc.bottom);
     // The first and the last row bring the space above and below them along.
     // On a page shorter than heading and row together, the row wins.
     let top = if i == 0 {
@@ -614,18 +667,18 @@ unsafe fn reveal(hwnd: HWND, s: &mut State) {
     } else {
         r.top
             - if starts_section {
-                header_h(dpi).min((rc.bottom - (r.bottom - r.top)).max(0))
+                header_h(dpi).min((page - (r.bottom - r.top)).max(0))
             } else {
                 0
             }
     };
     let bottom = r.bottom
-        + if i + 1 == s.rows.len() {
+        + if i + 1 == s.place_count() {
             scale(TOP, dpi)
         } else {
             0
         };
-    s.scroll = shown(s.scroll, top, bottom, rc.bottom);
+    s.scroll = shown(s.scroll, top, bottom, page);
     s.sync(hwnd);
 }
 
@@ -637,23 +690,51 @@ unsafe fn acc_tree(hwnd: HWND, s: &State, t: &mut access::Tree) {
     t.role = ROLE_SYSTEM_LIST;
     t.focusable = true;
     t.focus = s.focus;
-    for (r, row) in layout(&s.rows, row_dpi(hwnd)).iter().zip(&s.rows) {
-        let i = t.items.len();
+    let places = s.place_count();
+    let dpi = row_dpi(hwnd);
+    let footer = s.footer_for(rc, dpi);
+    let page = footer.map_or(rc.bottom, |f| f.band.y);
+    let rects = layout(&s.rows[..places], dpi);
+    for (i, row) in s.rows.iter().enumerate() {
+        let color = color_at(s.places, i);
+        let mut offscreen = false;
+        let rect = if let Some(r) = rects.get(i) {
+            let mut rect = RECT {
+                left: rc.left,
+                right: rc.right,
+                top: r.top - s.scroll,
+                bottom: r.bottom - s.scroll,
+            };
+            if footer.is_some() {
+                // Prevent an offscreen body row from acquiring the footer's
+                // accessible hit rectangle.
+                rect.top = rect.top.max(0);
+                rect.bottom = rect.bottom.min(page);
+                if rect.bottom <= rect.top {
+                    offscreen = true;
+                    rect = RECT::default();
+                }
+            }
+            rect
+        } else if let Some(r) = footer.and_then(|f| f.cell(i - places)) {
+            crate::ui::native_rect(r)
+        } else {
+            offscreen = true;
+            RECT::default()
+        };
         t.items.push(access::Item {
             name: row.label.clone(),
-            description: if row.pinned {
+            description: if color.is_some() {
+                tr("side.colors").to_string()
+            } else if row.pinned {
                 format!("{}, {}", row.section, tr("side.pinned"))
             } else {
                 row.section.to_string()
             },
             role: ROLE_SYSTEM_LISTITEM,
             state: STATE_SYSTEM_SELECTABLE
-                | if i == s.places {
-                    if s.colors_collapsed {
-                        STATE_SYSTEM_COLLAPSED
-                    } else {
-                        STATE_SYSTEM_EXPANDED
-                    }
+                | if offscreen {
+                    STATE_SYSTEM_OFFSCREEN.0
                 } else {
                     0
                 }
@@ -662,12 +743,7 @@ unsafe fn acc_tree(hwnd: HWND, s: &State, t: &mut access::Tree) {
                 } else {
                     0
                 },
-            rect: RECT {
-                left: rc.left,
-                top: r.top - s.scroll,
-                right: rc.right,
-                bottom: r.bottom - s.scroll,
-            },
+            rect,
             action: tr("tb.action_open"),
             ..Default::default()
         });
@@ -676,7 +752,9 @@ unsafe fn acc_tree(hwnd: HWND, s: &State, t: &mut access::Tree) {
 
 unsafe fn row_at(hwnd: HWND, s: &mut State, lparam: LPARAM) -> Option<usize> {
     s.sync(hwnd);
-    hit(&s.rects, (lparam.0 >> 16) as i16 as i32 + s.scroll)
+    let mut rc = RECT::default();
+    let _ = GetClientRect(hwnd, &mut rc);
+    s.hit_client(lparam.0 as i16 as i32, (lparam.0 >> 16) as i16 as i32, rc)
 }
 
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
@@ -737,7 +815,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         }
         SM_ROW_TOP => {
             s.sync(hwnd);
-            return LRESULT(s.rects.get(wparam.0).map_or(-1, |r| (r.top - s.scroll) as isize));
+            let mut rc = RECT::default();
+            let _ = GetClientRect(hwnd, &mut rc);
+            return LRESULT(s.row_rect(wparam.0, rc).map_or(-1, |r| r.top as isize));
         }
         // The bar, and touch panning: a window with a scroll bar gets a pan as WM_VSCROLL, as Home does.
         WM_VSCROLL => {
@@ -844,9 +924,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             } else {
                 let mut rc = RECT::default();
                 let _ = GetClientRect(hwnd, &mut rc);
-                let page = (rc.bottom / nav_row_h(row_dpi(hwnd)).max(1)).max(1) as usize;
+                let page = (s.page(rc.bottom) / nav_row_h(row_dpi(hwnd)).max(1)).max(1) as usize;
                 // Keys it does not handle (Shift+F10 among them) go on to DefWindowProc.
-                let Some(f) = step(s.rows.len(), s.focus, key, page) else {
+                let Some(f) =
+                    footer_step(s, key).or_else(|| step(s.rows.len(), s.focus, key, page))
+                else {
                     return DefWindowProcW(hwnd, msg, wparam, lparam);
                 };
                 s.focus = Some(f);
@@ -896,6 +978,111 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
     LRESULT(0)
 }
 
+/// Pinned color buttons share the ordinary navigation state and palette;
+/// this painter only consumes the footer projection, never the scroll.
+unsafe fn paint_footer(
+    dc: HDC,
+    s: &State,
+    footer: crate::layout::ColorFooter,
+    dpi: u32,
+    focused: bool,
+    cues: bool,
+) {
+    let t = &s.theme;
+    let band = crate::ui::native_rect(footer.band);
+    let brush = CreateSolidBrush(COLORREF(t.background));
+    FillRect(dc, &band, brush);
+    let _ = DeleteObject(brush.into());
+    let border = CreateSolidBrush(COLORREF(t.border));
+    FillRect(
+        dc,
+        &RECT {
+            bottom: band.top + 1,
+            ..band
+        },
+        border,
+    );
+    let _ = DeleteObject(border.into());
+    if footer.heading.h > 0 {
+        // Names remain discoverable without adding a tooltip window or
+        // changing the button's size, including keyboard/high contrast.
+        let label = s
+            .hover
+            .filter(|&i| i >= s.places)
+            .or_else(|| s.focus.filter(|&i| focused && i >= s.places))
+            .or_else(|| s.selected.filter(|&i| i >= s.places))
+            .and_then(|i| s.rows.get(i))
+            .map_or(tr("side.colors"), |r| r.label.as_str());
+        let old = SelectObject(dc, s.header_font.into());
+        SetTextColor(dc, COLORREF(t.secondary_text));
+        theme::draw_text(
+            dc,
+            label,
+            &mut crate::ui::native_rect(footer.heading),
+            DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS,
+        );
+        SelectObject(dc, old);
+    }
+    for (offset, color) in ColorLabel::ALL.into_iter().enumerate() {
+        let Some(cell) = footer.cell(offset) else {
+            break;
+        };
+        let index = s.places + offset;
+        let selected = s.selected == Some(index);
+        let hot = s.hover == Some(index);
+        let fill = theme::row_fill(t, t.background, selected, hot, None);
+        let item = crate::ui::native_rect(cell);
+        let visual = crate::ui::row_highlight_rect(item, item, dpi, false);
+        theme::paint_row_fill(dc, &visual, t, t.background, fill, selected, hot, dpi);
+        let ink = if selected {
+            theme::on_selection(t, t.text)
+        } else {
+            t.text
+        };
+        if t.contrast.is_some() {
+            SetTextColor(dc, COLORREF(ink));
+            let old = SelectObject(dc, s.header_font.into());
+            theme::draw_text(
+                dc,
+                &(offset + 1).to_string(),
+                &mut crate::ui::native_rect(cell),
+                DT_SINGLELINE | DT_VCENTER | DT_CENTER | DT_NOPREFIX,
+            );
+            SelectObject(dc, old);
+        } else {
+            let size = scale(12, dpi).min(cell.w - 2).min(cell.h - 2);
+            let x = cell.x + (cell.w - size) / 2;
+            let y = cell.y + (cell.h - size) / 2;
+            crate::tags::draw_color_dot(
+                dc,
+                RECT {
+                    left: x,
+                    top: y,
+                    right: x + size,
+                    bottom: y + size,
+                },
+                color,
+                t,
+                fill,
+                ink,
+            );
+        }
+        let row_focused = focused && s.focus == Some(index);
+        if t.contrast.is_some() && row_focused && cues {
+            let _ = DrawFocusRect(dc, &visual);
+        } else if cues
+            && crate::presentation::state::ring_visible(
+                row_focused,
+                selected,
+                s.keyboard_focus,
+                t.contrast.is_some(),
+            )
+        {
+            theme::focus_ring(dc, &visual, t, fill, 0, dpi);
+        }
+    }
+}
+
 unsafe fn paint(hwnd: HWND, s: &mut State) {
     let mut ps = PAINTSTRUCT::default();
     let wdc = BeginPaint(hwnd, &mut ps);
@@ -941,10 +1128,15 @@ unsafe fn paint(hwnd: HWND, s: &mut State) {
     let gap = sc(spacing.nav_icon_gap);
     let focused = GetFocus() == hwnd;
     let cues = SendMessageW(hwnd, WM_QUERYUISTATE, None, None).0 as u32 & UISF_HIDEFOCUS == 0;
-    for (i, row) in s.rows.iter().enumerate() {
+    let page = s.page(ch);
+    let body_clip = SaveDC(dc);
+    if body_clip != 0 {
+        let _ = IntersectClipRect(dc, 0, 0, cw, page);
+    }
+    for (i, row) in s.rows[..s.place_count()].iter().enumerate() {
         let Some(r) = s.rects.get(i) else { break };
         let (top, bottom) = (r.top - s.scroll, r.bottom - s.scroll);
-        if bottom < 0 || top - header_h(dpi) > ch {
+        if bottom < 0 || top - header_h(dpi) > page {
             continue;
         }
         if (i == 0 || s.rows[i - 1].section != row.section) && !row.section.is_empty() {
@@ -973,43 +1165,7 @@ unsafe fn paint(hwnd: HWND, s: &mut State) {
             theme::paint_row_fill(dc, r, t, t.background, fill, selected, hot, dpi);
         }
         let icon_x = inset + pad;
-        let ink = if selected {
-            theme::on_selection(t, t.text)
-        } else {
-            t.text
-        };
-        if i == s.places {
-            let mut rr = RECT {
-                left: icon_x,
-                top,
-                right: icon_x + icon,
-                bottom,
-            };
-            SetTextColor(dc, COLORREF(ink));
-            theme::draw_text(
-                dc,
-                if s.colors_collapsed { "▸" } else { "▾" },
-                &mut rr,
-                DT_SINGLELINE | DT_VCENTER | DT_CENTER | DT_NOPREFIX,
-            );
-        } else if let Some(color) = color_at(s.places, i, s.colors_collapsed) {
-            let size = sc(10).max(3).min(icon);
-            let x = icon_x + (icon - size) / 2;
-            let y = top + (bottom - top - size) / 2;
-            crate::tags::draw_color_dot(
-                dc,
-                RECT {
-                    left: x,
-                    top: y,
-                    right: x + size,
-                    bottom: y + size,
-                },
-                color,
-                t,
-                fill,
-                ink,
-            );
-        } else if let Some(h) = row.icon {
+        if let Some(h) = row.icon {
             let _ = DrawIconEx(
                 dc,
                 icon_x,
@@ -1082,6 +1238,12 @@ unsafe fn paint(hwnd: HWND, s: &mut State) {
                 theme::focus_ring(dc, r, t, fill, 0, dpi);
             }
         }
+    }
+    if body_clip != 0 {
+        let _ = RestoreDC(dc, body_clip);
+    }
+    if let Some(footer) = s.footer {
+        paint_footer(dc, s, footer, dpi, focused, cues);
     }
     SelectObject(dc, old_font);
     let _ = BitBlt(wdc, 0, 0, cw, ch, Some(dc), 0, 0, SRCCOPY);

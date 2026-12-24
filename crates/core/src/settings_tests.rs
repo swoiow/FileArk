@@ -69,6 +69,7 @@ fn a_damaged_settings_file_is_kept_and_copied_once() {
         "comments only"
     );
     let d = tmp("damaged");
+    let _fixture_guard = writer::fixture_transaction(&d);
     let bytes = [0xffu8, 0x00, 0x13, 0x37];
     std::fs::write(d.join("settings.ini"), bytes).unwrap();
     assert!(Settings::keep_damaged(&d), "copied and told");
@@ -124,6 +125,7 @@ fn a_damaged_settings_file_is_kept_and_copied_once() {
 #[test]
 fn utf16_and_ansi_settings_files_are_read() {
     let d = tmp("encodings");
+    let _fixture_guard = writer::fixture_transaction(&d);
     let utf16: Vec<u8> = [0xff, 0xfe]
         .into_iter()
         .chain("[general]\r\nlanguage=es\r\n".encode_utf16().flat_map(u16::to_le_bytes))
@@ -219,6 +221,7 @@ fn empty_dir_is_defaults() {
 #[test]
 fn save_then_load() {
     let d = tmp("save");
+    let _fixture_guard = writer::fixture_transaction(&d);
     let mut s = Settings::default();
     let mut custom = Theme::light();
     custom.name = "sepia".into();
@@ -417,6 +420,7 @@ fn palettes() {
 #[test]
 fn legacy_default_themes_are_replaced() {
     let d = tmp("legacy");
+    let _fixture_guard = writer::fixture_transaction(&d);
     std::fs::create_dir_all(d.join("themes")).unwrap();
     let old = "[theme]\ndark=true\nmica=true\nbackground=#202020\ntext=#FFFFFF\nsecondary_text=#A0A0A0\naccent=#4CC2FF\n\
                selection=#3A3A3A\nborder=#333333\nfont=Segoe UI Variable Text\nfont_size=9\n";
@@ -436,6 +440,7 @@ fn legacy_default_themes_are_replaced() {
 #[test]
 fn stock_1_2_1_files_get_the_new_palette_and_edited_ones_stay() {
     let d = tmp("stock121");
+    let _fixture_guard = writer::fixture_transaction(&d);
     std::fs::create_dir_all(d.join("themes")).unwrap();
     let [light, dark] = Theme::stock_1_2_1();
     assert!(
@@ -480,6 +485,7 @@ fn stock_1_2_1_files_get_the_new_palette_and_edited_ones_stay() {
 #[test]
 fn stock_1_4_files_get_the_new_palette_and_edited_ones_stay() {
     let d = tmp("stock14");
+    let _fixture_guard = writer::fixture_transaction(&d);
     std::fs::create_dir_all(d.join("themes")).unwrap();
     let [light, dark] = Theme::stock_1_4();
     std::fs::write(d.join("themes/light.ini"), light.replace('\n', "\r\n")).unwrap();
@@ -681,6 +687,7 @@ fn newer_formats_are_read_and_not_overwritten() {
         (1, 1, 1, 7)
     );
     let d = tmp("newer");
+    let _fixture_guard = writer::fixture_transaction(&d);
     std::fs::create_dir_all(d.join("themes")).unwrap();
     let ini =
         "[general]\nformat=7\nprofile=default\n[profile default]\nview=list\nfont_size=10.5\n";
@@ -727,6 +734,7 @@ fn stamping_keeps_the_rest_of_the_file() {
 #[test]
 fn ensure_files_stamps_old_files_once() {
     let d = tmp("stamp");
+    let _fixture_guard = writer::fixture_transaction(&d);
     std::fs::create_dir_all(d.join("themes")).unwrap();
     std::fs::write(d.join("settings.ini"), SETTINGS_0_1).unwrap();
     std::fs::write(d.join("themes/sepia.ini"), LIGHT_0_1).unwrap();
@@ -772,6 +780,7 @@ language=es
 #[test]
 fn ensure_files_leaves_languages_to_the_user() {
     let d = tmp("langfiles");
+    let _fixture_guard = writer::fixture_transaction(&d);
     Settings::ensure_files(&d);
     // A copy written here would shadow the built-in text of every later version.
     assert!(d.join("lang").is_dir());
@@ -785,6 +794,7 @@ fn ensure_files_leaves_languages_to_the_user() {
 #[test]
 fn ensure_files_keeps_edits() {
     let d = tmp("ensure");
+    let _fixture_guard = writer::fixture_transaction(&d);
     Settings::ensure_files(&d);
     for f in ["settings.ini", "themes/light.ini", "themes/dark.ini"] {
         assert!(d.join(f).exists(), "{f}");
@@ -912,6 +922,7 @@ fn mac_palettes_are_the_defaults_and_aliases_resolve() {
     }
     // ensure_files writes light/dark only; no new mac-*.ini files are generated.
     let d = tmp("mac-palettes");
+    let _fixture_guard = writer::fixture_transaction(&d);
     Settings::ensure_files(&d);
     assert!(d.join("themes/light.ini").exists() && d.join("themes/dark.ini").exists());
     assert!(!d.join("themes/mac-light.ini").exists());
@@ -971,6 +982,7 @@ fn base_inherits_a_builtin_and_present_keys_override() {
 #[test]
 fn stock_1_5_files_get_the_mac_defaults_and_edited_ones_stay() {
     let d = tmp("stock15");
+    let _fixture_guard = writer::fixture_transaction(&d);
     std::fs::create_dir_all(d.join("themes")).unwrap();
     let [light, dark] = Theme::stock_1_5();
     std::fs::write(d.join("themes/light.ini"), light.replace('\n', "\r\n")).unwrap();
@@ -994,6 +1006,7 @@ fn stock_1_5_files_get_the_mac_defaults_and_edited_ones_stay() {
 #[test]
 fn stock_mac_files_are_removed_and_edited_ones_stay() {
     let d = tmp("stockmac");
+    let _fixture_guard = writer::fixture_transaction(&d);
     std::fs::create_dir_all(d.join("themes")).unwrap();
     let [mac_light, mac_dark] = Theme::stock_mac();
     // Unedited 1.5.6-2 files (CRLF tolerated) go; the alias then resolves to the defaults,
@@ -1075,6 +1088,7 @@ fn theme_palette_and_legacy_surface_precedence() {
 #[test]
 fn targeted_settings_transaction_preserves_unknown_keys_comments_and_format() {
     let d = tmp("edit-keys");
+    let _fixture_guard = writer::fixture_transaction(&d);
     let path = d.join("settings.ini");
     let before = "[general]\r\nformat=1\r\n; retained\r\nlanguage=en\r\n[profile p]\r\nnewer_key=abc\r\n[other]\r\ncustom=1\r\n[keys]\r\nCMD.New_Tab=Ctrl+T\r\n";
     std::fs::write(&path, before).unwrap();
@@ -1105,6 +1119,7 @@ fn targeted_settings_transaction_preserves_unknown_keys_comments_and_format() {
 #[test]
 fn changing_font_keeps_sparse_theme_and_rejects_an_external_font_change() {
     let d = tmp("font-only");
+    let _fixture_guard = writer::fixture_transaction(&d);
     std::fs::create_dir_all(d.join("themes")).unwrap();
     let path = d.join("themes/personal.ini");
     std::fs::write(
@@ -1131,6 +1146,7 @@ fn changing_font_keeps_sparse_theme_and_rejects_an_external_font_change() {
 #[test]
 fn edit_keys_no_op_pure_delete_and_injection_write_nothing() {
     let d = tmp("edit-keys-noop");
+    let _fixture_guard = writer::fixture_transaction(&d);
     let path = d.join("settings.ini");
     // Pure deletion from a missing file creates nothing.
     edit_keys(&d, &[("keys", "cmd.new_tab", None)]).unwrap();
@@ -1166,6 +1182,7 @@ fn edit_keys_no_op_pure_delete_and_injection_write_nothing() {
 #[test]
 fn edit_keys_punctuation_bookmarks_delete_and_read_back() {
     let d = tmp("edit-keys-punct");
+    let _fixture_guard = writer::fixture_transaction(&d);
     let path = d.join("settings.ini");
     // Labels and a profile name carrying every mark `parse_ini` only treats
     // specially at a line's start or as a whole `[...]` line.
@@ -1277,6 +1294,7 @@ fn edit_keys_punctuation_bookmarks_delete_and_read_back() {
     // A refused deletion (a newer format) leaves the file and the loaded
     // bookmark as they were, so the caller keeps its row.
     let d = tmp("edit-keys-punct-future");
+    let _fixture_guard = writer::fixture_transaction(&d);
     let path = d.join("settings.ini");
     let future = "[general]\nformat=999\nprofile=default\n[profile default]\nbookmark.Report #1=C:\\reports\n";
     std::fs::write(&path, future).unwrap();
@@ -1292,6 +1310,7 @@ fn edit_keys_punctuation_bookmarks_delete_and_read_back() {
 #[test]
 fn mac_alias_font_edit_lands_in_the_aliased_file() {
     let d = tmp("font-mac-alias");
+    let _fixture_guard = writer::fixture_transaction(&d);
     // No mac-light.ini of its own: the alias edits light.ini, creating no
     // mac-light.ini that would shadow the alias.
     edit_theme_font(&d, &Theme::mac_light(), "Segoe UI", 12).unwrap();
