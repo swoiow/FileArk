@@ -1,5 +1,5 @@
 //! Hang watchdog: a thread posts `WM_HEARTBEAT` to the main window every second and, when the UI thread has not
-//! answered for `HANG_AFTER`, appends what it was doing and for how long to `rexplorer.log`. It only observes:
+//! answered for `HANG_AFTER`, appends what it was doing and for how long to `filebox.log`. It only observes:
 //! nothing is killed or interrupted. Modal loops (menus, dialogs, the shell's progress UI) dispatch the
 //! heartbeat too, so an open dialog is not a hang.
 //! Every message the main pump handles (dispatched, or a key the accelerator table turns into a command) is timed:
@@ -12,7 +12,7 @@ use std::sync::atomic::Ordering::Relaxed;
 use std::sync::atomic::{AtomicIsize, AtomicU64, AtomicUsize};
 use std::time::{Duration, Instant};
 
-use rexplorer_core::crash;
+use fm_core::crash;
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
@@ -132,7 +132,7 @@ pub(crate) fn spawn(hwnd: HWND) {
                         doing()
                     ));
                     // The sequence before the hang is the evidence: carry the diag tail with the report.
-                    for line in rexplorer_core::diag::tail(32) {
+                    for line in fm_core::diag::tail(32) {
                         crash::log(&format!("diag {line}"));
                     }
                 }
@@ -261,7 +261,7 @@ fn slow_line(
     (took > SLOW).then(|| {
         let class = class();
         let mut msg = label(message, wparam);
-        if let Some(name) = main_app_message(message).filter(|_| class == "RexplorerMain") {
+        if let Some(name) = main_app_message(message).filter(|_| class == "FileboxMain") {
             msg = format!("{msg} = {name}");
         }
         let op = if op.is_empty() {

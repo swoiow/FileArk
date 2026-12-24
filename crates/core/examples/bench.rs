@@ -1,9 +1,9 @@
 //! Phase 0 spike: time enumeration and name retrieval of a folder.
-//! Usage: cargo run --release -p rexplorer-core --example bench -- <path>
+//! Usage: cargo run --release -p fm-core --example bench -- <path>
 use std::time::Instant;
 
-use rexplorer_core::com::ComInit;
-use rexplorer_core::folder::list;
+use fm_core::com::ComInit;
+use fm_core::folder::list;
 
 fn main() {
     let path = std::env::args().nth(1).expect("usage: bench <path>");

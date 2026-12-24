@@ -354,7 +354,7 @@ pub fn preview(items: &[Item], rules: &Rules, taken: &HashMap<String, HashSet<St
 }
 
 /// How the temporary names of a swap or a chain start.
-pub const TEMP_PREFIX: &str = "~rexplorer-rename-";
+pub const TEMP_PREFIX: &str = "~filebox-rename-";
 
 /// Renames as (path, new file name).
 pub type Renames = Vec<(String, String)>;

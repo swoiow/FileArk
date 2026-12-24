@@ -3,7 +3,7 @@
 //! coordinates, mouse positions, painting run from the right), so the controls keep their left-to-right layout,
 //! hit-testing and drag arithmetic unchanged. What the mirroring leaves undone is here.
 
-use rexplorer_core::i18n::is_rtl;
+use fm_core::i18n::is_rtl;
 use windows::Win32::Foundation::{HWND, POINT, RECT};
 use windows::Win32::Graphics::Gdi::{
     DC_LAYOUT,

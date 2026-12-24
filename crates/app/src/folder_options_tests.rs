@@ -1,5 +1,5 @@
-use rexplorer_core::i18n::{AR, ES, Table, ZH};
-use rexplorer_core::settings::Theme;
+use fm_core::i18n::{AR, ES, Table, ZH};
+use fm_core::settings::Theme;
 
 use super::*;
 

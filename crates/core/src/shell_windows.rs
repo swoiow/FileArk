@@ -9,7 +9,7 @@
 //! `OnSelect`, which posts. Neither thread ever waits on the other, except `stop`'s bounded wait at exit.
 //!
 //! The entry exists only while this exe is the registered folder handler (`answers_for_folders`): otherwise
-//! programs that ask Windows to show a file would get rexplorer instead of the Explorer the user chose.
+//! programs that ask Windows to show a file would get filebox instead of the Explorer the user chose.
 use std::cell::Cell;
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicIsize, Ordering};
@@ -112,7 +112,7 @@ pub struct Place {
 pub type OnSelect = Arc<dyn Fn(Pidl, Option<Pidl>, u32) + Send + Sync>;
 
 /// Test-only: "1" makes any copy answer as if it were the registered folder handler (scratch profiles, smoke).
-pub const FORCE_VAR: &str = "REXPLORER_FOLDER_HANDLER";
+pub const FORCE_VAR: &str = "FILEBOX_FOLDER_HANDLER";
 
 /// Whether this exe opens folders for the user (`--register`), so it may answer for them. Read on every update,
 /// so a `--register` or `--unregister` while the app runs takes effect at the next navigation.
@@ -208,7 +208,7 @@ unsafe extern "system" fn wake_proc(
 
 fn run(owner: HWND, shared: &Shared, on_select: OnSelect) {
     let _com = ComInit::sta();
-    let class = w!("RexplorerShellWindows");
+    let class = w!("FileboxShellWindows");
     let wc = WNDCLASSW {
         lpfnWndProc: Some(wake_proc),
         lpszClassName: class,
@@ -573,7 +573,7 @@ impl IWebBrowserApp_Impl for Browser_Impl {
         Err(E_NOTIMPL.into())
     }
     fn Name(&self) -> Result<BSTR> {
-        Ok(BSTR::from("rexplorer"))
+        Ok(BSTR::from("filebox"))
     }
     fn HWND(&self) -> Result<SHANDLE_PTR> {
         Ok(SHANDLE_PTR(self.owner.0))

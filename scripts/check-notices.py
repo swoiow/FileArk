@@ -1,4 +1,5 @@
 """Compare the notice table against the locked, Windows runtime dependency graph."""
+
 from __future__ import annotations
 
 import json
@@ -6,25 +7,33 @@ import re
 import subprocess
 from pathlib import Path
 
+
 ROOT = Path(__file__).resolve().parent.parent
 TARGETS = ("x86_64-pc-windows-msvc", "aarch64-pc-windows-msvc")
 
 
 def cargo(*args: str) -> str:
     # A failed query is a failed check, not an empty process substitution.
-    return subprocess.run(
-        ("cargo", *args), cwd=ROOT, check=True, text=True, stdout=subprocess.PIPE
-    ).stdout
+    return subprocess.run(("cargo", *args), cwd=ROOT, check=True, text=True, stdout=subprocess.PIPE).stdout
 
 
 def dependencies() -> set[tuple[str, str]]:
     metadata = json.loads(cargo("metadata", "--locked", "--no-deps", "--format-version", "1"))
     members = set(metadata["workspace_members"])
-    workspace = {
-        (p["name"], p["version"]) for p in metadata["packages"] if p["id"] in members
-    }
-    args = ("tree", "--workspace", "--color", "never", "--locked", "-e",
-            "normal,no-proc-macro", "--prefix", "none", "--format", "{p}")
+    workspace = {(p["name"], p["version"]) for p in metadata["packages"] if p["id"] in members}
+    args = (
+        "tree",
+        "--workspace",
+        "--color",
+        "never",
+        "--locked",
+        "-e",
+        "normal,no-proc-macro",
+        "--prefix",
+        "none",
+        "--format",
+        "{p}",
+    )
     tree = cargo(*args, *(arg for target in TARGETS for arg in ("--target", target)))
     found: set[tuple[str, str]] = set()
     for line in tree.splitlines():

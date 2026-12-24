@@ -1,6 +1,6 @@
 //! A native font chooser edits only the current resolved theme's font fields.
 //! System-following mode still identifies the concrete light/dark theme first.
-use rexplorer_core::i18n::{tr, trf};
+use fm_core::i18n::{tr, trf};
 use windows::Win32::Graphics::Gdi::LOGFONTW;
 use windows::Win32::UI::Controls::Dialogs::*;
 
@@ -8,8 +8,7 @@ use crate::*;
 
 pub(crate) unsafe fn edit(owner: HWND, app: *mut App) -> bool {
     let name = (*app).profile.theme.clone();
-    let resolved =
-        settings::resolve_theme_name(&name, rexplorer_core::import_explorer::apps_use_dark());
+    let resolved = settings::resolve_theme_name(&name, fm_core::import_explorer::apps_use_dark());
     let previous = Settings::load().theme(resolved).clone();
     let scope = trf("dlg.font.scope", &[("theme", &previous.name)]);
     if MessageBoxW(

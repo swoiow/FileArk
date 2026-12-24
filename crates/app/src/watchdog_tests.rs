@@ -76,12 +76,12 @@ fn only_messages_over_the_budget_are_logged() {
         WM_TIMER,
         1,
         SLOW + Duration::from_millis(1),
-        || "RexplorerMain".into(),
+        || "FileboxMain".into(),
         "",
     );
     assert_eq!(
         line.as_deref(),
-        Some("slow: WM_TIMER 0x1 to RexplorerMain took 51 ms")
+        Some("slow: WM_TIMER 0x1 to FileboxMain took 51 ms")
     );
 }
 
@@ -93,22 +93,22 @@ fn a_slow_line_names_the_main_windows_messages_and_the_operation() {
         crate::WM_ENUM_DONE,
         3,
         took,
-        || "RexplorerMain".into(),
+        || "FileboxMain".into(),
         "navigate",
     );
     assert_eq!(
         line.as_deref(),
-        Some("slow: WM_APP+1 0x3 = WM_ENUM_DONE to RexplorerMain took 230 ms in navigate")
+        Some("slow: WM_APP+1 0x3 = WM_ENUM_DONE to FileboxMain took 230 ms in navigate")
     );
     // The palette's WM_APP+1 is its own message, not the main window's.
-    let line = slow_line(WM_APP + 1, 0, took, || "RexplorerPalette".into(), "");
+    let line = slow_line(WM_APP + 1, 0, took, || "FileboxPalette".into(), "");
     assert_eq!(
         line.as_deref(),
-        Some("slow: WM_APP+1 0x0 to RexplorerPalette took 230 ms")
+        Some("slow: WM_APP+1 0x0 to FileboxPalette took 230 ms")
     );
-    let line = slow_line(WM_COMMAND, 4, took, || "RexplorerMain".into(), "");
+    let line = slow_line(WM_COMMAND, 4, took, || "FileboxMain".into(), "");
     assert_eq!(
         line.as_deref(),
-        Some("slow: WM_COMMAND id 4 to RexplorerMain took 230 ms")
+        Some("slow: WM_COMMAND id 4 to FileboxMain took 230 ms")
     );
 }

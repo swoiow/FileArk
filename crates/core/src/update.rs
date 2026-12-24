@@ -1,12 +1,12 @@
 //! The opt-in update notice (Folder options, or the question `--install` asks; `check_updates=true`, off by default).
 //!
-//! The check: at most once a day, one HTTPS GET to `api.github.com/repos/CodingDiego/rexplorer/releases/latest` with
-//! User-Agent `rexplorer/<version>`, no cookies, no credentials, no ids. It follows no redirect, reads at most
+//! The check: at most once a day, one HTTPS GET to `api.github.com/repos/swoiow/Filebox/releases/latest` with
+//! User-Agent `filebox/<version>`, no cookies, no credentials, no ids. It follows no redirect, reads at most
 //! `MAX_BODY` bytes, takes only the release's version from the answer, and every failure is silent.
 //!
 //! "Update now", only on a click on the notice of the installed copy: two HTTPS GETs to
-//! `github.com/CodingDiego/rexplorer/releases/download/v<version>/`, `SHA256SUMS.txt` (at most `MAX_SUMS` bytes)
-//! and this build's `rexplorer-<version>-<x64|arm64>.exe` (at most `MAX_EXE`). The path is built from the checked
+//! `github.com/swoiow/Filebox/releases/download/v<version>/`, `SHA256SUMS.txt` (at most `MAX_SUMS` bytes)
+//! and this build's `filebox-<version>-<x64|arm64>.exe` (at most `MAX_EXE`). The path is built from the checked
 //! version's numbers; redirects (to GitHub's asset host) are followed over HTTPS only, cookies and authentication stay
 //! off. The exe must be listed exactly once in SHA256SUMS.txt with its SHA-256 (BCrypt) and be an exe for this
 //! machine, then it runs as `--install --quiet` from a new folder inside the install folder (only this user can write
@@ -19,20 +19,20 @@ use std::time::{Duration, Instant, SystemTime};
 
 /// Distribution gate: Filebox is a downstream product. Until its own
 /// release/signing authority is established, never offer to install the
-/// upstream binary over Filebox. Keep tested upstream mechanics dormant.
+/// upstream binary over Filebox. Keep the update mechanics dormant.
 pub const FILEBOX_UPDATES_ENABLED: bool = false;
 
 /// What the notice opens: a fixed page, never a URL taken from the response.
-pub const RELEASE_PAGE: &str = "https://github.com/CodingDiego/rexplorer/releases/latest";
+pub const RELEASE_PAGE: &str = "https://github.com/swoiow/Filebox/releases/latest";
 const HOST: &str = "api.github.com";
-const PATH: &str = "/repos/CodingDiego/rexplorer/releases/latest";
+const PATH: &str = "/repos/swoiow/Filebox/releases/latest";
 const MAX_BODY: usize = 1 << 20;
 /// Where "Update now" downloads a release's files: `https://github.com<RELEASES>/v<version>/<file>`.
 const DOWNLOAD_HOST: &str = "github.com";
-const RELEASES: &str = "/CodingDiego/rexplorer/releases/download";
+const RELEASES: &str = "/swoiow/Filebox/releases/download";
 const SUMS: &str = "SHA256SUMS.txt";
-/// The prefix of `run_installer`'s folder: `rexplorer-update-<pid>-<hex>` in the install folder.
-pub const UPDATE_DIR: &str = "rexplorer-update-";
+/// The prefix of `run_installer`'s folder: `filebox-update-<pid>-<hex>` in the install folder.
+pub const UPDATE_DIR: &str = "filebox-update-";
 pub const MAX_SUMS: usize = 64 << 10;
 pub const MAX_EXE: usize = 64 << 20;
 /// A whole GET, however slowly the bytes trickle in.
@@ -92,8 +92,8 @@ pub fn fuzz_check(body: &[u8]) {
     );
     let _ = newer([u32::MAX; 3], &text);
     // The same bytes as a release's SHA256SUMS.txt and as a downloaded exe.
-    if sum_of(body, "rexplorer-1.0.0-x64.exe").is_ok() {
-        assert!(text.contains("rexplorer-1.0.0-x64.exe"), "{body:?}");
+    if sum_of(body, "filebox-1.0.0-x64.exe").is_ok() {
+        assert!(text.contains("filebox-1.0.0-x64.exe"), "{body:?}");
     }
     let _ = is_exe_for(body, ARCH.1);
 }
@@ -214,9 +214,9 @@ pub enum Failure {
     Install,
 }
 
-/// This build's bare exe in a release: `rexplorer-1.2.3-x64.exe`.
+/// This build's bare exe in a release: `filebox-1.2.3-x64.exe`.
 pub fn asset_name(v: [u32; 3]) -> String {
-    format!("rexplorer-{}-{}.exe", format(v), ARCH.0)
+    format!("filebox-{}-{}.exe", format(v), ARCH.0)
 }
 
 /// A release file's path on `DOWNLOAD_HOST`, from the version's numbers only.
@@ -263,7 +263,7 @@ pub fn download(path: &str, cap: usize) -> Result<Vec<u8>, Failure> {
 
 /// The SHA-256 that SHA256SUMS.txt gives for `name`. Every line must be `<64 hex digits><spaces>[*]<file>` (LF or
 /// CRLF), no file listed twice; otherwise, or if any line is malformed, the whole list is refused (`Verify`). A file
-/// not listed is `NotPublished`; a name with a folder (`rexplorer-1.0.0-x64/rexplorer.exe`) never matches a bare one.
+/// not listed is `NotPublished`; a name with a folder (`filebox-1.0.0-x64/filebox.exe`) never matches a bare one.
 fn sum_of(sums: &[u8], name: &str) -> Result<[u8; 32], Failure> {
     let text = std::str::from_utf8(sums).map_err(|_| Failure::Verify)?;
     let mut seen: Vec<(&str, [u8; 32])> = Vec::new();
@@ -329,12 +329,12 @@ fn run_installer(exe: &[u8], hash: &[u8; 32]) -> Result<(), Failure> {
     let nanos = SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());
-    // The pid lets `install::cleanup_old` sweep the folder of a rexplorer that died mid-update.
+    // The pid lets `install::cleanup_old` sweep the folder of a filebox that died mid-update.
     let dir =
         crate::install::default_dir().join(format!("{UPDATE_DIR}{}-{nanos:x}", std::process::id()));
     // create_dir, not create_dir_all: a folder that is already there is not ours.
     std::fs::create_dir(&dir).map_err(|_| Failure::Install)?;
-    let r = run_from(&dir.join("rexplorer.exe"), exe, hash);
+    let r = run_from(&dir.join(crate::PRODUCT_EXE), exe, hash);
     let _ = std::fs::remove_dir_all(&dir);
     r
 }
@@ -367,7 +367,7 @@ fn run_from(path: &Path, exe: &[u8], hash: &[u8; 32]) -> Result<(), Failure> {
         return Err(Failure::Verify);
     }
     let app = HSTRING::from(path.as_os_str());
-    // Its own folder as the working directory too, not rexplorer's.
+    // Its own folder as the working directory too, not filebox's.
     let cwd = HSTRING::from(path.parent().unwrap_or(path).as_os_str());
     let mut line: Vec<u16> = format!("\"{}\" --install --quiet", path.display())
         .encode_utf16()
@@ -453,7 +453,7 @@ fn get(host: &str, path: &str, cap: usize, redirects: bool) -> Result<Vec<u8>, F
         WINHTTP_OPTION_REDIRECT_POLICY_NEVER
     };
     unsafe {
-        let agent = HSTRING::from(format!("rexplorer/{}", env!("CARGO_PKG_VERSION")));
+        let agent = HSTRING::from(format!("filebox/{}", env!("CARGO_PKG_VERSION")));
         let session = handle(WinHttpOpen(
             &agent,
             WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,

@@ -2,4 +2,4 @@
 #![no_main]
 use libfuzzer_sys::fuzz_target;
 
-fuzz_target!(init: rexplorer_fuzz::init!(), |data: &[u8]| rexplorer_core::fuzz::search_query(&String::from_utf8_lossy(data)));
+fuzz_target!(init: fm_fuzz::init!(), |data: &[u8]| fm_core::fuzz::search_query(&String::from_utf8_lossy(data)));

@@ -7,10 +7,10 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use rexplorer_core::archive::{self, ArchiveError, Entry};
-use rexplorer_core::com::Pidl;
-use rexplorer_core::i18n::{tr, trf};
-use rexplorer_core::preview;
+use fm_core::archive::{self, ArchiveError, Entry};
+use fm_core::com::Pidl;
+use fm_core::i18n::{tr, trf};
+use fm_core::preview;
 use windows::Win32::UI::Shell::{SHParseDisplayName, SHSimpleIDListFromPath};
 use windows::core::HSTRING;
 
@@ -101,7 +101,7 @@ pub(crate) fn format_size(n: u64) -> String {
     }
     format!(
         "{} {}",
-        format!("{v:.1}").replace('.', rexplorer_core::i18n::tr("num.decimal")),
+        format!("{v:.1}").replace('.', fm_core::i18n::tr("num.decimal")),
         U[i]
     )
 }
@@ -215,7 +215,7 @@ fn process_cache(prefix: &str) -> PathBuf {
 
 pub fn extract_dir() -> PathBuf {
     static DIR: OnceLock<PathBuf> = OnceLock::new();
-    DIR.get_or_init(|| process_cache("rexplorer-archive")).clone()
+    DIR.get_or_init(|| process_cache("filebox-archive")).clone()
 }
 
 /// The trust boundary for a per-archive cache directory: the process cache root directly above it. The root
@@ -281,7 +281,7 @@ pub fn shown(archive: &Path, e: &Entry) -> bool {
 /// This process's folder for members extracted to show them; removed on exit.
 pub fn session_dir() -> PathBuf {
     static DIR: OnceLock<PathBuf> = OnceLock::new();
-    DIR.get_or_init(|| process_cache("rexplorer-show")).clone()
+    DIR.get_or_init(|| process_cache("filebox-show")).clone()
 }
 
 /// The archive's revision identity for every extraction cache: its path
@@ -298,7 +298,7 @@ fn cache_key(archive: &Path) -> String {
         m.last_write_time().hash(&mut h);
         m.creation_time().hash(&mut h);
     }
-    rexplorer_core::dups::file_id(archive).hash(&mut h);
+    fm_core::dups::file_id(archive).hash(&mut h);
     format!("{:016x}", h.finish())
 }
 

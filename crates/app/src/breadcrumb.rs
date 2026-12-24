@@ -1,4 +1,4 @@
-//! Breadcrumb path bar, window class "RexCrumbs": a borderless field of crumbs.
+//! Breadcrumb path bar, window class "FileboxCrumbs": a borderless field of crumbs.
 //!
 //! The parent owns the text Edit and overlays it when it receives `CN_EDIT`.
 
@@ -6,9 +6,9 @@ use std::ffi::c_void;
 use std::mem::size_of;
 use std::sync::Once;
 
-use rexplorer_core::access;
-use rexplorer_core::i18n::tr;
-use rexplorer_core::settings::{Contrast, Theme};
+use fm_core::access;
+use fm_core::i18n::tr;
+use fm_core::settings::{Contrast, Theme};
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -195,7 +195,7 @@ pub fn create(parent: HWND, id: usize) -> Result<HWND> {
                 lpfnWndProc: Some(wndproc),
                 hInstance: hinst,
                 hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
-                lpszClassName: w!("RexCrumbs"),
+                lpszClassName: w!("FileboxCrumbs"),
                 ..Default::default()
             };
             RegisterClassW(&wc);
@@ -231,7 +231,7 @@ pub fn create(parent: HWND, id: usize) -> Result<HWND> {
         }));
         CreateWindowExW(
             WINDOW_EX_STYLE(0),
-            w!("RexCrumbs"),
+            w!("FileboxCrumbs"),
             None,
             WS_CHILD | WS_VISIBLE,
             0,

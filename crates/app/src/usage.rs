@@ -1,18 +1,18 @@
 //! More > Disk usage: what takes the space below a file-system folder, drawn as a squarified treemap in the list's
-//! place (window class "RexUsage"), or as a list sorted by size (Ctrl+Shift+6, the status bar's Details button;
+//! place (window class "FileboxUsage"), or as a list sorted by size (Ctrl+Shift+6, the status bar's Details button;
 //! Ctrl+Shift+2 or Large icons for the map again). The tab shows it as it shows search results: Back returns to the
 //! folder, F5 reads it again, and the session keeps the folder (`parsing_name`), never the view.
 //!
-//! The walk (`rexplorer_core::usage::scan`) runs on a worker and posts batches into the control's own mailbox; the
+//! The walk (`fm_core::usage::scan`) runs on a worker and posts batches into the control's own mailbox; the
 //! tree lives in the tab's `Source::Usage`, so a tab switch keeps it and closing the tab stops the walk.
 
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-use rexplorer_core::access;
-use rexplorer_core::i18n::{tr, trf};
-use rexplorer_core::usage::{
+use fm_core::access;
+use fm_core::i18n::{tr, trf};
+use fm_core::usage::{
     Cell,
     Dir,
     Found,
@@ -40,7 +40,7 @@ static BATCH: Mailbox<Box<Batch>> = Mailbox::new();
 const RELAYOUT_TIMER: usize = 1;
 const RELAYOUT_MS: u32 = 250;
 /// The palette's entry for "Disk usage": a `::` name, which the palette shows without its target.
-pub(crate) const PALETTE: &str = "::rexplorer-disk-usage";
+pub(crate) const PALETTE: &str = "::filebox-disk-usage";
 /// "Open in file list", our entry in the shell's menu of an item.
 const OPEN_IN_LIST: usize = 0x3101;
 /// Rows the list shows at most; the rest of the level is one "smaller items" row.
@@ -572,7 +572,7 @@ unsafe fn activate(app: *mut App, node: u32) {
         return zoom_to(app, node);
     }
     let path = v.tree.path(&v.root, node);
-    if rexplorer_core::archive::is_rar(&path) {
+    if fm_core::archive::is_rar(&path) {
         return go(
             app,
             Target::Name(path.display().to_string()),
@@ -807,7 +807,7 @@ pub(crate) unsafe fn create(app: *mut App, parent: HWND, id: usize) -> Result<HW
             lpfnWndProc: Some(wndproc),
             hInstance: hinst,
             hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
-            lpszClassName: w!("RexUsage"),
+            lpszClassName: w!("FileboxUsage"),
             ..Default::default()
         };
         RegisterClassW(&wc);
@@ -834,7 +834,7 @@ pub(crate) unsafe fn create(app: *mut App, parent: HWND, id: usize) -> Result<HW
     }));
     let h = CreateWindowExW(
         WINDOW_EX_STYLE(0),
-        w!("RexUsage"),
+        w!("FileboxUsage"),
         &HSTRING::from(tr("usage.window_name")),
         WS_CHILD | WS_CLIPSIBLINGS | WS_TABSTOP | WS_VSCROLL,
         0,

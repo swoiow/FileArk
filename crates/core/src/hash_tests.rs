@@ -2,7 +2,7 @@ use super::*;
 use crate::update::sha256;
 
 fn temp(tag: &str) -> std::path::PathBuf {
-    std::env::temp_dir().join(format!("rexplorer-hash-{tag}-{}", std::process::id()))
+    std::env::temp_dir().join(format!("filebox-hash-{tag}-{}", std::process::id()))
 }
 
 #[test]

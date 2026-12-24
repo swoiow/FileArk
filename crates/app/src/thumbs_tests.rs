@@ -43,7 +43,7 @@ fn taken(m: &MSG) -> Done {
 
 /// A message-only window of the calling thread, titled with its id: every worker of a test build has one.
 pub(super) fn message_window() -> HWND {
-    let title = HSTRING::from(format!("rexplorer-thumbs-pump-{}", unsafe {
+    let title = HSTRING::from(format!("filebox-thumbs-pump-{}", unsafe {
         GetCurrentThreadId()
     }));
     unsafe {
@@ -99,7 +99,7 @@ fn the_worker_pumps_while_it_waits() {
     let m = wait_msg(5000).expect("a first thumbnail");
     assert!(taken(&m).bitmap.is_some());
     // Found by its title in one call: a walk over the windows of other tests' workers ends early when one goes.
-    let title = HSTRING::from(format!("rexplorer-thumbs-pump-{tid}"));
+    let title = HSTRING::from(format!("filebox-thumbs-pump-{tid}"));
     let own = unsafe { FindWindowExW(Some(HWND_MESSAGE), None, w!("STATIC"), &title) }
         .expect("the worker's own window");
     std::thread::sleep(Duration::from_millis(200));

@@ -514,7 +514,7 @@ fn contrast_active_tab_is_outlined() {
 
 #[test]
 fn accessible_tabs_and_new_button() {
-    use rexplorer_core::com::ComInit;
+    use fm_core::com::ComInit;
 
     use crate::acc_test::*;
     let _com = ComInit::sta();

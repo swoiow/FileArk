@@ -1,4 +1,4 @@
-//! Row of glyph buttons (Segoe Fluent Icons), window class "RexToolbar".
+//! Row of glyph buttons (Segoe Fluent Icons), window class "FileboxToolbar".
 //! A click sends WM_COMMAND(cmd) to the parent; each button has a tooltip. Buttons put in a group with
 //! `set_group` share spacing but no separate surface; a gap separates a group from its neighbours.
 //! `set_label` gives a button a text label right of its glyph (in the font set with WM_SETFONT) and optionally a
@@ -9,8 +9,8 @@ use std::ffi::c_void;
 use std::mem::size_of;
 use std::sync::Once;
 
-use rexplorer_core::access;
-use rexplorer_core::settings::Theme;
+use fm_core::access;
+use fm_core::settings::Theme;
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -28,7 +28,7 @@ use windows::core::{PCWSTR, PWSTR, Result, w};
 
 use crate::theme;
 
-const CLASS: PCWSTR = w!("RexToolbar");
+const CLASS: PCWSTR = w!("FileboxToolbar");
 
 /// Entry for `create`: a 1 px vertical line between groups of buttons.
 pub const SEPARATOR: (u32, u16, &str) = (0, 0, "");
@@ -502,7 +502,7 @@ unsafe fn acc_tree(hwnd: HWND, s: &State, t: &mut access::Tree) {
             },
             state,
             rect: rect(hwnd, s, i),
-            action: rexplorer_core::i18n::tr("tb.action_press"),
+            action: fm_core::i18n::tr("tb.action_press"),
             shortcut,
             ..Default::default()
         });

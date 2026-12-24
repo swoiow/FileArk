@@ -1,7 +1,7 @@
 use super::*;
 
 fn temp(tag: &str) -> PathBuf {
-    let d = std::env::temp_dir().join(format!("rexplorer-tags-{tag}-{}", std::process::id()));
+    let d = std::env::temp_dir().join(format!("filebox-tags-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&d);
     std::fs::create_dir_all(&d).unwrap();
     d.join("tags.txt")
@@ -35,7 +35,7 @@ fn two_windows_keep_each_others_changes() {
     assert!(a.fresh_at(&p));
     assert!(a.get("C:\\b.txt").is_some());
     assert!(!a.fresh_at(&p), "unchanged since: not read again");
-    // The same move seen twice (rexplorer's own rename, then the shell's notification): one write.
+    // The same move seen twice (filebox's own rename, then the shell's notification): one write.
     let mv = || {
         vec![Change::Move {
             from: "C:\\a.txt".into(),

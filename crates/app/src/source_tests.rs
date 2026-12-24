@@ -6,7 +6,7 @@ fn history_activation_rebinds_only_existing_local_files() {
     for invalid in ["https://example.org", "shell:MyComputerFolder", r"C:relative.txt"] {
         assert!(history_file_hit(invalid).is_none(), "{invalid}");
     }
-    let dir = std::env::temp_dir().join(format!("rexplorer-history-hit-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("filebox-history-hit-{}", std::process::id()));
     // History is explicitly local fixed-disk only. Some test machines use
     // redirected temp; do not manufacture a drive location on those hosts.
     if !ui::is_fixed_drive(dir.to_str().unwrap()) {
@@ -127,10 +127,7 @@ fn name_cell_follows_show_extensions() {
         cell(".gitignore", ".gitignore", false),
         own(".gitignore", None)
     );
-    assert!(
-        rexplorer_core::item::never_shows_ext(".lnk")
-            && !rexplorer_core::item::never_shows_ext(".txt")
-    );
+    assert!(fm_core::item::never_shows_ext(".lnk") && !fm_core::item::never_shows_ext(".txt"));
 }
 
 #[test]
@@ -169,7 +166,7 @@ fn long_temp() -> std::path::PathBuf {
 #[test]
 fn lists_and_renames_in_a_folder_over_260_characters() {
     let _c = ComInit::sta();
-    let root = long_temp().join(format!("rexplorer-test-long-{}", std::process::id()));
+    let root = long_temp().join(format!("filebox-test-long-{}", std::process::id()));
     let dir = (0..6).fold(root.clone(), |d, i| {
         d.join(format!("{i}-{}", "x".repeat(50)))
     });
@@ -177,10 +174,10 @@ fn lists_and_renames_in_a_folder_over_260_characters() {
     std::fs::write(dir.join("a.txt"), b"x").unwrap();
     let name = dir.to_str().unwrap();
     assert!(name.len() > 260, "{}", name.len());
-    let (f, mut items) = rexplorer_core::folder::list(name).unwrap();
+    let (f, mut items) = fm_core::folder::list(name).unwrap();
     assert_eq!(items.len(), 1);
-    let rename = |item: &mut rexplorer_core::item::ShellItem, name: &str| {
-        let proof = rexplorer_core::undo::RenameTarget::capture(&item.parsing_name()).unwrap();
+    let rename = |item: &mut fm_core::item::ShellItem, name: &str| {
+        let proof = fm_core::undo::RenameTarget::capture(&item.parsing_name()).unwrap();
         item.rename(&proof, name, true)
     };
     let renamed = rename(&mut items[0], "b.txt");
@@ -222,7 +219,7 @@ fn lists_and_renames_in_a_folder_over_260_characters() {
 #[test]
 fn search_rows_from_walker_and_paths() {
     let _com = ComInit::mta();
-    let dir = std::env::temp_dir().join(format!("rexplorer-source-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("filebox-source-{}", std::process::id()));
     std::fs::create_dir_all(dir.join("needle-dir")).unwrap();
     std::fs::write(dir.join("needle.txt"), b"12345").unwrap();
     let root = ShellFolder::parse(dir.to_str().unwrap()).unwrap().pidl;
@@ -251,7 +248,7 @@ fn search_rows_from_walker_and_paths() {
         file.size
     );
     assert!(
-        file.folder.ends_with(&format!("rexplorer-source-{}", std::process::id())),
+        file.folder.ends_with(&format!("filebox-source-{}", std::process::id())),
         "{}",
         file.folder
     );
@@ -276,6 +273,8 @@ fn leaving_search_results_keeps_them_for_back() {
     let _com = ComInit::mta();
     let root = ShellFolder::parse(std::env::temp_dir().to_str().unwrap()).unwrap().pidl;
     let listing = |generation: u64| SearchListing {
+        color: None,
+        color_revision: 0,
         needle: "needle".into(),
         root: root.clone(),
         root_parsing: String::new(),
@@ -579,4 +578,47 @@ fn search_admission_never_exceeds_shared_result_limit() {
     assert_eq!(search_admission(0, 10_000), USN_LIMIT);
     assert_eq!(search_admission(4_999, 256), 1);
     assert_eq!(search_admission(USN_LIMIT, 256), 0);
+}
+
+#[test]
+fn color_collection_only_resolves_explicit_existing_paths_and_cancel_stops() {
+    let _com = ComInit::mta();
+    let root = crate::test_temp::TestDir::new_in(&std::env::temp_dir(), "color-results").unwrap();
+    let base = root.path();
+    std::fs::create_dir_all(base.join("left")).unwrap();
+    std::fs::create_dir_all(base.join("right")).unwrap();
+    let file = base.join("left").join("marked.txt");
+    let folder = base.join("right").join("marked-folder");
+    std::fs::write(&file, b"marked").unwrap();
+    std::fs::create_dir(&folder).unwrap();
+    std::fs::write(base.join("unmarked.txt"), b"unmarked").unwrap();
+    let paths: Vec<String> = [file, folder, base.join("gone")]
+        .iter()
+        .map(|p| p.display().to_string())
+        .collect();
+    let stopped = AtomicBool::new(false);
+    let mut names = Vec::new();
+    assert_eq!(
+        color_rows(paths.clone(), &stopped, |hits| {
+            names.extend(hits.into_iter().map(|h| h.item.parsing_name()));
+            true
+        }),
+        SearchOutcome::Complete
+    );
+    // Shell parsing names can use the long spelling even when %TEMP%
+    // (and thus the input) uses an 8.3 alias. Compare existing path identities,
+    // preserving the exact result count and order, not their textual spelling.
+    let canonical = |names: &[String]| {
+        names
+            .iter()
+            .map(std::fs::canonicalize)
+            .collect::<std::io::Result<Vec<_>>>()
+            .unwrap()
+    };
+    assert_eq!(canonical(&names), canonical(&paths[..2]));
+    stopped.store(true, Ordering::Relaxed);
+    assert_eq!(
+        color_rows(paths, &stopped, |_| panic!("cancelled work posts nothing")),
+        SearchOutcome::Cancelled
+    );
 }

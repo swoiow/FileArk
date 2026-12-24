@@ -33,7 +33,7 @@ jobs:
         env:
           RUSTUP_TOOLCHAIN: ${{ steps.setup_rust.outputs.toolchain }}
         with:
-          key-prefix: rexplorer-release
+          key-prefix: filebox-release
           profile-name: release
           toolchain: ${{ steps.setup_rust.outputs.toolchain }}
           target-triple: ${{ steps.setup_rust.outputs.target }}
@@ -44,12 +44,12 @@ jobs:
       - name: Tag matches the crate version
         shell: pwsh
         run: |
-          # pkgid ends in #rexplorer@<version> (or #<version> when the folder has the package's name).
-          $id = cargo pkgid --locked -p rexplorer
+          # pkgid ends in #fm-app@<version> (or #<version> when the folder has the package's name).
+          $id = cargo pkgid --locked -p fm-app
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $crate = ($id -split '[#@]')[-1]
           $tag = $env:TAG -replace '^v', ''
-          if ($crate -ne $tag) { throw "tag $env:TAG does not match the rexplorer crate version $crate ($id)" }
+          if ($crate -ne $tag) { throw "tag $env:TAG does not match the fm-app crate version $crate ($id)" }
       # .github/release-notes.md starts with "Draft ..." until the notes are final; a draft is never published, and
       # neither are the notes of another version.
       # Checked here, before the builds, so a draft tag fails in seconds.
@@ -80,7 +80,7 @@ jobs:
             foreach ($t in $targets) {
               cargo build --release --locked --target $t | Out-Host
               if ($LASTEXITCODE) { exit $LASTEXITCODE }
-              (Get-FileHash "target\$t\release\rexplorer.exe" -Algorithm SHA256).Hash
+              (Get-FileHash "target\$t\release\filebox.exe" -Algorithm SHA256).Hash
             }
           }
           $first = Build
@@ -88,7 +88,7 @@ jobs:
           $second = Build
           if (Compare-Object $first $second) { throw "two builds of $env:TAG differ: $first / $second" }
           foreach ($t in $targets) {
-            $b = [IO.File]::ReadAllBytes("target\$t\release\rexplorer.exe")
+            $b = [IO.File]::ReadAllBytes("target\$t\release\filebox.exe")
             $s = [Text.Encoding]::Latin1.GetString($b) + [Text.Encoding]::Unicode.GetString($b)
             foreach ($p in $env:GITHUB_WORKSPACE, $env:USERPROFILE) {
               foreach ($q in $p, $p.Replace('\', '/')) {
@@ -101,32 +101,32 @@ jobs:
         run: |
           $v = $env:TAG.TrimStart('v')
           $readme = @"
-          rexplorer $v (Windows ARCH)
+          filebox $v (Windows ARCH)
 
-          Run rexplorer.exe to try it; nothing is installed.
+          Run filebox.exe to try it; nothing is installed.
 
           No administrator rights needed, everything is per-user:
             powershell -ExecutionPolicy Bypass -File install.ps1          install it as a program (Explorer still opens folders)
             powershell -ExecutionPolicy Bypass -File master-install.ps1   install it and make it the default file manager
-            powershell -ExecutionPolicy Bypass -File restore-explorer.ps1 put Windows Explorer back, even if rexplorer will not start
-          Or with a window that has every option: rexplorer.exe --setup
-          Or by hand: rexplorer.exe --install, then %LOCALAPPDATA%\Programs\rexplorer\rexplorer.exe --register.
-          Go back: rexplorer.exe --unregister (keeps the program) or --uninstall (also from Settings > Apps).
+            powershell -ExecutionPolicy Bypass -File restore-explorer.ps1 put Windows Explorer back, even if filebox will not start
+          Or with a window that has every option: filebox.exe --setup
+          Or by hand: filebox.exe --install, then %LOCALAPPDATA%\Programs\filebox\filebox.exe --register.
+          Go back: filebox.exe --unregister (keeps the program) or --uninstall (also from Settings > Apps).
 
           Docs, source and security policy: https://github.com/${{ github.repository }}
           "@
           $sums = foreach ($a in ([ordered]@{ x64 = 'x86_64-pc-windows-msvc'; arm64 = 'aarch64-pc-windows-msvc' }).GetEnumerator()) {
-            $d = "rexplorer-$v-$($a.Key)"
+            $d = "filebox-$v-$($a.Key)"
             New-Item -ItemType Directory $d | Out-Null
-            Copy-Item "target\$($a.Value)\release\rexplorer.exe", LICENSE, THIRD-PARTY-NOTICES.md, scripts\install.ps1, scripts\master-install.ps1, scripts\restore-explorer.ps1 $d
+            Copy-Item "target\$($a.Value)\release\filebox.exe", LICENSE, THIRD-PARTY-NOTICES.md, scripts\install.ps1, scripts\master-install.ps1, scripts\restore-explorer.ps1 $d
             $readme.Replace('ARCH', $a.Key) | Set-Content -Encoding utf8 "$d\README.txt"
             Compress-Archive -Path $d -DestinationPath "$d.zip"
             # The same exe on its own, for the app's "Update now" (crates/core/src/update.rs), which reads its line here.
-            Copy-Item "target\$($a.Value)\release\rexplorer.exe" "$d.exe"
+            Copy-Item "target\$($a.Value)\release\filebox.exe" "$d.exe"
             # And under the name that opens the setup window (cli.rs is_setup_exe).
-            $setup = "rexplorer-setup-$v-$($a.Key).exe"
+            $setup = "filebox-setup-$v-$($a.Key).exe"
             Copy-Item "$d.exe" $setup
-            foreach ($f in "$d.zip", "$d/rexplorer.exe", "$d.exe", $setup) { "{0}  {1}" -f (Get-FileHash $f -Algorithm SHA256).Hash.ToLower(), $f }
+            foreach ($f in "$d.zip", "$d/filebox.exe", "$d.exe", $setup) { "{0}  {1}" -f (Get-FileHash $f -Algorithm SHA256).Hash.ToLower(), $f }
           }
           $sums | Set-Content -Encoding ascii SHA256SUMS.txt
       - name: Save Cargo caches
@@ -141,10 +141,10 @@ jobs:
         with:
           name: release-files
           path: |
-            rexplorer-*-x64.zip
-            rexplorer-*-arm64.zip
-            rexplorer-*-x64.exe
-            rexplorer-*-arm64.exe
+            filebox-*-x64.zip
+            filebox-*-arm64.zip
+            filebox-*-x64.exe
+            filebox-*-arm64.exe
             SHA256SUMS.txt
           if-no-files-found: error
 
@@ -174,8 +174,8 @@ jobs:
       - name: Smoke test the packed exe
         shell: pwsh
         run: |
-          Expand-Archive (Get-Item "rexplorer-*-${{ matrix.arch }}.zip") -DestinationPath packed
-          $exe = (Get-Item packed\*\rexplorer.exe).FullName
+          Expand-Archive (Get-Item "filebox-*-${{ matrix.arch }}.zip") -DestinationPath packed
+          $exe = (Get-Item packed\*\filebox.exe).FullName
           # The exe is native to this image: PE machine 0x8664 (x64) or 0xAA64 (arm64), matching the runner.
           $b = [IO.File]::ReadAllBytes($exe); $pe = [BitConverter]::ToInt32($b, 0x3c)
           $machine = '{0:X4}' -f [BitConverter]::ToUInt16($b, $pe + 4)
@@ -204,10 +204,10 @@ jobs:
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: |
-            rexplorer-*-x64.zip
-            rexplorer-*-arm64.zip
-            rexplorer-*-x64.exe
-            rexplorer-*-arm64.exe
+            filebox-*-x64.zip
+            filebox-*-arm64.zip
+            filebox-*-x64.exe
+            filebox-*-arm64.exe
             SHA256SUMS.txt
       - name: Publish
         shell: pwsh
@@ -217,4 +217,4 @@ jobs:
           $v = $env:TAG.TrimStart('v')
           # A pre-release tag (v1.0.0-rc.1) is never "latest": the update notice and the winget manifests follow latest.
           $pre = if ($v.Contains('-')) { '--prerelease', '--latest=false' } else { @() }
-          gh release create $env:TAG "rexplorer-$v-x64.zip" "rexplorer-$v-arm64.zip" "rexplorer-$v-x64.exe" "rexplorer-$v-arm64.exe" "rexplorer-setup-$v-x64.exe" "rexplorer-setup-$v-arm64.exe" SHA256SUMS.txt --title "rexplorer $env:TAG" --notes-file .github/release-notes.md --verify-tag @pre
+          gh release create $env:TAG "filebox-$v-x64.zip" "filebox-$v-arm64.zip" "filebox-$v-x64.exe" "filebox-$v-arm64.exe" "filebox-setup-$v-x64.exe" "filebox-setup-$v-arm64.exe" SHA256SUMS.txt --title "filebox $env:TAG" --notes-file .github/release-notes.md --verify-tag @pre

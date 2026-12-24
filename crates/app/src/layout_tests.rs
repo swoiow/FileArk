@@ -726,10 +726,24 @@ fn observation_cannot_expand_eliding_columns_or_fixed_hash_width() {
         ColumnId::Type,
         ColumnId::Other,
         ColumnId::Sha256,
+        ColumnId::Color,
     ] {
         let mut spec = column_spec(id, 13.0, 80, 100, 20);
         let original = spec;
         assert!(!protect_width(&mut spec, 2000));
         assert_eq!(spec, original);
     }
+}
+
+#[test]
+fn color_column_has_one_header_and_label_based_width_at_every_dpi() {
+    let spec = column_spec(ColumnId::Color, 13.0, 90, 70, 0);
+    assert_eq!((spec.min, spec.preferred, spec.max), (90, 90, 90));
+    for dpi in [96, 120, 144, 192] {
+        let color = scale_column(spec, dpi);
+        let name = scale_column(column_spec(ColumnId::Name, 13.0, 90, 240, 36), dpi);
+        assert_eq!(solve_column_widths(&[name, color], 80)[1], color.min);
+        assert_eq!(solve_column_widths(&[name, color], 6000)[1], color.min);
+    }
+    assert!(column_spec(ColumnId::Color, 13.0, 1, 1, 0).min >= HEADER_FILTER_MIN_DIP);
 }

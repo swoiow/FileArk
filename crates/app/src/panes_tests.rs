@@ -83,7 +83,7 @@ fn sidebar_rows_of_this_machine() {
         return;
     }
     let gone = std::env::temp_dir()
-        .join(format!("rexplorer-gone-bookmark-{}", std::process::id()))
+        .join(format!("filebox-gone-bookmark-{}", std::process::id()))
         .display()
         .to_string();
     let marks = [
@@ -200,8 +200,8 @@ fn sidebar_rows_of_this_machine() {
 
 #[test]
 fn a_file_bookmark_opens_its_folder_and_nothing_else_does() {
-    let _c = rexplorer_core::com::ComInit::sta();
-    let dir = std::env::temp_dir().join(format!("rexplorer-file-row-{}", std::process::id()));
+    let _c = fm_core::com::ComInit::sta();
+    let dir = std::env::temp_dir().join(format!("filebox-file-row-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let (file, zip) = (dir.join("a.txt"), dir.join("e.zip"));
     std::fs::write(&file, b"x").unwrap();
@@ -420,8 +420,7 @@ fn the_copies_are_of_one_listing_and_cannot_be_written_over() {
     let mut r = Remote::default();
     let dir = r.dir().expect("a fresh folder");
     assert!(dir.file_name().is_some_and(|n| {
-        n.to_string_lossy()
-            .starts_with(&format!("rexplorer-ftp-{}-", std::process::id()))
+        n.to_string_lossy().starts_with(&format!("filebox-ftp-{}-", std::process::id()))
     }));
     r.of_listing(7);
     let path = dir.join("1.txt");

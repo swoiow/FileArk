@@ -1,7 +1,7 @@
 # Writes the encrypted RAR5 test archives under crates\core\tests\fixtures, byte by byte (no RAR tool needed).
 # The format follows the RAR 5.0 technote; the key derivation follows unrar's crypt5.cpp: PBKDF2-HMAC-SHA256 with
 # 2^lg2 iterations gives the AES-256 key, and 32 more iterations the value folded into the 8-byte password check.
-#   enc-files.rar    plain headers; "readme.txt" stored plain, "secret.txt" encrypted with password "rexplorer-pw"
+#   enc-files.rar    plain headers; "readme.txt" stored plain, "secret.txt" encrypted with password "filebox-pw"
 #   enc-headers.rar  headers and data encrypted with password "contrase" + U+00F1 + "a" (non-ASCII on purpose)
 param([string]$Out = (Join-Path $PSScriptRoot '..\crates\core\tests\fixtures'))
 $ErrorActionPreference = 'Stop'
@@ -83,7 +83,7 @@ function CryptRecord([byte[]]$pwd, [byte[]]$salt, [byte[]]$iv) {
 }
 
 # enc-files.rar
-$pw = [Text.Encoding]::UTF8.GetBytes('rexplorer-pw')
+$pw = [Text.Encoding]::UTF8.GetBytes('filebox-pw')
 $salt = Bytes 1 16; $iv = Bytes 2 16
 $secret = [Text.Encoding]::ASCII.GetBytes("top secret`r`n")
 $cipher = Aes (Pbkdf2 $pw $salt (1 -shl $lg2)) $iv $secret

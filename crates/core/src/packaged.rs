@@ -376,7 +376,7 @@ static IN_FLIGHT: Mutex<Vec<u128>> = Mutex::new(Vec::new());
 /// is asked on its own thread (own MTA) so the cold activations overlap; those not back within the deadline are
 /// skipped. `targets` and `paths` describe the same selection.
 pub fn query(regs: &[&Registration], targets: &[Target], paths: &[String]) -> Vec<Command> {
-    // A package's handler can live in a folder the user can write: never load one into an elevated rexplorer.
+    // A package's handler can live in a folder the user can write: never load one into an elevated filebox.
     if crate::elevation::is_elevated() {
         return Vec::new();
     }

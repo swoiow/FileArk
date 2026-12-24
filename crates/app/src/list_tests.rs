@@ -112,7 +112,7 @@ fn open_file_location_is_for_one_file_that_is_not_a_shortcut() {
         !offers_location(1, "::{645FF040-5081-101B-9F08-00AA002F954E}", false, true),
         "not a file system item"
     );
-    let rar = std::env::temp_dir().join(format!("rexplorer-location-{}.rar", std::process::id()));
+    let rar = std::env::temp_dir().join(format!("filebox-location-{}.rar", std::process::id()));
     std::fs::write(&rar, b"x").unwrap();
     let inside = format!("{}\\inner\\a.txt", rar.display());
     assert!(
@@ -129,7 +129,7 @@ fn open_file_location_is_for_one_file_that_is_not_a_shortcut() {
 #[test]
 fn restore_all_takes_every_item_of_the_bin_with_those_a_filter_holds_back() {
     let _com = ComInit::mta();
-    let dir = std::env::temp_dir().join(format!("rexplorer-restore-all-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("filebox-restore-all-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     for n in ["a.txt", "b.md", "c.md"] {
         std::fs::write(dir.join(n), b"x").unwrap();
@@ -161,7 +161,7 @@ fn restore_all_takes_every_item_of_the_bin_with_those_a_filter_holds_back() {
 #[test]
 fn the_tip_finds_type_size_and_date_by_property_in_a_zip_too() {
     let _com = ComInit::sta();
-    let dir = std::env::temp_dir().join(format!("rexplorer-tip-columns-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("filebox-tip-columns-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     // An empty .zip: the end-of-central-directory record alone.
     let zip = dir.join("e.zip");
@@ -320,7 +320,7 @@ fn after_a_delete_the_next_row_takes_the_selection() {
 
 #[test]
 fn new_shortcuts_lists_only_lnk_files_made_since() {
-    let dir = std::env::temp_dir().join(format!("rexplorer-newlnk-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("filebox-newlnk-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("Old.lnk"), b"x").unwrap();
     std::fs::write(dir.join("a.txt"), b"x").unwrap();
@@ -339,7 +339,7 @@ fn new_shortcuts_lists_only_lnk_files_made_since() {
 #[test]
 fn a_drop_that_did_nothing_records_nothing() {
     use windows::Win32::System::Ole::{DROPEFFECT_COPY, DROPEFFECT_MOVE, DROPEFFECT_NONE};
-    let dir = std::env::temp_dir().join(format!("rexplorer-dropentry-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("filebox-dropentry-{}", std::process::id()));
     std::fs::create_dir_all(dir.join("dst")).unwrap();
     std::fs::write(dir.join("a.txt"), b"x").unwrap();
     let plan = || {
@@ -375,15 +375,15 @@ fn only_archive_extractions_in_temp_skip_undo() {
         t
     ));
     assert!(extracted_for_transfer(
-        r"c:\users\u\appdata\local\temp\rexplorer-archive\a.txt",
+        r"c:\users\u\appdata\local\temp\filebox-archive\a.txt",
         t
     ));
     assert!(extracted_for_transfer(
-        r"c:\users\u\appdata\local\temp\rexplorer-show-42\a.txt",
+        r"c:\users\u\appdata\local\temp\filebox-show-42\a.txt",
         t
     ));
     assert!(extracted_for_transfer(
-        r"c:\users\u\appdata\local\temp\rexplorer-sftp-42-0123456789abcdef\sftp-copy-0\a.txt",
+        r"c:\users\u\appdata\local\temp\filebox-sftp-42-0123456789abcdef\sftp-copy-0\a.txt",
         t
     ));
     assert!(
@@ -572,7 +572,7 @@ unsafe extern "system" fn count_header_menus(
 #[test]
 fn header_right_click_reaches_the_list_as_a_context_menu() {
     unsafe {
-        let (parent, list) = test_list(w!("RexHeaderMenuTestParent"));
+        let (parent, list) = test_list(w!("FileboxHeaderMenuTestParent"));
         let _ = SetWindowSubclass(list, Some(count_header_menus), 1, 0);
         let header = HWND(SendMessageW(list, LVM_GETHEADER, None, None).0 as *mut c_void);
         let at = LPARAM((10 << 16) | 20);
@@ -598,7 +598,7 @@ fn header_right_click_reaches_the_list_as_a_context_menu() {
 #[test]
 fn rename_selects_the_stem_not_the_extension() {
     unsafe {
-        let (parent, list) = test_list(w!("RexRenameTestParent"));
+        let (parent, list) = test_list(w!("FileboxRenameTestParent"));
         for view in [LV_VIEW_DETAILS, LV_VIEW_ICON, LV_VIEW_SMALLICON, LV_VIEW_LIST, LV_VIEW_TILE] {
             SendMessageW(list, LVM_SETVIEW, Some(WPARAM(view as usize)), None);
             // A foreground change anywhere on the desktop (another test process, the user) takes the focus, and
@@ -713,7 +713,7 @@ unsafe fn activate_v6() -> (windows::Win32::Foundation::HANDLE, usize) {
         CreateActCtxW,
     };
     let path = std::env::temp_dir().join(format!(
-        "rexplorer-cc6-test-{}-{:?}.manifest",
+        "filebox-cc6-test-{}-{:?}.manifest",
         std::process::id(),
         std::thread::current().id()
     ));
@@ -755,7 +755,7 @@ fn owner_data_tile_view_asks_for_columns() {
     unsafe {
         let (ctx, cookie) = activate_v6();
         let hinst = GetModuleHandleW(None).unwrap().into();
-        let class = w!("RexTileTestParent");
+        let class = w!("FileboxTileTestParent");
         RegisterClassW(&WNDCLASSW {
             lpfnWndProc: Some(tile_parent),
             hInstance: hinst,
@@ -911,7 +911,7 @@ fn stem_subclass_rewrites_the_first_select_all() {
 #[test]
 fn sort_carry_keeps_selection_by_key() {
     unsafe {
-        let (parent, list) = test_list(w!("RexCarryTestParent"));
+        let (parent, list) = test_list(w!("FileboxCarryTestParent"));
         SendMessageW(list, LVM_SETITEMCOUNT, Some(WPARAM(3)), None);
         set_item_state(list, 0, LVIS_SELECTED, LVIS_SELECTED);
         set_item_state(list, 2, LVIS_FOCUSED, LVIS_FOCUSED);

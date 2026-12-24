@@ -1,6 +1,6 @@
 //! "Verify copies" (Folder Options, off by default): a Paste that copies files into a file system folder runs through
-//! rexplorer's own copy (`undo::copy_into`, the shell's progress and conflict dialogs), which reports where each file
-//! landed. A worker then reads every source and its copy (`rexplorer_core::verify`); the status bar shows how far it
+//! filebox's own copy (`undo::copy_into`, the shell's progress and conflict dialogs), which reports where each file
+//! landed. A worker then reads every source and its copy (`fm_core::verify`); the status bar shows how far it
 //! is, Esc stops it, and a message box says "N files verified" or names the copies that differ, could not be read or
 //! were not made. A Paste of cut files (a move) keeps the shell's own Paste: a move cannot be checked after the fact.
 //! A dual pane copy (Shift+F5, `undo::run_sync`) is verified the same way from `dual::on_sync_done`.
@@ -10,9 +10,9 @@ use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use rexplorer_core::i18n::{tr, trf, trn};
-use rexplorer_core::verify::{self, Summary};
-use rexplorer_core::{dragdrop, undo};
+use fm_core::i18n::{tr, trf, trn};
+use fm_core::verify::{self, Summary};
+use fm_core::{dragdrop, undo};
 
 use super::*;
 use crate::mailbox::Mailbox;
@@ -67,7 +67,7 @@ fn report_fits(reported: &[undo::Copied], capacity: usize) -> bool {
         .is_some_and(|used| used <= MAX_REPORT_BYTES)
 }
 
-/// Ctrl+V or Paste in the open folder, with "Verify copies" on: copies the clipboard's files here through rexplorer's
+/// Ctrl+V or Paste in the open folder, with "Verify copies" on: copies the clipboard's files here through filebox's
 /// own copy and verifies them. False (nothing done) when the option is off or this is not such a Paste: the caller
 /// runs the shell's.
 pub(crate) unsafe fn paste(app: *mut App) -> bool {
@@ -99,7 +99,7 @@ pub(crate) unsafe fn paste(app: *mut App) -> bool {
         .map(|s| (s.clone(), None, windows::Win32::Foundation::E_ABORT))
         .collect();
     reported.extend(missing);
-    (*app).undo.record(rexplorer_core::undo::Op::Transfer(plan));
+    (*app).undo.record(fm_core::undo::Op::Transfer(plan));
     if !reported.is_empty() {
         start(app, reported);
     }
@@ -209,7 +209,7 @@ unsafe fn admission_failed(app: *mut App) {
 
 /// The smoke check changes a copy while this waits, to show that a copy which differs is named. Test use only.
 fn test_delay(wanted: &dyn Fn() -> bool) {
-    if let Some(ms) = std::env::var("REXPLORER_VERIFY_DELAY_MS")
+    if let Some(ms) = std::env::var("FILEBOX_VERIFY_DELAY_MS")
         .ok()
         .and_then(|v| v.parse::<u64>().ok())
     {

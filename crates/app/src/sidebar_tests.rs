@@ -411,7 +411,7 @@ unsafe extern "system" fn rec_parent(
 
 #[test]
 fn accessible_rows() {
-    use rexplorer_core::com::ComInit;
+    use fm_core::com::ComInit;
 
     use crate::acc_test::*;
     let _com = ComInit::sta();
@@ -420,13 +420,13 @@ fn accessible_rows() {
         let wc = WNDCLASSW {
             lpfnWndProc: Some(rec_parent),
             hInstance: hinst,
-            lpszClassName: w!("RexSidebarAccParent"),
+            lpszClassName: w!("FileboxSidebarAccParent"),
             ..Default::default()
         };
         RegisterClassW(&wc);
         let parent = CreateWindowExW(
             WINDOW_EX_STYLE(0),
-            w!("RexSidebarAccParent"),
+            w!("FileboxSidebarAccParent"),
             PCWSTR::null(),
             WS_OVERLAPPEDWINDOW,
             0,
@@ -592,4 +592,21 @@ fn keyboard_moves_focus_without_changing_current_navigation() {
         assert_eq!(state(sb).unwrap().selected, Some(0));
         let _ = DestroyWindow(parent);
     }
+}
+
+#[test]
+fn color_shortcuts_have_explicit_roles_and_collapse_without_shell_rows() {
+    let rows = color_rows(false);
+    assert_eq!(rows.len(), 1 + ColorLabel::ALL.len());
+    assert!(rows.iter().all(|r| r.plain && r.icon.is_none()));
+    assert_eq!(rows[0].target, "");
+    assert_eq!(color_rows(true).len(), 1);
+    for (i, color) in ColorLabel::ALL.into_iter().enumerate() {
+        assert_eq!(rows[i + 1].target, color_target(color));
+        assert_eq!(color_at(3, 4 + i, false), Some(color));
+        assert_eq!(color_at(3, 4 + i, true), None);
+    }
+    assert_eq!(color_at(3, 3, false), None);
+    assert_eq!(color_at(3, 2, false), None);
+    assert_eq!(color_at(usize::MAX, 0, false), None);
 }

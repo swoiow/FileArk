@@ -31,8 +31,8 @@ fn folder_arg_quotes_paths_and_refuses_the_rest() {
     for root in [r"C:\", r"\\server\share\", r"C:\a\\"] {
         let arg = folder_arg(root).unwrap();
         assert_eq!(
-            argv(&format!("rexplorer.exe {arg}")),
-            [String::from("rexplorer.exe"), root.to_string()],
+            argv(&format!("filebox.exe {arg}")),
+            [String::from("filebox.exe"), root.to_string()],
             "{arg}"
         );
     }

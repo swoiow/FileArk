@@ -1,4 +1,4 @@
-//! Places sidebar, window class "RexSidebar": titled sections of rows (small icon + label), the current place
+//! Places sidebar, window class "FileboxSidebar": titled sections of rows (small icon + label), the current place
 //! marked with the shared flat row highlight. A click sends WM_NOTIFY SN_PICK with an `NmSidebar` to the parent, which reads the row's
 //! target with `target`; a right-click sends SN_CONTEXT the same way. Rows with an empty section title have no
 //! header. Rows (and their icons) are built by the caller, typically on a worker thread.
@@ -7,9 +7,10 @@ use std::ffi::c_void;
 use std::mem::size_of;
 use std::sync::Once;
 
-use rexplorer_core::access;
-use rexplorer_core::i18n::tr;
-use rexplorer_core::settings::Theme;
+use fm_core::access;
+use fm_core::i18n::tr;
+use fm_core::settings::Theme;
+use fm_core::tags::ColorLabel;
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -196,6 +197,9 @@ pub fn best_match<'a>(targets: impl Iterator<Item = &'a str>, current: &str) -> 
 
 struct State {
     rows: Vec<Row>,
+    /// Only these rows have matching Shell Place records in panes.
+    places: usize,
+    colors_collapsed: bool,
     rects: Vec<RECT>,
     rects_dpi: u32,
     /// The row height `rects` were made for (the compact view changes it).
@@ -281,7 +285,7 @@ pub fn create(parent: HWND, id: usize) -> Result<HWND> {
                 lpfnWndProc: Some(wndproc),
                 hInstance: hinst,
                 hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
-                lpszClassName: w!("RexSidebar"),
+                lpszClassName: w!("FileboxSidebar"),
                 ..Default::default()
             };
             RegisterClassW(&wc);
@@ -289,6 +293,8 @@ pub fn create(parent: HWND, id: usize) -> Result<HWND> {
         // Freed by WM_NCDESTROY.
         let st = Box::into_raw(Box::new(State {
             rows: Vec::new(),
+            places: usize::MAX,
+            colors_collapsed: false,
             rects: Vec::new(),
             rects_dpi: 0,
             rects_row: 0,
@@ -312,7 +318,7 @@ pub fn create(parent: HWND, id: usize) -> Result<HWND> {
         }));
         CreateWindowExW(
             WINDOW_EX_STYLE(0),
-            w!("RexSidebar"),
+            w!("FileboxSidebar"),
             PCWSTR::null(),
             WS_CHILD | WS_CLIPSIBLINGS | WS_VSCROLL,
             0,
@@ -372,6 +378,98 @@ pub fn set_rows(hwnd: HWND, mut rows: Vec<Row>) {
         s.reselect();
         let _ = InvalidateRect(Some(hwnd), None, false);
         access::event(EVENT_OBJECT_REORDER, hwnd, None);
+    }
+}
+
+/// The color section is a purely app-owned list of shortcuts, not Shell
+/// Places. Its entries are appended after all ordinary rows; no PIDLs or
+/// icons are synthesized, and their `plain` flag denies folder drops.
+fn color_rows(collapsed: bool) -> Vec<Row> {
+    let row = |label: String, target: String| Row {
+        section: "",
+        label,
+        target,
+        icon: None,
+        pinned: false,
+        plain: true,
+    };
+    let mut rows = vec![row(tr("side.colors").to_string(), String::new())];
+    if !collapsed {
+        rows.extend(ColorLabel::ALL.into_iter().map(|color| {
+            row(
+                crate::tags::color_name(Some(color)).to_string(),
+                color_target(color),
+            )
+        }));
+    }
+    rows
+}
+
+fn color_target(color: ColorLabel) -> String {
+    format!("filebox-color:{}", color.key())
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum ColorPick {
+    Place,
+    Toggled,
+    Color(ColorLabel),
+}
+
+/// Set the actual Shell places and keep the app-owned section's expansion
+/// state across sidebar refreshes. No extra Shell probes are needed.
+pub fn set_places(hwnd: HWND, mut rows: Vec<Row>) {
+    unsafe {
+        let Some(s) = state(hwnd) else {
+            return destroy_icons(&rows);
+        };
+        s.places = rows.len();
+        rows.extend(color_rows(s.colors_collapsed));
+    }
+    set_rows(hwnd, rows);
+}
+
+fn color_at(places: usize, index: usize, collapsed: bool) -> Option<ColorLabel> {
+    if collapsed {
+        return None;
+    }
+    ColorLabel::ALL.get(index.checked_sub(places.checked_add(1)?)?).copied()
+}
+
+/// Pick by index, not by interpreting a user's bookmark path as a command.
+pub fn pick_color(hwnd: HWND, index: usize) -> ColorPick {
+    unsafe {
+        let Some(s) = state(hwnd) else {
+            return ColorPick::Place;
+        };
+        if index < s.places || index >= s.rows.len() {
+            return ColorPick::Place;
+        }
+        if index == s.places {
+            s.colors_collapsed = !s.colors_collapsed;
+            s.rows.truncate(s.places);
+            s.rows.extend(color_rows(s.colors_collapsed));
+            s.rects.clear();
+            s.focus = Some(index);
+            s.pressed = None;
+            s.hover = None;
+            s.reselect();
+            reveal(hwnd, s);
+            let _ = InvalidateRect(Some(hwnd), None, false);
+            access::event(EVENT_OBJECT_REORDER, hwnd, None);
+            return ColorPick::Toggled;
+        }
+        color_at(s.places, index, s.colors_collapsed).map_or(ColorPick::Place, ColorPick::Color)
+    }
+}
+
+/// Show the collection's color as the selected place; ordinary paths keep
+/// the same longest-prefix matching as before.
+pub fn select_current(hwnd: HWND, current: &str, color: Option<ColorLabel>) {
+    if let Some(color) = color {
+        select(hwnd, &color_target(color));
+    } else {
+        select(hwnd, current);
     }
 }
 
@@ -536,6 +634,15 @@ unsafe fn acc_tree(hwnd: HWND, s: &State, t: &mut access::Tree) {
             },
             role: ROLE_SYSTEM_LISTITEM,
             state: STATE_SYSTEM_SELECTABLE
+                | if i == s.places {
+                    if s.colors_collapsed {
+                        STATE_SYSTEM_COLLAPSED
+                    } else {
+                        STATE_SYSTEM_EXPANDED
+                    }
+                } else {
+                    0
+                }
                 | if s.selected == Some(i) {
                     STATE_SYSTEM_SELECTED
                 } else {
@@ -852,7 +959,43 @@ unsafe fn paint(hwnd: HWND, s: &mut State) {
             theme::paint_row_fill(dc, r, t, t.background, fill, selected, hot, dpi);
         }
         let icon_x = inset + pad;
-        if let Some(h) = row.icon {
+        let ink = if selected {
+            theme::on_selection(t, t.text)
+        } else {
+            t.text
+        };
+        if i == s.places {
+            let mut rr = RECT {
+                left: icon_x,
+                top,
+                right: icon_x + icon,
+                bottom,
+            };
+            SetTextColor(dc, COLORREF(ink));
+            theme::draw_text(
+                dc,
+                if s.colors_collapsed { "▸" } else { "▾" },
+                &mut rr,
+                DT_SINGLELINE | DT_VCENTER | DT_CENTER | DT_NOPREFIX,
+            );
+        } else if let Some(color) = color_at(s.places, i, s.colors_collapsed) {
+            let size = sc(10).max(3).min(icon);
+            let x = icon_x + (icon - size) / 2;
+            let y = top + (bottom - top - size) / 2;
+            crate::tags::draw_color_dot(
+                dc,
+                RECT {
+                    left: x,
+                    top: y,
+                    right: x + size,
+                    bottom: y + size,
+                },
+                color,
+                t,
+                fill,
+                ink,
+            );
+        } else if let Some(h) = row.icon {
             let _ = DrawIconEx(
                 dc,
                 icon_x,

@@ -249,7 +249,7 @@ fn the_folder_of_a_typed_address() {
 
 #[test]
 fn the_address_lists_the_typed_folder_on_a_worker() {
-    let dir = std::env::temp_dir().join(format!("rexplorer-suggest-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("filebox-suggest-{}", std::process::id()));
     for d in ["inner", "index", "other"] {
         std::fs::create_dir_all(dir.join(d)).unwrap();
     }

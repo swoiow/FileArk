@@ -9,7 +9,7 @@ fn test_stamp(bytes: u64, modified: u64) -> Stamp {
 }
 
 fn temp(tag: &str) -> std::path::PathBuf {
-    let d = std::env::temp_dir().join(format!("rexplorer-own-cols-{tag}-{}", std::process::id()));
+    let d = std::env::temp_dir().join(format!("filebox-own-cols-{tag}-{}", std::process::id()));
     std::fs::create_dir_all(&d).unwrap();
     d
 }
@@ -30,26 +30,29 @@ fn keys_are_past_every_shell_column_and_within_16_bits() {
         && 1 + (o.index() as usize) < 0x10001
         && Own::of(o.index()) == Some(*o)));
     assert_eq!(Own::Compare.index(), 0xF003);
+    assert_eq!(Own::Color.index(), 0xF004);
     assert!(
-        !is_own(0) && !is_own(999) && !is_own(0x10000) && is_own(0xF004),
+        !is_own(0) && !is_own(999) && !is_own(0x10000) && is_own(0xF005),
         "a newer build's own column is still own"
     );
-    assert_eq!(Own::of(0xF004), None);
+    assert_eq!(Own::of(0xF005), None);
+    assert!(sortable(Own::Color.index()) && sortable(0));
+    assert!(Own::ALL.iter().filter(|o| **o != Own::Color).all(|o| !sortable(o.index())));
     assert_eq!(
         offered("C:\\x").iter().map(|c| c.index).collect::<Vec<_>>(),
-        [BASE, BASE + 1, BASE + 2]
+        [BASE, BASE + 1, BASE + 2, BASE + 4]
     );
     assert!(
         offered("::{20D04FE0-3AEA-1069-A2D8-08002B30309D}").is_empty()
             && offered("ftp://h/").is_empty()
     );
-    assert_eq!(offered("\\\\server\\share").len(), 3);
+    assert_eq!(offered("\\\\server\\share").len(), 4);
 }
 
 #[test]
 fn no_shell_folder_answers_an_own_columns_key() {
     // What an older build does with the key it reads in folders.txt: asks the folder, gets nothing, leaves it out.
-    let _com = rexplorer_core::com::ComInit::sta();
+    let _com = fm_core::com::ComInit::sta();
     let d = temp("shell");
     std::fs::write(d.join("a.txt"), "x").unwrap();
     let zip = d.join("z.zip");
@@ -64,7 +67,7 @@ fn no_shell_folder_answers_an_own_columns_key() {
         zip.display().to_string(),
         "::{20D04FE0-3AEA-1069-A2D8-08002B30309D}".to_string(),
     ] {
-        let folder = rexplorer_core::folder::ShellFolder::parse(&f).unwrap();
+        let folder = fm_core::folder::ShellFolder::parse(&f).unwrap();
         assert!(
             folder.columns_at(&[Own::Sha256.index(), LAST]).is_empty(),
             "{f}"

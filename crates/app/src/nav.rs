@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
-use rexplorer_core::i18n::{tr, trf};
+use fm_core::i18n::{tr, trf};
 use windows::Win32::Foundation::{E_ABORT, E_FAIL, FILETIME, SYSTEMTIME};
 use windows::Win32::Globalization::{
     GetLocaleInfoEx,
@@ -18,6 +18,7 @@ use windows::Win32::System::Time::{
     SystemTimeToFileTime,
     SystemTimeToTzSpecificLocalTime,
 };
+use windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
 use windows::Win32::UI::Shell::Common::SHCOLSTATE_TYPE_DATE;
 use windows::Win32::UI::Shell::{
     FOLDERID_Downloads,
@@ -274,6 +275,8 @@ pub(crate) struct Listing<F = ShellFolder, I = ShellItem> {
     /// rows are replaced in place (filter/hide split, rename write-back), so
     /// a same-count replacement never reuses measurements of the old rows.
     pub content_gen: u64,
+    /// Tag-store revision used by Color sort/filter; no per-row retained copy.
+    color_revision: Option<u64>,
 }
 
 impl<F, I> Listing<F, I> {
@@ -305,6 +308,7 @@ impl<F, I> Listing<F, I> {
             denied,
             id,
             content_gen,
+            color_revision,
         } = self;
         Listing {
             folder: folder(f),
@@ -329,6 +333,7 @@ impl<F, I> Listing<F, I> {
             denied,
             id,
             content_gen,
+            color_revision,
         }
     }
 }
@@ -912,7 +917,7 @@ unsafe fn navigate_with_pick(
                 .flatten();
             // A newer load of this tab would make on_enum_done drop this one anyway.
             if superseded() {
-                rexplorer_core::diag::event(
+                fm_core::diag::event(
                     "mailbox-drop",
                     format!("load generation {generation} superseded"),
                 );
@@ -961,7 +966,7 @@ fn may_ask(result: &std::result::Result<Loaded, LoadError>) -> bool {
         }) => l.denied.is_some(),
         // Archive passwords are handled by the app after this worker returns;
         // never ask Windows to open an encrypted archive as a Shell folder.
-        Err(e) => e.password.is_none() && rexplorer_core::folder::windows_may_ask(e.err.code()),
+        Err(e) => e.password.is_none() && fm_core::folder::windows_may_ask(e.err.code()),
         Ok(_) => false,
     }
 }
@@ -981,7 +986,7 @@ fn ask_again(target: Target, owner: isize, superseded: impl Fn() -> bool + Send 
             Target::Pidl(p) | Target::Search(_, p) => ShellFolder::from_pidl(p),
         };
         let folder = match open() {
-            Err(e) if rexplorer_core::folder::windows_may_ask(e.code()) && !superseded() && matches!(&target, Target::Name(n) if rexplorer_core::folder::connect_share(n, owner)) => open(),
+            Err(e) if fm_core::folder::windows_may_ask(e.code()) && !superseded() && matches!(&target, Target::Name(n) if fm_core::folder::connect_share(n, owner)) => open(),
             other => other,
         };
         folder.and_then(|f| if superseded() { Err(E_ABORT.into()) } else { f.enumerate_asking(owner) }).is_ok()
@@ -1121,7 +1126,7 @@ fn load(
     superseded: &dyn Fn() -> bool,
 ) -> std::result::Result<Loaded, LoadError> {
     if let Target::Name(n) = &target
-        && rexplorer_core::sftp::is_sftp(n)
+        && fm_core::sftp::is_sftp(n)
     {
         return crate::sftp_view::load(n, superseded)
             .map_err(|err| LoadError::new(crate::connect::redact(n), err));
@@ -1131,7 +1136,7 @@ fn load(
             archive_view::split_archive_path(n).filter(|(a, _)| a.is_file())
     {
         return source::load_archive(&archive, &dir).map_err(|err| {
-            use rexplorer_core::archive::ArchiveError;
+            use fm_core::archive::ArchiveError;
             LoadError {
                 name: n.clone(),
                 password: match err {
@@ -1278,6 +1283,7 @@ fn load(
         denied,
         id: LISTINGS.fetch_add(1, Ordering::Relaxed) + 1,
         content_gen: 0,
+        color_revision: None,
     };
     if is_home(&l) {
         l.home = Some(home::build(&l.folder, &l.items));
@@ -1296,7 +1302,7 @@ fn load(
         });
     }
     // After the Home build: its tiles keep the enumeration order.
-    unsafe { sort_listing(&mut l) };
+    unsafe { sort_listing(&mut l, None) };
     Ok(Loaded {
         source: Source::Shell(l),
         crumbs,
@@ -1522,7 +1528,7 @@ unsafe fn redirect_duplicate(app: *mut App, t: usize, owner: ReuseOwner) {
 pub(crate) unsafe fn on_enum_done(app: *mut App, done: Box<EnumDone>) {
     let _op = crate::watchdog::op("show a loaded folder (nav::on_enum_done)");
     let Some(mut t) = (*app).tabs.iter().position(|x| x.pending == done.generation) else {
-        rexplorer_core::diag::event(
+        fm_core::diag::event(
             "mailbox-drop",
             format!("load generation {} has no tab", done.generation),
         );
@@ -1594,11 +1600,11 @@ pub(crate) unsafe fn on_enum_done(app: *mut App, done: Box<EnumDone>) {
             err,
             password,
         }) => {
-            rexplorer_core::diag::event(
+            fm_core::diag::event(
                 "nav-load-failed",
                 format!(
                     "{} hresult={:#010x}",
-                    rexplorer_core::diag::place(&name),
+                    fm_core::diag::place(&name),
                     err.code().0
                 ),
             );
@@ -1621,7 +1627,7 @@ pub(crate) unsafe fn on_enum_done(app: *mut App, done: Box<EnumDone>) {
                 t = now;
                 match asked {
                     Some(pw) => {
-                        rexplorer_core::archive::set_password(&archive, pw);
+                        fm_core::archive::set_password(&archive, pw);
                         navigate(app, t, Target::Name(name), done.history, false);
                         return;
                     }
@@ -1678,7 +1684,7 @@ pub(crate) unsafe fn on_enum_done(app: *mut App, done: Box<EnumDone>) {
     if let Source::Shell(l) = &mut loaded.source
         && loaded.unsorted
     {
-        sort_listing(l);
+        sort_listing(l, None);
     }
     if column_transition_guard.identity.load(Ordering::Relaxed) != done.generation {
         return;
@@ -1856,10 +1862,12 @@ pub(crate) unsafe fn on_enum_done(app: *mut App, done: Box<EnumDone>) {
             l.sort_col = c;
             l.sort_desc = d;
             l.group = g;
-            sort_listing(l);
+            let colors = color_snapshot(app, l);
+            sort_listing(l, colors.as_ref());
         }
         if filtered {
-            apply_filters(l);
+            let colors = color_snapshot(app, l);
+            apply_filters(l, colors.as_ref());
         }
         // The load worker captured an older preference snapshot. Resolve
         // both dimensions against the current scopes and the new composition.
@@ -1896,7 +1904,7 @@ pub(crate) unsafe fn on_enum_done(app: *mut App, done: Box<EnumDone>) {
             (*app).recent.save();
             // Tests drive windows too, and the test scripts run on a scratch profile (they always set both
             // variables): neither may rewrite the user's jump list.
-            let scratch = ["REXPLORER_REG_BASE", "REXPLORER_INSTALL_DIR"]
+            let scratch = ["FILEBOX_REG_BASE", "FILEBOX_INSTALL_DIR"]
                 .iter()
                 .any(|v| std::env::var_os(v).is_some());
             if !cfg!(test) && !scratch {
@@ -1983,6 +1991,10 @@ pub(crate) unsafe fn show(app: *mut App, mode: Show) {
 unsafe fn show_source(app: *mut App, mode: Show) {
     let lent = crate::dual::lent(app);
     list::set_groups(app, false);
+    crate::tags::fresh(app);
+    // Parked tabs and worker-completed listings may have an older Color
+    // projection. Refresh their model before exposing the native row count.
+    refresh_color_model(app);
     let hwnd = (*app).hwnd;
     let list = (*app).list;
     let non_folder_view = {
@@ -2179,9 +2191,10 @@ pub(crate) unsafe fn show_chrome(app: *mut App) {
     let hwnd = (*app).hwnd;
     let tab = cur(app);
     let Some(src) = &tab.source else {
+        let _ = EnableWindow((*app).search, true);
         panes::schedule_preview(app);
         set_address(app, &crate::connect::redact(&tab.name));
-        set_text(hwnd, rexplorer_core::PRODUCT_NAME);
+        set_text(hwnd, fm_core::PRODUCT_NAME);
         ui::set_crumbs(app);
         sync_home(app);
         crate::usage::sync(app);
@@ -2215,7 +2228,13 @@ pub(crate) unsafe fn show_chrome(app: *mut App) {
         set_text((*app).search, needle);
     }
     ui::set_crumbs(app);
-    sidebar::select((*app).sidebar, &tab.name);
+    let color = if let Source::Search(s) = src {
+        s.color
+    } else {
+        None
+    };
+    sidebar::select_current((*app).sidebar, &tab.name, color);
+    let _ = EnableWindow((*app).search, color.is_none());
     panes::schedule_preview(app);
     sync_home(app);
     crate::usage::sync(app);
@@ -2407,7 +2426,7 @@ pub(crate) unsafe fn hide_history_shortcuts(app: *mut App, paths: Vec<String>) {
         return;
     }
     home::set_hidden(&paths, true);
-    (*app).undo.record(rexplorer_core::undo::Op::Home {
+    (*app).undo.record(fm_core::undo::Op::Home {
         keys: paths,
         hid: true,
     });
@@ -2679,15 +2698,92 @@ fn group_rows<T>(
     groups
 }
 
-pub(crate) unsafe fn sort_listing(l: &mut Listing) {
+const COLOR: u32 = crate::own_cols::BASE + crate::own_cols::Own::Color as u32;
+
+fn uses_color_filter(l: &Listing) -> bool {
+    l.filters.iter().any(|f| f.0 == COLOR)
+}
+
+fn uses_colors(l: &Listing) -> bool {
+    l.sort_col == COLOR || uses_color_filter(l)
+}
+
+pub(crate) fn colors_stale(l: &Listing, revision: u64) -> bool {
+    uses_colors(l) && l.color_revision != Some(revision)
+}
+
+/// Snapshot only the direct children which have labels, and only for a
+/// sort/filter operation. The tag store remains the single data authority.
+pub(crate) unsafe fn color_snapshot(
+    app: *mut App,
+    l: &Listing,
+) -> Option<crate::tags::DirectoryColors> {
+    uses_colors(l).then(|| (*app).tags.directory_colors(&l.folder.parsing_name))
+}
+
+unsafe fn refresh_color_model(app: *mut App) {
+    let Some(l) = listing(app).filter(|l| colors_stale(l, (*app).tags.color_revision())) else {
+        return;
+    };
+    if cur(app).loading.is_some() {
+        return;
+    }
+    let colors = color_snapshot(app, l);
+    if let Some(Source::Shell(l)) = &mut cur(app).source {
+        apply_filters(l, colors.as_ref());
+    }
+}
+
+/// Stable semantic rank, independent of language. Untagged values come
+/// last in ascending order. Within a label retain name order.
+fn color_rank(label: Option<fm_core::tags::ColorLabel>) -> usize {
+    use fm_core::tags::ColorLabel;
+    label
+        .and_then(|c| ColorLabel::ALL.iter().position(|&v| v == c))
+        .unwrap_or(ColorLabel::ALL.len())
+}
+
+fn color_ranks<'a>(
+    colors: Option<&crate::tags::DirectoryColors>,
+    items: impl Iterator<Item = &'a ShellItem>,
+) -> (Vec<usize>, Vec<String>) {
+    use fm_core::tags::ColorLabel;
+    let colors = colors.filter(|c| !c.colors.is_empty());
+    let ranks = items
+        .map(|it| color_rank(colors.and_then(|c| c.color(&it.parsing_name()))))
+        .collect();
+    let labels = ColorLabel::ALL
+        .into_iter()
+        .map(Some)
+        .chain([None])
+        .map(|c| crate::tags::color_name(c).to_string())
+        .collect();
+    (ranks, labels)
+}
+
+pub(crate) unsafe fn sort_listing(l: &mut Listing, colors: Option<&crate::tags::DirectoryColors>) {
     let known = known_icons(l);
     let folder = &l.folder;
     let col = l.sort_col;
-    rexplorer_core::folder::stable_sort_by(&mut l.items, |a, b| folder.compare(col, a, b));
-    if l.sort_desc {
+    let shell_col = if crate::own_cols::is_own(col) { 0 } else { col };
+    fm_core::folder::stable_sort_by(&mut l.items, |a, b| folder.compare(shell_col, a, b));
+    if col == COLOR {
+        // Sorting by a Filebox-owned key never calls Shell CompareIDs for
+        // that key. Each row's label is looked up at most once per operation.
+        let (ranks, _) = color_ranks(colors, l.items.iter());
+        let mut paired: Vec<_> = ranks.into_iter().zip(l.items.drain(..)).collect();
+        paired.sort_by_key(|(r, _)| if l.sort_desc { usize::MAX - r } else { *r });
+        l.items.extend(paired.into_iter().map(|(_, it)| it));
+        if !uses_color_filter(l) {
+            l.color_revision = colors.map(|c| c.revision);
+        }
+    } else if l.sort_desc {
         l.items.reverse();
     }
-    let gc = l.group.and_then(|g| l.columns.iter().find(|c| c.index == g));
+    let gc = l
+        .group
+        .and_then(|g| l.columns.iter().find(|c| c.index == g))
+        .filter(|c| !crate::own_cols::is_own(c.index));
     l.groups = match gc.and_then(|c| group_ranks(folder, c, l.items.iter()).map(|r| (c, r))) {
         Some((c, (ranks, table))) => {
             let first = groups_lowest_first(c.index == col, l.sort_desc, c.descending_first());
@@ -2849,7 +2945,7 @@ fn present_labels(ranks: &[usize], table: &[String]) -> Vec<String> {
 
 /// What the filters (`l.filters`) hold back: puts `held` back, splits the items by the filters, sorts and groups the
 /// rest. A filter of a column the folder no longer has is dropped. The caller keeps the list in step (`list::refilter`).
-pub(crate) unsafe fn apply_filters(l: &mut Listing) {
+pub(crate) unsafe fn apply_filters(l: &mut Listing, colors: Option<&crate::tags::DirectoryColors>) {
     // The shown set is re-split below, possibly to a same-count subset.
     l.content_gen = l.content_gen.wrapping_add(1);
     let known = known_icons(l);
@@ -2857,12 +2953,15 @@ pub(crate) unsafe fn apply_filters(l: &mut Listing) {
     let mut asked = Vec::new();
     let mut ranked = Vec::new();
     for (col, labels) in std::mem::take(&mut l.filters) {
-        if let Some(r) = l
-            .columns
-            .iter()
-            .find(|c| c.index == col)
-            .and_then(|c| group_ranks(&l.folder, c, l.items.iter()))
-        {
+        if let Some(r) = l.columns.iter().find(|c| c.index == col).and_then(|c| {
+            if c.index == COLOR {
+                Some(color_ranks(colors, l.items.iter()))
+            } else if crate::own_cols::is_own(c.index) {
+                None
+            } else {
+                group_ranks(&l.folder, c, l.items.iter())
+            }
+        }) {
             asked.push((col, labels));
             ranked.push(r);
         }
@@ -2880,16 +2979,28 @@ pub(crate) unsafe fn apply_filters(l: &mut Listing) {
     }
     l.icons = icons_of(&l.items, &known);
     l.cells = vec![std::cell::OnceCell::new(); l.items.len()];
-    sort_listing(l);
+    sort_listing(l, colors);
+    l.color_revision = colors.map(|c| c.revision);
 }
 
 /// The values the filter of column `col` offers: its group labels over every item, held back or not.
-pub(crate) unsafe fn filter_values(l: &Listing, col: u32) -> Vec<String> {
+pub(crate) unsafe fn filter_values(
+    l: &Listing,
+    col: u32,
+    colors: Option<&crate::tags::DirectoryColors>,
+) -> Vec<String> {
     let Some(c) = l.columns.iter().find(|c| c.index == col) else {
         return Vec::new();
     };
-    group_ranks(&l.folder, c, l.items.iter().chain(&l.held))
-        .map_or_else(Vec::new, |(ranks, table)| present_labels(&ranks, &table))
+    let items = l.items.iter().chain(&l.held);
+    let ranked = if col == COLOR {
+        Some(color_ranks(colors, items))
+    } else if crate::own_cols::is_own(col) {
+        None
+    } else {
+        group_ranks(&l.folder, c, items)
+    };
+    ranked.map_or_else(Vec::new, |(ranks, table)| present_labels(&ranks, &table))
 }
 
 /// Whether header filters apply: a shell listing that is not Home (the Home page orders its own rows).
@@ -3259,6 +3370,8 @@ pub(crate) unsafe fn set_columns(app: *mut App, columns: &[Column]) {
         title.push(0);
         let role = if i == 0 {
             crate::layout::ColumnId::Name
+        } else if c.index == COLOR {
+            crate::layout::ColumnId::Color
         } else if c.right_align {
             crate::layout::ColumnId::Numeric
         } else {
@@ -3322,6 +3435,9 @@ pub(crate) unsafe fn refresh(app: *mut App) {
         }
         Some(Source::Usage(_)) => return crate::usage::start(app, false),
         Some(Source::Search(s)) => {
+            if let Some(color) = s.color {
+                return source::start_color(app, color, false);
+            }
             let needle = s.needle.clone();
             source::start_search(app, (*app).active, &needle, false);
             return;
@@ -3717,7 +3833,7 @@ unsafe fn reuse_target(app: *mut App, target: &Target) -> Option<ReuseOwner> {
         Target::Name(n) => (n.clone(), None),
         Target::Pidl(p) => {
             let parsing = SHGetNameFromIDList(p.as_ptr(), SIGDN_DESKTOPABSOLUTEPARSING)
-                .map(|s| rexplorer_core::com::take_cotaskmem_string(s))
+                .map(|s| fm_core::com::take_cotaskmem_string(s))
                 .unwrap_or_default();
             (parsing, Some(p))
         }
@@ -3786,7 +3902,7 @@ pub(crate) unsafe fn open_tab(
     select_after: Option<String>,
 ) -> usize {
     if let Some(owner) = reuse_target(app, &target) {
-        rexplorer_core::diag::event(
+        fm_core::diag::event(
             "tab-reuse",
             format!("merged into tab {} (activate={activate})", owner.tab),
         );
@@ -3946,7 +4062,7 @@ pub(crate) unsafe fn save_view_state(app: *mut App) {
 /// The window's title: the folder's name, or with "full path in the title bar" its path when it is a file system
 /// folder (other places keep their name).
 fn window_title(full_path: bool, name: &str, parsing: &str) -> String {
-    // The folder alone: no " - rexplorer" suffix (the taskbar icon already says it).
+    // The folder alone: no " - filebox" suffix (the taskbar icon already says it).
     if full_path && ui::is_fs_path(parsing) {
         crate::connect::redact(parsing)
     } else {
@@ -3966,7 +4082,7 @@ fn destination(target: &Target) -> (String, String) {
     let names = |p: *const windows::Win32::UI::Shell::Common::ITEMIDLIST| unsafe {
         let get = |k: SIGDN| {
             SHGetNameFromIDList(p, k)
-                .map(|s| rexplorer_core::com::take_cotaskmem_string(s))
+                .map(|s| fm_core::com::take_cotaskmem_string(s))
                 .unwrap_or_default()
         };
         (
@@ -4048,7 +4164,7 @@ unsafe fn present_loading(app: *mut App) {
     update_chrome(app);
     // Once per load, a screen reader reads the slow line wherever the focus is.
     if cur(app).loading.as_mut().is_some_and(Loading::tell_now) {
-        rexplorer_core::access::say((*app).status, Some(0));
+        fm_core::access::say((*app).status, Some(0));
     }
 }
 
@@ -4150,7 +4266,7 @@ pub(crate) fn take_returned() -> Vec<String> {
     RETURNED.lock().map(|mut v| std::mem::take(&mut *v)).unwrap_or_default()
 }
 
-/// A tab dropped outside the window: onto another rexplorer window it moves there as a new tab, else it opens in a
+/// A tab dropped outside the window: onto another filebox window it moves there as a new tab, else it opens in a
 /// window of its own. Only a place a command line can carry moves out (no FTP password, not empty); the last tab stays.
 pub(crate) unsafe fn tear_tab(app: *mut App, t: usize) {
     // A tab a pane shows leaves dual mode first.
@@ -4277,7 +4393,7 @@ unsafe fn forget_unshown(app: *mut App, archive: &std::path::Path) {
         |t| matches!(&t.source, Some(Source::Archive(b)) if b.listing.archive.as_path() == archive),
     );
     if !shown {
-        rexplorer_core::archive::forget_password(archive);
+        fm_core::archive::forget_password(archive);
     }
 }
 

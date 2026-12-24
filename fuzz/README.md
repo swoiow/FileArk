@@ -23,7 +23,7 @@ ASan, which needs Visual Studio's "C++ AddressSanitizer" component and its DLL o
 the finds are panics either way. Without ASan nothing on MSVC defines the coverage section bounds the
 SanitizerCoverage pass refers to (`__start___sancov_cntrs` and friends: LNK2001, LNK1120), so `src/lib.rs` defines
 them the way compiler-rt's `sanitizer_coverage_win_sections.cpp` does. Every target links it through
-`fuzz_target!(init: rexplorer_fuzz::init!(), |data: &[u8]| ...)`, and a new target needs that too: `init!` also
+`fuzz_target!(init: fm_fuzz::init!(), |data: &[u8]| ...)`, and a new target needs that too: `init!` also
 makes a panic end in the C runtime's `abort` (SIGABRT, which libFuzzer catches and so saves the input) instead of
 Rust's `process::abort`, which on Windows is `__fastfail` (exit 0xC0000409, no `crash-<hash>` file written). Do not
 combine it with `--sanitizer address` on MSVC.

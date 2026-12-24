@@ -2,7 +2,7 @@
 //! Never replace WS_VSCROLL/WS_HSCROLL, range, position, drag capture, wheel,
 //! keyboard, accessibility or hit testing. DefSubclassProc remains the
 //! business/input authority, including the native modal thumb tracking loop.
-use rexplorer_core::settings::Theme;
+use fm_core::settings::Theme;
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::UI::Controls::{

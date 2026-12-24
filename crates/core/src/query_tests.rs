@@ -325,7 +325,7 @@ fn extensions_and_combinations() {
 
 #[test]
 fn paths_read_metadata_from_disk() {
-    let dir = std::env::temp_dir().join(format!("rexplorer-query-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("filebox-query-{}", std::process::id()));
     std::fs::create_dir_all(dir.join("sub")).unwrap();
     std::fs::write(dir.join("photo.jpg"), vec![0u8; 2048]).unwrap();
     let real = local_day(filetime(SystemTime::now())).unwrap();

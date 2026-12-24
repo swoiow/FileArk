@@ -42,7 +42,7 @@ impl Drop for Fixture {
 }
 
 fn fixture(tag: &str) -> Fixture {
-    let dir = std::env::temp_dir().join(format!("rexplorer-undo-{}-{tag}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("filebox-undo-{}-{tag}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     // The long spelling, as the engine reports paths back: a hosted runner's temp folder is `C:\Users\RUNNER~1\...`.
@@ -845,7 +845,7 @@ fn rename_steps_swaps_cycles_and_chains_and_one_undo_puts_all_back() {
             .unwrap()
             .file_name()
             .to_string_lossy()
-            .starts_with("~rexplorer"))
+            .starts_with("~filebox"))
     );
 }
 
@@ -1462,7 +1462,7 @@ fn transfer_copy_goes_to_the_bin_and_comes_back() {
     let fx = fixture("transfer");
     std::fs::create_dir_all(fx.0.join("src")).unwrap();
     std::fs::create_dir_all(fx.0.join("dst")).unwrap();
-    let n = format!("rexplorer-undo-test-{}.txt", std::process::id());
+    let n = format!("filebox-undo-test-{}.txt", std::process::id());
     let (sx, dx) = (
         p(&fx.0, &format!("src\\{n}")),
         p(&fx.0, &format!("dst\\{n}")),
@@ -1585,7 +1585,7 @@ fn undo_delete_skips_an_item_swapped_while_the_shell_runs() {
     let _l = SHELL.lock();
     let _c = ComInit::sta();
     let (_fx, d) = long_fixture("swapdelete");
-    let n = format!("rexplorer-undo-test-swap-{}.txt", std::process::id());
+    let n = format!("filebox-undo-test-swap-{}.txt", std::process::id());
     let (made, later) = (p(&d, &n), p(&d, &format!("z-{n}")));
     std::fs::write(&made, "mine").unwrap();
     std::fs::write(&later, "mine too").unwrap();
@@ -1651,7 +1651,7 @@ fn items_the_shell_cancelled_after_a_swapped_one_stay_undoable() {
     let _l = SHELL.lock();
     let _c = ComInit::sta();
     let (_fx, d) = long_fixture("swapleft");
-    let n = format!("rexplorer-undo-test-left-{}.txt", std::process::id());
+    let n = format!("filebox-undo-test-left-{}.txt", std::process::id());
     let files = [p(&d, &n), p(&d, &format!("y-{n}")), p(&d, &format!("z-{n}"))];
     for f in &files {
         std::fs::write(f, "mine").unwrap();
@@ -1707,7 +1707,7 @@ fn recycle_skips_a_path_that_is_gone() {
     let _l = SHELL.lock();
     let _c = ComInit::sta();
     let fx = fixture("gone");
-    let n = format!("rexplorer-undo-test-gone-{}.txt", std::process::id());
+    let n = format!("filebox-undo-test-gone-{}.txt", std::process::id());
     let (gone, here) = (p(&fx.0, "gone.txt"), p(&fx.0, &n));
     std::fs::write(&here, "x").unwrap();
     let done = recycle(HWND::default(), &[gone, here.clone()], true);
@@ -1953,7 +1953,7 @@ fn second_cycle_phase_keeps_original_proof_for_temporary_name() {
         std::fs::write(d.join(n), n).unwrap();
     }
     let plan = test_plan(&[(p(&d, "a.txt"), s("b.txt")), (p(&d, "b.txt"), s("a.txt"))]);
-    let temp = p(&d, "~rexplorer-rename-1.tmp");
+    let temp = p(&d, "~filebox-rename-1.tmp");
     let stolen = d.join("moved-away.txt");
     // Between the two phases, another process swaps the first temporary
     // path. The second phase must not recapture the replacement's identity.
@@ -1970,7 +1970,7 @@ fn second_cycle_phase_keeps_original_proof_for_temporary_name() {
     let r = rename_steps(HWND::default(), &plan, true);
     assert!(r.why.is_some(), "{r:?}");
     assert_eq!(
-        std::fs::read_to_string(d.join("~rexplorer-rename-1.tmp")).unwrap(),
+        std::fs::read_to_string(d.join("~filebox-rename-1.tmp")).unwrap(),
         "replacement"
     );
     assert_eq!(
@@ -1981,7 +1981,7 @@ fn second_cycle_phase_keeps_original_proof_for_temporary_name() {
     reverse_with(HWND::default(), r.ops, true);
     assert_eq!(std::fs::read_to_string(d.join("b.txt")).unwrap(), "b.txt");
     assert_eq!(
-        std::fs::read_to_string(d.join("~rexplorer-rename-1.tmp")).unwrap(),
+        std::fs::read_to_string(d.join("~filebox-rename-1.tmp")).unwrap(),
         "replacement"
     );
 }

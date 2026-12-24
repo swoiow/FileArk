@@ -41,10 +41,7 @@ pub fn new_window_args(folder: &str) -> Vec<String> {
     let plain = !folder.is_empty()
         && !folder.starts_with(['-', '/'])
         && !folder.chars().any(char::is_control);
-    if plain
-        && rexplorer_core::folder::is_place_name(folder)
-        && crate::connect::redact(folder) == folder
-    {
+    if plain && fm_core::folder::is_place_name(folder) && crate::connect::redact(folder) == folder {
         a.push(folder.to_string());
     }
     a
@@ -57,7 +54,7 @@ pub fn open_new_window(folder: &str) -> bool {
         .is_ok()
 }
 
-pub const COPYDATA_MAGIC: usize = 0x5245584;
+pub const COPYDATA_MAGIC: usize = 0x4642_4F58;
 
 pub struct Guard(HANDLE);
 
@@ -74,11 +71,11 @@ impl Drop for Guard {
 fn group() -> usize {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
-    rexplorer_core::settings::dir().to_string_lossy().to_lowercase().hash(&mut h);
+    fm_core::settings::dir().to_string_lossy().to_lowercase().hash(&mut h);
     h.finish() as usize | 1
 }
 
-const GROUP_PROP: PCWSTR = w!("RexplorerGroup");
+const GROUP_PROP: PCWSTR = w!("FileboxGroup");
 
 /// Some(guard) if this is the first instance; None if another already holds the mutex.
 pub fn claim() -> Option<Guard> {
@@ -87,7 +84,7 @@ pub fn claim() -> Option<Guard> {
 
 fn claim_group(group: usize) -> Option<Guard> {
     unsafe {
-        let name = HSTRING::from(format!("Local\\rexplorer-single-instance-{group:x}"));
+        let name = HSTRING::from(format!("Local\\filebox-single-instance-{group:x}"));
         let h = CreateMutexW(None, false, &name).ok()?;
         if GetLastError() == ERROR_ALREADY_EXISTS {
             let _ = CloseHandle(h);
@@ -107,12 +104,12 @@ pub fn mark(hwnd: HWND) {
 
 // Signals for scripts/budgets.ps1 (#48), read from outside with GetProp: the tick count (ms since boot) of the first
 // paint, how many folder loads have finished, the tick count of the last one, and the slowest UI-thread message.
-const PAINTED_PROP: PCWSTR = w!("rexplorer.painted");
-const LOADS_PROP: PCWSTR = w!("rexplorer.loads");
-const LOAD_TICK_PROP: PCWSTR = w!("rexplorer.loadtick");
-const SLOWEST_PROP: PCWSTR = w!("rexplorer.slowest");
-const SLOWEST_MSG_PROP: PCWSTR = w!("rexplorer.slowestmsg");
-const HASHED_PROP: PCWSTR = w!("rexplorer.hashed");
+const PAINTED_PROP: PCWSTR = w!("filebox.painted");
+const LOADS_PROP: PCWSTR = w!("filebox.loads");
+const LOAD_TICK_PROP: PCWSTR = w!("filebox.loadtick");
+const SLOWEST_PROP: PCWSTR = w!("filebox.slowest");
+const SLOWEST_MSG_PROP: PCWSTR = w!("filebox.slowestmsg");
+const HASHED_PROP: PCWSTR = w!("filebox.hashed");
 
 fn set_prop(hwnd: HWND, name: PCWSTR, v: usize) {
     unsafe {
@@ -149,7 +146,7 @@ pub fn signal_loaded(hwnd: HWND) {
     set_prop(hwnd, LOAD_TICK_PROP, tick());
 }
 
-/// The UI thread's slowest message so far (`watchdog::timed`): `rexplorer.slowest` in ms, `rexplorer.slowestmsg` as
+/// The UI thread's slowest message so far (`watchdog::timed`): `filebox.slowest` in ms, `filebox.slowestmsg` as
 /// (message << 32) | low 32 bits of wParam.
 pub fn signal_slowest(hwnd: HWND, ms: usize, msg: u64) {
     set_prop(hwnd, SLOWEST_PROP, ms.max(1));
@@ -159,7 +156,7 @@ pub fn signal_slowest(hwnd: HWND, ms: usize, msg: u64) {
 /// The main window of this settings folder's instance.
 pub fn find_main_window() -> Option<HWND> {
     let mut after = None;
-    while let Ok(h) = unsafe { FindWindowExW(None, after, w!("RexplorerMain"), PCWSTR::null()) } {
+    while let Ok(h) = unsafe { FindWindowExW(None, after, w!("FileboxMain"), PCWSTR::null()) } {
         if unsafe { GetPropW(h, GROUP_PROP) }.0 as usize == group() {
             return Some(h);
         }
@@ -168,7 +165,7 @@ pub fn find_main_window() -> Option<HWND> {
     None
 }
 
-/// Another rexplorer window, of any profile, whose part is `at` (a child or the window itself); not `own`.
+/// Another filebox window, of any profile, whose part is `at` (a child or the window itself); not `own`.
 pub fn other_main_window(at: HWND, own: HWND) -> Option<HWND> {
     unsafe {
         let root = GetAncestor(at, GA_ROOT);
@@ -176,7 +173,7 @@ pub fn other_main_window(at: HWND, own: HWND) -> Option<HWND> {
         let n = GetClassNameW(root, &mut class).max(0) as usize;
         (root != own
             && !root.is_invalid()
-            && String::from_utf16_lossy(&class[..n]) == "RexplorerMain")
+            && String::from_utf16_lossy(&class[..n]) == "FileboxMain")
             .then_some(root)
     }
 }
@@ -222,7 +219,7 @@ pub fn release_lands_on(w: HWND, pt: (i32, i32)) -> bool {
 
 /// The hand-off that opens `place` in a new tab of the receiving window.
 pub fn tab_payload(place: &str) -> String {
-    rexplorer_core::cli::payload(&rexplorer_core::cli::Args {
+    fm_core::cli::payload(&fm_core::cli::Args {
         paths: vec![place.to_string()],
         new_tab: true,
         ..Default::default()
@@ -313,7 +310,7 @@ pub fn restart_command(secondary: bool, names: &[&str]) -> String {
         let Some(place) = new_window_args(n).into_iter().nth(1) else {
             continue;
         };
-        let arg = format!(" {}", rexplorer_core::crash::quote_arg(&place));
+        let arg = format!(" {}", fm_core::crash::quote_arg(&place));
         if line.len() + arg.len() >= 1024 {
             break;
         }

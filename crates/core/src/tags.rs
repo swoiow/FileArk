@@ -1,4 +1,4 @@
-//! Tags (short labels) and a note (free text) on file system items, kept in rexplorer's own `tags.txt` in the profile
+//! Tags (short labels) and a note (free text) on file system items, kept in filebox's own `tags.txt` in the profile
 //! folder, never in the files. Pure logic: the file's format, its limits (the file is untrusted input), the changes and
 //! how they replay over what another window wrote meanwhile. The window side is crates\app\src\tags.rs.
 //!
@@ -253,7 +253,7 @@ fn tags_ok(tags: &[String]) -> bool {
         })
 }
 
-/// A file system path rexplorer tags: a drive's (`C:\...`) or a share's (`\\server\share...`), no control character.
+/// A file system path filebox tags: a drive's (`C:\...`) or a share's (`\\server\share...`), no control character.
 pub fn path_ok(path: &str) -> bool {
     let b = path.as_bytes();
     let drive = b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && b[2] == b'\\';
@@ -360,6 +360,20 @@ impl Tags {
         self.map.values().any(|e| e.color.is_some())
     }
 
+    /// Sparse, per-operation projection of colored direct children of one directory.
+    /// Keys share the existing store's path identity; descendants are not included.
+    pub fn directory_colors(&self, folder: &str) -> HashMap<String, ColorLabel> {
+        let prefix = key(folder.trim_end_matches(['\\', '/'])) + "\\";
+        self.map
+            .iter()
+            .filter_map(|(path, e)| {
+                let child = path.strip_prefix(&prefix)?;
+                (!child.is_empty() && !child.contains(['\\', '/'])).then_some((path, e.color?))
+            })
+            .map(|(path, color)| (path.clone(), color))
+            .collect()
+    }
+
     /// Every tag in use, each once (of several spellings the one that sorts first, so the answer does not depend on
     /// the map's order), most used first: what the tags field suggests.
     pub fn all_tags(&self) -> Vec<String> {
@@ -374,6 +388,14 @@ impl Tags {
         let mut v: Vec<(String, usize)> = count.into_values().collect();
         v.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.to_lowercase().cmp(&b.0.to_lowercase())));
         v.into_iter().map(|(t, _)| t).collect()
+    }
+
+    /// Stored path snapshot for a color collection; no filesystem work.
+    /// Stable order makes a capped result deterministic across process runs.
+    pub fn colored_paths(&self, color: ColorLabel) -> Vec<String> {
+        let mut entries: Vec<_> = self.map.iter().filter(|(_, e)| e.color == Some(color)).collect();
+        entries.sort_unstable_by_key(|(key, _)| *key);
+        entries.into_iter().map(|(_, e)| e.path.clone()).collect()
     }
 
     /// The `tag:` search's view of the store.

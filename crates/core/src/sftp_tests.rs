@@ -426,7 +426,7 @@ fn a_folder_inside_itself_stops_at_the_depth_cap() {
     let cancel = AtomicBool::new(false);
     let e = remove_tree(&s, "/x", true, &cancel, 0).unwrap_err();
     assert_eq!(e.to_string(), crate::i18n::tr("err.sftp_too_deep"));
-    let dest = std::env::temp_dir().join(format!("rexplorer-sftp-loop-{}", std::process::id()));
+    let dest = std::env::temp_dir().join(format!("filebox-sftp-loop-{}", std::process::id()));
     let e = download_tree(
         &s,
         "/x",
@@ -602,20 +602,20 @@ fn paths_join_and_climb() {
 
 #[test]
 fn ssh_arguments_keep_the_host_after_the_double_dash() {
-    let own = Path::new(r"C:\Users\A B\AppData\Roaming\100%\rexplorer\known_hosts");
+    let own = Path::new(r"C:\Users\A B\AppData\Roaming\100%\filebox\known_hosts");
     let a = Address::parse("sftp://bob@example.com:2222/x").unwrap();
     let args = ssh_args(&a, own);
     let dash = args.iter().position(|x| x == "--").unwrap();
     assert_eq!(&args[dash + 1..], ["example.com", "sftp"]);
     assert_eq!(&args[..5], ["-s", "-l", "bob", "-p", "2222"]);
     assert!(args.iter().any(|i| i == "StrictHostKeyChecking=ask"));
-    assert!(args.iter().any(|x| x == r#"UserKnownHostsFile="C:/Users/A B/AppData/Roaming/100%%/rexplorer/known_hosts" ~/.ssh/known_hosts"#), "{args:?}");
+    assert!(args.iter().any(|x| x == r#"UserKnownHostsFile="C:/Users/A B/AppData/Roaming/100%%/filebox/known_hosts" ~/.ssh/known_hosts"#), "{args:?}");
     // AppData redirected to a share: ssh's word splitting would read `\\srv` as `\srv`, a folder on the current drive.
     assert_eq!(
         ssh_file(Path::new(
-            r"\\srv\home\u\AppData\Roaming\rexplorer\known_hosts"
+            r"\\srv\home\u\AppData\Roaming\filebox\known_hosts"
         )),
-        r#""//srv/home/u/AppData/Roaming/rexplorer/known_hosts""#
+        r#""//srv/home/u/AppData/Roaming/filebox/known_hosts""#
     );
     for weak in [
         "StrictHostKeyChecking=no",
@@ -626,7 +626,7 @@ fn ssh_arguments_keep_the_host_after_the_double_dash() {
     ] {
         assert!(!args.iter().any(|x| x.contains(weak)), "{weak}");
     }
-    // The vector reaches ssh as these exact words (crash::quote_arg, as the command line rexplorer builds).
+    // The vector reaches ssh as these exact words (crash::quote_arg, as the command line filebox builds).
     let mut n = 0;
     let line = crate::crash::command_line(&ssh_path(), &args);
     let argv = unsafe {
@@ -644,7 +644,7 @@ fn ssh_arguments_keep_the_host_after_the_double_dash() {
         &ssh_args(&Address::parse("sftp://h").unwrap(), own)[..3],
         ["-s", "-p", "22"]
     );
-    let cmd = ssh_command(&a, own, Path::new(r"C:\x\rexplorer.exe"), 42);
+    let cmd = ssh_command(&a, own, Path::new(r"C:\x\filebox.exe"), 42);
     assert!(
         cmd.get_program().to_string_lossy().ends_with(r"\System32\OpenSSH\ssh.exe")
             || cmd
@@ -716,25 +716,25 @@ fn prompts_are_told_apart() {
 
 #[test]
 fn ssh_failures_say_why() {
-    let changed = "@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@\r\n@    WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!     @\r\nOffending ED25519 key in C:\\Users\\x\\AppData\\Roaming\\rexplorer\\known_hosts:1\r\nHost key for [127.0.0.1]:2222 has changed and you have requested strict checking.\r\nHost key verification failed.\r\n";
+    let changed = "@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@\r\n@    WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!     @\r\nOffending ED25519 key in C:\\Users\\x\\AppData\\Roaming\\filebox\\known_hosts:1\r\nHost key for [127.0.0.1]:2222 has changed and you have requested strict checking.\r\nHost key verification failed.\r\n";
     let e = ssh_failure(changed);
     assert_eq!(e.kind(), io::ErrorKind::PermissionDenied);
-    assert!(e.to_string().contains(r"rexplorer\known_hosts:1"), "{e}");
+    assert!(e.to_string().contains(r"filebox\known_hosts:1"), "{e}");
     assert_eq!(
         e.to_string(),
         crate::i18n::trf(
             "err.sftp_key_changed",
             &[(
                 "place",
-                &r"C:\Users\x\AppData\Roaming\rexplorer\known_hosts:1"
+                &r"C:\Users\x\AppData\Roaming\filebox\known_hosts:1"
             )]
         )
     );
     let ours = ssh_failure(
-        "WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!\r\nOffending ED25519 key in C:/Users/x/AppData/Roaming/rexplorer/known_hosts:2\r\n",
+        "WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!\r\nOffending ED25519 key in C:/Users/x/AppData/Roaming/filebox/known_hosts:2\r\n",
     );
     assert!(
-        ours.to_string().contains(r"C:\Users\x\AppData\Roaming\rexplorer\known_hosts:2"),
+        ours.to_string().contains(r"C:\Users\x\AppData\Roaming\filebox\known_hosts:2"),
         "{ours}"
     );
     assert_eq!(
@@ -772,7 +772,7 @@ fn against_git_sftp_server() {
         );
         return;
     }
-    let dir = std::env::temp_dir().join(format!("rexplorer-sftp-test-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("filebox-sftp-test-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("sub dir")).unwrap();
     let big: Vec<u8> = (0..300_000u32).map(|i| (i.wrapping_mul(2654435761) >> 24) as u8).collect();
@@ -996,7 +996,7 @@ fn an_aborted_session_never_starts_another_fast_request() {
     assert_eq!(requests.load(Ordering::SeqCst), 0);
 }
 
-/// U11-15: rexplorer's own allow-list, not ssh's check, keeps shell and option characters out of `-l`.
+/// U11-15: filebox's own allow-list, not ssh's check, keeps shell and option characters out of `-l`.
 #[test]
 fn user_names_and_hosts_pass_an_allow_list() {
     for user in ["bob", "a.b", "a-b", "a_b", "me@corp.example", r"CORP\me", "josé", "ñandú", "A1"]
@@ -1032,7 +1032,7 @@ fn user_names_and_hosts_pass_an_allow_list() {
     assert!(!ssh_args(&a, Path::new(r"C:\kh")).iter().any(|x| x.contains("R&D")));
 }
 
-/// U11-01: before, this prompt was shown as a first connection ("rexplorer has not connected to … before").
+/// U11-01: before, this prompt was shown as a first connection ("filebox has not connected to … before").
 #[test]
 fn a_key_of_another_type_already_known_is_flagged() {
     let p = "The authenticity of host 'srv.example (203.0.113.5)' can't be established\nbut keys of different type are already known for this host.\nRSA key fingerprint is SHA256:AAAABBBBCCCCDDDDEEEEFFFFGGGGHHHHIIIIJJJJKKK.\nThis key is not known by any other names.\nAre you sure you want to continue connecting (yes/no/[fingerprint])? ";
@@ -1358,7 +1358,7 @@ fn a_folder_copy_marks_each_file_and_leaves_out_case_twins() {
         }
     });
     let s = Mutex::new(fake(h));
-    let dest = std::env::temp_dir().join(format!("rexplorer-sftp-tree-{}", std::process::id()));
+    let dest = std::env::temp_dir().join(format!("filebox-sftp-tree-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dest);
     let cancel = AtomicBool::new(false);
     let mut left_out = 0;
@@ -1556,7 +1556,7 @@ fn a_child_that_cannot_join_its_job_is_ended() {
 /// held by a handle (so the same process, not just a pid) and ended within 5 s. The test runs itself as the owner.
 #[test]
 fn killing_the_owner_ends_its_child_every_time() {
-    const ROLE: &str = "REXPLORER_TEST_JOB_OWNER";
+    const ROLE: &str = "FILEBOX_TEST_JOB_OWNER";
     if std::env::var_os(ROLE).is_some() {
         let t =
             Transport::spawn(Command::new("ping.exe").args(["-n", "120", "127.0.0.1"])).unwrap();
@@ -1714,7 +1714,7 @@ fn a_previous_uploads_recovery_file_is_not_truncated_or_removed() {
     );
 }
 
-/// A `.report.txt.old-<pid>` left by a crash of a rexplorer with the same pid: the replace fails, the original stays.
+/// A `.report.txt.old-<pid>` left by a crash of a filebox with the same pid: the replace fails, the original stays.
 #[test]
 fn replace_whose_aside_name_is_taken_leaves_the_original() {
     let pid = std::process::id();
@@ -1774,7 +1774,7 @@ fn hostile_version_extensions_never_turn_on_posix_rename() {
 
 /// U11B-10: before, an MD5 fingerprint (`FingerprintHash md5` in the user's config) fell to one 300-character cut,
 /// and a long host name pushed the fingerprint and the warning out of the box. ssh is now told to say SHA256, and a
-/// question rexplorer does not parse is cut line by line.
+/// question filebox does not parse is cut line by line.
 #[test]
 fn an_unparsed_host_key_question_keeps_its_fingerprint_and_warning() {
     let a = Address::parse("sftp://h/").unwrap();

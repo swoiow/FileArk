@@ -3,7 +3,7 @@
 #   scripts\headless.ps1 scripts\smoke.ps1
 #   scripts\headless.ps1 scripts\budgets.ps1 -Runs 9
 # Prints what the script prints and exits with its code. Programs the script leaves running are ended with it.
-# Real input and the foreground do not exist there: smoke.ps1 sees REXPLORER_HEADLESS and skips what needs them.
+# Real input and the foreground do not exist there: smoke.ps1 sees FILEBOX_HEADLESS and skips what needs them.
 # shortcut: the clipboard is the session's, so smoke's 'commandbar' still borrows it for a moment; a window that
 # another program opens for the script (explorer.exe, a COM server) shows on the normal desktop.
 # No [Parameter()] here: it would refuse the script's own options instead of leaving them in $args.
@@ -60,8 +60,8 @@ public static class Hidden {
 '@
 $line = "powershell.exe -NoProfile -ExecutionPolicy Bypass -File `"$Script`""
 foreach ($a in $args) { $line += ' "' + ([string]$a -replace '(\\*)"', '$1$1\"' -replace '(\\+)$', '$1$1') + '"' }
-$env:REXPLORER_HEADLESS = '1'
-try { $out = [Hidden]::Start("rexplorer-test-$PID", $line, (Get-Location).ProviderPath) } finally { Remove-Item Env:REXPLORER_HEADLESS }
+$env:FILEBOX_HEADLESS = '1'
+try { $out = [Hidden]::Start("filebox-test-$PID", $line, (Get-Location).ProviderPath) } finally { Remove-Item Env:FILEBOX_HEADLESS }
 $done = $false
 try {
   while (-not $done) {

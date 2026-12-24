@@ -13,7 +13,7 @@ impl TestDir {
     pub(crate) fn new_in(parent: &Path, label: &str) -> io::Result<Self> {
         loop {
             let n = NEXT.fetch_add(1, Ordering::Relaxed);
-            let path = parent.join(format!("rexplorer-{label}-{}-{n}", std::process::id()));
+            let path = parent.join(format!("filebox-{label}-{}-{n}", std::process::id()));
             // Atomic reservation, including across different processes and PID reuse.
             match std::fs::create_dir(&path) {
                 Ok(()) => return Ok(Self(path)),

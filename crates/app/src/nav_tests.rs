@@ -148,7 +148,7 @@ fn find_tab_follows_the_tab_not_its_old_index() {
 
 #[test]
 fn only_libraries_and_archives_sort_on_the_ui_thread() {
-    let dir = std::env::temp_dir().join(format!("rexplorer-test-sorts-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("filebox-test-sorts-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let zip = dir.join("a.zip");
     std::fs::write(&zip, b"PK\x05\x06").unwrap();
@@ -365,10 +365,10 @@ fn a_folder_that_is_gone_leaves_for_its_nearest_parent_and_a_sleeping_share_stay
     let tmp = std::env::temp_dir();
     assert_eq!(found(&tmp.display().to_string()), Found::Folder);
     assert_eq!(
-        found(&tmp.join("rexplorer-no-such-folder").display().to_string()),
+        found(&tmp.join("filebox-no-such-folder").display().to_string()),
         Found::Missing
     );
-    let missing = tmp.join("rexplorer-no-such-folder");
+    let missing = tmp.join("filebox-no-such-folder");
     assert_eq!(
         gone_to(&missing.join("a").display().to_string(), found),
         missing.parent().map(|p| p.display().to_string())
@@ -457,7 +457,7 @@ fn destination_of_an_unreachable_share_touches_no_network() {
 #[test]
 fn a_zip_opened_as_a_folder_is_no_folder_for_apply_to_folders() {
     let _com = ComInit::sta();
-    let dir = std::env::temp_dir().join(format!("rexplorer-nav-fsfolder-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("filebox-nav-fsfolder-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let zip = dir.join("e.zip");
     std::fs::write(&zip, [b"PK\x05\x06".as_slice(), &[0u8; 18]].concat()).unwrap();
@@ -564,7 +564,7 @@ fn this_pc_with_no_memory_opens_in_tiles_grouped_with_counts() {
 #[test]
 fn load_sorts_on_the_worker_and_caches_cells_and_sorting_keeps_each_items_icon() {
     let _com = ComInit::mta();
-    let dir = std::env::temp_dir().join(format!("rexplorer-nav-load-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("filebox-nav-load-{}", std::process::id()));
     std::fs::create_dir_all(dir.join("sub")).unwrap();
     for n in ["c.txt", "a.txt", "b.txt"] {
         std::fs::write(dir.join(n), b"x").unwrap();
@@ -614,7 +614,7 @@ fn load_sorts_on_the_worker_and_caches_cells_and_sorting_keeps_each_items_icon()
     };
     l.icons[1] = 42;
     l.sort_desc = true;
-    unsafe { sort_listing(l) };
+    unsafe { sort_listing(l, None) };
     assert!(l.cells[1].get().is_none(), "sorting moves the rows");
     let unknown = l.icons.iter().filter(|&&i| i == ICON_UNKNOWN).count();
     assert_eq!(
@@ -970,7 +970,7 @@ fn a_column_the_menu_lacks_is_asked_for_by_its_index() {
 #[test]
 fn the_filters_of_a_listing_hold_items_back_and_bring_them_back() {
     let _com = ComInit::mta();
-    let dir = std::env::temp_dir().join(format!("rexplorer-nav-filter-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("filebox-nav-filter-{}", std::process::id()));
     std::fs::create_dir_all(dir.join("sub")).unwrap();
     for n in ["a.txt", "b.txt", "c.md"] {
         std::fs::write(dir.join(n), b"x").unwrap();
@@ -985,13 +985,13 @@ fn the_filters_of_a_listing_hold_items_back_and_bring_them_back() {
         .find(|i| i.file_name() == "a.txt")
         .map(|i| i.detail(type_col))
         .unwrap();
-    let offered = unsafe { filter_values(&l, type_col) };
+    let offered = unsafe { filter_values(&l, type_col, None) };
     assert!(
         offered.len() == 3 && offered.contains(&txt),
         "folder, text and Markdown: {offered:?}"
     );
     l.filters = vec![(type_col, vec![txt.clone()])];
-    unsafe { apply_filters(&mut l) };
+    unsafe { apply_filters(&mut l, None) };
     assert_eq!(l.title_counts(), Some((0, 2)));
     assert_eq!(l.composition().unwrap().doc_code, 2);
     let names = |l: &Listing| l.items.iter().map(|i| i.file_name()).collect::<Vec<_>>();
@@ -1000,12 +1000,12 @@ fn the_filters_of_a_listing_hold_items_back_and_bring_them_back() {
         (vec!["a.txt".to_string(), "b.txt".to_string()], 2, 2, 2)
     );
     assert_eq!(
-        unsafe { filter_values(&l, type_col) },
+        unsafe { filter_values(&l, type_col, None) },
         offered,
         "the values count what is held back too"
     );
     // The same filters again change nothing; another label brings the Markdown file in.
-    unsafe { apply_filters(&mut l) };
+    unsafe { apply_filters(&mut l, None) };
     assert_eq!((l.items.len(), l.held.len()), (2, 2));
     assert_eq!(l.title_counts(), Some((0, 2)));
     let md = l
@@ -1015,7 +1015,7 @@ fn the_filters_of_a_listing_hold_items_back_and_bring_them_back() {
         .map(|i| i.detail(type_col))
         .unwrap();
     l.filters = vec![(type_col, vec![txt.clone(), md])];
-    unsafe { apply_filters(&mut l) };
+    unsafe { apply_filters(&mut l, None) };
     assert_eq!(
         (names(&l), l.held.len()),
         (
@@ -1028,12 +1028,12 @@ fn the_filters_of_a_listing_hold_items_back_and_bring_them_back() {
     assert_eq!(l.composition().unwrap().doc_code, 3);
     // A label no item has stays a filter and holds every item back ("0 of 4 items"); clearing brings everything back.
     l.filters = vec![(type_col, vec!["No such type".to_string()])];
-    unsafe { apply_filters(&mut l) };
+    unsafe { apply_filters(&mut l, None) };
     assert_eq!((l.items.len(), l.held.len(), l.filters.len()), (0, 4, 1));
     assert_eq!(l.title_counts(), Some((0, 0)));
     assert_eq!(l.composition().unwrap().files, 0);
     l.filters.clear();
-    unsafe { apply_filters(&mut l) };
+    unsafe { apply_filters(&mut l, None) };
     assert_eq!((l.items.len(), l.held.len(), l.filters.len()), (4, 0, 0));
     assert_eq!(l.title_counts(), Some((1, 3)));
     assert_eq!(l.composition().unwrap().doc_code, 3);
@@ -1158,7 +1158,7 @@ fn group_order_follows_the_group_column() {
 #[test]
 fn load_groups_by_date_size_and_name() {
     let _com = ComInit::mta();
-    let dir = std::env::temp_dir().join(format!("rexplorer-nav-groups-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("filebox-nav-groups-{}", std::process::id()));
     std::fs::create_dir_all(dir.join("sub")).unwrap();
     for n in ["new.txt", "old.txt"] {
         std::fs::write(dir.join(n), b"x").unwrap();
@@ -1279,7 +1279,7 @@ fn selection_matches_exact_first_then_ascii_case_insensitively() {
 #[test]
 fn renamed_row_updates_the_cached_type_without_waiting_for_reload() {
     let _com = ComInit::mta();
-    let dir = std::env::temp_dir().join(format!("rexplorer-nav-stats-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("filebox-nav-stats-{}", std::process::id()));
     std::fs::create_dir_all(dir.join("sub")).unwrap();
     std::fs::write(dir.join("a.txt"), b"x").unwrap();
     let mut l = shell_listing(&dir, (0, false));
@@ -1300,8 +1300,8 @@ fn renamed_row_updates_the_cached_type_without_waiting_for_reload() {
     assert_eq!((c.files, c.media, c.doc_code), (1, 1, 0));
     assert_eq!(l.title_counts(), Some((1, 1)));
 
-    unsafe { sort_listing(&mut l) };
-    unsafe { apply_filters(&mut l) };
+    unsafe { sort_listing(&mut l, None) };
+    unsafe { apply_filters(&mut l, None) };
     assert_eq!(l.composition(), Some(c));
     assert_eq!(l.title_counts(), Some((1, 1)));
     let _ = std::fs::remove_dir_all(&dir);
@@ -1404,7 +1404,7 @@ fn a_finishing_column_load_cannot_clear_a_newer_transition() {
 
 #[test]
 fn navigation_snapshot_rebinds_after_worker_apartment_exits() {
-    let dir = std::env::temp_dir().join(format!("rexplorer-nav-wire-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("filebox-nav-wire-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("hello.txt"), b"hello").unwrap();
@@ -1431,4 +1431,71 @@ fn navigation_snapshot_rebinds_after_worker_apartment_exits() {
     assert_eq!(listing.items[0].file_name(), "hello.txt");
     drop(listing);
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn color_column_sort_and_filter_follow_the_tag_snapshot_not_shell_properties() {
+    use fm_core::tags::{Change, ColorLabel, Tags};
+    let _com = ComInit::mta();
+    let dir = std::env::temp_dir().join(format!("filebox-nav-color-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("folder")).unwrap();
+    for name in ["a.txt", "b.txt", "c.txt"] {
+        std::fs::write(dir.join(name), b"x").unwrap();
+    }
+    let mut l = shell_listing(&dir, (0, false));
+    assert!(l.columns.iter().all(|c| c.index != COLOR));
+    l.columns.push(crate::own_cols::Own::Color.column());
+    let mut tags = Tags::default();
+    for (name, color) in [
+        ("folder", ColorLabel::Blue),
+        ("a.txt", ColorLabel::Red),
+        ("b.txt", ColorLabel::Blue),
+    ] {
+        let path = l.items.iter().find(|it| it.file_name() == name).unwrap().parsing_name();
+        assert!(tags.apply(
+            &Change::SetColor {
+                path,
+                color: Some(color)
+            },
+            1
+        ));
+    }
+    let l_folder = l.folder.parsing_name.clone();
+    let snapshot = |store: &Tags, revision| crate::tags::DirectoryColors {
+        revision,
+        colors: store.directory_colors(&l_folder),
+    };
+    let colors = snapshot(&tags, 1);
+    let names = |l: &Listing| l.items.iter().map(|it| it.file_name()).collect::<Vec<_>>();
+    l.sort_col = COLOR;
+    unsafe { sort_listing(&mut l, Some(&colors)) };
+    assert_eq!(names(&l), ["a.txt", "folder", "b.txt", "c.txt"]);
+    assert!(!colors_stale(&l, 1));
+    let offered = unsafe { filter_values(&l, COLOR, Some(&colors)) };
+    assert_eq!(
+        offered,
+        [
+            crate::tags::color_name(Some(ColorLabel::Red)),
+            crate::tags::color_name(Some(ColorLabel::Blue)),
+            crate::tags::color_name(None)
+        ]
+    );
+    l.filters = vec![(
+        COLOR,
+        vec![crate::tags::color_name(Some(ColorLabel::Blue)).into()],
+    )];
+    unsafe { apply_filters(&mut l, Some(&colors)) };
+    assert_eq!(names(&l), ["folder", "b.txt"]);
+    assert_eq!(l.held.len(), 2);
+    let path = l.items.iter().find(|it| it.file_name() == "b.txt").unwrap().parsing_name();
+    assert!(tags.apply(&Change::SetColor { path, color: None }, 2));
+    let colors = snapshot(&tags, 2);
+    assert!(colors_stale(&l, 2));
+    unsafe { apply_filters(&mut l, Some(&colors)) };
+    assert_eq!(names(&l), ["folder"]);
+    assert_eq!(l.held.len(), 3);
+    l.filters.clear();
+    unsafe { apply_filters(&mut l, Some(&colors)) };
+    assert_eq!(names(&l), ["a.txt", "folder", "b.txt", "c.txt"]);
+    let _ = std::fs::remove_dir_all(&dir);
 }

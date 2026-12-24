@@ -5,7 +5,7 @@
 //! (or Home page) and preview cards; the status bar. The frame, header, sidebar and status bar share `theme.background`; cards and fields are
 //! `theme.surface`.
 
-use rexplorer_core::i18n::{tr, trf, trn};
+use fm_core::i18n::{tr, trf, trn};
 use windows::Win32::Foundation::COLORREF;
 use windows::Win32::Graphics::Gdi::{
     BeginPaint,
@@ -155,8 +155,8 @@ pub(crate) unsafe fn create_children(app: *mut App) -> Result<()> {
     )?;
     // The prompt ("Search") is painted by `source::search_subclass` while the box is empty and unfocused.
     // Neither box has a label next to it, so screen readers would announce a nameless edit (#25).
-    let _ = rexplorer_core::access::set_name((*app).search, tr("tb.search_cue"));
-    let _ = rexplorer_core::access::set_name((*app).addr, tr("tb.address_name"));
+    let _ = fm_core::access::set_name((*app).search, tr("tb.search_cue"));
+    let _ = fm_core::access::set_name((*app).addr, tr("tb.address_name"));
     attach_edits(app);
     let terminal = tip("tb.terminal", "Ctrl+`");
     (*app).tools = toolbar::create(
@@ -219,7 +219,7 @@ pub(crate) unsafe fn create_list(app: *mut App, id: usize, visible: bool) -> Res
         Some(LPARAM(ex as isize)),
     );
     let _ = SetWindowSubclass(list, Some(list::subclass), 1, app as usize);
-    let _ = rexplorer_core::access::set_name(list, tr("tb.items_name"));
+    let _ = fm_core::access::set_name(list, tr("tb.items_name"));
     let header = HWND(SendMessageW(list, LVM_GETHEADER, None, None).0 as *mut c_void);
     // The header only reports a hot column (draw_header's hover fill) with HDS_HOTTRACK, which the ListView leaves off.
     SetWindowLongPtrW(
@@ -615,7 +615,7 @@ pub(crate) unsafe fn refresh_theme(app: *mut App) {
     };
     let name = settings::resolve_theme_name(
         &(*app).profile.theme,
-        rexplorer_core::import_explorer::apps_use_dark(),
+        fm_core::import_explorer::apps_use_dark(),
     );
     let base = Settings::load().theme(name).clone();
     let theme = theme::effective_theme(&base, theme::high_contrast_on(), theme::sys_color);
@@ -1221,7 +1221,7 @@ pub(crate) unsafe fn copy_address(app: *mut App) {
     else {
         return;
     };
-    if rexplorer_core::dragdrop::set_clipboard_text((*app).hwnd, &text).is_err() {
+    if fm_core::dragdrop::set_clipboard_text((*app).hwnd, &text).is_err() {
         let _ = MessageBeep(MB_OK);
     }
 }
@@ -1488,9 +1488,7 @@ unsafe fn insert_entries_with_geometry(
                 &e.sub, bitmaps, geometry, dpi, line_icons, spacer,
             ))
         };
-        let id = submenu.map_or(rexplorer_core::menu::OWN_FIRST as usize + e.id, |m| {
-            m.0 as usize
-        });
+        let id = submenu.map_or(fm_core::menu::OWN_FIRST as usize + e.id, |m| m.0 as usize);
         if InsertMenuW(menu, at, MF_BYPOSITION | flags, id, PCWSTR(text.as_ptr())).is_err() {
             if let Some(submenu) = submenu {
                 let _ = DestroyMenu(submenu);
@@ -1603,7 +1601,7 @@ pub(crate) unsafe fn pick_entries(
     for b in bitmaps {
         let _ = DeleteObject(b.into());
     }
-    picked.checked_sub(rexplorer_core::menu::OWN_FIRST as usize)
+    picked.checked_sub(fm_core::menu::OWN_FIRST as usize)
 }
 
 /// A 16 DIP glyph centered in an optionally padded native menu bitmap.
@@ -1736,7 +1734,7 @@ pub(crate) unsafe fn crumb_dropdown(app: *mut App, index: usize, at: Option<POIN
 fn crumb_folders(folder: &ShellFolder, show: (bool, bool)) -> Option<Vec<ShellItem>> {
     let mut items = folder.subfolders_up_to(2000).ok()?;
     items.retain(|i| i.is_folder() && i.is_shown(show.0, show.1));
-    rexplorer_core::folder::stable_sort_by(&mut items, |a, b| folder.compare(0, a, b));
+    fm_core::folder::stable_sort_by(&mut items, |a, b| folder.compare(0, a, b));
     // shortcut: a menu past a few hundred entries is unusable anyway; a scrolling flyout would replace it
     items.truncate(500);
     Some(items)
@@ -1770,9 +1768,9 @@ pub(crate) unsafe fn on_crumb_items(app: *mut App, done: CrumbItems) {
 
 pub(crate) unsafe fn more_menu(app: *mut App) {
     // --register registers the installed copy, whichever copy runs this menu.
-    let exe = rexplorer_core::install::default_dir().join("rexplorer.exe");
+    let exe = fm_core::install::default_dir().join("filebox.exe");
     let reg = if register::is_registered(
-        &rexplorer_core::install::classes(&rexplorer_core::install::reg_base()),
+        &fm_core::install::classes(&fm_core::install::reg_base()),
         &exe,
     ) {
         (
@@ -1951,7 +1949,7 @@ pub(crate) unsafe fn more_menu(app: *mut App) {
     }
 }
 
-/// --register / --unregister and the More menu: make rexplorer the default file manager (journaled in the install
+/// --register / --unregister and the More menu: make filebox the default file manager (journaled in the install
 /// folder's takeover.txt) or give folders back to Windows Explorer. Confirms unless `quiet`, reports, and like
 /// install_flow offers (or with `quiet` runs) the rollback of a failed take-over.
 /// Without `confirm` (the setup window has asked) there is no question and only a failure is reported.
@@ -1961,7 +1959,7 @@ pub(crate) unsafe fn register_flow(
     confirm: bool,
     quiet: bool,
 ) -> InstallOutcome {
-    use rexplorer_core::install;
+    use fm_core::install;
     let (dir, base) = (install::default_dir(), install::reg_base());
     // Giving back needs no exe; taking over registers the installed copy only.
     let exe = match install::registered_exe(&dir) {
@@ -1973,7 +1971,7 @@ pub(crate) unsafe fn register_flow(
                 MessageBoxW(
                     owner,
                     PCWSTR(t.as_ptr()),
-                    rexplorer_core::PRODUCT_NAME_W,
+                    fm_core::PRODUCT_NAME_W,
                     crate::rtl::message_box() | MB_OK | MB_ICONERROR,
                 );
             }
@@ -1993,14 +1991,14 @@ pub(crate) unsafe fn register_flow(
         if MessageBoxW(
             owner,
             PCWSTR(q.as_ptr()),
-            rexplorer_core::PRODUCT_NAME_W,
+            fm_core::PRODUCT_NAME_W,
             crate::rtl::message_box() | MB_YESNO | MB_ICONQUESTION,
         ) != IDYES
         {
             return InstallOutcome::Cancelled;
         }
     }
-    // The desktop helper is part of taking over; a test base (REXPLORER_REG_BASE) leaves the real one alone.
+    // The desktop helper is part of taking over; a test base (FILEBOX_REG_BASE) leaves the real one alone.
     let real = base == install::REAL_REG_BASE;
     let (report, outcome) = if unregister {
         let _ = real && crate::desktop::stop();
@@ -2058,7 +2056,7 @@ pub(crate) unsafe fn register_flow(
         MessageBoxW(
             owner,
             PCWSTR(t.as_ptr()),
-            rexplorer_core::PRODUCT_NAME_W,
+            fm_core::PRODUCT_NAME_W,
             crate::rtl::message_box() | MB_OK | icon,
         );
     }
@@ -2082,8 +2080,8 @@ pub(crate) unsafe fn install_flow(
     quiet: bool,
     check_updates: Option<bool>,
 ) -> InstallOutcome {
-    use rexplorer_core::install;
-    use rexplorer_core::update::{Setup, setup};
+    use fm_core::install;
+    use fm_core::update::{Setup, setup};
     let dir = install::default_dir();
     let base = install::reg_base();
     let decided = setup(check_updates, quiet, install::is_installed(&dir));
@@ -2115,7 +2113,7 @@ pub(crate) unsafe fn install_flow(
             MessageBoxW(
                 owner,
                 PCWSTR(q.as_ptr()),
-                rexplorer_core::PRODUCT_NAME_W,
+                fm_core::PRODUCT_NAME_W,
                 crate::rtl::message_box() | MB_YESNO | MB_ICONQUESTION,
             ) == IDYES
         } else {
@@ -2130,7 +2128,7 @@ pub(crate) unsafe fn install_flow(
         }
     }
     // A running desktop helper holds the installed exe: close it before replacing or removing it, and start it
-    // again afterwards. A test base (REXPLORER_REG_BASE) leaves the real helper alone.
+    // again afterwards. A test base (FILEBOX_REG_BASE) leaves the real helper alone.
     let real = base == install::REAL_REG_BASE;
     let helper_was_running = real && crate::desktop::stop();
     // The icons view may hold the installed exe too; it is opt-in, so it is not started again afterwards.
@@ -2170,7 +2168,7 @@ pub(crate) unsafe fn install_flow(
     // A standalone install starts no helper (that is --register's); one that was running comes back after an update or
     // a failure, on whichever copy is in place, but not after an uninstall.
     let restart = helper_was_running && !(uninstall && matches!(outcome, InstallOutcome::Done));
-    let exe = dir.join("rexplorer.exe");
+    let exe = dir.join(fm_core::PRODUCT_EXE);
     if restart && exe.is_file() {
         // From the install folder: started in Update now's folder, it would keep that folder from being deleted.
         let _ = std::process::Command::new(exe).arg("--desktop").current_dir(&dir).spawn();
@@ -2182,7 +2180,7 @@ pub(crate) unsafe fn install_flow(
         MessageBoxW(
             owner,
             PCWSTR(t.as_ptr()),
-            rexplorer_core::PRODUCT_NAME_W,
+            fm_core::PRODUCT_NAME_W,
             crate::rtl::message_box() | MB_OK | icon,
         );
     }
@@ -2201,7 +2199,7 @@ unsafe fn install_question(owner: Option<HWND>, text: &str, check_box: bool) -> 
         hwndParent: owner.unwrap_or_default(),
         dwFlags: TDF_ALLOW_DIALOG_CANCELLATION | crate::rtl::task_dialog(),
         dwCommonButtons: TDCBF_YES_BUTTON | TDCBF_NO_BUTTON,
-        pszWindowTitle: rexplorer_core::PRODUCT_NAME_W,
+        pszWindowTitle: fm_core::PRODUCT_NAME_W,
         pszContent: PCWSTR(content.as_ptr()),
         nDefaultButton: IDYES.0,
         pszVerificationText: if check_box {
@@ -2219,13 +2217,13 @@ unsafe fn install_question(owner: Option<HWND>, text: &str, check_box: bool) -> 
     (MessageBoxW(
         owner,
         PCWSTR(content.as_ptr()),
-        rexplorer_core::PRODUCT_NAME_W,
+        fm_core::PRODUCT_NAME_W,
         crate::rtl::message_box() | MB_YESNO | MB_ICONQUESTION,
     ) == IDYES)
         .then_some(false)
 }
 
-/// The install question's answer, into the profile rexplorer starts with. A first install writes the default files
+/// The install question's answer, into the profile filebox starts with. A first install writes the default files
 /// first, as the first start would, so that profile is whole.
 unsafe fn save_check_updates(on: bool) {
     let dir = settings::dir();
@@ -2241,7 +2239,7 @@ unsafe fn save_check_updates(on: bool) {
 unsafe fn offer_rollback(
     owner: Option<HWND>,
     error: &windows::core::Error,
-    rollback: rexplorer_core::install::Rollback,
+    rollback: fm_core::install::Rollback,
     dir: &std::path::Path,
 ) {
     const ROLL_BACK: i32 = 100;
@@ -2265,7 +2263,7 @@ unsafe fn offer_rollback(
         cbSize: size_of::<TASKDIALOGCONFIG>() as u32,
         hwndParent: owner.unwrap_or_default(),
         dwFlags: TDF_USE_COMMAND_LINKS | crate::rtl::task_dialog(),
-        pszWindowTitle: rexplorer_core::PRODUCT_NAME_W,
+        pszWindowTitle: fm_core::PRODUCT_NAME_W,
         Anonymous1: TASKDIALOGCONFIG_0 {
             pszMainIcon: TD_WARNING_ICON,
         },
@@ -2284,7 +2282,7 @@ unsafe fn offer_rollback(
         MessageBoxW(
             owner,
             PCWSTR(q.as_ptr()),
-            rexplorer_core::PRODUCT_NAME_W,
+            fm_core::PRODUCT_NAME_W,
             crate::rtl::message_box() | MB_YESNO | MB_ICONWARNING,
         ) == IDYES
     };
@@ -2297,7 +2295,7 @@ unsafe fn offer_rollback(
         MessageBoxW(
             owner,
             PCWSTR(t.as_ptr()),
-            rexplorer_core::PRODUCT_NAME_W,
+            fm_core::PRODUCT_NAME_W,
             crate::rtl::message_box() | MB_OK | icon,
         );
     } else {
@@ -2312,7 +2310,7 @@ pub(crate) unsafe fn import_explorer_flow(
     overwrite: bool,
     quiet: bool,
 ) -> bool {
-    use rexplorer_core::import_explorer as ie;
+    use fm_core::import_explorer as ie;
     let dir = settings::dir();
     Settings::ensure_files(&dir);
     let s = Settings::load_from(&dir);
@@ -2379,7 +2377,7 @@ pub(crate) unsafe fn import_explorer_flow(
         MessageBoxW(
             None,
             PCWSTR(h.as_ptr()),
-            rexplorer_core::PRODUCT_NAME_W,
+            fm_core::PRODUCT_NAME_W,
             crate::rtl::message_box() | MB_OK | if ok { MB_ICONINFORMATION } else { MB_ICONERROR },
         );
     }
@@ -2406,7 +2404,7 @@ pub(crate) unsafe fn about(app: *mut App) {
     MessageBoxW(
         Some((*app).hwnd),
         PCWSTR(h.as_ptr()),
-        rexplorer_core::PRODUCT_NAME_W,
+        fm_core::PRODUCT_NAME_W,
         crate::rtl::message_box() | MB_OK | MB_ICONINFORMATION,
     );
 }
@@ -2414,11 +2412,11 @@ pub(crate) unsafe fn about(app: *mut App) {
 // ---- palette, terminal, status -----------------------------------------------------------------
 
 /// The palette row that opens "Rename several" (no folder parses as this).
-const RENAME_SEVERAL: &str = "::rexplorer-rename-several";
-const COPY_SHA256: &str = "::rexplorer-copy-sha256";
-const TAGS: &str = "::rexplorer-tags";
+const RENAME_SEVERAL: &str = "::filebox-rename-several";
+const COPY_SHA256: &str = "::filebox-copy-sha256";
+const TAGS: &str = "::filebox-tags";
 /// A palette entry that runs a command: this, then the command's id.
-const PALETTE_COMMAND: &str = "::rexplorer-command-";
+const PALETTE_COMMAND: &str = "::filebox-command-";
 /// The dual pane's compare and sync commands the palette offers while dual pane is on.
 const PALETTE_DUAL: [(&str, u16); 4] = [
     ("menu.view.compare", CMD_COMPARE),

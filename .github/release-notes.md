@@ -1,172 +1,19 @@
-rexplorer 1.4.0 follows 1.3.0 in the 1.x line. It adds a setup window, dual pane with compare and sync, SFTP, tags, Rename several, Find duplicates, Disk usage and a new look, and fixes menus that opened blank white. It replaces Windows Explorer's folder windows; the desktop, the taskbar and Start stay Explorer's. The changes are listed in full in `CHANGELOG.md` under 1.4.0.
+Draft Filebox 1.6.8
 
-**If an earlier version did not start, use this one.** Every release up to 1.2.1 needed the Visual C++ Redistributable.
-Without it Windows showed "MSVCP140.dll was not found" and rexplorer never opened. The runtime is now inside the exe,
-so nothing else has to be installed.
+Filebox is a native Windows file manager forked from [CodingDiego/rexplorer](https://github.com/CodingDiego/rexplorer), with the original MIT license and attribution preserved. This is the independent Filebox product baseline, not an upstream rexplorer release.
 
-**If you use 1.0.0, update.** The reasons in 1.1.0's notes still hold: in 1.0.0, text that names a link could start
-the program registered for it, and making rexplorer the default file manager could change the setting of another
-file manager whose name contains "rexplorer". Both are fixed since 1.1.0 (`CHANGELOG.md`, 1.1.0).
+### What changed
 
-**If you use 0.2.0, update.** 0.2.0 can rename the wrong file. In a window with Back history, each character typed
-in the rename box sends the window Back, and Enter then renames whatever item sits at the same position in the
-folder now shown. This is fixed since 1.0.0-rc.1: typing no longer navigates, and a rename always applies to the
-item it was opened on (22 of 22 live renames after the fix).
+- DPI-aware layout and presentation tokens, adaptive Details column widths, and resizable Finder-inspired column browsing.
+- Directory-identity tab reuse, content-aware automatic views and layout fitting, gallery labels, seven-color file and folder tags, and application-owned recent-access history.
+- Dedicated settings, configurable Windows context menus, terminal selection, and Simplified Chinese localization.
+- Bounded, demand-driven native worker lanes, cancellation and stale-result protection, shared resource budgets, and stronger regression coverage.
+- Independent `filebox.exe`, application identity, and profile. Rust packages are `fm-app`, `fm-core`, and the separate `fm-fuzz`.
 
-**The easy way.** Download `rexplorer-setup-1.4.0-x64.exe` (`-arm64` for ARM PCs), double-click it, check the options you
-want and choose Install. To open folders with rexplorer, check "Make rexplorer the default file manager". The file is
-not signed, so Windows SmartScreen may warn first.
+### Installation and migration
 
-**Download.** The setup file, `rexplorer-setup-<version>-x64.exe` or `-arm64.exe`; two zips, `rexplorer-<version>-x64.zip` and `rexplorer-<version>-arm64.zip`, and
-the exe of each on its own: `rexplorer-<version>-x64.exe` and `rexplorer-<version>-arm64.exe`, the same bytes as in
-the zips. The arm64 build is cross-compiled. Before it publishes, the release job runs the smoke test on Windows
-Server 2025 and Windows Server 2022 (x64; 2022 has the Windows 10 generation of the shell) and on Windows 11 on arm64
-hardware; on 2022 and arm64 it runs the hosted subset, without the checks that need real input or a known machine.
-`SHA256SUMS.txt` lists the zips, the exes inside them with their folder (`rexplorer-<version>-x64/rexplorer.exe`) and
-the bare exes and setup files, which are the same bytes; check a download with `Get-FileHash` against it. The published files also carry a build provenance
-attestation. None is code-signed.
-
-**Install.** `rexplorer.exe --install` installs the program for your user (Explorer still opens folders),
-`--register` makes it the default file manager, `--unregister` gives folders back, `--uninstall` removes it and asks
-first. The zip's `install.ps1`, `master-install.ps1` and `restore-explorer.ps1` do the same from PowerShell.
-`docs/USER-GUIDE.md` walks through each step.
-- A new install now asks whether rexplorer should look for new versions; the box is unchecked. `--check-updates` or
-  `--no-check-updates` with `--install`, or `-CheckUpdates` or `-NoCheckUpdates` with `install.ps1`, answer it ahead
-  of time. An install over an installed copy does not ask and keeps the setting.
-- To upgrade from 1.1.0 or older, run the new `rexplorer.exe --install` (or `install.ps1`) as before. The update
-  notice of 1.1.0 and older only opens the release page.
-- From 1.2.0 on, the notice in the installed copy can install a newer release itself (Update now, below). That works
-  only toward a release that also publishes the bare exe, which 1.2.0 was the first to do, so 1.2.1 is the first
-  release that 1.2.0's Update now can install.
-
-**New since 1.3.0.**
-- A setup window (the setup file, or `rexplorer --setup`): check boxes for making rexplorer the default file manager,
-  copying Windows Explorer's settings, looking for new versions and opening rexplorer at the end.
-- Dual pane (F9): two lists side by side, copy and move between them, Compare folders (Shift+F9) and Sync (Ctrl+F9).
-- SFTP: `sftp://user@host/folder` in the address bar, over the OpenSSH Client that ships with Windows.
-- Rename several (Shift+F2) with a preview, Find duplicates, Disk usage as a treemap, and tags and notes on files.
-- A SHA-256 column, "Verify copies after Paste", previews of FTP files, and Esc or Stop for a folder that is slow to open.
-- A new look measured from the text, visible keyboard focus everywhere, an All tabs button, rexplorer's own
-  suggestion lists, and a new icon.
-
-**Fixes since 1.3.0.**
-- Menus and submenus no longer open blank white until the pointer passes over them. Windows sometimes left a menu
-  unpainted after its fade-in; seen on Windows build 26300.
-- The desktop's right-click menu opens in 15 to 33 ms, measured on one PC, instead of about 180 ms, and no longer takes
-  seconds the first time. Its first icons are no longer black in the dark theme.
-- An update no longer leaves the desktop without rexplorer's menu when the old helper is slow to close.
-- Paste no longer does nothing when another program holds the clipboard for a moment.
-
-**New in 1.3.0, since 1.2.1.**
-- "Show files from Office.com" (Folder options, and Home's right-click menu; `show_cloud_files`, on by default). Off, Home
-  hides the cloud files of your Microsoft account, including files other people shared with you. Importing Explorer's
-  settings takes over Explorer's own choice.
-- Delete on a Home row the shell cannot delete, such as a file shared with you, takes the row off Home; it only
-  beeped before. Ctrl+Z brings it back, and Clear in Folder options brings back every hidden row. The file itself is
-  not touched.
-
-**Fixes in 1.3.0.**
-- rexplorer starts on a Windows without the Visual C++ Redistributable. Every earlier release needed it and showed
-  "MSVCP140.dll was not found" instead of starting. The runtime is now inside the exe.
-  Shown on hosted runners with those DLLs taken away, x64 and arm64: 1.2.1 hung there, this build installed and opened.
-
-**New in 1.2.1, since 1.2.0.**
-- A command bar menu (New, Sort, View, Search options, More) opened with Enter, Space or Down, or by a screen reader,
-  opens with its first entry selected, as in Explorer, so the screen reader names it. Down on Back or Forward does
-  the same for their history menu. Opened with the mouse, a menu still has nothing selected.
-- Alt+P and Alt+Shift+P tell a screen reader which pane is now shown or hidden ("Preview pane shown", "Details pane
-  hidden"), wherever the focus is. The Spanish and Arabic sentences were not read by a person.
-
-**New in 1.2.0, since 1.1.0.**
-- Arabic (`language=ar`, or `system` on an Arabic Windows), laid out right to left. A text that starts with a number
-  reads from the right ("6 من العناصر" in the status bar), Latin names such as "Windows (C:)" still read left to
-  right, and `--help` keeps each option whole. Its wording was reviewed by a second model (GPT Astra) and corrected;
-  no person who reads Arabic has checked it yet. The layout was seen on screenshots from a hosted runner.
-- Update now: with the update check on, the notice in the installed copy can download and install the new version.
-  It asks first, No by default. It gets `SHA256SUMS.txt` and the bare exe from the GitHub release, checks the
-  SHA-256 and that the exe is for this PC, and installs it; restart rexplorer to use the new version. It never
-  installs a version older than the one installed, and a window running as administrator offers only the release
-  page. A download gives up after 10 minutes and the wait for its installer after 5; a folder left by a rexplorer
-  closed mid-update is deleted at the next start or at uninstall.
-- NVDA says where an item stands ("3 of 15") on sidebar rows, Home tiles and recent files, tabs, address crumbs,
-  toolbar buttons and command palette results. (1.1.0 gave this position to UI Automation clients, which NVDA does
-  not read for rexplorer's controls.)
-- The desktop views (`--desktop`, `--desktop-icons`): after Send to > Compressed (zipped) folder the new zip is
-  selected and its name opens for editing, as in a folder window.
-
-**Fixes in 1.2.0.**
-- A folder appears without waiting for its icons: each file's own icon arrives when it is found, so a file whose
-  icon is slow to read (a large `.exe`, a slow drive) no longer holds the folder back or freezes scrolling. 1.1.0 read
-  the first screen of icons before showing anything.
-- Windows' Text size, changed while rexplorer is open: group headers, the tab strip, the address bar and the status
-  bar take the new size at once (1.1.0 kept the old height until a restart or a resize). The sidebar grows with the
-  text, so its names are no longer cut at 225 %, and a menu's check mark grows too.
-- After a display scale change, or a move to a monitor with another scale, the list's and the sidebar's icons are
-  drawn for the new scale (1.1.0 showed a pale page for some file types and kept the sidebar's old artwork).
-- Heard with NVDA: a Home tile's second line is read once, not twice; Enter on a breadcrumb or a sidebar row says
-  where you are; switching tabs names the tab; the command palette speaks the top result as you type and keeps
-  echoing typed letters after an arrow key; after switching to Home the first arrow key moves.
-- The command palette names Quick access on Windows Server 2022 (it showed a raw shell path).
-
-**Security.** Update now (since 1.2.0) is the one place where rexplorer downloads and runs a program. It does so only after your click
-and a Yes, only in the installed copy and never in a window running as administrator. The exe must be listed once in
-the release's own `SHA256SUMS.txt` with a matching SHA-256 and be an exe for this PC; it runs from a new folder inside
-your per-user install folder, not from a shared temp folder. The files are not code-signed and the app does not check
-the build provenance attestation, so the checksum catches a damaged download, not a bad release: whoever can publish a
-release of the repository can publish what Update now installs. `SECURITY.md` and the README's "Update check" say
-exactly what is requested and how.
-
-**Known gaps.** The full checklist is `docs/EXPLORER-PARITY.md`: 177 behaviours, 158 proven on the exe (WORKS) and 3
-more on a scratch install base, 6 built but not proven (UNVERIFIED), 10 PARTIAL.
-- Ctrl+Z after a cancelled folder copy leaves the partial folder (undo never deletes what it cannot prove it made).
-- Undo does not restore a file overwritten by Replace, does not undo a merged folder, and gives no undo for New,
-  rename or shortcuts on a share that reports no file ids.
-- A drag out to another program once went undelivered (1 of 4 tries), and a torn-out Home tab once landed in the
-  other rexplorer window instead of a new one (1 of 2); neither was reproduced. A drag that does nothing leaves a
-  line in `rexplorer.log`.
-- With rexplorer as the file manager, Win+E through the desktop helper was proven on a test profile, not yet on a
-  registered install.
-- Delete on Home, now that it can hide a row, was not run on a local file nor on a mix of cloud and local files.
-- `ftp://` is for browsing: copying to or from an FTP folder in rexplorer's window was not proven.
-- The desktop icons view (`--desktop-icons`, opt-in) shows the desktop and follows it; of its menu only Send to >
-  Compressed (zipped) folder was run, on a hosted runner, and its rename, delete and drops were never run. It looks
-  up every icon in one go: about 1 s at its start and 0.2 s after each change for the 36 items of the one desktop
-  measured. Run as
-  administrator and Empty Recycle Bin were never invoked in testing.
-- Update now was tested end to end without the network, never against a real release; 1.2.1 is the first release
-  it can install.
-- Still not fully proven from 1.1.0: the reopen after a restart for an update was not run through a real update;
-  Continue in the "You don't currently have permission" question and a share's sign-in box need a person; Restore all
-  items was not run on a real Recycle Bin; the sidebar's touch panning was not run on a touch screen.
-- The setup window was not tried with a screen reader, nor with "Run as administrator" under another account. More >
-  Install rexplorer still shows the older question instead of it.
-- The desktop's menu is built ahead, so an entry of a program installed since shows from the second right-click on.
-- Display scale and Text size: 200 % and 250 %, drags between monitors of different scales and Text size 225 %
-  applied by Windows' Settings were shown on hosted runners with a virtual 4K display (#121), not seen by a person
-  on a physical display. At Text size 225 % the wider sidebar takes width from the list, and the arrow of the "Open
-  rexplorer to" box in Folder options stays small. Fixed or user-set widths do not grow with the text.
-- Screen readers: NVDA was heard only through its speech log on a hosted runner; nobody has listened, and Narrator
-  was never run. In that log the first row of the file list is queued twice, 5 ms apart, each time the focus enters
-  the list. The preview pane's caption is not spoken on its own: selecting a file reads the same name, type and size
-  in the list. A screen reader that does not
-  bring its own IAccessible2 support into rexplorer's process gets no position from it.
-- Arabic: no person who reads Arabic has checked it; its layout was seen only on screenshots from a hosted runner.
-- Not yet tried by a person: Windows 10 (22H2 was never run; Windows Server 2022 stands in for it, #114), OneDrive
-  placeholders, an MTP phone, a BitLocker-locked drive, removable media, `\\wsl$` and a Samba share (#117).
-  Install, register and uninstall on a clean machine ran on hosted VMs only. An upgrade was run over a real
-  1.0.0-rc.2 install, not from one published release to the next and not while rexplorer was the default file
-  manager. ARM64 hardware ran only the smoke test's hosted checks, on a GitHub runner.
-- The exe is not code-signed, so SmartScreen may warn (#59). The winget package is submitted and not published
-  (#63): Microsoft's validation of 1.3.0 passed on 2026-12-22 and it waits for a moderator.
-  On a hosted runner SmartScreen also stopped a `winget install` of the unsigned exe with "Windows protected your
-  PC", and an unattended install waits for that answer.
-
-**Reporting problems.** Open an issue at https://github.com/CodingDiego/rexplorer/issues with the steps, what you
-expected and what happened, your Windows version, and `rexplorer.log` from `%APPDATA%\rexplorer` if it has lines
-from that time (it holds no file paths). After a crash, `%LOCALAPPDATA%\rexplorer\crashes` holds a `.dmp` and a `.txt`; attach them only
-if you are comfortable sharing them (`SECURITY.md` says what they contain). Report security problems privately, as
-`SECURITY.md` describes.
-
-**Roadmap.** `VERSION-1-X.md` lists what the 1.x line still needs; each item has an issue (#71).
-
-The binary is built by GitHub Actions from the tagged commit, twice, and the job fails if the two builds differ.
+- Windows 10 22H2 and Windows 11; x64 and arm64 packages are built separately. Extract the matching ZIP and run `filebox.exe`, or use `filebox-setup-1.6.8-x64.exe` (or `-arm64.exe`) when the release is published.
+- Programs can be installed per-user with `install.ps1`. To register Filebox as the default file manager, use `master-install.ps1` or the built-in registration command. `restore-explorer.ps1` restores Explorer associations if Filebox cannot start.
+- On first normal launch, supported settings are copied from `%APPDATA%\rexplorer` only when `%APPDATA%\filebox` is absent. The old profile is retained. If the old program owns Explorer associations, close it and use its own `--unregister` before registering Filebox. Filebox does not remove the old product's keys.
+- Automatic updates remain disabled. Use manually verified Filebox release files; do not install an upstream binary over Filebox. The install scripts do not offer automatic update opt-in.
+- Published artifacts will include `filebox-1.6.8-{x64,arm64}.zip`, standalone and setup executables, and `SHA256SUMS.txt`.

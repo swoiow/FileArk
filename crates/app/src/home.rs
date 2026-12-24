@@ -1,4 +1,4 @@
-//! Explorer's Home page, window class "RexHome": a "Quick access" grid of folder tiles, then a "Recent" table of
+//! Explorer's Home page, window class "FileboxHome": a "Quick access" grid of folder tiles, then a "Recent" table of
 //! files, on a rounded surface card. It paints itself (double-buffered) and scrolls; icons render on a worker
 //! thread and land as they finish.
 //!
@@ -18,11 +18,11 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Once};
 
-use rexplorer_core::com::{ComInit, Pidl, strret_to_string};
-use rexplorer_core::fuzzy::Recent;
-use rexplorer_core::i18n::tr;
-use rexplorer_core::settings::Theme;
-use rexplorer_core::{ShellFolder, ShellItem, access, images};
+use fm_core::com::{ComInit, Pidl, strret_to_string};
+use fm_core::fuzzy::Recent;
+use fm_core::i18n::tr;
+use fm_core::settings::Theme;
+use fm_core::{ShellFolder, ShellItem, access, images};
 use windows::Win32::Foundation::{
     COLORREF,
     HWND,
@@ -798,7 +798,7 @@ fn order<'a>(
 ) {
     let Some((col, desc)) = sort else { return };
     // StrCmpLogicalW is the system's comparison, not proven a total order: the shared sort cannot panic on it.
-    let order = rexplorer_core::folder::sort_order(shown, |&a, &b| {
+    let order = fm_core::folder::sort_order(shown, |&a, &b| {
         let o = unsafe {
             windows::Win32::UI::Shell::StrCmpLogicalW(
                 &HSTRING::from(key(a, col)),
@@ -972,8 +972,8 @@ struct State {
     generation: Arc<AtomicU64>,
     edit: HWND,
     edit_entry: usize,
-    edit_target: Option<rexplorer_core::undo::RenameTarget>,
-    committed_rename: Option<(String, rexplorer_core::undo::RenameTarget)>,
+    edit_target: Option<fm_core::undo::RenameTarget>,
+    committed_rename: Option<(String, fm_core::undo::RenameTarget)>,
     edit_brush: HBRUSH,
     acc: Option<access::Server>,
 }
@@ -1043,7 +1043,7 @@ pub fn create(parent: HWND, id: usize) -> Result<HWND> {
                 lpfnWndProc: Some(wndproc),
                 hInstance: hinst,
                 hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
-                lpszClassName: w!("RexHome"),
+                lpszClassName: w!("FileboxHome"),
                 ..Default::default()
             };
             RegisterClassW(&wc);
@@ -1088,7 +1088,7 @@ pub fn create(parent: HWND, id: usize) -> Result<HWND> {
         }));
         CreateWindowExW(
             WINDOW_EX_STYLE(0),
-            w!("RexHome"),
+            w!("FileboxHome"),
             PCWSTR::null(),
             WS_CHILD | WS_CLIPSIBLINGS | WS_CLIPCHILDREN | WS_TABSTOP | WS_VSCROLL,
             0,
@@ -1418,7 +1418,7 @@ pub fn begin_rename(hwnd: HWND, index: usize) -> bool {
         ensure_visible(hwnd, s, e);
         let r = name_rect(hwnd, s, e);
         let (name, key) = s.entry(e).map(|x| (x.name.clone(), x.key.clone())).unwrap_or_default();
-        let proof = match rexplorer_core::undo::RenameTarget::capture(&key) {
+        let proof = match fm_core::undo::RenameTarget::capture(&key) {
             Ok(proof) => proof,
             Err(e) => {
                 crate::message(hwnd, &e.message());
@@ -1496,7 +1496,7 @@ pub fn menu_point(hwnd: HWND) -> windows::Win32::Foundation::POINT {
     }
 }
 
-pub fn take_rename(hwnd: HWND) -> Option<(String, rexplorer_core::undo::RenameTarget)> {
+pub fn take_rename(hwnd: HWND) -> Option<(String, fm_core::undo::RenameTarget)> {
     unsafe { state(hwnd)?.committed_rename.take() }
 }
 

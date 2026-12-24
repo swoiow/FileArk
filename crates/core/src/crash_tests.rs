@@ -33,9 +33,9 @@ fn command_line_round_trips_through_argv() {
 #[test]
 fn only_the_newest_dumps_are_kept() {
     let names: Vec<PathBuf> = [
-        "rexplorer-00000000100-7.dmp",
-        "rexplorer-00000000200-3.dmp",
-        "rexplorer-00000000300-9.dmp",
+        "filebox-00000000100-7.dmp",
+        "filebox-00000000200-3.dmp",
+        "filebox-00000000300-9.dmp",
     ]
     .map(PathBuf::from)
     .into();
@@ -46,12 +46,12 @@ fn only_the_newest_dumps_are_kept() {
 
 #[test]
 fn only_our_own_dumps_are_listed() {
-    let dir = std::env::temp_dir().join(format!("rexplorer-dumps-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("filebox-dumps-{}", std::process::id()));
     let _ = std::fs::create_dir_all(&dir);
     for name in [
-        "rexplorer-00000000200-1.dmp",
-        "rexplorer-00000000100-1.DMP",
-        "rexplorer-00000000100-1.txt",
+        "filebox-00000000200-1.dmp",
+        "filebox-00000000100-1.DMP",
+        "filebox-00000000100-1.txt",
         "other.dmp",
     ] {
         std::fs::write(dir.join(name), b"").unwrap();
@@ -62,14 +62,14 @@ fn only_our_own_dumps_are_listed() {
         .collect();
     assert_eq!(
         names,
-        ["rexplorer-00000000100-1.DMP", "rexplorer-00000000200-1.dmp"]
+        ["filebox-00000000100-1.DMP", "filebox-00000000200-1.dmp"]
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn state_round_trips() {
-    let dir = std::env::temp_dir().join(format!("rexplorer-crash-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("filebox-crash-{}", std::process::id()));
     let p = dir.join("sub").join("last-folder.txt");
     save_state_to(&p, "shell:MyComputerFolder");
     assert_eq!(
@@ -99,8 +99,8 @@ fn second_crash_within_the_guard_goes_to_explorer() {
 
 #[test]
 fn log_appends_lines_and_restarts_when_full() {
-    let dir = std::env::temp_dir().join(format!("rexplorer-log-{}", std::process::id()));
-    let p = dir.join("rexplorer.log");
+    let dir = std::env::temp_dir().join(format!("filebox-log-{}", std::process::id()));
+    let p = dir.join("filebox.log");
     log_to(&p, "one");
     log_to(&p, "two");
     let text = std::fs::read_to_string(&p).unwrap();
@@ -169,9 +169,9 @@ fn seh_record_round_trips_into_a_report() {
 
 #[test]
 fn a_clean_exit_removes_its_open_record_once() {
-    let dir = std::env::temp_dir().join(format!("rexplorer-seh-exit-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("filebox-seh-exit-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join("rexplorer-00000000100-1.seh");
+    let path = dir.join("filebox-00000000100-1.seh");
     let h = unsafe {
         CreateFileW(
             &HSTRING::from(path.as_os_str()),
@@ -196,39 +196,39 @@ fn a_clean_exit_removes_its_open_record_once() {
 
 #[test]
 fn seh_records_become_reports_and_are_removed() {
-    let dir = std::env::temp_dir().join(format!("rexplorer-seh-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("filebox-seh-{}", std::process::id()));
     let _ = std::fs::create_dir_all(&dir);
     std::fs::write(
-        dir.join("rexplorer-00000000100-1.seh"),
+        dir.join("filebox-00000000100-1.seh"),
         seh_bytes(&sample_record()),
     )
     .unwrap();
-    std::fs::write(dir.join("rexplorer-00000000200-1.seh"), b"").unwrap();
+    std::fs::write(dir.join("filebox-00000000200-1.seh"), b"").unwrap();
     std::fs::write(
-        dir.join("rexplorer-00000000300-1.seh"),
+        dir.join("filebox-00000000300-1.seh"),
         seh_bytes(&sample_record()),
     )
     .unwrap();
-    std::fs::write(dir.join("rexplorer-00000000300-1.txt"), "panic report").unwrap();
+    std::fs::write(dir.join("filebox-00000000300-1.txt"), "panic report").unwrap();
     let mut big = seh_bytes(&sample_record()).to_vec();
     big.resize(1 << 20, 0);
-    std::fs::write(dir.join("rexplorer-00000000400-1.seh"), big).unwrap();
+    std::fs::write(dir.join("filebox-00000000400-1.seh"), big).unwrap();
     convert_seh_records(&dir);
     assert!(
-        !dir.join("rexplorer-00000000400-1.txt").exists(),
+        !dir.join("filebox-00000000400-1.txt").exists(),
         "a file of another size is no record"
     );
     assert!(
-        std::fs::read_to_string(dir.join("rexplorer-00000000100-1.txt"))
+        std::fs::read_to_string(dir.join("filebox-00000000100-1.txt"))
             .unwrap()
             .contains("access violation")
     );
     assert!(
-        !dir.join("rexplorer-00000000200-1.txt").exists(),
+        !dir.join("filebox-00000000200-1.txt").exists(),
         "an empty record makes no report"
     );
     assert_eq!(
-        std::fs::read_to_string(dir.join("rexplorer-00000000300-1.txt")).unwrap(),
+        std::fs::read_to_string(dir.join("filebox-00000000300-1.txt")).unwrap(),
         "panic report"
     );
     let left = std::fs::read_dir(&dir)
@@ -242,7 +242,7 @@ fn seh_records_become_reports_and_are_removed() {
 
 #[test]
 fn recoveries_are_counted_in_the_file() {
-    let dir = std::env::temp_dir().join(format!("rexplorer-crash-count-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("filebox-crash-count-{}", std::process::id()));
     let p = dir.join("crash-count.txt");
     assert!(record_recovery_at(&p, 60));
     assert!(!record_recovery_at(&p, 60));

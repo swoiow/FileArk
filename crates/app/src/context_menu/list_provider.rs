@@ -1,7 +1,7 @@
 //! Primary list/search provider. Only a semantically eligible action is exposed; rendering is independent
 //! of the Shell provider. The collapsed route defers native menu handlers until requested.
-use rexplorer_core::i18n::tr;
-use rexplorer_core::settings::TerminalKind;
+use fm_core::i18n::tr;
+use fm_core::settings::TerminalKind;
 
 use crate::list::{
     MAX_TABS,
@@ -27,7 +27,7 @@ use crate::*;
 /// extension (which may also offer its own Open in Terminal command).
 pub(crate) fn terminal_entry(kind: TerminalKind) -> Entry {
     let name = if kind == TerminalKind::Auto {
-        rexplorer_core::PRODUCT_NAME
+        fm_core::PRODUCT_NAME
     } else {
         crate::terminal::name(kind)
     };
@@ -164,7 +164,7 @@ pub(crate) unsafe fn filebox_menu(
     let local = listing(app).is_some_and(|l| {
         !nav::is_home(l)
             && ui::is_fs_path(&l.folder.parsing_name)
-            && !rexplorer_core::menu::in_recycle_bin(&l.folder.parsing_name)
+            && !fm_core::menu::in_recycle_bin(&l.folder.parsing_name)
     });
     // The normal filesystem provider consumes the listing's enumeration-time kind facts.
     // Home shortcuts have no such summary; only that special case reads the selected rows now.
@@ -243,7 +243,7 @@ pub(crate) unsafe fn filebox_menu(
                 && dual::other_tab(app).and_then(|t| nav::listing_of(app, t)).is_some_and(|l| {
                     !nav::is_home(l)
                         && ui::is_fs_path(&l.folder.parsing_name)
-                        && !rexplorer_core::menu::in_recycle_bin(&l.folder.parsing_name)
+                        && !fm_core::menu::in_recycle_bin(&l.folder.parsing_name)
                 })
             {
                 entries.push((

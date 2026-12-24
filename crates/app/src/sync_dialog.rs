@@ -1,4 +1,4 @@
-//! "Sync..." (Ctrl+F9): the plan a folder compare makes (`rexplorer_core::compare::plan`) for the direction chosen,
+//! "Sync..." (Ctrl+F9): the plan a folder compare makes (`fm_core::compare::plan`) for the direction chosen,
 //! one row per step (what is copied which way, what is replaced) and per item skipped with why, then Run, which hands
 //! the steps to the dual pane's job thread (`dual::run_job`): one undo entry, and Replace sends the old file to the
 //! Recycle Bin first. Nothing that is only on one side is ever deleted. Made like rename_dialog.rs: one surface card,
@@ -9,8 +9,8 @@ use std::ffi::c_void;
 use std::sync::Once;
 use std::sync::atomic::{AtomicIsize, Ordering};
 
-use rexplorer_core::compare::{Direction, Plan, State as Pair, Step};
-use rexplorer_core::i18n::{tr, trf};
+use fm_core::compare::{Direction, Plan, State as Pair, Step};
+use fm_core::i18n::{tr, trf};
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
     DWMWA_BORDER_COLOR,
@@ -90,7 +90,7 @@ fn layout(cw: i32, ch: i32, dpi: i32) -> Layout {
 struct State {
     scale: crate::layout::DpiScale,
     app: *mut App,
-    theme: rexplorer_core::settings::Theme,
+    theme: fm_core::settings::Theme,
     fonts: Fonts,
     bg: HBRUSH,
     label: HWND,
@@ -122,7 +122,7 @@ fn register() {
             hIcon: LoadIconW(Some(hinst), PCWSTR(std::ptr::without_provenance(1)))
                 .unwrap_or_default(),
             lpfnWndProc: Some(wndproc),
-            lpszClassName: w!("RexSync"),
+            lpszClassName: w!("FileboxSync"),
             ..Default::default()
         };
         RegisterClassW(&wc); // ERROR_CLASS_ALREADY_EXISTS is harmless
@@ -230,7 +230,7 @@ fn totals(p: &Plan) -> String {
     }
     if p.steps
         .iter()
-        .any(|s| matches!(s, Step::Replace { old, .. } if !rexplorer_core::undo::bin_takes(old)))
+        .any(|s| matches!(s, Step::Replace { old, .. } if !fm_core::undo::bin_takes(old)))
     {
         text.push('\n');
         text.push_str(tr("sync.no_bin"));
@@ -394,7 +394,7 @@ unsafe fn create_children(hwnd: HWND, st: &mut State, roots: Option<[String; 2]>
     ] {
         SendMessageW(st.list, msg, Some(WPARAM(0)), Some(LPARAM(c as isize)));
     }
-    let _ = rexplorer_core::access::set_name(st.list, tr("dlg.sync.list"));
+    let _ = fm_core::access::set_name(st.list, tr("dlg.sync.list"));
     for (i, key) in COLUMNS.iter().enumerate() {
         let mut text: Vec<u16> = tr(key).encode_utf16().chain([0]).collect();
         let col = LVCOLUMNW {
@@ -411,7 +411,7 @@ unsafe fn create_children(hwnd: HWND, st: &mut State, roots: Option<[String; 2]>
         );
     }
     st.status = mk(w!("STATIC"), "", 0, -1);
-    let _ = rexplorer_core::access::set_name(st.status, tr("dlg.sync.totals_name"));
+    let _ = fm_core::access::set_name(st.status, tr("dlg.sync.totals_name"));
     // Pills drawn on WM_DRAWITEM; Enter still means Run through DM_GETDEFID.
     st.ok = mk(
         w!("BUTTON"),
@@ -782,7 +782,7 @@ unsafe fn run(
     let hinst = GetModuleHandleW(None).map(Into::into).unwrap_or_default();
     let created = CreateWindowExW(
         crate::rtl::layout(),
-        w!("RexSync"),
+        w!("FileboxSync"),
         &HSTRING::from(tr("dlg.sync.title")),
         STYLE,
         wr.left,

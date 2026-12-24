@@ -130,7 +130,7 @@ unsafe extern "system" fn rec_parent(
 
 #[test]
 fn accessible_results_and_pick() {
-    use rexplorer_core::com::ComInit;
+    use fm_core::com::ComInit;
     use windows::Win32::Foundation::CO_E_OBJNOTCONNECTED;
 
     use crate::acc_test::*;
@@ -141,13 +141,13 @@ fn accessible_results_and_pick() {
         let wc = WNDCLASSW {
             lpfnWndProc: Some(rec_parent),
             hInstance: hinst,
-            lpszClassName: w!("RexPaletteAccParent"),
+            lpszClassName: w!("FileboxPaletteAccParent"),
             ..Default::default()
         };
         RegisterClassW(&wc);
         let parent = CreateWindowExW(
             WINDOW_EX_STYLE(0),
-            w!("RexPaletteAccParent"),
+            w!("FileboxPaletteAccParent"),
             PCWSTR::null(),
             WS_OVERLAPPEDWINDOW,
             0,

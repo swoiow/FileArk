@@ -4,10 +4,10 @@
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
-use rexplorer_core::icons::{self, IconTheme};
-use rexplorer_core::images::ImageCache;
+use fm_core::icons::{self, IconTheme};
+use fm_core::images::ImageCache;
 #[cfg(test)]
-use rexplorer_core::settings::{remove_ini_key, set_ini_key};
+use fm_core::settings::{remove_ini_key, set_ini_key};
 use windows::Win32::Foundation::{COLORREF, SIZE};
 use windows::Win32::Graphics::Gdi::{
     AC_SRC_ALPHA,
@@ -383,7 +383,7 @@ pub(crate) struct Views {
     thumbs: Option<thumbs::Thumbs>,
     /// Details' row icons (`source::small_icon`).
     pub(crate) row_icons: Option<crate::row_icons::RowIcons>,
-    /// The values of the columns rexplorer works out itself (`own_cols`).
+    /// The values of the columns filebox works out itself (`own_cols`).
     pub(crate) own: crate::own_cols::State,
     cache: ImageCache,
     icon_theme: Option<ThemeIcons>,
@@ -562,7 +562,7 @@ pub(crate) unsafe fn tall_icon(app: *mut App, p: &mut dual::PaneRef, index: i32)
         return index;
     }
     if v.tall.is_invalid() {
-        return rexplorer_core::item::split_icon(index).0; // the overlay bits are not an image index
+        return fm_core::item::split_icon(index).0; // the overlay bits are not an image index
     }
     if let Some(&t) = v.tall_index.get(&index) {
         return t;
@@ -579,12 +579,12 @@ pub(crate) unsafe fn tall_icon(app: *mut App, p: &mut dual::PaneRef, index: i32)
     };
     let dc = CreateCompatibleDC(None);
     let old = SelectObject(dc, bmp.into());
-    let (base, overlay) = rexplorer_core::item::split_icon(index);
+    let (base, overlay) = fm_core::item::split_icon(index);
     draw_small(dc, bits, v.small, base, overlay, w, (h - w) / 2);
     let _ = GdiFlush();
     SelectObject(dc, old);
     let _ = DeleteDC(dc);
-    let cloud = rexplorer_core::item::cloud_of(index);
+    let cloud = fm_core::item::cloud_of(index);
     if cloud != 0 {
         let m = (w * 5 / 8).max(6);
         cloud_mark(
@@ -702,7 +702,7 @@ unsafe fn scale_source(small: HIMAGELIST, px: i32) -> (HIMAGELIST, Option<IImage
 
 /// The colors and glyphs of the cloud marks: a blue cloud (online-only) or a green filled check (always kept).
 fn cloud_glyph(state: u32) -> (u16, [u32; 3]) {
-    if state == rexplorer_core::item::CLOUD_PINNED {
+    if state == fm_core::item::CLOUD_PINNED {
         (0xEC61, [0x10, 0x7C, 0x10])
     } else {
         (0xE753, [0xD4, 0x78, 0x00])
@@ -771,7 +771,7 @@ unsafe fn cloud_mark(px: &mut [u8], w: i32, h: i32, y: i32, m: i32, state: u32) 
     let alpha: Vec<u32> =
         src.as_chunks::<4>().0.iter().map(|p| p[0].max(p[1]).max(p[2]) as u32).collect();
     let _ = DeleteObject(mb.into());
-    let white = if state == rexplorer_core::item::CLOUD_PINNED {
+    let white = if state == fm_core::item::CLOUD_PINNED {
         enclosed(&alpha, m as usize)
     } else {
         vec![0; alpha.len()]
@@ -864,7 +864,7 @@ fn start_icon_export(hwnd: HWND, t: &Theme) {
     }
     let hwnd = hwnd.0 as isize;
     std::thread::spawn(move || {
-        let _com = rexplorer_core::com::ComInit::mta();
+        let _com = fm_core::com::ComInit::mta();
         let exts = icons::export_system_icons(&dir);
         let _ = std::fs::write(done, exts.join("\n"));
         let _ = unsafe {
@@ -1043,7 +1043,7 @@ unsafe fn placeholder(list: HIMAGELIST, size: i32) -> bool {
 /// every resize/paint. All old/oversized allocations go first; only then can
 /// either pane grow into its new share. Pending work has its separate budget.
 pub(crate) unsafe fn reconcile_images(app: *mut App) {
-    use rexplorer_core::images::{IMAGE_RETENTION_BYTES, cache_cap_bytes, pane_quota, slot_cap};
+    use fm_core::images::{IMAGE_RETENTION_BYTES, cache_cap_bytes, pane_quota, slot_cap};
     let a = &*app;
     let dpi = GetDpiForWindow(a.hwnd) as i32;
     let current = wants_images(app, a.active, a.views.view, !dual::lent(app));
@@ -1101,7 +1101,7 @@ pub(crate) unsafe fn reconcile_images(app: *mut App) {
         );
         let _ = InvalidateRect(Some(list), None, false);
         let st = v.cache.stats();
-        rexplorer_core::diag::event(
+        fm_core::diag::event(
             "image-budget",
             format!(
                 "quota={} slot_cap={} cache_cap={} cache_bytes={}",
@@ -1552,14 +1552,14 @@ pub(crate) unsafe fn forget_all(app: *mut App) {
 }
 
 /// WM_SHELL_CHANGE: the cached images of the notified items go (an edited picture), so their reload renders them again.
-pub(crate) unsafe fn forget_changed(app: *mut App, items: &[rexplorer_core::com::Pidl]) {
+pub(crate) unsafe fn forget_changed(app: *mut App, items: &[fm_core::com::Pidl]) {
     use windows::Win32::UI::Shell::{SHGetNameFromIDList, SIGDN_DESKTOPABSOLUTEPARSING};
     let names: Vec<String> = items
         .iter()
         .filter_map(|p| {
             SHGetNameFromIDList(p.as_ptr(), SIGDN_DESKTOPABSOLUTEPARSING)
                 .ok()
-                .map(|s| rexplorer_core::com::take_cotaskmem_string(s))
+                .map(|s| fm_core::com::take_cotaskmem_string(s))
         })
         .filter(|n| !n.is_empty())
         .collect();
@@ -1575,7 +1575,7 @@ pub(crate) unsafe fn forget_changed(app: *mut App, items: &[rexplorer_core::com:
 
 /// Whether the file is a picture by its extension (no registry access).
 fn is_picture(parsing: &str) -> bool {
-    rexplorer_core::preview::is_image(
+    fm_core::preview::is_image(
         std::path::Path::new(parsing).extension().and_then(|e| e.to_str()).unwrap_or(""),
     )
 }
@@ -1621,7 +1621,7 @@ fn placement(v: &Views, row: usize) -> Option<ImagePlacement> {
     if v.normal.is_invalid() {
         return None;
     }
-    let capacity = rexplorer_core::images::slot_cap(v.quota, v.size).saturating_sub(1);
+    let capacity = fm_core::images::slot_cap(v.quota, v.size).saturating_sub(1);
     placement_for(capacity, &v.owners, &v.visible, row)
 }
 
@@ -1868,7 +1868,7 @@ unsafe fn accept_thumb(app: *mut App, mut d: thumbs::Done) {
             v.slots[i] = UNKNOWN;
         }
         if let Some(k) = key {
-            let bytes = rexplorer_core::images::image_bytes(v.size);
+            let bytes = fm_core::images::image_bytes(v.size);
             if let Some(owned) = d.bitmap.take() {
                 v.cache.insert(cache_key(v.view, v.size, &k), owned, bytes);
             }

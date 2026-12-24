@@ -5,10 +5,10 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use rexplorer_core::com::{ComInit, Pidl};
-use rexplorer_core::folder::ShellFolder;
-use rexplorer_core::i18n::{tr, trf};
-use rexplorer_core::item::ShellItem;
+use fm_core::com::{ComInit, Pidl};
+use fm_core::folder::ShellFolder;
+use fm_core::i18n::{tr, trf};
+use fm_core::item::ShellItem;
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::InvalidateRect;
 use windows::Win32::Storage::FileSystem::{GetDiskFreeSpaceExW, GetDriveTypeW};
@@ -52,7 +52,7 @@ fn is_key(key: windows::Win32::Foundation::PROPERTYKEY, of: (u128, u32)) -> bool
 /// The shell column a folder with no remembered view groups by: This PC by item type, Network by category.
 pub(crate) fn default_group(
     folder: &ShellFolder,
-    columns: &[rexplorer_core::folder::Column],
+    columns: &[fm_core::folder::Column],
 ) -> Option<u32> {
     let of = if is_this_pc(&folder.parsing_name) {
         ITEM_TYPE_TEXT

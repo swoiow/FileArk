@@ -5,7 +5,7 @@
 # suggestions or any file of the profile. The preview pane shows FTP files from copies nothing else can write, in a
 # folder only this user may open; F5 copies again, and a copy given up while the server is slow is never kept.
 # Needs Python 3 (-Python, default `python` on PATH). Exits 1 on any FAIL.
-param([string]$Exe = (Join-Path $PSScriptRoot '..\target\release\rexplorer.exe'), [int]$Port = 52121, [string]$Python = 'python')
+param([string]$Exe = (Join-Path $PSScriptRoot '..\target\release\filebox.exe'), [int]$Port = 52121, [string]$Python = 'python')
 $ErrorActionPreference = 'Stop'
 Add-Type -ReferencedAssemblies Accessibility, System.Drawing @'
 using System; using System.Collections.Generic; using System.Runtime.InteropServices; using System.Text; using Accessibility;
@@ -30,7 +30,7 @@ public static class F {
   // The process's main window, by its class: on a hidden desktop Process.MainWindowHandle can name another window.
   public static IntPtr MainOf(uint pid) {
     IntPtr found = IntPtr.Zero;
-    EnumWindows((h, l) => { uint p; GetWindowThreadProcessId(h, out p); if (p == pid && Class(h) == "RexplorerMain") { found = h; return false; } return true; }, IntPtr.Zero);
+    EnumWindows((h, l) => { uint p; GetWindowThreadProcessId(h, out p); if (p == pid && Class(h) == "FileboxMain") { found = h; return false; } return true; }, IntPtr.Zero);
     return found;
   }
   // A visible dialog of the process: a message box or a login dialog (not the input indicator Windows gives it).
@@ -92,9 +92,9 @@ $Exe = (Resolve-Path $Exe).Path
 $Secret = 'pa55-SECRET-w0rd'
 $Wrong = 'wr0ng-SECRET-pa55'
 $User = 'tester'
-$Work = Join-Path $env:TEMP "rexplorer-ftp-test-$PID"
+$Work = Join-Path $env:TEMP "filebox-ftp-test-$PID"
 $Root = Join-Path $Work 'root'
-New-Item -ItemType Directory -Path (Join-Path $Root 'docs'), (Join-Path $Work 'profile\rexplorer'), (Join-Path $Work 'local'), (Join-Path $Work 'out') -Force | Out-Null
+New-Item -ItemType Directory -Path (Join-Path $Root 'docs'), (Join-Path $Work 'profile\filebox'), (Join-Path $Work 'local'), (Join-Path $Work 'out') -Force | Out-Null
 Set-Content -Path (Join-Path $Root 'hello.txt') -Value ('hello from the ftp root ' * 40) -NoNewline
 Set-Content -Path (Join-Path $Root 'docs\inner.txt') -Value 'inner' -NoNewline
 Set-Content -Path (Join-Path $Root 'docs\second.txt') -Value 'second' -NoNewline
@@ -105,10 +105,10 @@ for ($y = 0; $y -lt 64; $y++) { for ($x = 0; $x -lt 64; $x++) { $red.SetPixel($x
 $red.Save((Join-Path $Root 'red.png'), [System.Drawing.Imaging.ImageFormat]::Png); $red.Dispose()
 # The server sends a slow- file 6 s late (ftp-server.py).
 Copy-Item (Join-Path $Root 'red.png') (Join-Path $Root 'slow-red.png')
-Set-Content -Path (Join-Path $Work 'profile\rexplorer\settings.ini') -Value "[general]`r`nlanguage=en`r`n"
+Set-Content -Path (Join-Path $Work 'profile\filebox\settings.ini') -Value "[general]`r`nlanguage=en`r`n"
 # A past search kept by a version that kept addresses with their password: never offered, and dropped from the file.
-[IO.File]::WriteAllText((Join-Path $Work 'profile\rexplorer\searches.txt'), "plain search`nftp://${User}:$Secret@127.0.0.1:$Port/docs/")
-$ExeCopy = Join-Path $Work 'rexplorer.exe'
+[IO.File]::WriteAllText((Join-Path $Work 'profile\filebox\searches.txt'), "plain search`nftp://${User}:$Secret@127.0.0.1:$Port/docs/")
+$ExeCopy = Join-Path $Work 'filebox.exe'
 Copy-Item $Exe $ExeCopy
 $ServerLog = Join-Path $Work 'server.log'
 $results = New-Object System.Collections.Generic.List[string]
@@ -120,7 +120,7 @@ function Wait-Until([scriptblock]$cond, $ms) {
   [bool](& $cond)
 }
 $saved = @{}
-foreach ($n in 'APPDATA', 'LOCALAPPDATA', 'REXPLORER_INSTALL_DIR', 'REXPLORER_REG_BASE') { $saved[$n] = [Environment]::GetEnvironmentVariable($n) }
+foreach ($n in 'APPDATA', 'LOCALAPPDATA', 'FILEBOX_INSTALL_DIR', 'FILEBOX_REG_BASE') { $saved[$n] = [Environment]::GetEnvironmentVariable($n) }
 $server = $null; $app = $null
 # This run's own server in the history: ftp://[user@]127.0.0.1:<port>/..., minus what was there before it started.
 $OwnUrl = "^ftp://([^/@]*@)?127\.0\.0\.1:$Port/"
@@ -130,12 +130,12 @@ try {
   if (-not (Wait-Until { Test-Path $ServerLog } 8000)) { throw "the FTP server did not start ($Python)" }
   # A scratch profile, and scratch install and registry bases in case a launch ever reaches them.
   $env:APPDATA = Join-Path $Work 'profile'; $env:LOCALAPPDATA = Join-Path $Work 'local'
-  $env:REXPLORER_INSTALL_DIR = Join-Path $Work 'install'; $env:REXPLORER_REG_BASE = "Software\rexplorer-test\ftp$PID"
+  $env:FILEBOX_INSTALL_DIR = Join-Path $Work 'install'; $env:FILEBOX_REG_BASE = "Software\filebox-test\ftp$PID"
   $app = Start-Process -FilePath $ExeCopy -ArgumentList '"C:\Windows\Web"' -PassThru
   $null = $app.Handle
   $main = [IntPtr]::Zero
   $null = Wait-Until { $script:main = [F]::MainOf([uint32]$app.Id); $script:main -ne [IntPtr]::Zero } 8000
-  if ($main -eq [IntPtr]::Zero) { throw 'rexplorer showed no window' }
+  if ($main -eq [IntPtr]::Zero) { throw 'filebox showed no window' }
   Start-Sleep -Milliseconds 1200
   $list = [F]::FindWindowEx($main, [IntPtr]::Zero, 'SysListView32', $null)
   $addr = [F]::GetDlgItem($main, 100)
@@ -162,7 +162,7 @@ try {
   # The preview pane (CMD_TOGGLE_PREVIEW) shows an FTP file as it shows a local one: a text file's text, a picture.
   Send-Command 24
   $pane = [IntPtr]::Zero
-  $null = Wait-Until { $script:pane = [F]::FindWindowEx($main, [IntPtr]::Zero, 'RexPreview', $null); $script:pane -ne [IntPtr]::Zero } 3000
+  $null = Wait-Until { $script:pane = [F]::FindWindowEx($main, [IntPtr]::Zero, 'FileboxPreview', $null); $script:pane -ne [IntPtr]::Zero } 3000
   $edit = [F]::FindWindowEx($pane, [IntPtr]::Zero, 'Edit', $null)
   # Home, Down: hello.txt selected (MSAA's accSelect focuses a row of this list without selecting it).
   foreach ($k in 0x24, 0x28) { $null = [F]::PostMessage($list, 0x100, [IntPtr]$k, [IntPtr]::Zero) }
@@ -179,9 +179,9 @@ try {
 
   # The copy the pane shows: another program, this user's own included, cannot write it over; its folder is this
   # user's alone (a protected list: the user and SYSTEM).
-  # The app's copies: in its own folder, or (up to 1.2.1) under rexplorer-show-<pid>. The folders first: -Recurse on a
+  # The app's copies: in its own folder, or (up to 1.2.1) under filebox-show-<pid>. The folders first: -Recurse on a
   # wildcard path would walk all of TEMP.
-  function Get-Copies($filter) { @(Get-ChildItem $env:TEMP -Directory | Where-Object { $_.Name -like "rexplorer-ftp-$($app.Id)-*" -or $_.Name -eq "rexplorer-show-$($app.Id)" } | Get-ChildItem -Recurse -File -Filter $filter -ErrorAction SilentlyContinue) }
+  function Get-Copies($filter) { @(Get-ChildItem $env:TEMP -Directory | Where-Object { $_.Name -like "filebox-ftp-$($app.Id)-*" -or $_.Name -eq "filebox-show-$($app.Id)" } | Get-ChildItem -Recurse -File -Filter $filter -ErrorAction SilentlyContinue) }
   function Get-Retrs($name) { @(Get-Content $ServerLog | Where-Object { $_ -match " RETR .*$([regex]::Escape($name))$" }).Count }
   $copy = Get-Copies '*.txt' | Select-Object -First 1
   $wrote = $false
@@ -271,7 +271,7 @@ try {
   Send-Command 28; Start-Sleep -Milliseconds 400
   $null = [F]::PostMessage($search, 0x100, [IntPtr]0x28, [IntPtr]::Zero)
   $pop = [IntPtr]::Zero
-  $null = Wait-Until { $script:pop = [F]::FindWindowEx([IntPtr]::Zero, [IntPtr]::Zero, 'RexSuggest', $null); $script:pop -ne [IntPtr]::Zero } 3000
+  $null = Wait-Until { $script:pop = [F]::FindWindowEx([IntPtr]::Zero, [IntPtr]::Zero, 'FileboxSuggest', $null); $script:pop -ne [IntPtr]::Zero } 3000
   $offered = if ($pop -ne [IntPtr]::Zero) { @([F]::Names($pop)) } else { @() }
   Check (($offered -join '|') -eq 'plain search') 'the search box never offers a search holding a password' ("offered: " + (($offered | ForEach-Object { $_.Replace($Secret, '<password>') }) -join ' | '))
   $null = [F]::PostMessage($search, 0x100, [IntPtr]0x1B, [IntPtr]::Zero); Start-Sleep -Milliseconds 300
@@ -299,7 +299,7 @@ try {
   # A file another process holds open (a lock file) is skipped.
   $hits = @($files | Where-Object { try { $bytes = [IO.File]::ReadAllBytes($_.FullName) } catch { return $false }; $text = [Text.Encoding]::UTF8.GetString($bytes) + [Text.Encoding]::Unicode.GetString($bytes); $text.Contains($Secret) -or $text.Contains($Wrong) })
   Check ($hits.Count -eq 0) 'no file of the profile holds a password' ("$($files.Count) files; hits: " + (($hits | ForEach-Object { $_.Name }) -join ', '))
-  $recent = Join-Path $Work 'profile\rexplorer\recent.txt'
+  $recent = Join-Path $Work 'profile\filebox\recent.txt'
   $kept = if (Test-Path $recent) { (Get-Content $recent) -join ' | ' } else { '' }
   Check ($kept -match "ftp://$User@127\.0\.0\.1:$Port/docs/") 'the recent list keeps the place, without the password' $kept
   $logins = @(Get-Content $ServerLog | Where-Object { $_ -match 'login (ok|REFUSED)' } | ForEach-Object { ($_ -split 'login ')[1] })
@@ -314,7 +314,7 @@ try {
   $results | Where-Object { $_ -like 'INFO *' } | ForEach-Object { $_ }
   Start-Sleep -Milliseconds 300
   Remove-Item -LiteralPath $Work -Recurse -Force -ErrorAction SilentlyContinue
-  Remove-Item "HKCU:\Software\rexplorer-test\ftp$PID" -Recurse -Force -ErrorAction SilentlyContinue
+  Remove-Item "HKCU:\Software\filebox-test\ftp$PID" -Recurse -Force -ErrorAction SilentlyContinue
   $added = @([F]::HistoryUrls() | Where-Object { $_ -match $OwnUrl -and $HistoryBefore -notcontains $_ })
   foreach ($u in $added) { try { [F]::ForgetUrl($u) } catch {} }
   $left = @([F]::HistoryUrls() | Where-Object { $_ -match $OwnUrl -and $HistoryBefore -notcontains $_ })

@@ -91,7 +91,7 @@ fn one_helper_user() -> std::sync::MutexGuard<'static, ()> {
 }
 
 fn fixture(tag: &str) -> Fixture {
-    let dir = std::env::temp_dir().join(format!("rexplorer-dragdrop-{}-{tag}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("filebox-dragdrop-{}-{tag}", std::process::id()));
     std::fs::create_dir_all(dir.join("sub")).unwrap();
     std::fs::write(dir.join("a.txt"), b"x").unwrap();
     // The shell answers with long names; %TEMP% can be a short one (RUNNER~1 on CI).

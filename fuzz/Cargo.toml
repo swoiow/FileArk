@@ -3,7 +3,7 @@
 # `cargo +nightly fuzz run ini_file --sanitizer none -- -max_total_time=120` (README.md: why `--sanitizer none` and
 # src/lib.rs on Windows MSVC).
 [package]
-name = "rexplorer-fuzz"
+name = "fm-fuzz"
 version = "0.0.0"
 publish = false
 edition = "2024"
@@ -13,7 +13,7 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "=0.4.13" # src/lib.rs `init!` relies on this version's hook order
-rexplorer-core = { path = "../crates/core" }
+fm-core = { path = "../crates/core" }
 
 [workspace]
 members = ["."]

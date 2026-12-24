@@ -2,7 +2,7 @@ use super::*;
 
 #[test]
 fn a_private_dir_is_made_fresh_and_its_copies_are_never_written_over() {
-    let dir = std::env::temp_dir().join(format!("rexplorer-private-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("filebox-private-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     private_dir(&dir).unwrap();
     assert!(
@@ -139,7 +139,7 @@ fn cloud_states_from_attributes_and_their_packing() {
 #[test]
 fn shortcut_has_an_overlay_and_a_text_file_not() {
     let _c = ComInit::sta();
-    let dir = std::env::temp_dir().join(format!("rexplorer-overlay-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("filebox-overlay-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("t.txt"), b"x").unwrap();

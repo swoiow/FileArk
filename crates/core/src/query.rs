@@ -2,7 +2,7 @@
 //! one character) plus the filters `kind:`, `date:`, `size:`, `ext:`, `name:` and `content:`, with their Spanish
 //! names (`tipo:`, `fecha:`, `tamaño:`, `nombre:`, `contenido:`) and values, joined by `OR`, `AND` and `NOT` (or a
 //! leading `-`). A token that is not a filter, or a filter with a value it does not know, is a plain word (so it
-//! matches nothing, as in Explorer). rexplorer's own `tag:` (`etiqueta:`) asks for items carrying a tag (`tag:` alone:
+//! matches nothing, as in Explorer). filebox's own `tag:` (`etiqueta:`) asks for items carrying a tag (`tag:` alone:
 //! any tag), from the tags the window hands the query (`with_tags`); Explorer has no tags for every file.
 use std::path::Path;
 use std::sync::Arc;

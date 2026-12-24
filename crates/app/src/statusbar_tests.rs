@@ -52,7 +52,7 @@ fn summaries() {
 
 #[test]
 fn summary_comma_is_translated() {
-    use rexplorer_core::i18n::{AR, ES, Table};
+    use fm_core::i18n::{AR, ES, Table};
     let comma = |t: Option<&str>| Table::new(t).get("status.comma").to_string();
     assert_eq!(
         (comma(None), comma(Some(ES)), comma(Some(AR))),
@@ -121,7 +121,7 @@ unsafe extern "system" fn record_command(
 fn view_buttons_stay_clear_of_the_texts_run_their_view_and_are_accessible() {
     use std::sync::atomic::Ordering;
 
-    use rexplorer_core::com::ComInit;
+    use fm_core::com::ComInit;
     use windows::Win32::System::Variant::VARIANT;
     use windows::Win32::UI::Accessibility::IAccessible;
 
@@ -294,7 +294,7 @@ fn view_buttons_stay_clear_of_the_texts_run_their_view_and_are_accessible() {
 
 #[test]
 fn accessible_status_text() {
-    use rexplorer_core::com::ComInit;
+    use fm_core::com::ComInit;
     use windows::Win32::UI::Accessibility::*;
     use windows::Win32::UI::Controls::STATE_SYSTEM_INVISIBLE;
     use windows::Win32::UI::WindowsAndMessaging::{EVENT_OBJECT_NAMECHANGE, STATE_SYSTEM_READONLY};

@@ -1,4 +1,4 @@
-//! One-way import of Windows Explorer's current settings into a rexplorer profile (`--import-explorer`).
+//! One-way import of Windows Explorer's current settings into a filebox profile (`--import-explorer`).
 //! The registry is only read; `map` and `decide` are pure so they are tested without it.
 //!
 //! Sources: `HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced` (Hidden, HideFileExt,

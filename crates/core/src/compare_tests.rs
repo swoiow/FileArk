@@ -30,8 +30,7 @@ struct Scratch(PathBuf);
 
 impl Scratch {
     fn new(tag: &str) -> Scratch {
-        let p =
-            std::env::temp_dir().join(format!("rexplorer-compare-{tag}-{}", std::process::id()));
+        let p = std::env::temp_dir().join(format!("filebox-compare-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&p);
         std::fs::create_dir_all(p.join("a")).unwrap();
         std::fs::create_dir_all(p.join("b")).unwrap();

@@ -1,4 +1,4 @@
-//! Undo and redo of the file operations made in rexplorer: each entry records what was done; transfers use IFileOperation and renames use the verified handle engine.
+//! Undo and redo of the file operations made in filebox: each entry records what was done; transfers use IFileOperation and renames use the verified handle engine.
 //! An undo only touches an item it can prove it made or moved: one with the file id it recorded, or for a paste or
 //! drop, a name that was not there before holding what the source held. Such an item goes to the Recycle Bin as a copy
 //! only while the source is still there as planned; the source itself (same id) is only ever moved back.

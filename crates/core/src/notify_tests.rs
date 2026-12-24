@@ -13,7 +13,7 @@ fn pidl(path: &std::path::Path) -> Pidl {
 #[test]
 fn a_watch_concerns_its_folder_and_the_items_directly_in_it() {
     let _com = ComInit::sta();
-    let dir = std::env::temp_dir().join(format!("rexplorer-notify-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("filebox-notify-{}", std::process::id()));
     std::fs::create_dir_all(dir.join("sub")).unwrap();
     std::fs::write(dir.join("a.txt"), b"x").unwrap();
     std::fs::write(dir.join("sub").join("b.txt"), b"x").unwrap();

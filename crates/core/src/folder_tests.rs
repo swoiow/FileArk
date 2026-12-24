@@ -74,7 +74,7 @@ fn bound_elsewhere(name: &std::path::Path) -> (ShellFolder, Vec<ShellItem>) {
 #[test]
 fn adopt_rebinds_only_a_folder_this_thread_cannot_call() {
     let _c = ComInit::sta();
-    let dir = std::env::temp_dir().join(format!("rexplorer-test-adopt-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("filebox-test-adopt-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("a.txt"), b"x").unwrap();
     // An empty .zip, as New > Compressed (zipped) Folder makes it: the end-of-central-directory record alone.
@@ -101,7 +101,7 @@ fn adopt_rebinds_only_a_folder_this_thread_cannot_call() {
 #[test]
 fn a_parked_listing_keeps_nothing_of_its_thread_and_answers_after_rebind() {
     let _c = ComInit::sta();
-    let dir = std::env::temp_dir().join(format!("rexplorer-test-park-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("filebox-test-park-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("a.txt"), b"x").unwrap();
     let path = dir.to_str().unwrap().to_string();
@@ -136,7 +136,7 @@ fn a_parked_listing_keeps_nothing_of_its_thread_and_answers_after_rebind() {
 #[test]
 fn menu_columns_extend_the_defaults() {
     let _c = ComInit::sta();
-    let dir = std::env::temp_dir().join(format!("rexplorer-test-menucols-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("filebox-test-menucols-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let f = ShellFolder::parse(dir.to_str().unwrap()).unwrap();
     let (defaults, menu) = (f.columns(), f.menu_columns());
@@ -149,7 +149,7 @@ fn menu_columns_extend_the_defaults() {
 #[test]
 fn every_column_includes_ones_the_menu_leaves_out_and_asks_by_index() {
     let _c = ComInit::sta();
-    let dir = std::env::temp_dir().join(format!("rexplorer-test-allcols-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("filebox-test-allcols-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let f = ShellFolder::parse(dir.to_str().unwrap()).unwrap();
     let (menu, all) = (f.menu_columns(), f.all_columns());
@@ -351,7 +351,7 @@ fn only_what_the_shell_calls_a_folder_opens() {
     let exe = std::env::current_exe().unwrap();
     assert!(ShellFolder::parse(exe.to_str().unwrap()).is_err());
     // What must keep opening.
-    let dir = std::env::temp_dir().join(format!("rexplorer-gate-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("filebox-gate-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let file_url = format!("file:///{}", dir.display().to_string().replace('\\', "/"));
     for name in [
@@ -503,7 +503,7 @@ fn parses_windows_dir() {
 #[test]
 fn enumerates_temp_dir_contents() {
     let _c = ComInit::sta();
-    let dir = std::env::temp_dir().join(format!("rexplorer-test-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("filebox-test-{}", std::process::id()));
     std::fs::create_dir_all(dir.join("sub")).unwrap();
     for n in ["a.txt", "b.txt", "c.txt"] {
         std::fs::write(dir.join(n), b"x").unwrap();
@@ -551,7 +551,7 @@ fn enumerate_returns_hidden_and_protected_files_and_is_shown_filters_them() {
         SetFileAttributesW,
     };
     let _c = ComInit::sta();
-    let dir = std::env::temp_dir().join(format!("rexplorer-test-protected-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("filebox-test-protected-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     for (n, attrs) in [
         ("plain.txt", 0),
@@ -593,7 +593,7 @@ fn enumerate_returns_hidden_and_protected_files_and_is_shown_filters_them() {
 #[test]
 fn file_time_matches_fs() {
     let _c = ComInit::sta();
-    let dir = std::env::temp_dir().join(format!("rexplorer-time-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("filebox-time-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let file = dir.join("a.txt");
     std::fs::write(&file, b"x").unwrap();
@@ -669,8 +669,8 @@ fn hidden_by_default_keys_are_skipped() {
         RegDeleteKeyW,
         RegSetValueExW,
     };
-    // Not below Software\rexplorer-test: a volatile key there would refuse the keys the install checks make.
-    let base = format!(r"Software\rexplorer-hidden-keys-{}", std::process::id());
+    // Not below Software\filebox-test: a volatile key there would refuse the keys the install checks make.
+    let base = format!(r"Software\filebox-hidden-keys-{}", std::process::id());
     let make = |name: &str, hidden: Option<u32>| unsafe {
         let mut k = HKEY::default();
         let sub = HSTRING::from(format!(r"{base}\{name}"));
@@ -810,7 +810,7 @@ fn desktop_root_merges_user_and_public_desktops() {
 #[test]
 fn enumeration_caps_and_cancellation_are_exact() {
     let _com = ComInit::sta();
-    let dir = std::env::temp_dir().join(format!("rexplorer-enum-bound-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("filebox-enum-bound-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     for i in 0..258 {
         std::fs::create_dir_all(dir.join(format!("{i:04}"))).unwrap();
@@ -835,7 +835,7 @@ fn enumeration_caps_and_cancellation_are_exact() {
 #[test]
 fn short_shell_batches_do_not_truncate_worker_listings() {
     let _com = ComInit::mta();
-    let dir = std::env::temp_dir().join(format!("rexplorer-enum-short-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("filebox-enum-short-{}", std::process::id()));
     for name in ["sub-a", "sub-b"] {
         std::fs::create_dir_all(dir.join(name)).unwrap();
     }

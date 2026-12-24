@@ -7,8 +7,8 @@ use std::ffi::c_void;
 use std::sync::Once;
 use std::sync::atomic::Ordering;
 
-use rexplorer_core::i18n::tr as loc;
-use rexplorer_core::settings::{HOME_START, TerminalKind, Theme};
+use fm_core::i18n::tr as loc;
+use fm_core::settings::{HOME_START, TerminalKind, Theme};
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, SIZE, WPARAM};
 use windows::Win32::Graphics::Dwm::{
     DWMWA_BORDER_COLOR,
@@ -965,7 +965,7 @@ unsafe fn create_children(hwnd: HWND, st: &mut State) {
             Some(LPARAM(HSTRING::from(loc(key)).as_ptr() as isize)),
         );
     }
-    let _ = rexplorer_core::access::set_name(st.selector, loc("fo.category"));
+    let _ = fm_core::access::set_name(st.selector, loc("fo.category"));
     for (i, ctl) in CTLS.iter().enumerate() {
         st.hw[i] = match ctl.kind {
             // Real check and radio buttons, so a screen reader hears what they are and whether they are on; they are
@@ -1054,7 +1054,7 @@ unsafe fn create_children(hwnd: HWND, st: &mut State) {
 /// Names a box for screen readers after the painted label before it in `CTLS` (the label is not a window).
 fn name_after_label(h: HWND, i: usize) {
     if let Some(label) = CTLS[..i].iter().rev().find(|c| c.kind == Kind::Label) {
-        let _ = rexplorer_core::access::set_name(h, loc(label.text).trim_end_matches(':'));
+        let _ = fm_core::access::set_name(h, loc(label.text).trim_end_matches(':'));
     }
 }
 
@@ -1270,15 +1270,15 @@ unsafe fn load(st: &mut State, p: &Profile, page: Option<usize>) {
         ),
         (
             ID_RADIUS_0,
-            rexplorer_core::settings::valid_corner_radius(p.corner_radius) == 0,
+            fm_core::settings::valid_corner_radius(p.corner_radius) == 0,
         ),
         (
             ID_RADIUS_3,
-            rexplorer_core::settings::valid_corner_radius(p.corner_radius) == 3,
+            fm_core::settings::valid_corner_radius(p.corner_radius) == 3,
         ),
         (
             ID_RADIUS_6,
-            rexplorer_core::settings::valid_corner_radius(p.corner_radius) == 6,
+            fm_core::settings::valid_corner_radius(p.corner_radius) == 6,
         ),
         (ID_SYSTEM, p.search_system),
         (ID_ARCHIVES, p.search_archives),
@@ -1376,7 +1376,7 @@ unsafe fn profile_of(st: &State, base: &Profile) -> Profile {
         expand_to_folder: expand_choice(
             base.expand_to_folder,
             st.expand_restored,
-            rexplorer_core::import_explorer::expand_to_open_folder(),
+            fm_core::import_explorer::expand_to_open_folder(),
             get_on(st, ID_EXPAND),
         ),
         search_delay_ms: delay(ID_SEARCH_DELAY, base.search_delay_ms, 50, 5000),
@@ -1391,7 +1391,7 @@ unsafe fn profile_of(st: &State, base: &Profile) -> Profile {
 /// Whether the folder tree expands to the open folder: the profile's choice, else Explorer's.
 fn expand_to_folder(p: &Profile) -> bool {
     p.expand_to_folder
-        .unwrap_or_else(rexplorer_core::import_explorer::expand_to_open_folder)
+        .unwrap_or_else(fm_core::import_explorer::expand_to_open_folder)
 }
 
 /// The profile's `expand_to_folder` once the box reads `on`: unset follows Explorer's own setting (`explorer`), and
@@ -1453,7 +1453,7 @@ unsafe fn apply(st: &mut State, hwnd: HWND) {
 }
 
 /// Native buttons own input/accessibility; the Settings painter owns their entire face.
-const BUTTON_HOT: PCWSTR = w!("RexSettingsButtonHot");
+const BUTTON_HOT: PCWSTR = w!("FileboxSettingsButtonHot");
 
 unsafe extern "system" fn owner_button_subclass(
     hwnd: HWND,
@@ -2008,7 +2008,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                         return LRESULT(0);
                     }
                     let q = HSTRING::from(if apply { loc("dlg.folders_apply") } else { loc("dlg.folders_reset") });
-                    if MessageBoxW(Some(hwnd), &q, rexplorer_core::PRODUCT_NAME_W, crate::rtl::message_box() | MB_YESNO | MB_ICONQUESTION) == IDYES {
+                    if MessageBoxW(Some(hwnd), &q, fm_core::PRODUCT_NAME_W, crate::rtl::message_box() | MB_YESNO | MB_ICONQUESTION) == IDYES {
                         match view {
                             Some((key, kind, fv)) => {
                                 if folder_view(app).is_some_and(|(active, ..)| active == key) {
@@ -2090,7 +2090,7 @@ fn register() {
                     ..Default::default()
                 });
             };
-        class(w!("RexFolderOptions"), wndproc);
+        class(w!("FileboxFolderOptions"), wndproc);
     });
 }
 
@@ -2184,7 +2184,7 @@ unsafe fn dialog(app: *mut App, page: usize) {
         themes.push(p.theme.clone());
     }
     let mut languages = vec!["system".to_string()];
-    for code in rexplorer_core::i18n::available(&settings::dir()) {
+    for code in fm_core::i18n::available(&settings::dir()) {
         if !languages.contains(&code) {
             languages.push(code);
         }
@@ -2237,7 +2237,7 @@ unsafe fn dialog(app: *mut App, page: usize) {
     let hinst = GetModuleHandleW(None).map(Into::into).unwrap_or_default();
     let created = CreateWindowExW(
         crate::rtl::layout(),
-        w!("RexFolderOptions"),
+        w!("FileboxFolderOptions"),
         &HSTRING::from(loc("fo.settings_title")),
         STYLE,
         wr.left,
@@ -2335,7 +2335,7 @@ pub(crate) fn sync(p: &Profile) {
     preview_pane::HANDLERS.store(p.preview_handlers, Ordering::Relaxed);
     views::set_profile_density(crate::layout::Density::resolve(&p.density, p.compact_view));
     theme::set_corner_radius(p.corner_radius);
-    rexplorer_core::diag::set_enabled(p.diag_log);
+    fm_core::diag::set_enabled(p.diag_log);
 }
 
 /// Makes `new` the profile: saves the keys that changed to settings.ini and applies them live.
@@ -2375,7 +2375,7 @@ unsafe fn apply_profile_with_language(
     {
         message(
             owner,
-            &rexplorer_core::i18n::trf("err.profile_save", &[("error", &e)]),
+            &fm_core::i18n::trf("err.profile_save", &[("error", &e)]),
         );
         return false;
     }

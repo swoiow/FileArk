@@ -22,8 +22,8 @@ fn main() {
         let ver = std::env::var("CARGO_PKG_VERSION").unwrap();
         let num: Vec<&str> = ver.split(['.', '-', '+']).take(3).collect();
         let defines = [
-            format!("/dREX_VERSION={},0", num.join(",")),
-            format!("/dREX_VERSION_STR=\"{ver}\""),
+            format!("/dFILEBOX_VERSION={},0", num.join(",")),
+            format!("/dFILEBOX_VERSION_STR=\"{ver}\""),
         ];
         match rcs.last().map(|rc| {
             std::process::Command::new(rc)

@@ -229,7 +229,7 @@ fn system_icon_index(ext: &str) -> Option<i32> {
 /// The blank page the shell gives a file whose type has no icon of its own.
 fn generic_index() -> Option<i32> {
     static GENERIC: OnceLock<Option<i32>> = OnceLock::new();
-    *GENERIC.get_or_init(|| system_icon_index("rexplorer-no-such-extension"))
+    *GENERIC.get_or_init(|| system_icon_index("filebox-no-such-extension"))
 }
 
 /// The executable the shell's "open" command for `.ext` runs. A registered path that is gone (a WinSxS copy

@@ -4,7 +4,7 @@
 
 use std::cell::RefCell;
 
-use rexplorer_core::shell_windows::{Place, Registrar, same_place};
+use fm_core::shell_windows::{Place, Registrar, same_place};
 use windows::Win32::UI::Shell::{
     ILCombine,
     SHGetNameFromIDList,
@@ -108,7 +108,7 @@ pub(crate) unsafe fn on_show_item(app: *mut App, (folder, item, flags): (Pidl, O
         }
         let full = Pidl::from_raw(full);
         let name = SHGetNameFromIDList(full.as_ptr(), SIGDN_DESKTOPABSOLUTEPARSING)
-            .map(|s| rexplorer_core::com::take_cotaskmem_string(s))
+            .map(|s| fm_core::com::take_cotaskmem_string(s))
             .unwrap_or_default();
         let find = |items: &[ShellItem]| {
             nav::selection_matches(

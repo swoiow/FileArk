@@ -123,10 +123,10 @@ fn a_window_writes_only_what_it_changed_over_what_the_others_wrote() {
 /// this thread is immediate. Retry only lock contention, never a read/write.
 fn fixture_transaction(
     dir: &Path,
-) -> Result<rexplorer_core::settings::Transaction, rexplorer_core::settings::SettingsError> {
+) -> Result<fm_core::settings::Transaction, fm_core::settings::SettingsError> {
     let deadline = Instant::now() + Duration::from_secs(15);
     loop {
-        match rexplorer_core::settings::transaction(dir) {
+        match fm_core::settings::transaction(dir) {
             Err(e) if e.kind() == std::io::ErrorKind::TimedOut && Instant::now() < deadline => {
                 continue;
             }
@@ -144,10 +144,7 @@ fn save_fixture_folders(p: &Path, s: &mut Session) -> Result<(), FolderSaveError
     save_folders_to(p, s)
 }
 
-fn save_fixture_session(
-    p: &Path,
-    s: &Session,
-) -> Result<(), rexplorer_core::settings::SettingsError> {
+fn save_fixture_session(p: &Path, s: &Session) -> Result<(), fm_core::settings::SettingsError> {
     let _fixture_guard = fixture_transaction(p.parent().expect("test fixture directory"))?;
     save_to(p, s)
 }

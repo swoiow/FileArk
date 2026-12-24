@@ -1,7 +1,7 @@
 //! Command-line parsing for the app, and the payload sent to an already running instance
 //! (WM_COPYDATA). Pure Rust, no shell or Win32 calls (it only asks the filesystem whether a path is a file).
 //!
-//! Once it is the default file manager (`--register`), rexplorer is launched as `explorer.exe` too, so it takes Explorer's arguments: `/select,<path>`
+//! Once it is the default file manager (`--register`), filebox is launched as `explorer.exe` too, so it takes Explorer's arguments: `/select,<path>`
 //! (or `/select,` then the path), `/e,<path>`, `/root,<path>`, `/n`, `/separate` (switches may be chained with
 //! commas), a file path (its folder opens with it selected), and paths with a trailing backslash or with the
 //! trailing quote some callers leave (`"C:\"` arrives as `C:"`). A link of `LINKS` such as `ms-settings:` or
@@ -51,7 +51,7 @@ pub struct Args {
     pub elevated: bool,
     /// Run the desktop context-menu helper (install starts it at sign-in).
     pub desktop: bool,
-    /// Show the desktop's icons in a rexplorer window (opt-in).
+    /// Show the desktop's icons in a filebox window (opt-in).
     pub desktop_icons: bool,
     /// Not ours to handle: pass the whole command line to Windows Explorer and exit.
     pub forward: bool,
@@ -119,7 +119,7 @@ fn explorer_switches(a: &str, it: &mut impl Iterator<Item = String>, out: &mut A
 }
 
 /// The link schemes whose own program may open them: typed in the address box (app address_run.rs) and, as
-/// `explorer.exe` may stand for rexplorer, on the command line. Every other scheme is refused (`folder::is_place_name`).
+/// `explorer.exe` may stand for filebox, on the command line. Every other scheme is refused (`folder::is_place_name`).
 pub const LINKS: [&str; 4] = ["http", "https", "mailto", "ms-settings"];
 
 /// A link the command line may open by itself: one of `LINKS` judged as the address box does (something after the
@@ -307,10 +307,10 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> std::result::Result<Arg
     Ok(out)
 }
 
-/// The release's setup file, `rexplorer-setup-<version>-<arch>.exe` (a browser may add ` (1)`).
+/// The release's setup file, `filebox-setup-<version>-<arch>.exe` (a browser may add ` (1)`).
 pub fn is_setup_exe(exe: &std::path::Path) -> bool {
     exe.file_name()
-        .is_some_and(|n| n.to_string_lossy().to_ascii_lowercase().starts_with("rexplorer-setup"))
+        .is_some_and(|n| n.to_string_lossy().to_ascii_lowercase().starts_with("filebox-setup"))
 }
 
 /// Option column and the key of its description, in usage order. Only the description is translated.
@@ -362,7 +362,7 @@ fn usage_with(rtl: bool, describe: impl Fn(&'static str) -> String) -> String {
             t.to_string()
         }
     };
-    let mut s = ltr("rexplorer [options] [folder...]") + "\n";
+    let mut s = ltr("filebox [options] [folder...]") + "\n";
     // Padded by the option column, so the descriptions line up whatever their length (the marks count as columns).
     let w = if rtl { 22 } else { 20 };
     for (opt, key) in OPTS {

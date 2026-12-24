@@ -34,6 +34,25 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4bdf85a5bc8b49a7a104626cda0d7687a65acf630529b5486b88f92a0d1160c1"
 
 [[package]]
+name = "fm-app"
+version = "1.7.0"
+dependencies = [
+ "fm-core",
+ "windows",
+ "windows-collections",
+]
+
+[[package]]
+name = "fm-core"
+version = "1.7.0"
+dependencies = [
+ "regex-lite",
+ "unrar-ng",
+ "windows",
+ "windows-core",
+]
+
+[[package]]
 name = "libc"
 version = "0.2.192"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -97,25 +116,6 @@ name = "regex-syntax"
 version = "0.8.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
-
-[[package]]
-name = "rexplorer"
-version = "1.6.8"
-dependencies = [
- "rexplorer-core",
- "windows",
- "windows-collections",
-]
-
-[[package]]
-name = "rexplorer-core"
-version = "1.6.8"
-dependencies = [
- "regex-lite",
- "unrar-ng",
- "windows",
- "windows-core",
-]
 
 [[package]]
 name = "shlex"

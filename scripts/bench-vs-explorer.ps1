@@ -1,18 +1,18 @@
-# Windows PowerShell 5.1. Time complete counts from launch (rexplorer ListView, Explorer status bar).
+# Windows PowerShell 5.1. Time complete counts from launch (filebox ListView, Explorer status bar).
 # Record Explorer's first painted rows separately. The status bar can lag the first paint.
 # Prints a markdown table and writes it to scripts\bench-folders.md. Runs serially; each case is 1 warm-up + -Runs measured.
 #   -Runs <n>      measured runs per case (default 7)
 #   -ShotDir <d>   also saves one PrintWindow capture per program and case (the first measured run, taken once the
 #                  folder is fully listed) to check the window reached the right folder
 #   -KeepFiles     keep the generated folders under -Work
-# Touches only what it starts: rexplorer.exe runs on a scratch %APPDATA% (never joins your instance, never writes
+# Touches only what it starts: filebox.exe runs on a scratch %APPDATA% (never joins your instance, never writes
 # the real one) and is killed by pid; Explorer windows opened here are closed with WM_CLOSE by handle. The
 # explorer.exe that is your desktop shell is never touched.
-param([int]$Runs = 7, [string]$ShotDir, [switch]$KeepFiles, [string]$Work = (Join-Path $env:TEMP 'rexplorer-bench-vs-explorer'))
+param([int]$Runs = 7, [string]$ShotDir, [switch]$KeepFiles, [string]$Work = (Join-Path $env:TEMP 'filebox-bench-vs-explorer'))
 $ErrorActionPreference = 'Stop'
 [Threading.Thread]::CurrentThread.CurrentCulture = [Globalization.CultureInfo]::InvariantCulture
 $Root = Split-Path $PSScriptRoot -Parent
-$Exe = Join-Path $Root 'target\release\rexplorer.exe'
+$Exe = Join-Path $Root 'target\release\filebox.exe'
 $ExplorerExe = Join-Path $env:SystemRoot 'explorer.exe'
 $Out = Join-Path $PSScriptRoot 'bench-folders.md'
 if (-not (Test-Path $Exe)) { throw "build first: cargo build --release ($Exe)" }
@@ -160,7 +160,7 @@ function Wait-ExplorerRows($hwnd, $sw, $limitMs, $notView) {
 function Save-Shot($hwnd, $name) { if ($ShotDir) { New-Item -ItemType Directory -Path $ShotDir -Force | Out-Null; [B]::Shot($hwnd, (Join-Path $ShotDir "$name.png")) } }
 
 $Work = Join-Path ([IO.Path]::GetFullPath($Work)) ([guid]::NewGuid().ToString('N'))
-$RexAppData = Join-Path $Work 'profile'
+$FileboxAppData = Join-Path $Work 'profile'
 $explorerShell = New-Object -ComObject Shell.Application
 # Only navigate or close windows whose folder is one of this run's scratch directories.
 function Test-BenchWindow($h, $path) {
@@ -175,16 +175,16 @@ function Test-BenchWindow($h, $path) {
   }
   $false
 }
-function Start-Rex($folder) {
+function Start-Filebox($folder) {
   $psi = New-Object Diagnostics.ProcessStartInfo $Exe
   $psi.Arguments = '"' + $folder + '"'; $psi.UseShellExecute = $false
-  $psi.EnvironmentVariables['APPDATA'] = $RexAppData
-  $psi.EnvironmentVariables['LOCALAPPDATA'] = $RexAppData
+  $psi.EnvironmentVariables['APPDATA'] = $FileboxAppData
+  $psi.EnvironmentVariables['LOCALAPPDATA'] = $FileboxAppData
   $psi
 }
-# One rexplorer open: process start -> visible top-level window whose list holds `expected` rows. Returns ms and MB.
-function Measure-RexOpen($folder, $expected, $shot) {
-  $psi = Start-Rex $folder
+# One filebox open: process start -> visible top-level window whose list holds `expected` rows. Returns ms and MB.
+function Measure-FileboxOpen($folder, $expected, $shot) {
+  $psi = Start-Filebox $folder
   $sw = [Diagnostics.Stopwatch]::StartNew(); $p = [Diagnostics.Process]::Start($psi)
   try {
     $main = 0; $list = 0; $ms = -1; $win = -1
@@ -195,7 +195,7 @@ function Measure-RexOpen($folder, $expected, $shot) {
     }
     if ($ms -ge 0 -and $shot) { Save-Shot $main $shot }
     Start-Sleep -Milliseconds 1500
-    $mb = -1; if ($ms -ge 0) { $mb = (Get-Pws 'rexplorer')[$p.Id] }
+    $mb = -1; if ($ms -ge 0) { $mb = (Get-Pws 'filebox')[$p.Id] }
     @{ ms = $ms; mb = $mb; win = $win }
   } finally { try { $p.Kill(); $p.WaitForExit(3000) | Out-Null } catch {} }
 }
@@ -250,34 +250,34 @@ $expFresh = 0; $expOpens = 0
 $openWindows = New-Object Collections.ArrayList
 try {
   New-Item -ItemType Directory -Path $Work -Force | Out-Null
-  New-Item -ItemType Directory -Path $RexAppData -Force | Out-Null
+  New-Item -ItemType Directory -Path $FileboxAppData -Force | Out-Null
   foreach ($c in $cases) { Write-Host "creating $($c.n) files ..."; New-Files (Join-Path $Work $c.dir) $c.n }
   Write-Host "creating $navN files ..."; New-Files (Join-Path $Work "files-$navN") $navN
 
-  # rexplorer's first run writes settings and the starter icons; let that finish so the measured runs see a
+  # filebox's first run writes settings and the starter icons; let that finish so the measured runs see a
   # settled profile, as a user's would.
-  Write-Host 'rexplorer first run on the scratch profile ...'
-  $marker = Join-Path $RexAppData 'rexplorer\icons\default\folder.png'
-  $first = [Diagnostics.Process]::Start((Start-Rex (Join-Path $Work $cases[0].dir)))
+  Write-Host 'filebox first run on the scratch profile ...'
+  $marker = Join-Path $FileboxAppData 'filebox\icons\default\folder.png'
+  $first = [Diagnostics.Process]::Start((Start-Filebox (Join-Path $Work $cases[0].dir)))
   try { for ($i = 0; $i -lt 20 -and -not (Test-Path $marker); $i++) { Start-Sleep -Milliseconds 500 } } finally { try { $first.Kill(); $first.WaitForExit(3000) | Out-Null } catch {} }
   Start-Sleep -Milliseconds 700
 
   foreach ($c in $cases) {
     $folder = Join-Path $Work $c.dir
-    $r = @{ rex = @(); rexMb = @(); exp = @(); expMb = @(); rexWin = @(); expWin = @(); first = @() }
+    $r = @{ filebox = @(); fileboxMb = @(); exp = @(); expMb = @(); fileboxWin = @(); expWin = @(); first = @() }
     Write-Host "open $($c.n): warm-up + $Runs runs"
     for ($i = 0; $i -le $Runs; $i++) {
       $shot = $null; if ($i -eq 1) { $shot = "open-$($c.key)" }
-      $shotRex = $null; $shotExp = $null; if ($shot) { $shotRex = "$shot-rexplorer"; $shotExp = "$shot-explorer" }
-      $a = Measure-RexOpen $folder $c.n $shotRex
+      $shotFilebox = $null; $shotExp = $null; if ($shot) { $shotFilebox = "$shot-filebox"; $shotExp = "$shot-explorer" }
+      $a = Measure-FileboxOpen $folder $c.n $shotFilebox
       Start-Sleep -Milliseconds 700
       $b = Measure-ExplorerOpen $folder $c.n $shotExp
       if ($b.hwnd) { $null = $openWindows.Add($b.hwnd); Close-Explorer $b.hwnd }
       Start-Sleep -Milliseconds 700
       if ($i -eq 0) { continue }
-      $r.first += $b.first; $r.rexWin += $a.win; $r.expWin += $b.win; $r.rex += $a.ms; $r.rexMb += $a.mb; $r.exp += $b.ms; $r.expMb += $b.mb
+      $r.first += $b.first; $r.fileboxWin += $a.win; $r.expWin += $b.win; $r.filebox += $a.ms; $r.fileboxMb += $a.mb; $r.exp += $b.ms; $r.expMb += $b.mb
       $expOpens++; if ($b.fresh) { $expFresh++ }
-      Write-Host ("  run {0}: rexplorer {1:N0} ms {2:N1} MB | Explorer {3:N0} ms {4:N1} MB (new process: {5})" -f $i, $a.ms, $a.mb, $b.ms, $b.mb, $b.fresh)
+      Write-Host ("  run {0}: filebox {1:N0} ms {2:N1} MB | Explorer {3:N0} ms {4:N1} MB (new process: {5})" -f $i, $a.ms, $a.mb, $b.ms, $b.mb, $b.fresh)
     }
     $res[$c.key] = $r
   }
@@ -285,19 +285,19 @@ try {
   # Navigation: one window per program, opened on the 200-file folder, then sent to the 5,000-file folder.
   Write-Host "navigate 200 -> $navN : warm-up + $Runs runs"
   $small = Join-Path $Work $cases[0].dir; $target = Join-Path $Work "files-$navN"
-  $nav = @{ rex = @(); exp = @() }
-  # rexplorer: Ctrl+L (command 5) shows the address Edit, the text is set synchronously, the clock starts at the
+  $nav = @{ filebox = @(); exp = @() }
+  # filebox: Ctrl+L (command 5) shows the address Edit, the text is set synchronously, the clock starts at the
   # Enter command (7) and stops when the list holds the destination's rows.
-  $p = [Diagnostics.Process]::Start((Start-Rex $small))
+  $p = [Diagnostics.Process]::Start((Start-Filebox $small))
   try {
     $main = 0; $sw = [Diagnostics.Stopwatch]::StartNew()
     while ($main -eq 0 -and $sw.ElapsedMilliseconds -lt 10000) { $main = [B]::OfProcess($p.Id) }
-    if ($main -eq 0) { throw 'no rexplorer window for the navigation case' }
+    if ($main -eq 0) { throw 'no filebox window for the navigation case' }
     $list = [B]::Child($main, 'SysListView32')
     # Only the address Edit (ID_ADDR = 100): text in the search box (109) would also start a search.
     $addr = [B]::ChildById($main, 'Edit', 100)
-    if ($addr -eq 0) { throw 'no address Edit (id 100) in the rexplorer window' }
-    function Go-Rex($path, $expected) {
+    if ($addr -eq 0) { throw 'no address Edit (id 100) in the filebox window' }
+    function Go-Filebox($path, $expected) {
       [B]::Command($main, 5); Start-Sleep -Milliseconds 300
       [B]::SetText($addr, $path)
       $sw = [Diagnostics.Stopwatch]::StartNew(); [B]::Command($main, 7)
@@ -306,10 +306,10 @@ try {
     }
     $sw = [Diagnostics.Stopwatch]::StartNew(); while ([B]::Count($list) -ne $cases[0].n -and $sw.ElapsedMilliseconds -lt 10000) { }
     for ($i = 0; $i -le $Runs; $i++) {
-      $ms = Go-Rex $target $navN
-      if ($i -eq 1) { Save-Shot $main 'nav-rexplorer' }
-      $null = Go-Rex $small $cases[0].n; Start-Sleep -Milliseconds 700
-      if ($i -gt 0) { $nav.rex += $ms; Write-Host ("  run {0}: rexplorer {1:N0} ms" -f $i, $ms) }
+      $ms = Go-Filebox $target $navN
+      if ($i -eq 1) { Save-Shot $main 'nav-filebox' }
+      $null = Go-Filebox $small $cases[0].n; Start-Sleep -Milliseconds 700
+      if ($i -gt 0) { $nav.filebox += $ms; Write-Host ("  run {0}: filebox {1:N0} ms" -f $i, $ms) }
     }
   } finally { try { $p.Kill(); $p.WaitForExit(3000) | Out-Null } catch {} }
   Start-Sleep -Milliseconds 700
@@ -346,7 +346,7 @@ try {
 finally {
   foreach ($h in $openWindows) { if ([B]::Alive($h)) { Close-Explorer $h } }
   Start-Sleep -Milliseconds 300
-  Remove-Item -LiteralPath $RexAppData -Recurse -Force -ErrorAction SilentlyContinue
+  Remove-Item -LiteralPath $FileboxAppData -Recurse -Force -ErrorAction SilentlyContinue
   # Only the folders this run fills: -Work may be a folder the caller already uses.
   if (-not $KeepFiles) {
     foreach ($d in ($cases | ForEach-Object { $_.dir }) + "files-$navN") { Remove-Item -LiteralPath (Join-Path $Work $d) -Recurse -Force -ErrorAction SilentlyContinue }
@@ -359,24 +359,24 @@ $cpu = Get-CimInstance Win32_Processor | Select-Object -First 1
 $os = Get-CimInstance Win32_OperatingSystem
 $ram = [math]::Round((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory / 1GB)
 $expVer = (Get-Item $ExplorerExe).VersionInfo.FileVersion
-$rexInfo = Get-Item $Exe
+$fileboxInfo = Get-Item $Exe
 $rows = @(
-  @('First window visible, 200-file folder (ms)', $res.small.rexWin, $res.small.expWin, 'N0'),
-  @('Open a 200-file folder (ms)', $res.small.rex, $res.small.exp, 'N0'),
-  @('Open a 1,000-file folder (ms)', $res.mid.rex, $res.mid.exp, 'N0'),
-  @('Open a 10,000-file folder (ms)', $res.ten.rex, $res.ten.exp, 'N0'),
-  @('Open a 20,000-file folder (ms)', $res.big.rex, $res.big.exp, 'N0'),
-  @('Open a 100,000-file folder (ms)', $res.hundred.rex, $res.hundred.exp, 'N0'),
-  @("Navigate 200 -> $navN files in the open window (ms)", $res.nav.rex, $res.nav.exp, 'N0'),
-  @('Private working set after opening 200 files (MB)', $res.small.rexMb, $res.small.expMb, 'N1'),
-  @('Private working set after opening 1,000 files (MB)', $res.mid.rexMb, $res.mid.expMb, 'N1'),
-  @('Private working set after opening 10,000 files (MB)', $res.ten.rexMb, $res.ten.expMb, 'N1'),
-  @('Private working set after opening 100,000 files (MB)', $res.hundred.rexMb, $res.hundred.expMb, 'N1'),
-  @('Private working set after opening 20,000 files (MB)', $res.big.rexMb, $res.big.expMb, 'N1'))
+  @('First window visible, 200-file folder (ms)', $res.small.fileboxWin, $res.small.expWin, 'N0'),
+  @('Open a 200-file folder (ms)', $res.small.filebox, $res.small.exp, 'N0'),
+  @('Open a 1,000-file folder (ms)', $res.mid.filebox, $res.mid.exp, 'N0'),
+  @('Open a 10,000-file folder (ms)', $res.ten.filebox, $res.ten.exp, 'N0'),
+  @('Open a 20,000-file folder (ms)', $res.big.filebox, $res.big.exp, 'N0'),
+  @('Open a 100,000-file folder (ms)', $res.hundred.filebox, $res.hundred.exp, 'N0'),
+  @("Navigate 200 -> $navN files in the open window (ms)", $res.nav.filebox, $res.nav.exp, 'N0'),
+  @('Private working set after opening 200 files (MB)', $res.small.fileboxMb, $res.small.expMb, 'N1'),
+  @('Private working set after opening 1,000 files (MB)', $res.mid.fileboxMb, $res.mid.expMb, 'N1'),
+  @('Private working set after opening 10,000 files (MB)', $res.ten.fileboxMb, $res.ten.expMb, 'N1'),
+  @('Private working set after opening 100,000 files (MB)', $res.hundred.fileboxMb, $res.hundred.expMb, 'N1'),
+  @('Private working set after opening 20,000 files (MB)', $res.big.fileboxMb, $res.big.expMb, 'N1'))
 $md = New-Object Collections.ArrayList
-$null = $md.Add("Machine: $($cpu.Name.Trim()), $($cpu.NumberOfLogicalProcessors) logical cores, $ram GB RAM, Windows $($os.Version); Explorer $expVer; rexplorer.exe built $($rexInfo.LastWriteTime.ToString('yyyy-MM-dd HH:mm')) ($([math]::Round($rexInfo.Length / 1KB)) KB); run $(Get-Date -Format 'yyyy-MM-dd'), $Runs runs per cell after 1 warm-up, median (min-max).")
+$null = $md.Add("Machine: $($cpu.Name.Trim()), $($cpu.NumberOfLogicalProcessors) logical cores, $ram GB RAM, Windows $($os.Version); Explorer $expVer; filebox.exe built $($fileboxInfo.LastWriteTime.ToString('yyyy-MM-dd HH:mm')) ($([math]::Round($fileboxInfo.Length / 1KB)) KB); run $(Get-Date -Format 'yyyy-MM-dd'), $Runs runs per cell after 1 warm-up, median (min-max).")
 $null = $md.Add('')
-$null = $md.Add('| Metric | rexplorer | Windows Explorer | rexplorer / Explorer |')
+$null = $md.Add('| Metric | filebox | Windows Explorer | filebox / Explorer |')
 $null = $md.Add('|---|---|---|---|')
 foreach ($r in $rows) {
   $a = Stat $r[1]; $b = Stat $r[2]
@@ -385,13 +385,13 @@ foreach ($r in $rows) {
 $null = $md.Add('')
 $null = $md.Add("Explorer windows hosted by a new explorer.exe process (memory = that whole process): $expFresh of $expOpens measured opens; the rest are the growth of an existing process.")
 $null = $md.Add('')
-$null = $md.Add('Folder times end at the full item count in the rexplorer list or the Explorer status bar. Explorer can draw rows before the count arrives. First paint uses a pixel threshold and is approximate.')
+$null = $md.Add('Folder times end at the full item count in the filebox list or the Explorer status bar. Explorer can draw rows before the count arrives. First paint uses a pixel threshold and is approximate.')
 $null = $md.Add('')
-$null = $md.Add('| Files | Explorer first rows (ms) | Complete counts measured (rexplorer / Explorer) |')
+$null = $md.Add('| Files | Explorer first rows (ms) | Complete counts measured (filebox / Explorer) |')
 $null = $md.Add('|---:|---:|---:|')
 foreach ($c in $cases) {
   $r = $res[$c.key]
-  $null = $md.Add(('| {0:N0} | {1} | {2} / {3} |' -f $c.n, (Cell (Stat $r.first) 'N0'), (Stat $r.rex).n, (Stat $r.exp).n))
+  $null = $md.Add(('| {0:N0} | {1} | {2} / {3} |' -f $c.n, (Cell (Stat $r.first) 'N0'), (Stat $r.filebox).n, (Stat $r.exp).n))
 }
 $md | Set-Content -Path $Out -Encoding UTF8
 $md

@@ -1,4 +1,4 @@
-//! `rexplorer --desktop`: rexplorer's context menu on the desktop. Explorer keeps drawing the desktop (it is the
+//! `filebox --desktop`: filebox's context menu on the desktop. Explorer keeps drawing the desktop (it is the
 //! shell); a low-level mouse hook takes right-clicks that land on its icon list and shows our menu instead, built
 //! like the file list's: the shell's verbs for the selected icons, or View, Sort by, Refresh and Paste plus the
 //! shell's background verbs. A low-level keyboard hook does the same for Shift+F10 and the Menu key on the focused
@@ -15,12 +15,12 @@
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicI32, AtomicIsize, AtomicU32, Ordering};
 
-use rexplorer_core::com::ComInit;
-use rexplorer_core::desktop::{self, ARRANGE, DesktopView, ICON_SIZES, SORT_KEYS};
-use rexplorer_core::folder::ShellFolder;
-use rexplorer_core::i18n::tr;
-use rexplorer_core::item::ShellItem;
-use rexplorer_core::menu::{ContextMenu, Picked, Prepared};
+use fm_core::com::ComInit;
+use fm_core::desktop::{self, ARRANGE, DesktopView, ICON_SIZES, SORT_KEYS};
+use fm_core::folder::ShellFolder;
+use fm_core::i18n::tr;
+use fm_core::item::ShellItem;
+use fm_core::menu::{ContextMenu, Picked, Prepared};
 use windows::Win32::Foundation::{
     ERROR_ALREADY_EXISTS,
     GetLastError,
@@ -74,7 +74,7 @@ use crate::commands;
 use crate::ui::{self, Entry};
 
 /// The helper's hidden window; uninstall closes it by this class.
-pub(crate) const CLASS: PCWSTR = w!("RexDesktop");
+pub(crate) const CLASS: PCWSTR = w!("FileboxDesktop");
 const WM_DESKTOP_MENU: u32 = WM_APP + 0x60;
 /// Posted to the hook thread: replay the right press (LPARAM = its packed point).
 const WM_REPLAY: u32 = WM_APP + 0x61;
@@ -217,7 +217,7 @@ unsafe fn prepare_next(hwnd: HWND) {
         let _ = KillTimer(Some(hwnd), TIMER_READY);
         return;
     }
-    if rexplorer_core::packaged::ready().is_none() {
+    if fm_core::packaged::ready().is_none() {
         return;
     }
     let _ = KillTimer(Some(hwnd), TIMER_READY);
@@ -239,7 +239,7 @@ const SORT: usize = 0x120;
 
 pub(crate) fn run() -> Result<()> {
     unsafe {
-        let once = CreateMutexW(None, true, w!("Local\\rexplorer-desktop"))?;
+        let once = CreateMutexW(None, true, w!("Local\\filebox-desktop"))?;
         // An install starts the new helper while the old one may still be closing: give it time to let go.
         if GetLastError() == ERROR_ALREADY_EXISTS && WaitForSingleObject(once, 5000) == WAIT_TIMEOUT
         {
@@ -257,7 +257,7 @@ pub(crate) fn run() -> Result<()> {
         let hwnd = CreateWindowExW(
             WS_EX_TOOLWINDOW,
             CLASS,
-            w!("rexplorer desktop menu"),
+            w!("filebox desktop menu"),
             WS_POPUP,
             0,
             0,
@@ -270,7 +270,7 @@ pub(crate) fn run() -> Result<()> {
         )?;
         TARGET.store(hwnd.0 as isize, Ordering::SeqCst);
         std::thread::spawn(hook_thread);
-        rexplorer_core::packaged::warm();
+        fm_core::packaged::warm();
         SetTimer(Some(hwnd), TIMER_READY, READY_DELAY, None);
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {
@@ -544,7 +544,7 @@ fn is_win_e(vk: u16, win: bool, shift: bool, ctrl: bool, alt: bool) -> bool {
     vk == VK_E.0 && win && !shift && !ctrl && !alt
 }
 
-/// Win+E: starts rexplorer the way the File Explorer icon does (no argument: the start folder, or a hand-off to the
+/// Win+E: starts filebox the way the File Explorer icon does (no argument: the start folder, or a hand-off to the
 /// window already open).
 unsafe fn open_file_manager(hwnd: HWND) {
     // The shell never saw the E, and it opens Start when Win goes up with nothing pressed in between: a key no
@@ -796,7 +796,7 @@ unsafe fn menu_for(hwnd: HWND, list: HWND, at: At) {
     };
     // Explorer's menus follow Windows' app mode; read it for every menu, so a switch applies at once. Before the
     // menu is built, which draws its glyphs for it.
-    crate::theme::set_menu_theme(rexplorer_core::import_explorer::apps_use_dark());
+    crate::theme::set_menu_theme(fm_core::import_explorer::apps_use_dark());
     let mut bitmaps = Vec::new();
     if refs.is_empty() {
         ui::insert_entries(hwnd, hmenu, &background_entries(&view), &mut bitmaps);

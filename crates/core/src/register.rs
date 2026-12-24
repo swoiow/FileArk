@@ -1,11 +1,11 @@
-//! Make rexplorer the handler for opening folders, via per-user overrides only.
+//! Make filebox the handler for opening folders, via per-user overrides only.
 //!
 //! `register` writes five command keys: for each of `Folder`, `Directory` and `Drive`,
 //! `HKCU\<base>\<class>\shell\open\command` = `"<exe>" "%1"`, and for the File Explorer CLSID (Win+E, the taskbar
 //! icon, Start's File Explorer) `HKCU\<base>\CLSID\{52205fd8-...}\shell\{open,opennewwindow}\command` = `"<exe>"`
 //! (those verbs carry no argument). Each also gets an empty `DelegateExecute` string, which stops the shell from
 //! using Explorer's DelegateExecute handler. HKLM is never touched. `unregister` deletes the command keys that
-//! still launch rexplorer, and the keys left empty above them up to `<base>`. These are the unjournaled building
+//! still launch filebox, and the keys left empty above them up to `<base>`. These are the unjournaled building
 //! blocks: `--register` / `--unregister` go through install.rs (`take_over` / `give_back`), which journals them.
 use std::path::Path;
 
@@ -62,19 +62,29 @@ pub fn command_keys(base: &str) -> Vec<(HSTRING, bool)> {
     classes.chain(verbs).collect()
 }
 
-/// True when a command or path value names a file whose name starts with `rexplorer` and ends in `.exe` (ours to
-/// replace or remove: 0.1.4 to 0.2.0 registered the exe they ran from, such as `rexplorer (1).exe`), not merely a
-/// name containing it such as `BetterExplorer.exe`. It is the regex `(^|[\\/"])rexplorer[^\\/"]*\.exe($|["\s])`,
-/// case-insensitive, as restore-explorer.ps1's `Test-Ours` has it.
+/// Only the first executable in a command or bare App Paths value is
+/// Filebox-owned, and only under its installed basename. The retired product,
+/// downloaded setup names and unrelated commands remain foreign.
 pub(crate) fn is_ours(value: &str) -> bool {
-    let v = value.to_lowercase();
-    v.match_indices("rexplorer").any(|(i, m)| {
-        let tail = &v[i + m.len()..];
-        let name = &tail[..tail.find(['\\', '/', '"']).unwrap_or(tail.len())];
-        v[..i].chars().next_back().is_none_or(|c| matches!(c, '\\' | '/' | '"'))
-            && name.match_indices(".exe").any(|(k, _)| {
-                tail[k + 4..].chars().next().is_none_or(|c| c == '"' || c.is_whitespace())
-            })
+    let value = value.trim().to_ascii_lowercase();
+    let exe = if let Some(quoted) = value.strip_prefix('"') {
+        quoted.split_once('"').map(|(name, _)| name)
+    } else {
+        value.match_indices(".exe").find_map(|(i, _)| {
+            let end = i + 4;
+            value[end..]
+                .chars()
+                .next()
+                .is_none_or(char::is_whitespace)
+                .then_some(&value[..end])
+        })
+    };
+    exe.is_some_and(|path| {
+        let rooted = path.starts_with(r"\\")
+            || (path.as_bytes().get(1) == Some(&b':')
+                && path.as_bytes().get(2).is_some_and(|c| matches!(c, b'\\' | b'/')));
+        path == crate::PRODUCT_EXE
+            || (rooted && path.rsplit(['\\', '/']).next() == Some(crate::PRODUCT_EXE))
     })
 }
 
@@ -129,12 +139,12 @@ fn has_content(key: &HSTRING) -> bool {
     !ok || subkeys + values > 0
 }
 
-/// A key that holds anything but a default value naming rexplorer.exe is another program's.
+/// A key that holds anything but a default value naming filebox.exe is another program's.
 pub(crate) fn is_foreign(key: &HSTRING) -> bool {
     !read_default(key).is_some_and(|v| is_ours(&v)) && has_content(key)
 }
 
-/// Deletes the values rexplorer writes (default, `DelegateExecute`, App Paths' `Path`) and then the key if that
+/// Deletes the values filebox writes (default, `DelegateExecute`, App Paths' `Path`) and then the key if that
 /// leaves it empty, so values another program added survive. Ok(false) when the key was left alone as foreign.
 pub(crate) fn remove_if_ours(key: &HSTRING) -> Result<bool> {
     if is_foreign(key) {

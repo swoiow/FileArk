@@ -4,10 +4,10 @@ use std::ffi::c_void;
 use std::mem::size_of;
 use std::sync::Once;
 
-use rexplorer_core::access;
-use rexplorer_core::fuzzy::{Candidate, rank};
-use rexplorer_core::i18n::tr;
-use rexplorer_core::settings::Theme;
+use fm_core::access;
+use fm_core::fuzzy::{Candidate, rank};
+use fm_core::i18n::tr;
+use fm_core::settings::Theme;
 use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -142,7 +142,7 @@ struct State {
     colors: [u32; 5], // surface, text, secondary, selection, text on the selection
     contrast: bool,
     /// For the field's edge and the selection mark.
-    theme: rexplorer_core::settings::Theme,
+    theme: fm_core::settings::Theme,
     brush: HBRUSH,
     id: usize,
     scale: crate::layout::DpiScale,
@@ -171,7 +171,7 @@ pub fn open(
 ) -> Result<HWND> {
     unsafe {
         let hinst: HINSTANCE = GetModuleHandleW(None)?.into();
-        let class = w!("RexPalette");
+        let class = w!("FileboxPalette");
         REGISTER.call_once(|| {
             let wc = WNDCLASSW {
                 hInstance: hinst,

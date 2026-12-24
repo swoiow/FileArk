@@ -2,7 +2,7 @@
 //! command IDs and chord parsing; this UI edits only the [keys] overrides.
 use std::sync::Once;
 
-use rexplorer_core::i18n::tr;
+use fm_core::i18n::tr;
 use windows::Win32::Foundation::COLORREF;
 use windows::Win32::Graphics::Gdi::{CreateSolidBrush, HBRUSH, SetBkColor, SetTextColor};
 

@@ -1,4 +1,4 @@
-"""Draws rexplorer's icon (a neutral flat folder: amber tab, blue body) into crates/app/app.ico.
+"""Draws filebox's icon (a neutral flat folder: amber tab, blue body) into crates/app/app.ico.
 
     python -I scripts/make-icon.py [dest.ico]
 

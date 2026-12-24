@@ -184,7 +184,7 @@ pub fn send_own(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT
 }
 
 /// Whether the message `hwnd` is handling, `msg` with this `lparam`, is a `send_own` of this thread to that window:
-/// the send to a window of the same thread is a direct call, so the mark is still set. A posted message (rexplorer
+/// the send to a window of the same thread is a direct call, so the mark is still set. A posted message (filebox
 /// posts none of these, and a modal loop dispatches posted ones too), one sent from another thread or process, or one
 /// that reaches another window or carries another message id while our send is on the stack is not marked.
 /// InSendMessageEx cannot decide it: inside a message another thread sent (WM_GETOBJECT from a screen reader, say) it

@@ -50,8 +50,8 @@ const TOOLS: &[&str] = &[
 ];
 
 fn read_file() -> Result<Option<Vec<u8>>, &'static str> {
-    let p = rexplorer_core::settings::dir().join("context-menu.ini");
-    match rexplorer_core::settings::read_bytes_limited(&p, MAX_CONFIG_BYTES) {
+    let p = fm_core::settings::dir().join("context-menu.ini");
+    match fm_core::settings::read_bytes_limited(&p, MAX_CONFIG_BYTES) {
         Ok(bytes) => Ok(Some(bytes)),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) if e.kind() == std::io::ErrorKind::FileTooLarge => Err("file too large"),
@@ -120,7 +120,7 @@ pub(crate) fn arrange(context: &str, items: Vec<Contribution>) -> Vec<Entry> {
             static REPORTED: std::sync::atomic::AtomicBool =
                 std::sync::atomic::AtomicBool::new(false);
             if !REPORTED.swap(true, Ordering::Relaxed) {
-                rexplorer_core::crash::log(&format!("context-menu.ini ignored: {e}"));
+                fm_core::crash::log(&format!("context-menu.ini ignored: {e}"));
             }
             None
         }
@@ -140,7 +140,7 @@ pub(crate) fn arrange(context: &str, items: Vec<Contribution>) -> Vec<Entry> {
                 }
             }
             if !sub.is_empty() {
-                let mut e = Entry::new(0, rexplorer_core::i18n::tr("menu.list.tools"), 0xE713);
+                let mut e = Entry::new(0, fm_core::i18n::tr("menu.list.tools"), 0xE713);
                 e.sub = sub;
                 out.insert(at.unwrap_or(0), e);
             }
@@ -159,7 +159,7 @@ pub(crate) fn arrange(context: &str, items: Vec<Contribution>) -> Vec<Entry> {
 pub(crate) enum RowIdentity {
     Shell(Vec<u8>),
     Search(Vec<u8>, Vec<u8>),
-    Archive(rexplorer_core::archive::Entry),
+    Archive(fm_core::archive::Entry),
     Sftp(String, bool, bool, u64, Option<u32>),
 }
 

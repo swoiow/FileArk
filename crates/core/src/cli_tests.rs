@@ -94,7 +94,7 @@ fn explorer_names_and_artefacts() {
 
 #[test]
 fn a_file_opens_its_folder_selected() {
-    let dir = std::env::temp_dir().join(format!("rexplorer-cli-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("filebox-cli-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let f = dir.join("a.txt");
     std::fs::write(&f, "x").unwrap();
@@ -108,7 +108,7 @@ fn a_file_opens_its_folder_selected() {
 
 #[test]
 fn a_file_over_260_characters_opens_its_folder_selected() {
-    let root = std::env::temp_dir().join(format!("rexplorer-cli-long-{}", std::process::id()));
+    let root = std::env::temp_dir().join(format!("filebox-cli-long-{}", std::process::id()));
     let dir = (0..6).fold(root.clone(), |d, i| {
         d.join(format!("{i}-{}", "x".repeat(50)))
     });
@@ -145,7 +145,7 @@ fn forwarded_to_explorer() {
     }
     // Beside anything else a link is a path, which the navigation refuses.
     for a in [
-        &["rexprobe-e:g1", "shell:AppsFolder\\rexplorer.bogus!x"][..],
+        &["rexprobe-e:g1", "shell:AppsFolder\\filebox.bogus!x"][..],
         &["https://example.com", "C:\\x"],
         &["--new-tab", "ms-settings:"],
         &["https://a b"],
@@ -227,11 +227,11 @@ fn only_a_lone_link_or_a_plain_idlist_line_reaches_another_program() {
     );
     // Item 59's lines, the comma, `=` and quote forms, and anything else beside a link or `/idlist`: nothing.
     for bad in [
-        "rexprobe-e:g1 shell:AppsFolder\\rexplorer.bogus!x",
+        "rexprobe-e:g1 shell:AppsFolder\\filebox.bogus!x",
         "rexprobe-e:g2 /idlist,:0:0",
-        "rexprobe-e:g4 /e,/root,shell:AppsFolder\\rexplorer.bogus!x",
+        "rexprobe-e:g4 /e,/root,shell:AppsFolder\\filebox.bogus!x",
         "https-like-probe://a,rexprobe-e:b",
-        "shell:AppsFolder\\rexplorer.bogus!x,rexprobe-e:b",
+        "shell:AppsFolder\\filebox.bogus!x,rexprobe-e:b",
         "/idlist,:0:0,rexprobe-e:b",
         "/idlist=rexprobe-e:b",
         "\"/idlist,:0:0\"rexprobe-e:b",
@@ -280,15 +280,12 @@ fn other_schemes_are_not_handed_to_explorer() {
 #[test]
 fn command_line_tail() {
     assert_eq!(
-        tail(r#""C:\a b\rexplorer.exe" /idlist,:1:2 x"#),
+        tail(r#""C:\a b\filebox.exe" /idlist,:1:2 x"#),
         "/idlist,:1:2 x"
     );
-    assert_eq!(
-        tail(r#"rexplorer.exe   "/select,C:\x""#),
-        r#""/select,C:\x""#
-    );
-    assert_eq!(tail("rexplorer.exe"), "");
-    assert_eq!(tail(r#""C:\rexplorer.exe""#), "");
+    assert_eq!(tail(r#"filebox.exe   "/select,C:\x""#), r#""/select,C:\x""#);
+    assert_eq!(tail("filebox.exe"), "");
+    assert_eq!(tail(r#""C:\filebox.exe""#), "");
 }
 
 #[test]
@@ -637,10 +634,10 @@ fn new_window_flag() {
 
 #[test]
 fn only_the_setup_file_name_opens_setup() {
-    let is = |n: &str| is_setup_exe(&std::path::Path::new(r"C:\rexplorer-setup").join(n));
-    assert!(is("rexplorer-setup-1.4.0-x64.exe") && is("Rexplorer-Setup-1.4.0-arm64 (1).exe"));
+    let is = |n: &str| is_setup_exe(&std::path::Path::new(r"C:\filebox-setup").join(n));
+    assert!(is("filebox-setup-1.4.0-x64.exe") && is("Filebox-Setup-1.4.0-arm64 (1).exe"));
     assert!(
-        !is("rexplorer.exe") && !is("rexplorer-1.4.0-x64.exe"),
+        !is("filebox.exe") && !is("filebox-1.4.0-x64.exe"),
         "neither the program nor Update now's exe, whatever the folder"
     );
     assert!(p(&["--setup"]).unwrap().setup && !p(&[]).unwrap().setup);
@@ -649,7 +646,7 @@ fn only_the_setup_file_name_opens_setup() {
 #[test]
 fn usage_mentions_every_option() {
     let u = usage();
-    assert!(u.starts_with("rexplorer [options] [folder...]\n"));
+    assert!(u.starts_with("filebox [options] [folder...]\n"));
     for o in [
         "--select",
         "/select,",
@@ -695,9 +692,9 @@ fn translated_usage_keeps_every_option() {
         assert_eq!(flags(&en), flags(&sp));
         assert!(flags(&sp).len() >= 15);
         let first = if text == crate::i18n::AR {
-            "\u{200E}rexplorer [options] [folder...]\u{200E}\n"
+            "\u{200E}filebox [options] [folder...]\u{200E}\n"
         } else {
-            "rexplorer [options] [folder...]\n"
+            "filebox [options] [folder...]\n"
         };
         assert!(sp.starts_with(first), "{sp}");
         if text == crate::i18n::AR {

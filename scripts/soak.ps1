@@ -1,4 +1,4 @@
-# rexplorer soak test (#29). Windows PowerShell 5.1. Runs one rexplorer for -Minutes, looping navigation, tabs,
+# filebox soak test (#29). Windows PowerShell 5.1. Runs one filebox for -Minutes, looping navigation, tabs,
 # search, the preview pane, thumbnails and file operations in a scratch tree, and samples the process's GDI objects,
 # USER objects, handles, threads and private bytes into a CSV. Exits 1 when the process died, a resource grew past
 # the margin, or fewer than -MinIterations verified workload rounds ran, else 0. It prints attempted and
@@ -7,11 +7,11 @@
 # not with the clock, and an hour is about 400 rounds here (6.8 a minute on 2026-11-11), each round 3 navigations,
 # 2 tab switches plus a new and a closed tab, 1 search, 6 previewed rows, 1 thumbnails view, a copy and a paste and
 # 60 file changes (20 creates, 20 renames, 20 deletes).
-#   -Exe <path>          the rexplorer.exe to test (default target\release\rexplorer.exe)
+#   -Exe <path>          the filebox.exe to test (default target\release\filebox.exe)
 #   -Minutes <n>         run length (default 10, a harness check; the release run is 60)
 #   -SampleSeconds <n>   time between samples (default 30)
 #   -MinIterations <n>   rounds the run must reach (default 5 a minute: 300 for the hour); a stuck run fails
-#   -Csv <path>          where the samples go (default %TEMP%\rexplorer-soak-<pid>.csv, kept)
+#   -Csv <path>          where the samples go (default %TEMP%\filebox-soak-<pid>.csv, kept)
 # Margin: the first 5 minutes (at most a fifth of the run) are warm-up and not judged. Of the judged samples, the
 # baseline is the median of the first fifth and the end value the median of the last fifth; a resource fails when
 # end > baseline * 1.05 + slack, with slack GDI 50, USER 50, handles 200, threads 10, private bytes 50 MB.
@@ -24,8 +24,8 @@
 # this script inside its own temp tree, never through the Recycle Bin: the app's Delete and Undo recycle, so they
 # are not used. Copy and Paste go through the clipboard, which is restored at the end; leave the clipboard alone
 # while it runs.
-param([string]$Exe = (Join-Path (Split-Path $PSScriptRoot -Parent) 'target\release\rexplorer.exe'),
-  [double]$Minutes = 10, [int]$SampleSeconds = 30, [int]$MinIterations = -1, [string]$Csv = (Join-Path $env:TEMP "rexplorer-soak-$PID.csv"))
+param([string]$Exe = (Join-Path (Split-Path $PSScriptRoot -Parent) 'target\release\filebox.exe'),
+  [double]$Minutes = 10, [int]$SampleSeconds = 30, [int]$MinIterations = -1, [string]$Csv = (Join-Path $env:TEMP "filebox-soak-$PID.csv"))
 if ($MinIterations -lt 0) { $MinIterations = [int]($Minutes * 5) }
 $ErrorActionPreference = 'Stop'
 [Threading.Thread]::CurrentThread.CurrentCulture = [Globalization.CultureInfo]::InvariantCulture
@@ -72,14 +72,14 @@ public static class S {
 # Exclusive per-run namespace, even if two runs reuse a PID. Use the long
 # spelling so the full-path title can prove the actual folder before mutation.
 $nonce = [Guid]::NewGuid().ToString('N')
-$Root = Join-Path ([S]::LongPath($env:TEMP)) "rexplorer-soak-$PID-$nonce"
-$RegBase = "Software\rexplorer-test\soak-$PID-$nonce"
+$Root = Join-Path ([S]::LongPath($env:TEMP)) "filebox-soak-$PID-$nonce"
+$RegBase = "Software\filebox-test\soak-$PID-$nonce"
 New-Item -ItemType Directory -Path $Root | Out-Null
 $Docs = Join-Path $Root 'docs'; $Pics = Join-Path $Root 'pics'; $Work = Join-Path $Root 'work'
-foreach ($d in $Docs, $Pics, $Work, "$Root\appdata\rexplorer", "$Root\local", "$Root\install") { New-Item -ItemType Directory -Path $d -Force | Out-Null }
+foreach ($d in $Docs, $Pics, $Work, "$Root\appdata\filebox", "$Root\local", "$Root\install") { New-Item -ItemType Directory -Path $d -Force | Out-Null }
 # The current caption is the folder name alone by default. A dedicated
 # scratch profile enables a full path and a stable preview/tab baseline.
-Set-Content -LiteralPath "$Root\appdata\rexplorer\settings.ini" -Encoding Ascii -Value "[general]`r`nprofile=default`r`nlanguage=en`r`n[profile default]`r`nfull_path_title=true`r`nshow_preview=false`r`n"
+Set-Content -LiteralPath "$Root\appdata\filebox\settings.ini" -Encoding Ascii -Value "[general]`r`nprofile=default`r`nlanguage=en`r`n[profile default]`r`nfull_path_title=true`r`nshow_preview=false`r`n"
 for ($i = 0; $i -lt 200; $i++) { [IO.File]::WriteAllText((Join-Path $Docs ('file{0:D3}.txt' -f $i)), "soak line $i") }
 # Pictures, so the thumbnails view has thumbnails to make.
 for ($i = 0; $i -lt 40; $i++) {
@@ -93,11 +93,11 @@ $psi = New-Object Diagnostics.ProcessStartInfo $Exe
 $psi.Arguments = '"' + $Docs + '"'; $psi.UseShellExecute = $false
 $psi.EnvironmentVariables['APPDATA'] = "$Root\appdata"
 $psi.EnvironmentVariables['LOCALAPPDATA'] = "$Root\local"
-$psi.EnvironmentVariables['REXPLORER_INSTALL_DIR'] = "$Root\install\app"
-$psi.EnvironmentVariables['REXPLORER_REG_BASE'] = $RegBase
+$psi.EnvironmentVariables['FILEBOX_INSTALL_DIR'] = "$Root\install\app"
+$psi.EnvironmentVariables['FILEBOX_REG_BASE'] = $RegBase
 
 # ---- driving: window messages only ------------------------------------------------------------------
-function Alive { $script:p.Refresh(); if ($script:p.HasExited) { throw "rexplorer exited (code $($script:p.ExitCode))" } }
+function Alive { $script:p.Refresh(); if ($script:p.HasExited) { throw "filebox exited (code $($script:p.ExitCode))" } }
 function Own($h) { Alive; if (-not [S]::Owns($h, [uint32]$script:p.Id)) { throw 'soak target window no longer belongs to the test process' } }
 function Cmd($id) {
   Own $script:main

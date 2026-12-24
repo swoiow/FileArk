@@ -12,7 +12,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use rexplorer_core::i18n::tr;
+use fm_core::i18n::tr;
 
 use crate::*;
 
@@ -178,7 +178,7 @@ unsafe fn supported_location(app: *mut App) -> bool {
     let supported = !home
         && model::is_local_drive_path(&path)
         && crate::ui::is_fixed_drive(&path)
-        && model::chain_plain(&path, rexplorer_core::tree::is_plain_directory)
+        && model::chain_plain(&path, fm_core::tree::is_plain_directory)
         && crate::nav::is_fs_folder(&l.folder);
     ELIGIBILITY.set(Some((id, supported)));
     supported
@@ -328,7 +328,7 @@ unsafe fn selected_child(app: *mut App, parent: &str) -> Option<String> {
     // placeholder resolving off the fixed drive; it gets no passive column.
     // Its ancestors are the eligible active chain, so only the child
     // component itself needs the plain-directory answer.
-    if !rexplorer_core::tree::is_plain_directory(&child) {
+    if !fm_core::tree::is_plain_directory(&child) {
         return None;
     }
     (ready(app)
@@ -617,7 +617,7 @@ pub(crate) unsafe fn place(
         gap,
     } = constraints;
     let width = (card.right - card.left).max(0);
-    let rtl = rexplorer_core::i18n::is_rtl();
+    let rtl = fm_core::i18n::is_rtl();
     let (manual, frozen) = {
         let a = &*app;
         let s = &a.column_browser;
@@ -1064,7 +1064,7 @@ pub(crate) unsafe fn on_action(app: *mut App) {
     };
     let action = match intent {
         native::Intent::Scroll(forward) => {
-            let _ = scroll(app, forward != rexplorer_core::i18n::is_rtl());
+            let _ = scroll(app, forward != fm_core::i18n::is_rtl());
             return;
         }
         native::Intent::Promote(action) => action,

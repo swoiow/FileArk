@@ -1,8 +1,8 @@
 //! Read-only check of the desktop view from outside Explorer: its items, the selection, and the item at a point.
-//! Usage: cargo run --release -p rexplorer-core --example desktop_probe -- [x y]
-use rexplorer_core::com::ComInit;
-use rexplorer_core::desktop::DesktopView;
-use rexplorer_core::item::ShellItem;
+//! Usage: cargo run --release -p fm-core --example desktop_probe -- [x y]
+use fm_core::com::ComInit;
+use fm_core::desktop::DesktopView;
+use fm_core::item::ShellItem;
 use windows::Win32::Foundation::{HWND, POINT};
 
 fn main() {
@@ -35,7 +35,7 @@ fn main() {
     let list = find_list().expect("desktop list window");
     println!("selection: {:?}", DesktopView::selection(list));
     println!("icon size: {:?}", view.icon_size());
-    for (name, f) in rexplorer_core::desktop::ARRANGE {
+    for (name, f) in fm_core::desktop::ARRANGE {
         println!("{name}: {:?}", view.has_flag(f));
     }
     if std::env::args().any(|a| a == "--refresh") {

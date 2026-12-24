@@ -293,7 +293,7 @@ fn a_file_grown_past_the_first_block_since_the_walk_is_read_whole() {
 #[test]
 fn a_walk_skips_links_cloud_less_and_protected_files_and_finds_hard_links_by_id() {
     use windows::Win32::Storage::FileSystem::SetFileAttributesW;
-    let dir = std::env::temp_dir().join(format!("rexplorer-dups-walk-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("filebox-dups-walk-{}", std::process::id()));
     std::fs::create_dir_all(dir.join("sub")).unwrap();
     std::fs::write(dir.join("a.txt"), b"x").unwrap();
     std::fs::write(dir.join("sub").join("b.txt"), b"xy").unwrap();

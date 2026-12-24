@@ -1,4 +1,4 @@
-//! `rexplorer --desktop-icons`: the desktop's icons in a window of rexplorer's own (opt-in, primary monitor).
+//! `filebox --desktop-icons`: the desktop's icons in a window of filebox's own (opt-in, primary monitor).
 //!
 //! A bottom top-level window over the primary work area sits directly above Explorer's desktop host and is never
 //! made a child of the shell's windows, so a hang here cannot freeze the real desktop and the window dies with this
@@ -13,14 +13,14 @@ use std::ffi::c_void;
 use std::mem::size_of;
 use std::path::PathBuf;
 
-use rexplorer_core::com::ComInit;
-use rexplorer_core::folder::ShellFolder;
-use rexplorer_core::i18n::tr;
-use rexplorer_core::item::{ShellItem, split_icon};
-use rexplorer_core::menu::{ContextMenu, Picked};
-use rexplorer_core::notify::ChangeWatch;
-use rexplorer_core::settings::Settings;
-use rexplorer_core::{dragdrop, import_explorer, undo};
+use fm_core::com::ComInit;
+use fm_core::folder::ShellFolder;
+use fm_core::i18n::tr;
+use fm_core::item::{ShellItem, split_icon};
+use fm_core::menu::{ContextMenu, Picked};
+use fm_core::notify::ChangeWatch;
+use fm_core::settings::Settings;
+use fm_core::{dragdrop, import_explorer, undo};
 use windows::Win32::Foundation::{
     ERROR_ALREADY_EXISTS,
     GetLastError,
@@ -82,7 +82,7 @@ use windows::core::{AgileReference, PCWSTR, Result, w};
 use crate::ui::{self, Entry};
 
 /// The window's class; install closes a running view by it.
-const CLASS: PCWSTR = w!("RexDesktopIcons");
+const CLASS: PCWSTR = w!("FileboxDesktopIcons");
 const WM_DESK_CHANGE: u32 = WM_APP + 0x70;
 const TIMER_RELOAD: usize = 1;
 const BG_ID: usize = 0xD35;
@@ -191,7 +191,7 @@ fn move_cells(cells: &[Pos], moving: &[usize], delta: (i32, i32), dims: (u32, u3
     out
 }
 
-const HEADER: &str = "# rexplorer desktop icons";
+const HEADER: &str = "# filebox desktop icons";
 
 fn format_positions(items: &[(String, Pos)]) -> String {
     let mut s = format!("{HEADER}\n");
@@ -357,7 +357,7 @@ fn save() {
 
 fn load_saved() -> HashMap<String, Pos> {
     let path = positions_path();
-    rexplorer_core::settings::read_limited(&path, 1_000_000)
+    fm_core::settings::read_limited(&path, 1_000_000)
         .map(|t| parse_positions(&t))
         .unwrap_or_default()
 }
@@ -366,7 +366,7 @@ fn load_saved() -> HashMap<String, Pos> {
 
 pub(crate) fn run() -> Result<()> {
     unsafe {
-        let _once = CreateMutexW(None, true, w!("Local\\rexplorer-desktop-icons"))?;
+        let _once = CreateMutexW(None, true, w!("Local\\filebox-desktop-icons"))?;
         if GetLastError() == ERROR_ALREADY_EXISTS {
             return Ok(());
         }
@@ -476,7 +476,7 @@ pub(crate) fn run() -> Result<()> {
 }
 
 fn known(id: &windows::core::GUID) -> Option<ShellFolder> {
-    ShellFolder::parse(&rexplorer_core::install::known_folder(id).ok()?.display().to_string()).ok()
+    ShellFolder::parse(&fm_core::install::known_folder(id).ok()?.display().to_string()).ok()
 }
 
 unsafe fn set_text_color(list: HWND) {
@@ -649,7 +649,7 @@ unsafe fn reload(hwnd: HWND) {
     // A failed enumeration changes nothing: an empty list would overwrite the saved positions.
     let Ok(all) = root.enumerate() else { return };
     let folder = |id: &windows::core::GUID| {
-        rexplorer_core::install::known_folder(id)
+        fm_core::install::known_folder(id)
             .ok()
             .map(|p| p.display().to_string().to_lowercase())
     };
@@ -670,7 +670,7 @@ unsafe fn reload(hwnd: HWND) {
                 && shows_on_desktop(&p, i.is_hidden(), show_hidden, hide_value(&p), &desktops)
         })
         .collect();
-    rexplorer_core::folder::stable_sort_by(&mut items, |a, b| root.compare(0, a, b));
+    fm_core::folder::stable_sort_by(&mut items, |a, b| root.compare(0, a, b));
     let keys: Vec<String> = items.iter().map(|i| i.parsing_name().to_lowercase()).collect();
     let (_, _, dims) = metrics(list);
     // Known items keep their cells; the first load reads the file.
@@ -1113,7 +1113,7 @@ unsafe fn register_drop(list: HWND) {
             return position.resolve().ok();
         }
         let key = folder_item.as_ref().map_or(String::new(), |it| it.parsing_name());
-        if let Some((k, t)) = &*rexplorer_core::com::lock(&last)
+        if let Some((k, t)) = &*fm_core::com::lock(&last)
             && *k == key
         {
             return t.resolve().ok();
@@ -1124,7 +1124,7 @@ unsafe fn register_drop(list: HWND) {
             None => dragdrop::folder_drop_target(&root, list),
         }
         .ok()?;
-        *rexplorer_core::com::lock(&last) = AgileReference::new(&target).ok().map(|t| (key, t));
+        *fm_core::com::lock(&last) = AgileReference::new(&target).ok().map(|t| (key, t));
         Some(target)
     };
     // Before the shell runs the drop: into a folder icon or the user's Desktop, recorded for Ctrl+Z; a rearrange of

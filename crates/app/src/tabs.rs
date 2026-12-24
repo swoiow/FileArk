@@ -1,4 +1,4 @@
-//! Custom-drawn tab strip, window class "RexTabs". Tab geometry follows the
+//! Custom-drawn tab strip, window class "FileboxTabs". Tab geometry follows the
 //! design v0.4/v0.5 prototype: 3 DIP between tabs, 12 DIP padding, tab
 //! min-width 132 (90 in a narrow window), the active tab on the surface
 //! colour with a border. Two as-built deviations stay: the profile's corner
@@ -11,9 +11,9 @@ use std::ffi::c_void;
 use std::mem::size_of;
 use std::sync::Once;
 
-use rexplorer_core::access;
-use rexplorer_core::i18n::{tr, trf};
-use rexplorer_core::settings::Theme;
+use fm_core::access;
+use fm_core::i18n::{tr, trf};
+use fm_core::settings::Theme;
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -71,7 +71,7 @@ const WM_MOUSELEAVE: u32 = 0x02A3;
 const HOVER_TIMER: usize = 1;
 /// A drag resting on a tab this long switches to it.
 const HOVER_MS: u32 = 700;
-const CLASS: PCWSTR = w!("RexTabs");
+const CLASS: PCWSTR = w!("FileboxTabs");
 
 // ---- pure model -----------------------------------------------------------------------------
 

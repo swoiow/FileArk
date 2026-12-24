@@ -1,4 +1,4 @@
-//! The preview pane (class "RexPreview"): text in a read-only Edit, preview handlers hosted in place,
+//! The preview pane (class "FileboxPreview"): text in a read-only Edit, preview handlers hosted in place,
 //! everything else as a shell thumbnail with a name/size caption.
 use std::ffi::c_void;
 use std::io::Read;
@@ -8,11 +8,11 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Once};
 use std::time::SystemTime;
 
-use rexplorer_core::com::{ComInit, Pidl};
-use rexplorer_core::i18n::tr;
-use rexplorer_core::preview::{self, Kind, Preview};
-use rexplorer_core::settings::Theme;
-use rexplorer_core::{access, images};
+use fm_core::com::{ComInit, Pidl};
+use fm_core::i18n::tr;
+use fm_core::preview::{self, Kind, Preview};
+use fm_core::settings::Theme;
+use fm_core::{access, images};
 use windows::Win32::Foundation::{
     COLORREF,
     HINSTANCE,
@@ -472,7 +472,7 @@ fn format_size(n: u64) -> String {
     }
     format!(
         "{} {}",
-        format!("{v:.1}").replace('.', rexplorer_core::i18n::tr("num.decimal")),
+        format!("{v:.1}").replace('.', fm_core::i18n::tr("num.decimal")),
         U[i]
     )
 }
@@ -530,7 +530,7 @@ pub fn create(parent: HWND, id: usize) -> Result<HWND> {
                 lpfnWndProc: Some(wndproc),
                 hInstance: hinst,
                 hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
-                lpszClassName: w!("RexPreview"),
+                lpszClassName: w!("FileboxPreview"),
                 ..Default::default()
             };
             RegisterClassW(&wc);
@@ -557,7 +557,7 @@ pub fn create(parent: HWND, id: usize) -> Result<HWND> {
         }));
         let r = CreateWindowExW(
             WINDOW_EX_STYLE(0),
-            w!("RexPreview"),
+            w!("FileboxPreview"),
             PCWSTR::null(),
             WS_CHILD | WS_CLIPCHILDREN | WS_CLIPSIBLINGS,
             0,
@@ -606,7 +606,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             ) {
                 Ok(e) => {
                     // The text preview's read-only box has no label (#21).
-                    let _ = rexplorer_core::access::set_name(e, tr("preview.pane_name"));
+                    let _ = fm_core::access::set_name(e, tr("preview.pane_name"));
                     (*s).edit = e;
                 }
                 Err(_) => return LRESULT(-1),
@@ -1117,7 +1117,7 @@ fn image_dimensions(path: &Path) -> Option<String> {
     unsafe {
         let item: IShellItem2 =
             SHCreateItemFromParsingName(&HSTRING::from(path.as_os_str()), None).ok()?;
-        let text = strip_marks(&rexplorer_core::com::take_cotaskmem_string(
+        let text = strip_marks(&fm_core::com::take_cotaskmem_string(
             item.GetString(&PKEY_IMAGE_DIMENSIONS).ok()?,
         ));
         (!text.is_empty()).then_some(text)
@@ -1168,7 +1168,7 @@ unsafe fn present(hwnd: HWND, s: *mut State, sub: &Subject, spawn: bool) {
                     let file = std::path::Path::new(path)
                         .file_name()
                         .map(|n| n.to_string_lossy().into_owned());
-                    let _ = rexplorer_core::access::set_name(
+                    let _ = fm_core::access::set_name(
                         (*s).edit,
                         file.as_deref().unwrap_or(tr("preview.pane_name")),
                     );

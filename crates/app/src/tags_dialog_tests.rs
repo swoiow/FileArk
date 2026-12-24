@@ -132,7 +132,7 @@ fn color_choice_keeps_mixed_labels_until_explicitly_changed() {
             },
         ]
     );
-    let blue = COLOR_CHOICES.iter().position(|(c, _)| *c == ColorLabel::Blue).unwrap() + 2;
+    let blue = ColorLabel::ALL.iter().position(|c| *c == ColorLabel::Blue).unwrap() + 2;
     assert_eq!(color_choice(&[Some(ColorLabel::Blue)]), blue);
     assert_eq!(color_plan(&items, &colors, blue).len(), 2);
 }

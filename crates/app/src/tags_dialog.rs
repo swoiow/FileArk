@@ -9,9 +9,9 @@
 use std::ffi::c_void;
 use std::sync::Once;
 
-use rexplorer_core::i18n::{tr, trf};
-use rexplorer_core::settings::Theme;
-use rexplorer_core::tags::{self, Change, ColorLabel, TagError};
+use fm_core::i18n::{tr, trf};
+use fm_core::settings::Theme;
+use fm_core::tags::{self, Change, ColorLabel, TagError};
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
     DWMWA_BORDER_COLOR,
@@ -132,7 +132,7 @@ fn register() {
             hIcon: LoadIconW(Some(hinst), PCWSTR(std::ptr::without_provenance(1)))
                 .unwrap_or_default(),
             lpfnWndProc: Some(wndproc),
-            lpszClassName: w!("RexTagsNote"),
+            lpszClassName: w!("FileboxTagsNote"),
             ..Default::default()
         };
         RegisterClassW(&wc); // ERROR_CLASS_ALREADY_EXISTS is harmless
@@ -223,21 +223,11 @@ fn plan(
     }
 }
 
-const COLOR_CHOICES: [(ColorLabel, &str); 7] = [
-    (ColorLabel::Red, "dlg.tags.color.red"),
-    (ColorLabel::Orange, "dlg.tags.color.orange"),
-    (ColorLabel::Yellow, "dlg.tags.color.yellow"),
-    (ColorLabel::Green, "dlg.tags.color.green"),
-    (ColorLabel::Blue, "dlg.tags.color.blue"),
-    (ColorLabel::Purple, "dlg.tags.color.purple"),
-    (ColorLabel::Gray, "dlg.tags.color.gray"),
-];
-
 /// Mixed selections retain their own labels until the user chooses one.
 fn color_choice(colors: &[Option<ColorLabel>]) -> usize {
     match colors.first() {
         Some(first) if colors.iter().all(|c| c == first) => first
-            .and_then(|c| COLOR_CHOICES.iter().position(|(label, _)| *label == c))
+            .and_then(|c| ColorLabel::ALL.iter().position(|label| *label == c))
             .map_or(1, |i| i + 2),
         _ => 0,
     }
@@ -248,7 +238,7 @@ fn color_plan(items: &[Item], colors: &[Option<ColorLabel>], choice: usize) -> V
         0 => return Vec::new(),
         1 => None,
         n => {
-            let Some((label, _)) = COLOR_CHOICES.get(n - 2) else {
+            let Some(label) = ColorLabel::ALL.get(n - 2) else {
                 return Vec::new();
             };
             Some(*label)
@@ -277,7 +267,7 @@ fn status_line(items: &[Item], read_only: bool, plan: &Result<Vec<Change>, Strin
         (Err(why), _) => why.clone(),
         (Ok(_), [(path, ..)]) => trf(
             "dlg.tags.status.one",
-            &[("name", &rexplorer_core::rename::split_path(path).0)],
+            &[("name", &fm_core::rename::split_path(path).0)],
         ),
         (Ok(_), _) => trf("dlg.tags.status.many", &[("count", &items.len())]),
     }
@@ -343,7 +333,7 @@ unsafe fn create_children(hwnd: HWND, st: &mut State) {
         ID_TAGS,
     );
     crate::edit::attach(st.tags);
-    let _ = rexplorer_core::access::set_name(st.tags, &name("dlg.tags.tags"));
+    let _ = fm_core::access::set_name(st.tags, &name("dlg.tags.tags"));
     // Room for 16 tags of 32 characters and their commas, and a little more so the refusal shows.
     SendMessageW(
         st.tags,
@@ -373,10 +363,10 @@ unsafe fn create_children(hwnd: HWND, st: &mut State) {
         WS_TABSTOP.0 | WS_VSCROLL.0 | CBS_DROPDOWNLIST as u32,
         ID_COLOR,
     );
-    let _ = rexplorer_core::access::set_name(st.color, &name("dlg.tags.color"));
-    for label in [tr("dlg.tags.color.keep"), tr("dlg.tags.color.none")]
+    let _ = fm_core::access::set_name(st.color, &name("dlg.tags.color"));
+    for label in [tr("dlg.tags.color.keep"), crate::tags::color_name(None)]
         .into_iter()
-        .chain(COLOR_CHOICES.iter().map(|(_, key)| tr(key)))
+        .chain(ColorLabel::ALL.into_iter().map(|c| crate::tags::color_name(Some(c))))
     {
         let wide = HSTRING::from(label);
         SendMessageW(
@@ -407,7 +397,7 @@ unsafe fn create_children(hwnd: HWND, st: &mut State) {
         WS_TABSTOP.0 | WS_VSCROLL.0 | (ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN) as u32;
     st.note = mk(w!("EDIT"), &note, style, ID_NOTE);
     crate::edit::attach(st.note);
-    let _ = rexplorer_core::access::set_name(st.note, &name("dlg.tags.note"));
+    let _ = fm_core::access::set_name(st.note, &name("dlg.tags.note"));
     // The control counts a line break as two characters, the note as one: twice the limit, and the status says when over.
     SendMessageW(
         st.note,
@@ -749,7 +739,7 @@ pub(crate) fn run(
         let hinst = GetModuleHandleW(None).map(Into::into).unwrap_or_default();
         let created = CreateWindowExW(
             crate::rtl::layout(),
-            w!("RexTagsNote"),
+            w!("FileboxTagsNote"),
             &HSTRING::from(tr("dlg.tags.title")),
             STYLE,
             wr.left,

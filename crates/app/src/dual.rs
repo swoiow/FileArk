@@ -10,8 +10,8 @@
 //! bars (`main::wndproc`), so nothing the user does lands on the lent pane.
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use rexplorer_core::i18n::{tr, trf, trn};
-use rexplorer_core::undo;
+use fm_core::i18n::{tr, trf, trn};
+use fm_core::undo;
 
 use super::*;
 
@@ -403,7 +403,7 @@ pub(crate) unsafe fn in_other(app: *mut App, t: usize, f: impl FnOnce(*mut App))
 
 // ---- on and off ----------------------------------------------------------------------------------
 
-/// At startup, after the first tabs: dual mode as the session left it, or with `REXPLORER_DUAL=1`. With the saved
+/// At startup, after the first tabs: dual mode as the session left it, or with `FILEBOX_DUAL=1`. With the saved
 /// tabs reopened, the other pane gets its saved tab; otherwise the next tab, or a distinct namespace place.
 pub(crate) unsafe fn start(app: *mut App) {
     let s = &(*app).session;
@@ -413,7 +413,7 @@ pub(crate) unsafe fn start(app: *mut App) {
         s.split_focus_second,
         s.split_ratio,
     );
-    if !remembered && !std::env::var_os("REXPLORER_DUAL").is_some_and(|v| v == "1") {
+    if !remembered && !std::env::var_os("FILEBOX_DUAL").is_some_and(|v| v == "1") {
         return;
     }
     if let Some(t) = split.filter(|_| second) {
@@ -567,7 +567,7 @@ unsafe fn turn_off(app: *mut App) -> bool {
         d.views.own.pause();
     }
     views::reconcile_images(app);
-    let _ = rexplorer_core::access::set_name((*app).list, tr("tb.items_name"));
+    let _ = fm_core::access::set_name((*app).list, tr("tb.items_name"));
     mark_partner(app);
     let _ = InvalidateRect(Some((*app).hwnd), None, true);
     nav::session_changed(app);
@@ -618,8 +618,8 @@ pub(crate) unsafe fn name_lists(app: *mut App) {
             .map_or_else(String::new, |s| crate::connect::redact(&s.title()));
         trf("dual.pane_name", &[("pane", &pane), ("folder", &folder)])
     };
-    let _ = rexplorer_core::access::set_name((*app).list, &name(focused, (*app).active));
-    let _ = rexplorer_core::access::set_name(d.list, &name(focused.other(), other));
+    let _ = fm_core::access::set_name((*app).list, &name(focused, (*app).active));
+    let _ = fm_core::access::set_name(d.list, &name(focused.other(), other));
 }
 
 // ---- commands ----------------------------------------------------------------------------------

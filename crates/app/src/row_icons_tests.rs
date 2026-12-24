@@ -31,7 +31,7 @@ fn found(h: HWND) -> Option<Found> {
 #[test]
 fn a_row_shows_its_placeholder_until_the_worker_posts_its_icon() {
     let _com = ComInit::sta();
-    let dir = std::env::temp_dir().join(format!("rexplorer-row-icons-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("filebox-row-icons-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("a.txt"), "x").unwrap();
     let folder = ShellFolder::parse(&dir.display().to_string()).unwrap();

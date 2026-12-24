@@ -3,7 +3,7 @@
 #![allow(dead_code)]
 use std::cell::RefCell;
 
-use rexplorer_core::access;
+use fm_core::access;
 use windows::Win32::Foundation::{HWND, POINT, RECT};
 use windows::Win32::Graphics::Gdi::ClientToScreen;
 use windows::Win32::System::Threading::GetCurrentThreadId;
@@ -121,7 +121,7 @@ pub fn invoke(acc: &IAccessible, n: i32) -> Result<()> {
 /// (name, PositionInSet, SizeOfSet, selected), 0 where a position is not given. The client runs on another thread,
 /// as in another process, while this one pumps.
 pub fn uia_kids(hwnd: HWND) -> Vec<(String, i32, i32, bool)> {
-    use rexplorer_core::com::ComInit;
+    use fm_core::com::ComInit;
     use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
     use windows::Win32::UI::Accessibility::{
         CUIAutomation,

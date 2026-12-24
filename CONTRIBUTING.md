@@ -12,9 +12,9 @@ cargo test --release
 ```
 
 The core crate's tests run against the real shell. Tests that touch the registry use a throwaway key under
-`HKCU\Software\rexplorer-test-<pid>-...` and remove it; keep new tests that way.
+`HKCU\Software\filebox-test-<pid>-...` and remove it; keep new tests that way.
 
-`scripts\smoke.ps1` drives the real `target\release\rexplorer.exe` (about a minute, three the first time while it
+`scripts\smoke.ps1` drives the real `target\release\filebox.exe` (about a minute, three the first time while it
 makes its 100,000-file folder; `-Only <regex>` for a subset). It runs every instance on a scratch `%APPDATA%` and
 `%LOCALAPPDATA%`, so it does not touch your settings. CI runs all of it but the two time budgets, real mouse input included
 (see the README), then `scripts\budgets.ps1` with hosted values.
@@ -36,11 +36,11 @@ flag. Every pull request only type-checks the targets (the `clippy` job). A cras
 
 - Never run `--setup`, `--install`, `--uninstall`, `--register`, `--unregister`, `--import-explorer` or the install scripts
   (`install.ps1`, `master-install.ps1`, `restore-explorer.ps1`) against your real profile while testing; set
-  `REXPLORER_INSTALL_DIR`, `REXPLORER_REG_BASE=Software\rexplorer-test\<tag>`, `REXPLORER_PROGRAMS_DIR`,
-  `REXPLORER_STARTUP_DIR` and a scratch `APPDATA` / `LOCALAPPDATA` in the environment (the scripts take the same as
+  `FILEBOX_INSTALL_DIR`, `FILEBOX_REG_BASE=Software\filebox-test\<tag>`, `FILEBOX_PROGRAMS_DIR`,
+  `FILEBOX_STARTUP_DIR` and a scratch `APPDATA` / `LOCALAPPDATA` in the environment (the scripts take the same as
   `-InstallDir`, `-RegBase`, `-ProgramsDir`, `-StartupDir`). Never pass `-RestartShell` while testing.
 - Installing (`--install`, `install.rs` `install`) and taking over Explorer (`--register`, `take_over`) stay
-  separate. A key rexplorer can write is added to `known_keys()` in `install.rs` and to `$KnownKeys` in
+  separate. A key filebox can write is added to `known_keys()` in `install.rs` and to `$KnownKeys` in
   `scripts\restore-explorer.ps1` together; `install::tests::restore_script_knows_every_key` checks it.
 - Keep `cargo build --release` free of warnings and `cargo test --release` green.
 - Match the surrounding code: small diffs, comments only for a why the code cannot show.
@@ -57,10 +57,10 @@ English, Spanish and Arabic are built in. Text lives in `crates/core/src/lang/<c
    `\n` escapes and the `&` menu accelerators (two `&` in the same menu must not share a letter).
 3. Counts use two keys, `<name>.one` (exactly 1) and `<name>.many` (every other number, including 0). Translate
    both; if your language needs only one form, write the same text in both.
-4. Try it without building: put the file in `%APPDATA%\rexplorer\lang\<code>.ini`, set `language=<code>` under
+4. Try it without building: put the file in `%APPDATA%\filebox\lang\<code>.ini`, set `language=<code>` under
    `[general]` in `settings.ini`, and restart. Run it on a scratch `APPDATA` (see Rules for changes).
 5. To ship it built in, add `pub const FR: &str = include_str!("lang/fr.ini");` and an entry in `BUILTIN` in
-   `crates/core/src/i18n.rs`, then run `cargo test -p rexplorer-core --lib i18n`. The tests check that every key
+   `crates/core/src/i18n.rs`, then run `cargo test -p fm-core --lib i18n`. The tests check that every key
    in the code exists in English and that menu accelerators are unique.
 
 ## Dependencies
@@ -94,11 +94,9 @@ Before tagging:
 4. Move the Unreleased lines of `CHANGELOG.md` under the new version and date, then add the release notes
    (with their Known gaps) to it.
 5. Bump the version, tag it, and check that the release workflow's zips, the bare
-   `rexplorer-<version>-<arch>.exe` and `rexplorer-setup-<version>-<arch>.exe` files and `SHA256SUMS.txt` match.
-6. Copy `manifests/c/CodingDiego/rexplorer/<old>/` to the new version, put in the new URLs and the zips' SHA-256 from
-   `SHA256SUMS.txt`, run `winget validate`, and submit it to microsoft/winget-pkgs. Skip this for a pre-release
-   (a version with a `-`, such as 1.0.0-rc.1): the release job never marks it latest, and winget and the update
-   notice follow the latest release.
+   `filebox-<version>-<arch>.exe` and `filebox-setup-<version>-<arch>.exe` files and `SHA256SUMS.txt` match.
+6. Do not reuse the original upstream Winget identity. Creating and publishing a distinct Filebox manifest
+   requires a separately approved distribution plan; automatic updates remain disabled.
 7. Check that nothing deprecated was removed earlier than the README's Stability and deprecation section allows.
 
 By contributing you agree that your contribution is licensed under the MIT license (`LICENSE`).

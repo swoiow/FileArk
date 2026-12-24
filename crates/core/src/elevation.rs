@@ -1,5 +1,5 @@
 //! Explorer never opens a folder window elevated. An elevated caller (an installer's "Open folder", an admin
-//! console) would otherwise get an elevated rexplorer: everything opened from it runs elevated, and later
+//! console) would otherwise get an elevated filebox: everything opened from it runs elevated, and later
 //! medium-integrity launches cannot reach it (UIPI drops their WM_COPYDATA). So an elevated process starts itself
 //! again under the desktop shell's token and exits.
 use std::ffi::c_void;
@@ -109,7 +109,7 @@ pub fn relaunch_unelevated() -> Result<()> {
         };
         let mut cmd: Vec<u16> =
             GetCommandLineW().as_wide().iter().copied().chain(Some(0)).collect();
-        // This process's environment, not the shell user's profile: APPDATA and REXPLORER_* overrides carry over.
+        // This process's environment, not the shell user's profile: APPDATA and FILEBOX_* overrides carry over.
         let mut env: Vec<u16> = std::env::vars_os()
             .flat_map(|(k, v)| {
                 let mut s = k;

@@ -29,7 +29,7 @@ use windows::Win32::UI::Shell::{
 use windows::core::{GUID, HSTRING, Interface, Result};
 
 /// The AppUserModelID of the process, its windows, the jump list and the installed Start menu shortcut.
-pub const APP_ID: &str = "CodingDiego.rexplorer";
+pub const APP_ID: &str = "Filebox.FileManager";
 
 const PKEY_APP_ID: PROPERTYKEY = PROPERTYKEY {
     fmtid: GUID::from_u128(0x9F4C2855_9F79_4B39_A8D0_E1D42DE1D5F3),

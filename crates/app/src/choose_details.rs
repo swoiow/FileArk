@@ -5,8 +5,8 @@
 use std::ffi::c_void;
 use std::sync::Once;
 
-use rexplorer_core::i18n::tr;
-use rexplorer_core::settings::Theme;
+use fm_core::i18n::tr;
+use fm_core::settings::Theme;
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
     DWMWA_BORDER_COLOR,
@@ -96,7 +96,7 @@ fn register() {
             hIcon: LoadIconW(Some(hinst), PCWSTR(std::ptr::without_provenance(1)))
                 .unwrap_or_default(),
             lpfnWndProc: Some(wndproc),
-            lpszClassName: w!("RexDetails"),
+            lpszClassName: w!("FileboxDetails"),
             ..Default::default()
         };
         RegisterClassW(&wc); // ERROR_CLASS_ALREADY_EXISTS is harmless
@@ -212,7 +212,7 @@ unsafe fn create_children(hwnd: HWND, st: &mut State, rows: &[Row]) {
     ] {
         SendMessageW(st.list, msg, Some(WPARAM(0)), Some(LPARAM(c as isize)));
     }
-    let _ = rexplorer_core::access::set_name(st.list, tr("dlg.details.title"));
+    let _ = fm_core::access::set_name(st.list, tr("dlg.details.title"));
     let col = LVCOLUMNW {
         mask: LVCF_WIDTH,
         cx: 200,
@@ -480,7 +480,7 @@ pub(crate) fn run(parent: HWND, t: &Theme, rows: &[Row]) -> Option<Vec<u32>> {
         let hinst = GetModuleHandleW(None).map(Into::into).unwrap_or_default();
         let created = CreateWindowExW(
             crate::rtl::layout(),
-            w!("RexDetails"),
+            w!("FileboxDetails"),
             &HSTRING::from(tr("dlg.details.title")),
             STYLE,
             wr.left,

@@ -31,7 +31,7 @@ fn assert_bitmap(bmp: HBITMAP) {
 #[test]
 fn thumbnail_of_text_file_is_a_bitmap() {
     let _c = ComInit::sta();
-    let dir = std::env::temp_dir().join(format!("rexplorer-images-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("filebox-images-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let file = dir.join("a.txt");
     std::fs::write(&file, b"abc").unwrap();

@@ -200,7 +200,7 @@ fn is_drive_path(s: &str) -> bool {
 /// `http:`... links: one of the schemes of `cli::LINKS`, something after it, and no space or control character.
 fn link(text: &str) -> Option<String> {
     let lower = text.to_ascii_lowercase();
-    let ok = rexplorer_core::cli::LINKS.iter().any(|s| {
+    let ok = fm_core::cli::LINKS.iter().any(|s| {
         lower
             .strip_prefix(s)
             .and_then(|r| r.strip_prefix(':'))
@@ -360,7 +360,7 @@ impl World for Real {
     fn is_dir(&self, p: &Path) -> bool {
         std::fs::metadata(p).is_ok_and(|m| m.is_dir())
             || (self.is_file(p)
-                && (rexplorer_core::archive::is_rar(p)
+                && (fm_core::archive::is_rar(p)
                     || ShellFolder::parse(&p.to_string_lossy()).is_ok()))
     }
 
@@ -378,30 +378,28 @@ impl World for Real {
         let key = HSTRING::from(format!(
             r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\{name}"
         ));
-        app_path_roots(rexplorer_core::elevation::is_elevated())
-            .iter()
-            .find_map(|&root| {
-                let mut buf = vec![0u16; 1024];
-                let mut cb = (buf.len() * 2) as u32;
-                let flags = RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ;
-                unsafe {
-                    RegGetValueW(
-                        root,
-                        &key,
-                        PCWSTR::null(),
-                        flags,
-                        None,
-                        Some(buf.as_mut_ptr().cast()),
-                        Some(&mut cb),
-                    )
-                }
-                .ok()
-                .ok()?;
-                let s = String::from_utf16_lossy(
-                    &buf[..buf.iter().position(|&c| c == 0).unwrap_or(buf.len())],
-                );
-                Some(PathBuf::from(s.trim().trim_matches('"')))
-            })
+        app_path_roots(fm_core::elevation::is_elevated()).iter().find_map(|&root| {
+            let mut buf = vec![0u16; 1024];
+            let mut cb = (buf.len() * 2) as u32;
+            let flags = RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ;
+            unsafe {
+                RegGetValueW(
+                    root,
+                    &key,
+                    PCWSTR::null(),
+                    flags,
+                    None,
+                    Some(buf.as_mut_ptr().cast()),
+                    Some(&mut cb),
+                )
+            }
+            .ok()
+            .ok()?;
+            let s = String::from_utf16_lossy(
+                &buf[..buf.iter().position(|&c| c == 0).unwrap_or(buf.len())],
+            );
+            Some(PathBuf::from(s.trim().trim_matches('"')))
+        })
     }
 
     fn path_dirs(&self) -> Vec<PathBuf> {
@@ -451,8 +449,7 @@ fn start(hwnd: HWND, file: String, params: String, dir: String) {
     let owner = hwnd.0 as isize;
     std::thread::spawn(move || {
         let _com = ComInit::sta();
-        let _ =
-            rexplorer_core::fallback::shell_open(HWND(owner as *mut c_void), &file, &params, &dir);
+        let _ = fm_core::fallback::shell_open(HWND(owner as *mut c_void), &file, &params, &dir);
     });
 }
 

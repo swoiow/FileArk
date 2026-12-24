@@ -1,5 +1,5 @@
 //! Crash recovery: on an unhandled exception (typically a misbehaving in-process shell extension)
-//! the process writes a minidump and a text report to `%LOCALAPPDATA%\rexplorer\crashes` (local
+//! the process writes a minidump and a text report to `%LOCALAPPDATA%\filebox\crashes` (local
 //! only, nothing is sent) and relaunches
 //! itself with `--recover`. A panic writes its report at once; an SEH crash writes a fixed-size `.seh` record that
 //! the next start turns into the report. The crash path opens that one prepared file and nothing else: each `--recover` start
@@ -99,7 +99,7 @@ pub fn command_line(exe: &Path, args: &[String]) -> Vec<u16> {
 }
 
 /// Crash-loop rule for a `--recover` start at `now` (Unix seconds), given the stored (count, time of the last
-/// recovery): the count to store, and whether rexplorer may run (false from the second crash within `guard`).
+/// recovery): the count to store, and whether filebox may run (false from the second crash within `guard`).
 pub fn should_relaunch(prev: Option<(u32, u64)>, now: u64, guard: u64) -> ((u32, u64), bool) {
     let n = match prev {
         Some((n, t)) if now.saturating_sub(t) < guard => n + 1,
@@ -141,12 +141,12 @@ static RELAUNCHED: AtomicBool = AtomicBool::new(false);
 /// Dumps kept in the crashes folder; `install` deletes the oldest beyond this.
 const KEEP_DUMPS: usize = 10;
 
-/// `%LOCALAPPDATA%\rexplorer\crashes`, falling back to the temp dir.
+/// `%LOCALAPPDATA%\filebox\crashes`, falling back to the temp dir.
 pub fn crash_dir() -> PathBuf {
     std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
         .unwrap_or_else(std::env::temp_dir)
-        .join("rexplorer")
+        .join(crate::PRODUCT_DIR)
         .join("crashes")
 }
 
@@ -163,7 +163,7 @@ fn dumps(dir: &Path) -> Vec<PathBuf> {
         .flatten()
         .map(|e| e.path())
         .filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("dmp")))
-        .filter(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("rexplorer-")))
+        .filter(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("filebox-")))
         .collect();
     v.sort();
     v
@@ -307,7 +307,7 @@ fn convert_seh_records(dir: &Path) {
             .map(|e| e.path())
             .filter(|p| {
                 p.extension().is_some_and(|e| e.eq_ignore_ascii_case("seh"))
-                    && p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("rexplorer-"))
+                    && p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("filebox-"))
             });
     for path in records {
         // Never read a file of another size whole; a live run's record is locked, so removing it fails.
@@ -436,7 +436,7 @@ pub fn install(relaunch_args: &[String]) {
         let _ = std::fs::remove_file(old.with_extension("txt"));
     }
     let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
-    let stem = dir.join(format!("rexplorer-{now:011}-{}", std::process::id()));
+    let stem = dir.join(format!("filebox-{now:011}-{}", std::process::id()));
     let _ = DUMP.set(HSTRING::from(stem.with_extension("dmp").as_os_str()));
     let seh = HSTRING::from(stem.with_extension("seh").as_os_str());
     // SAFETY: plain file open; the handle stays open for the life of the process.
@@ -529,13 +529,9 @@ pub fn relaunch() -> bool {
     true
 }
 
-/// `%APPDATA%\rexplorer\last-folder.txt`, falling back to the temp dir.
+/// `%APPDATA%\filebox\last-folder.txt`, falling back to the temp dir.
 pub fn state_path() -> PathBuf {
-    std::env::var_os("APPDATA")
-        .map(PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir)
-        .join("rexplorer")
-        .join("last-folder.txt")
+    crate::settings::dir().join("last-folder.txt")
 }
 
 fn save_state_to(path: &Path, text: &str) {
@@ -559,10 +555,10 @@ pub fn read_state() -> Option<String> {
     read_state_from(&state_path())
 }
 
-/// Appends `line` to `rexplorer.log` beside the state file, for what a later run must explain (a drag that dropped
+/// Appends `line` to `filebox.log` beside the state file, for what a later run must explain (a drag that dropped
 /// nothing); errors are ignored.
 pub fn log(line: &str) {
-    log_to(&state_path().with_file_name("rexplorer.log"), line);
+    log_to(&state_path().with_file_name("filebox.log"), line);
 }
 
 /// Past this size the log starts again, so it never grows without bound.

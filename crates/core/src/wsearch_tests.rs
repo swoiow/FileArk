@@ -169,7 +169,7 @@ fn wsearch_keeps_matches_strictly_below_root() {
         "the filters too"
     );
     // A group SQL could not say is checked on the row, by name here.
-    let dir = std::env::temp_dir().join(format!("rexplorer-wsearch-rows-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("filebox-wsearch-rows-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let root = dir.display().to_string();
     let (hit, miss) = (dir.join("report.txt"), dir.join("other.txt"));
@@ -284,7 +284,7 @@ fn wsearch_query_finds_nothing_outside_root() {
     // Needs COM and the WSearch service; with the service off, open() fails and the caller walks instead.
     let _c = crate::com::ComInit::mta();
     let Ok(index) = Index::open() else { return };
-    let root = std::env::temp_dir().join(format!("rexplorer-wsearch-{}", std::process::id()));
+    let root = std::env::temp_dir().join(format!("filebox-wsearch-{}", std::process::id()));
     let mut found = Vec::new();
     for pass in [Pass::Names, Pass::Contents] {
         let _ = index.query(
@@ -298,14 +298,14 @@ fn wsearch_query_finds_nothing_outside_root() {
     assert!(found.is_empty(), "{found:?}");
 }
 
-/// Run by hand against the real index: `REXPLORER_LIVE_ROOT=<folder> cargo test --release -p rexplorer-core --lib
+/// Run by hand against the real index: `FILEBOX_LIVE_ROOT=<folder> cargo test --release -p fm-core --lib
 /// wsearch_live -- --ignored --nocapture`. Prints counts and error codes only, never paths.
 #[test]
 #[ignore = "reads the machine's real index"]
 fn wsearch_live_contents_and_negations() {
     let _c = crate::com::ComInit::mta();
     let index = Index::open().unwrap();
-    let root = std::env::var("REXPLORER_LIVE_ROOT").unwrap();
+    let root = std::env::var("FILEBOX_LIVE_ROOT").unwrap();
     for (text, pass) in [
         ("the", Pass::Names),
         ("the", Pass::Contents),

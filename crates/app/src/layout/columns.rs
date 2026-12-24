@@ -12,6 +12,8 @@ pub(crate) enum ColumnId {
     Numeric,
     /// A SHA-256 digest: 64 hex digits, one fixed display width.
     Sha256,
+    /// Semantic Color label: compact, fixed automatic width.
+    Color,
 }
 
 impl ColumnId {
@@ -51,12 +53,16 @@ pub(crate) fn column_spec(
     body: i32,
     lead: i32,
 ) -> ColumnSpec {
-    if id == ColumnId::Sha256 {
-        // Fixed-width contract: `body` is the measured 64-hex-digit width
-        // (never a pending placeholder), so the column neither grows when a
-        // digest arrives nor shrinks to the placeholder. A manual width or
-        // Fit One still overrides through `fixed_column`.
-        let fixed = header.max(body).max(1);
+    if matches!(id, ColumnId::Sha256 | ColumnId::Color) {
+        // SHA uses a measured digest, Color uses its dot/header/readable
+        // fallback text. Neither grows when data arrives nor takes leftover
+        // viewport space. Manual width still overrides through fixed_column.
+        let floor = if id == ColumnId::Color {
+            super::HEADER_FILTER_MIN_DIP
+        } else {
+            1
+        };
+        let fixed = header.max(body).max(floor);
         return ColumnSpec {
             id,
             min: fixed,
@@ -75,7 +81,7 @@ pub(crate) fn column_spec(
         ColumnId::Size => (5., 10., 1, 3),
         ColumnId::Numeric => (5., 14., 1, 3),
         ColumnId::Other => (5., 24., 1, 1),
-        ColumnId::Sha256 => unreachable!("fixed-width contract above"),
+        ColumnId::Sha256 | ColumnId::Color => unreachable!("fixed-width contract above"),
     };
     let chrome = if id == ColumnId::Name { lead.max(0) } else { 0 };
     let nominal_min = (min_em * f).ceil() as i32 + chrome;

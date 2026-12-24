@@ -176,7 +176,7 @@ fn send_to_waits_for_a_new_zip_only() {
 
 #[test]
 fn sent_zip_reads_the_disk_and_expires() {
-    let dir = std::env::temp_dir().join(format!("rexplorer-sent-zip-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("filebox-sent-zip-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let armed = std::time::SystemTime::now();
     let zip = dir.join("a.zip");

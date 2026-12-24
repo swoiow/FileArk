@@ -213,13 +213,13 @@ fn keyboard_moves_and_navigates() {
         let wc = WNDCLASSW {
             lpfnWndProc: Some(rec_parent),
             hInstance: hinst,
-            lpszClassName: w!("RexCrumbsKeyParent"),
+            lpszClassName: w!("FileboxCrumbsKeyParent"),
             ..Default::default()
         };
         RegisterClassW(&wc);
         let parent = CreateWindowExW(
             WINDOW_EX_STYLE(0),
-            w!("RexCrumbsKeyParent"),
+            w!("FileboxCrumbsKeyParent"),
             windows::core::PCWSTR::null(),
             WS_OVERLAPPEDWINDOW,
             0,
@@ -343,7 +343,7 @@ fn keyboard_moves_and_navigates() {
 
 #[test]
 fn accessible_crumbs() {
-    use rexplorer_core::com::ComInit;
+    use fm_core::com::ComInit;
 
     use crate::acc_test::*;
     let _com = ComInit::sta();
@@ -352,13 +352,13 @@ fn accessible_crumbs() {
         let wc = WNDCLASSW {
             lpfnWndProc: Some(rec_parent),
             hInstance: hinst,
-            lpszClassName: w!("RexCrumbsAccParent"),
+            lpszClassName: w!("FileboxCrumbsAccParent"),
             ..Default::default()
         };
         RegisterClassW(&wc);
         let parent = CreateWindowExW(
             WINDOW_EX_STYLE(0),
-            w!("RexCrumbsAccParent"),
+            w!("FileboxCrumbsAccParent"),
             windows::core::PCWSTR::null(),
             WS_OVERLAPPEDWINDOW,
             0,

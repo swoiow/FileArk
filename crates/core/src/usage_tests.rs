@@ -260,7 +260,7 @@ fn arrows_reach_every_rectangle_of_a_real_map() {
 
 #[test]
 fn the_walk_counts_files_skips_links_and_numbers_like_the_tree() {
-    let dir = std::env::temp_dir().join(format!("rexplorer-usage-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("filebox-usage-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("sub").join("deeper")).expect("dirs");
     std::fs::write(dir.join("a.bin"), vec![0u8; 3000]).expect("a");
@@ -312,7 +312,7 @@ fn the_walk_counts_files_skips_links_and_numbers_like_the_tree() {
 fn an_unreadable_folder_is_counted_as_skipped() {
     let cancel = AtomicBool::new(false);
     let missing =
-        std::env::temp_dir().join(format!("rexplorer-usage-missing-{}", std::process::id()));
+        std::env::temp_dir().join(format!("filebox-usage-missing-{}", std::process::id()));
     assert_eq!(
         scan(&missing, &|| cancel.load(Ordering::Relaxed), &mut |_, _| {
             true
@@ -363,7 +363,7 @@ fn budget_admission_is_atomic_and_releases_frontier() {
 
 #[test]
 fn the_walk_has_a_hard_batch_boundary_inside_one_directory() {
-    let dir = std::env::temp_dir().join(format!("rexplorer-usage-batch-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("filebox-usage-batch-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     for i in 0..BATCH_NODES + 1 {

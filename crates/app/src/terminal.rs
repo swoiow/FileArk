@@ -11,7 +11,7 @@ use std::os::windows::process::CommandExt;
 use std::path::{Component, Path, PathBuf, Prefix};
 use std::process::Command;
 
-use rexplorer_core::settings::TerminalKind;
+use fm_core::settings::TerminalKind;
 use windows::Win32::Foundation::{
     ERROR_DIRECTORY,
     ERROR_FILE_NOT_FOUND,
@@ -95,7 +95,7 @@ struct Locations {
 
 impl Locations {
     fn read(elevated: bool) -> Self {
-        let known = rexplorer_core::install::known_folder;
+        let known = fm_core::install::known_folder;
         let local = (!elevated).then(|| known(&FOLDERID_LocalAppData).ok()).flatten();
         // Elevated callers do not execute a user-controlled PATH or Store alias.
         let path = if elevated {
@@ -279,7 +279,7 @@ fn wt_params(dir: &str) -> Option<String> {
     }
     Some(format!(
         "-d {}",
-        rexplorer_core::crash::quote_arg(&dir.replace(';', "\\;"))
+        fm_core::crash::quote_arg(&dir.replace(';', "\\;"))
     ))
 }
 
@@ -356,7 +356,7 @@ pub(crate) fn open(dir: &Path, preference: TerminalKind) -> io::Result<()> {
         return Err(io::Error::from_raw_os_error(ERROR_DIRECTORY.0 as i32));
     }
     let cwd = dir.canonicalize()?;
-    let elevated = rexplorer_core::elevation::is_elevated();
+    let elevated = fm_core::elevation::is_elevated();
     let locations = Locations::read(elevated);
     let mut failure = io::Error::from_raw_os_error(ERROR_FILE_NOT_FOUND.0 as i32);
     for kind in choices(preference) {

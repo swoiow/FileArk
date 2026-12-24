@@ -1,13 +1,13 @@
-//! Columns rexplorer works out itself, shown in Details beside the shell's (see docs\ARCHITECTURE.md, "Own columns").
+//! Columns filebox works out itself, shown in Details beside the shell's (see docs\ARCHITECTURE.md, "Own columns").
 //! An own column is an `Own` with a key in `BASE..=LAST`: a shell column index no folder uses, so folders.txt keeps it
 //! like any column (`session::FolderView::cols`) and an older build, which asks the folder for that index and gets
 //! nothing, leaves it out of the header and keeps the folder's line. Own columns are chosen like the shell's (header
-//! menu, More...), never sorted, grouped or filtered by, and offered only in file system folders.
+//! menu, More...), sortable/filterable only for Color, never grouped, and offered only in file system folders.
 //!
 //! The list never waits for a value: `text` reads what is known and asks a worker for the rest, only for rows on screen
 //! or a screen away (never the whole folder), and the row is redrawn when the value arrives (`on_value`).
 //!
-//! SHA-256 (`Own::Sha256`): the file's digest as 64 hex digits, worked out by `rexplorer_core::hash` on one worker
+//! SHA-256 (`Own::Sha256`): the file's digest as 64 hex digits, worked out by `fm_core::hash` on one worker
 //! thread, newest request first. A value is kept per path with the row's PIDL bytes (the shell stores a file's size
 //! and time in them) and the size and last write the worker read: a row with the same PIDL shows it at once; another
 //! (a reload after a change) stays pending while the worker reads size/time/identity again, and keeps it when they match,
@@ -22,10 +22,10 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 
-use rexplorer_core::folder::Column;
-use rexplorer_core::hash;
-use rexplorer_core::i18n::{tr, trf};
-use rexplorer_core::item::ShellItem;
+use fm_core::folder::Column;
+use fm_core::hash;
+use fm_core::i18n::{tr, trf};
+use fm_core::item::ShellItem;
 use windows::Win32::System::DataExchange::GetClipboardSequenceNumber;
 use windows::Win32::UI::Shell::Common::SHCOLSTATE_TYPE_STR;
 
@@ -43,7 +43,7 @@ const LAST: u32 = 0xFFFE;
 pub(crate) const WM_OWN_VALUE: u32 = WM_APP + 28;
 pub(crate) static DONE: Mailbox<Done> = Mailbox::new();
 
-/// Files read for the SHA-256 column since the start (the smoke checks read it as the `rexplorer.hashed` property).
+/// Files read for the SHA-256 column since the start (the smoke checks read it as the `filebox.hashed` property).
 pub(crate) static HASHED: AtomicUsize = AtomicUsize::new(0);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -53,12 +53,14 @@ pub(crate) enum Own {
     Note = 2,
     /// A folder compare's mark (compare_view.rs): added to both panes while a compare is shown, never offered.
     Compare = 3,
+    /// Filebox-owned semantic color, always an in-memory label.
+    Color = 4,
 }
 
 impl Own {
-    const ALL: [Own; 4] = [Own::Sha256, Own::Tags, Own::Note, Own::Compare];
+    const ALL: [Own; 5] = [Own::Sha256, Own::Tags, Own::Note, Own::Compare, Own::Color];
     /// The columns a person can choose (header menu, More...).
-    const OFFERED: [Own; 3] = [Own::Sha256, Own::Tags, Own::Note];
+    const OFFERED: [Own; 4] = [Own::Sha256, Own::Tags, Own::Note, Own::Color];
 
     pub(crate) fn index(self) -> u32 {
         BASE + self as u32
@@ -74,6 +76,7 @@ impl Own {
             Own::Tags => (tr("col.tags"), 24),
             Own::Note => (tr("col.note"), 32),
             Own::Compare => (tr("col.compare"), 14),
+            Own::Color => (tr("col.color"), 8),
         };
         Column {
             index: self.index(),
@@ -85,9 +88,14 @@ impl Own {
     }
 }
 
-/// Whether shell column `index` is an own column's key (a newer build's too): never sorted, grouped or filtered by.
+/// Whether shell column `index` is an own column's key (a newer build's too).
 pub(crate) fn is_own(index: u32) -> bool {
     (BASE..=LAST).contains(&index)
+}
+
+/// Only the in-memory Color label may participate in sorting and filtering.
+pub(crate) fn sortable(index: u32) -> bool {
+    !is_own(index) || index == Own::Color.index()
 }
 
 /// The own columns a listing of `folder` (its parsing name) offers: file system folders only. Any thread.
@@ -127,6 +135,12 @@ pub(crate) unsafe fn text(
         }
         Own::Tags | Own::Note => (*app).tags.cell(own, &item.parsing_name()),
         Own::Compare => crate::compare_view::text(app, p, item),
+        // Expose the localized label to keyboard/accessibility/native fallback.
+        Own::Color => {
+            crate::tags::row_color(app, p, i).ok().flatten().map_or_else(String::new, |c| {
+                crate::tags::color_name(Some(c)).to_string()
+            })
+        }
     }
 }
 
@@ -446,7 +460,7 @@ unsafe fn copied(hwnd: HWND, result: CopyResult) {
         return;
     }
     let text = batch_text(&result.digests, result.total);
-    match rexplorer_core::dragdrop::set_clipboard_text_if_unchanged(hwnd, &text, result.sequence) {
+    match fm_core::dragdrop::set_clipboard_text_if_unchanged(hwnd, &text, result.sequence) {
         Ok(true) if skipped != 0 => message(
             hwnd,
             &trf(
@@ -782,7 +796,7 @@ fn stamp(path: &str) -> Option<Stamp> {
     Some(Stamp {
         bytes: m.len(),
         modified: m.last_write_time(),
-        identity: rexplorer_core::dups::file_id(path),
+        identity: fm_core::dups::file_id(path),
     })
 }
 

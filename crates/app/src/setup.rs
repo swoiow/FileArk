@@ -1,13 +1,13 @@
-//! The setup window (`--setup`, or the exe under its release name `rexplorer-setup-*.exe` started without arguments):
+//! The setup window (`--setup`, or the exe under its release name `filebox-setup-*.exe` started without arguments):
 //! a check box per install option, then Install runs the same flows as `--install`, `--import-explorer` and
 //! `--register` / `--unregister`. Over an installed copy the boxes show what is set now, so it also changes the options.
 //! Nothing is written before Install. Made like sync_dialog.rs, but a window of its own, with no main window behind it.
 
 use std::ffi::c_void;
 
-use rexplorer_core::i18n::{tr, trf};
-use rexplorer_core::settings::{self, Settings, Theme};
-use rexplorer_core::{install, register};
+use fm_core::i18n::{tr, trf};
+use fm_core::settings::{self, Settings, Theme};
+use fm_core::{install, register};
 use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
     DWMWA_BORDER_COLOR,
@@ -118,7 +118,7 @@ fn error_box(owner: HWND, text: &str) {
         MessageBoxW(
             Some(owner),
             PCWSTR(t.as_ptr()),
-            rexplorer_core::PRODUCT_NAME_W,
+            fm_core::PRODUCT_NAME_W,
             crate::rtl::message_box() | MB_OK | MB_ICONERROR,
         )
     };
@@ -162,7 +162,7 @@ unsafe fn apply(hwnd: HWND, on: [bool; 4]) -> bool {
     }
     let dir = install::default_dir();
     if !on[LAUNCH]
-        || std::process::Command::new(dir.join("rexplorer.exe"))
+        || std::process::Command::new(dir.join(fm_core::PRODUCT_EXE))
             .current_dir(&dir)
             .spawn()
             .is_err()
@@ -174,7 +174,7 @@ unsafe fn apply(hwnd: HWND, on: [bool; 4]) -> bool {
         MessageBoxW(
             Some(hwnd),
             PCWSTR(t.as_ptr()),
-            rexplorer_core::PRODUCT_NAME_W,
+            fm_core::PRODUCT_NAME_W,
             crate::rtl::message_box() | MB_OK | MB_ICONINFORMATION,
         );
     }
@@ -449,12 +449,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
 /// Shows the window until Install worked or it is closed. The process exits right after, so nothing is freed here.
 pub(crate) unsafe fn run() -> InstallOutcome {
     crate::theme::enable_per_monitor_v2();
-    let _com = rexplorer_core::com::ComInit::ole();
+    let _com = fm_core::com::ComInit::ole();
     let saved = Settings::load();
     let profile = saved.active_profile();
     let base = saved.theme(settings::resolve_theme_name(
         &profile.theme,
-        rexplorer_core::import_explorer::apps_use_dark(),
+        fm_core::import_explorer::apps_use_dark(),
     ));
     let t = theme::effective_theme(base, theme::high_contrast_on(), theme::sys_color);
     let installed = install::is_installed(&install::default_dir());
@@ -466,7 +466,7 @@ pub(crate) unsafe fn run() -> InstallOutcome {
         hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
         hIcon: LoadIconW(Some(hinst), PCWSTR(std::ptr::without_provenance(1))).unwrap_or_default(),
         lpfnWndProc: Some(wndproc),
-        lpszClassName: w!("RexSetup"),
+        lpszClassName: w!("FileboxSetup"),
         ..Default::default()
     };
     RegisterClassW(&wc);
@@ -504,7 +504,7 @@ pub(crate) unsafe fn run() -> InstallOutcome {
     );
     let created = CreateWindowExW(
         crate::rtl::layout(),
-        w!("RexSetup"),
+        w!("FileboxSetup"),
         &HSTRING::from(tr("dlg.setup.caption")),
         STYLE,
         wr.left,

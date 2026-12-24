@@ -71,7 +71,7 @@ fn plan_keeps_each_file_with_its_real_copy_and_never_a_skipped_one() {
 
 #[test]
 fn run_names_what_differs_what_could_not_be_read_and_what_was_not_copied() {
-    let dir = std::env::temp_dir().join(format!("rexplorer-verify-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("filebox-verify-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let f = |n: &str| dir.join(n).to_string_lossy().into_owned();
     for (n, t) in [("a", "same"), ("a2", "same"), ("b", "one"), ("b2", "two")] {

@@ -5,7 +5,7 @@ members = ["crates/core", "crates/app"]
 # Centralized package metadata: member crates inherit, never repeat. One version for the
 # whole workspace, bumped here only.
 [workspace.package]
-version = "1.6.8"
+version = "1.7.0"
 edition = "2024"
 # 1.100: workspace toolchain floor (see rust-toolchain.toml).
 rust-version = "1.100"
@@ -14,7 +14,7 @@ repository = "https://github.com/swoiow/Filebox"
 
 # Centralized dependencies: versions live here only; member crates pick features.
 [workspace.dependencies]
-rexplorer-core = { path = "crates/core" }
+fm-core = { path = "crates/core" }
 # The windows family shares one version since 0.100; upgrade windows, windows-core and
 # windows-collections together.
 windows = "0.101"

@@ -2,7 +2,7 @@ use super::*;
 use crate::com::ComInit;
 
 fn temp_root(tag: &str) -> std::path::PathBuf {
-    std::env::temp_dir().join(format!("rexplorer-search-{tag}-{}", std::process::id()))
+    std::env::temp_dir().join(format!("filebox-search-{tag}-{}", std::process::id()))
 }
 
 #[test]

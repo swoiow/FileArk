@@ -69,7 +69,7 @@ fn fixture_named(dir: &Path, name: &str) -> PathBuf {
 }
 
 fn tmp(tag: &str) -> PathBuf {
-    std::env::temp_dir().join(format!("rexplorer-archive-{}-{tag}", std::process::id()))
+    std::env::temp_dir().join(format!("filebox-archive-{}-{tag}", std::process::id()))
 }
 
 /// A RAR5 member: a stored file, or a link entry (redirection record: 1 Unix symlink, 2 Windows symlink,
@@ -248,7 +248,7 @@ fn encrypted_members_ask_for_the_password_and_take_only_the_right_one() {
     set_password(&rar, pw("not it"));
     let wrong = extract(&rar, "secret.txt", &dir.join("c"));
     let after_wrong = extract(&rar, "secret.txt", &dir.join("d"));
-    set_password(&rar, pw("rexplorer-pw"));
+    set_password(&rar, pw("filebox-pw"));
     let right = extract(&rar, "secret.txt", &dir.join("e")).map(|p| std::fs::read(p).unwrap());
     let all = extract_all(&rar, &dir.join("all"), &|| false);
     let all_secret = std::fs::read(dir.join("all").join("secret.txt"));

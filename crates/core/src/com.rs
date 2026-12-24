@@ -19,7 +19,7 @@ use windows::core::PWSTR;
 /// or shared with another thread.
 ///
 /// ```compile_fail
-/// let guard = rexplorer_core::com::ComInit::sta();
+/// let guard = fm_core::com::ComInit::sta();
 /// std::thread::spawn(move || drop(guard));
 /// ```
 pub struct ComInit {

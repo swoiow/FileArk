@@ -71,7 +71,7 @@ fn replace_on_a_server_that_refuses_rename_keeps_the_original() {
     let c: Conn = Arc::new(Mutex::new(
         Session::start(t, std::time::Duration::from_secs(5), &|| false).unwrap(),
     ));
-    let local = std::env::temp_dir().join(format!("rexplorer-replace-{}.txt", std::process::id()));
+    let local = std::env::temp_dir().join(format!("filebox-replace-{}.txt", std::process::id()));
     std::fs::write(&local, b"new").unwrap();
     let r = put(&c, &local, "/d", "report.txt", true, None, 0, &mut 0);
     let _ = std::fs::remove_file(&local);
@@ -86,7 +86,7 @@ fn replace_on_a_server_that_refuses_rename_keeps_the_original() {
 /// U11-06: before, a file whose size differed from the listing's was fetched again on every preview.
 #[test]
 fn a_preview_is_fetched_once() {
-    let dir = std::env::temp_dir().join(format!("rexplorer-preview-once-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("filebox-preview-once-{}", std::process::id()));
     assert!(first_fetch(&dir));
     assert!(
         !first_fetch(&dir),
@@ -146,7 +146,7 @@ fn fetched_files_go_to_a_folder_made_for_this_run() {
     assert!(a.is_dir());
     let name = a.file_name().unwrap().to_string_lossy().into_owned();
     assert_eq!(
-        rexplorer_core::install::run_pid(&name),
+        fm_core::install::run_pid(&name),
         Some(std::process::id()),
         "{name}"
     );
@@ -184,17 +184,17 @@ fn a_busy_clipboard_is_read_again() {
         }
     };
     assert_eq!(
-        rexplorer_core::dragdrop::read_again(busy_twice, || true),
+        fm_core::dragdrop::read_again(busy_twice, || true),
         Some(vec![r"C:\a.txt".to_string()])
     );
     assert_eq!(tries.get(), 3);
     assert_eq!(
-        rexplorer_core::dragdrop::read_again(Vec::new, || true),
+        fm_core::dragdrop::read_again(Vec::new, || true),
         None,
         "never readable: said, not dropped"
     );
     assert_eq!(
-        rexplorer_core::dragdrop::read_again(Vec::new, || false),
+        fm_core::dragdrop::read_again(Vec::new, || false),
         Some(Vec::new()),
         "nothing offered: nothing to do"
     );

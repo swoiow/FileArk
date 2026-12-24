@@ -1,5 +1,5 @@
-//! Windows Explorer, by full path: once rexplorer is installed, `explorer.exe` by bare name (ShellExecute consults
-//! App Paths) launches rexplorer itself.
+//! Windows Explorer, by full path: once filebox is installed, `explorer.exe` by bare name (ShellExecute consults
+//! App Paths) launches filebox itself.
 use std::path::PathBuf;
 
 use windows::Win32::Foundation::{CloseHandle, E_FAIL, HWND};

@@ -39,7 +39,7 @@ fn user_mutex_name() -> windows::core::Result<HSTRING> {
         let user = sid.to_string();
         let _ = LocalFree(Some(HLOCAL(sid.0.cast())));
         Ok(HSTRING::from(format!(
-            "Global\\rexplorer-config-writer-{}",
+            "Global\\filebox-config-writer-{}",
             user?
         )))
     }

@@ -3,7 +3,7 @@ use super::*;
 #[test]
 #[ignore = "opens a window: run through scripts\\headless.ps1"]
 fn send_to_zip_is_selected_and_renamed() {
-    let dir = std::env::temp_dir().join(format!("rexplorer-desk-zip-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("filebox-desk-zip-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("a.txt"), "x").unwrap();
     let armed = std::time::SystemTime::now();

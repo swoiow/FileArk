@@ -1,6 +1,6 @@
 //! The window: tabs, a header bar (buttons, breadcrumb path bar, search field), the places sidebar beside a virtual
 //! ListView card, and a status bar.
-//! All shell logic lives in rexplorer-core; this crate is plumbing and drawing.
+//! All shell logic lives in fm-core; this crate is plumbing and drawing.
 #![cfg_attr(not(test), windows_subsystem = "windows")]
 #![allow(unsafe_op_in_unsafe_fn)]
 // A shell, COM or window failure must degrade, not panic (#28); tests may still unwrap.
@@ -76,14 +76,14 @@ use std::mem::size_of;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+use fm_core::com::{ComInit, Pidl};
+use fm_core::fallback::open_in_explorer;
+use fm_core::fuzzy::{Candidate, Recent};
+use fm_core::menu::{ContextMenu, Picked};
+use fm_core::notify::ChangeWatch;
+use fm_core::settings::{self, Profile, Settings, Theme};
+use fm_core::{Column, ShellFolder, ShellItem, cli, crash, register};
 use nav::{Tab, cur, go};
-use rexplorer_core::com::{ComInit, Pidl};
-use rexplorer_core::fallback::open_in_explorer;
-use rexplorer_core::fuzzy::{Candidate, Recent};
-use rexplorer_core::menu::{ContextMenu, Picked};
-use rexplorer_core::notify::ChangeWatch;
-use rexplorer_core::settings::{self, Profile, Settings, Theme};
-use rexplorer_core::{Column, ShellFolder, ShellItem, cli, crash, register};
 use source::Source;
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{DeleteObject, HDC, HFONT, InvalidateRect};
@@ -116,7 +116,7 @@ const WM_UPDATE_FOUND: u32 = WM_APP + 11;
 static UPDATE_FOUND: mailbox::Mailbox<(String, bool)> = mailbox::Mailbox::new();
 /// "Update now" ended: its result waits in UPDATE_DONE.
 const WM_UPDATE_DONE: u32 = WM_APP + 20;
-static UPDATE_DONE: mailbox::Mailbox<std::result::Result<(), rexplorer_core::update::Failure>> =
+static UPDATE_DONE: mailbox::Mailbox<std::result::Result<(), fm_core::update::Failure>> =
     mailbox::Mailbox::new();
 /// What the update notice says and what a click on it does.
 #[derive(Clone, Copy, PartialEq)]
@@ -247,7 +247,7 @@ const CMD_VIEW_SMALL: u16 = 62;
 const CMD_VIEW_LIST: u16 = 65;
 const CMD_VIEW_TILES: u16 = 66;
 const CMD_VIEW_CONTENT: u16 = 67;
-/// Ctrl+Z / Ctrl+Y: undo and redo rexplorer's own file operations.
+/// Ctrl+Z / Ctrl+Y: undo and redo filebox's own file operations.
 const CMD_UNDO: u16 = 63;
 const CMD_REDO: u16 = 64;
 /// Alt+Shift+P: the details pane in the preview pane's place.
@@ -445,7 +445,7 @@ pub(crate) struct App {
     column_browser: column_browser::State,
     views: views::Views,
     /// The embedded Explorer view of the active tab, when it is in browser mode.
-    browser: Option<rexplorer_core::browser::EmbeddedBrowser>,
+    browser: Option<fm_core::browser::EmbeddedBrowser>,
     /// Where the embedded view is (or was last told to go).
     browser_at: Option<Pidl>,
     /// Volume indexes for elevated searches, built once per drive.
@@ -467,7 +467,7 @@ pub(crate) struct App {
     /// The clipboard's cut files (lowercased parsing names): their rows draw faded until the clipboard changes.
     cut: std::collections::HashSet<String>,
     /// Undo and redo of the file operations made here (Ctrl+Z / Ctrl+Y).
-    undo: rexplorer_core::undo::Log,
+    undo: fm_core::undo::Log,
     /// Total and free bytes of This PC's drives, read by workers.
     space: places::Spaces,
 }
@@ -482,17 +482,46 @@ fn command_args() -> impl Iterator<Item = String> {
 
 fn main() -> Result<()> {
     // Before any window, so the taskbar groups them and finds the jump list (no install needed).
-    let _ = rexplorer_core::jumplist::set_process_app_id();
+    let _ = fm_core::jumplist::set_process_app_id();
     theme::keep_menus_painted();
     // Before the usage and argument-error boxes, so they speak the user's language too. Reads settings.ini only (a
     // missing or unreadable file means `system`); nothing may call `tr` before this line: the first call freezes English.
-    rexplorer_core::i18n::init(
+    let migration = if settings::legacy_profile_pending() {
+        // The legacy process has its own writer identity. Do not import while
+        // its window is live, or traverse another user's data elevated.
+        if fm_core::elevation::is_elevated()
+            || unsafe {
+                [w!("RexplorerMain"), w!("RexDesktop"), w!("RexDesktopIcons")]
+                    .into_iter()
+                    .any(|class| FindWindowW(class, None).is_ok())
+            }
+        {
+            Err(settings::SettingsError::invalid_data(
+                &settings::dir(),
+                "close the old file manager and run Filebox once without elevation",
+            ))
+        } else {
+            settings::migrate_legacy_profile()
+        }
+    } else {
+        Ok(false)
+    };
+    fm_core::i18n::init(
         &settings::dir(),
         &Settings::load().language,
         &system_language(),
     );
+    if let Err(error) = migration {
+        info_box(
+            &fm_core::i18n::trf("err.profile_migration", &[("error", &error)]),
+            MB_ICONERROR,
+        );
+        return Err(windows::core::Error::from(
+            windows::Win32::Foundation::E_FAIL,
+        ));
+    }
     // ssh.exe started this exe to ask for a password or about a host key (only its child's environment says so).
-    if std::env::var_os(rexplorer_core::sftp::ASKPASS_ENV).is_some_and(|v| v == "1") {
+    if std::env::var_os(fm_core::sftp::ASKPASS_ENV).is_some_and(|v| v == "1") {
         std::process::exit(sftp_view::askpass());
     }
     let args = match cli::parse(command_args()) {
@@ -541,8 +570,8 @@ fn main() -> Result<()> {
     // A folder window never runs elevated unless asked (see core::elevation); the registry flows above are HKCU-only.
     // The desktop icons view never stays elevated: its icons are files any program can replace.
     if (!args.elevated || args.desktop_icons)
-        && rexplorer_core::elevation::is_elevated()
-        && (rexplorer_core::elevation::relaunch_unelevated().is_ok() || args.desktop_icons)
+        && fm_core::elevation::is_elevated()
+        && (fm_core::elevation::relaunch_unelevated().is_ok() || args.desktop_icons)
     {
         return Ok(());
     }
@@ -557,7 +586,7 @@ fn main() -> Result<()> {
     // A lone link or an `/idlist` line (cli::forward_of judges the raw line), after the step above so a link opens unelevated.
     let args = if args.forward {
         let _com = ComInit::sta();
-        if rexplorer_core::fallback::forward_command_line() {
+        if fm_core::fallback::forward_command_line() {
             return Ok(());
         }
         // Nothing may be started from this line: each argument is a place to try, which the navigation refuses.
@@ -571,7 +600,7 @@ fn main() -> Result<()> {
     // The processes below without crash recovery still leave a trace of a panic; crash::install replaces this hook.
     std::panic::set_hook(Box::new(|info| {
         crash::log(&format!("panic: {info}"));
-        for line in rexplorer_core::diag::tail(32) {
+        for line in fm_core::diag::tail(32) {
             crash::log(&format!("diag {line}"));
         }
         std::process::abort();
@@ -591,7 +620,7 @@ fn main() -> Result<()> {
         let _com = ComInit::sta();
         let _ = match s.tabs.get(s.active).filter(|f| ShellFolder::parse(f).is_ok()) {
             Some(f) => open_in_explorer(f),
-            None => rexplorer_core::fallback::run_explorer(""),
+            None => fm_core::fallback::run_explorer(""),
         };
         return Ok(());
     }
@@ -618,10 +647,10 @@ fn main() -> Result<()> {
         crash::reset_recoveries();
     }
     // The packaged context-menu commands are looked up now so the first menu has them.
-    rexplorer_core::packaged::warm();
+    fm_core::packaged::warm();
     std::thread::spawn(|| {
         ui::background_priority();
-        rexplorer_core::install::cleanup_old();
+        fm_core::install::cleanup_old();
     });
     // A crash in a separate window would otherwise reopen the first window's session.
     if !args.new_window {
@@ -629,7 +658,7 @@ fn main() -> Result<()> {
     }
     // Undocumented, for the smoke test: an access violation after this many ms exercises the recovery path. A
     // recovery launch inherits the variable and ignores it.
-    if let Some(ms) = std::env::var("REXPLORER_CRASH_AFTER_MS")
+    if let Some(ms) = std::env::var("FILEBOX_CRASH_AFTER_MS")
         .ok()
         .and_then(|v| v.parse::<u64>().ok())
         .filter(|_| !args.recover)
@@ -646,7 +675,7 @@ fn main() -> Result<()> {
         crate::theme::enable_per_monitor_v2();
         let _com = ComInit::ole();
         // Before the first window: a copy the shell runs on a thread of its own for us holds the process (`linger`).
-        let process_ref = rexplorer_core::process_ref::hold();
+        let process_ref = fm_core::process_ref::hold();
         let icc = INITCOMMONCONTROLSEX {
             dwSize: size_of::<INITCOMMONCONTROLSEX>() as u32,
             dwICC: ICC_LISTVIEW_CLASSES,
@@ -677,7 +706,7 @@ fn main() -> Result<()> {
         let base = settings
             .theme(settings::resolve_theme_name(
                 &profile.theme,
-                rexplorer_core::import_explorer::apps_use_dark(),
+                fm_core::import_explorer::apps_use_dark(),
             ))
             .clone();
         // The starter PNGs never take contrast colors.
@@ -688,7 +717,7 @@ fn main() -> Result<()> {
         let native_view = views::View::parse(&profile.view);
 
         let hinst: HINSTANCE = GetModuleHandleW(None)?.into();
-        let class = w!("RexplorerMain");
+        let class = w!("FileboxMain");
         let wc = WNDCLASSW {
             style: CS_HREDRAW | CS_VREDRAW | CS_DBLCLKS,
             lpfnWndProc: Some(wndproc),
@@ -755,7 +784,7 @@ fn main() -> Result<()> {
             pulse: false,
             secondary: args.new_window,
             // Never `--elevated`, nor a test run's scratch registry (the smoke script's, cargo test's): neither may come back.
-            restartable: !args.elevated && std::env::var_os("REXPLORER_REG_BASE").is_none(),
+            restartable: !args.elevated && std::env::var_os("FILEBOX_REG_BASE").is_none(),
             cut: Default::default(),
             undo: Default::default(),
             space: Default::default(),
@@ -763,7 +792,7 @@ fn main() -> Result<()> {
         let hwnd = CreateWindowExW(
             rtl::layout(),
             class,
-            rexplorer_core::PRODUCT_NAME_W,
+            fm_core::PRODUCT_NAME_W,
             WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
             CW_USEDEFAULT,
             CW_USEDEFAULT,
@@ -774,7 +803,7 @@ fn main() -> Result<()> {
             Some(hinst),
             Some(app as *const c_void),
         )?;
-        let _ = rexplorer_core::jumplist::set_window_app_id(hwnd, false);
+        let _ = fm_core::jumplist::set_window_app_id(hwnd, false);
         // Unmarked, later launches and Win+E still go to the first window; the system cascades this one.
         if !args.new_window {
             instance::mark(hwnd);
@@ -793,11 +822,11 @@ fn main() -> Result<()> {
         }
         visits::start_tracking();
         if args.recover && crash::has_dumps() {
-            let q = HSTRING::from(rexplorer_core::i18n::tr("dlg.crash.saved"));
+            let q = HSTRING::from(fm_core::i18n::tr("dlg.crash.saved"));
             if MessageBoxW(
                 Some(hwnd),
                 PCWSTR(q.as_ptr()),
-                rexplorer_core::PRODUCT_NAME_W,
+                fm_core::PRODUCT_NAME_W,
                 MB_YESNO | MB_ICONINFORMATION | rtl::message_box(),
             ) == IDYES
             {
@@ -810,7 +839,7 @@ fn main() -> Result<()> {
             }
         }
         if damaged {
-            message(hwnd, rexplorer_core::i18n::tr("err.settings_damaged"));
+            message(hwnd, fm_core::i18n::tr("err.settings_damaged"));
         }
         watchdog::spawn(hwnd);
         if (*app).profile.check_updates {
@@ -889,7 +918,7 @@ fn main() -> Result<()> {
         let began = Instant::now();
         let mut last_report = began;
         let mut remote_aborted = false;
-        let report = rexplorer_core::process_ref::linger(process_ref, LINGER_IDLE, || {
+        let report = fm_core::process_ref::linger(process_ref, LINGER_IDLE, || {
             if !remote_aborted
                 && (jobs::count(jobs::Kind::Sftp) == 0 || began.elapsed() >= Duration::from_secs(3))
             {
@@ -900,7 +929,7 @@ fn main() -> Result<()> {
                 crash::log(&format!(
                     "exit: draining {} shell_refs={}",
                     jobs::summary(),
-                    rexplorer_core::process_ref::others()
+                    fm_core::process_ref::others()
                 ));
                 last_report = Instant::now();
             }
@@ -913,7 +942,7 @@ fn main() -> Result<()> {
         // the drain. Cleanup before it would race real shell work.
         sftp_view::cleanup_fetched();
         archive_view::cleanup_dir(&archive_view::session_dir());
-        rexplorer_core::archive::forget_passwords();
+        fm_core::archive::forget_passwords();
         if report.elapsed >= Duration::from_secs(1) || report.shell_refs_remaining != 0 {
             crash::log(&format!(
                 "exit: drain finished in {} ms; idle_shell_refs={}",
@@ -929,16 +958,14 @@ fn main() -> Result<()> {
 
 /// The opt-in update check, on a worker: it posts WM_UPDATE_FOUND only when a newer release is out.
 fn check_updates(hwnd: HWND) {
-    if !rexplorer_core::update::FILEBOX_UPDATES_ENABLED {
+    if !fm_core::update::FILEBOX_UPDATES_ENABLED {
         return;
     }
     let hwnd = hwnd.0 as isize;
     std::thread::spawn(move || {
         ui::background_priority();
-        if let Some(v) = rexplorer_core::update::check(&settings::dir(), env!("CARGO_PKG_VERSION"))
-        {
-            let installed =
-                rexplorer_core::install::runs_installed(&rexplorer_core::install::default_dir());
+        if let Some(v) = fm_core::update::check(&settings::dir(), env!("CARGO_PKG_VERSION")) {
+            let installed = fm_core::install::runs_installed(&fm_core::install::default_dir());
             let _ = UPDATE_FOUND.post(hwnd, WM_UPDATE_FOUND, (v, installed));
         }
     });
@@ -946,10 +973,10 @@ fn check_updates(hwnd: HWND) {
 
 /// "Update now", on a worker: downloads, checks and installs the release found; WM_UPDATE_DONE brings the result.
 unsafe fn update_now(app: *mut App) {
-    if !rexplorer_core::update::FILEBOX_UPDATES_ENABLED {
+    if !fm_core::update::FILEBOX_UPDATES_ENABLED {
         return;
     }
-    use rexplorer_core::{install, update};
+    use fm_core::{install, update};
     let Some(v) = UPDATE.get().cloned() else {
         return;
     };
@@ -961,15 +988,12 @@ unsafe fn update_now(app: *mut App) {
         ui::update_status(app);
         return;
     }
-    let q = HSTRING::from(rexplorer_core::i18n::trf(
-        "dlg.update.confirm",
-        &[("version", &v)],
-    ));
+    let q = HSTRING::from(fm_core::i18n::trf("dlg.update.confirm", &[("version", &v)]));
     let style = MB_YESNO | MB_DEFBUTTON2 | MB_ICONQUESTION | rtl::message_box();
     if MessageBoxW(
         Some((*app).hwnd),
         PCWSTR(q.as_ptr()),
-        rexplorer_core::PRODUCT_NAME_W,
+        fm_core::PRODUCT_NAME_W,
         style,
     ) != IDYES
     {
@@ -979,7 +1003,7 @@ unsafe fn update_now(app: *mut App) {
     ui::update_status(app);
     let hwnd = (*app).hwnd.0 as isize;
     std::thread::spawn(move || {
-        let r = rexplorer_core::update::install_release(&v, rexplorer_core::update::download);
+        let r = fm_core::update::install_release(&v, fm_core::update::download);
         let _ = UPDATE_DONE.post(hwnd, WM_UPDATE_DONE, r);
     });
 }
@@ -987,10 +1011,10 @@ unsafe fn update_now(app: *mut App) {
 unsafe fn open_release_page(hwnd: HWND) {
     // Defense in depth: while Filebox updates are paused, no path opens the upstream release page,
     // whatever notice state or message brought the caller here.
-    if !rexplorer_core::update::FILEBOX_UPDATES_ENABLED {
+    if !fm_core::update::FILEBOX_UPDATES_ENABLED {
         return;
     }
-    let page = HSTRING::from(rexplorer_core::update::RELEASE_PAGE);
+    let page = HSTRING::from(fm_core::update::RELEASE_PAGE);
     ShellExecuteW(
         Some(hwnd),
         w!("open"),
@@ -1017,20 +1041,17 @@ fn refresh_jump_list(recent: Vec<String>) {
         ui::background_priority();
         let _com = ComInit::sta();
         let exe = std::env::current_exe().unwrap_or_default();
-        let tr = |k: &'static str| rexplorer_core::i18n::tr(k).to_string();
-        let labels = rexplorer_core::jumplist::Labels {
+        let tr = |k: &'static str| fm_core::i18n::tr(k).to_string();
+        let labels = fm_core::jumplist::Labels {
             frequent: tr("menu.jump.frequent"),
             recent: tr("menu.jump.recent"),
             new_window: tr("menu.jump.new_window"),
         };
         loop {
             while let Some(recent) = next() {
-                if let Err(e) = rexplorer_core::jumplist::update(
-                    &exe,
-                    &panes::frequent_folders(),
-                    &recent,
-                    &labels,
-                ) {
+                if let Err(e) =
+                    fm_core::jumplist::update(&exe, &panes::frequent_folders(), &recent, &labels)
+                {
                     crash::log(&format!("jump list: {e}"));
                 }
             }
@@ -1189,10 +1210,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, app as isize);
         (*app).hwnd = hwnd;
         if let Err(e) = ui::create_children(app) {
-            message(
-                hwnd,
-                &rexplorer_core::i18n::trf("err.controls", &[("error", &e)]),
-            );
+            message(hwnd, &fm_core::i18n::trf("err.controls", &[("error", &e)]));
             return LRESULT(-1);
         }
         return LRESULT(0);
@@ -1217,7 +1235,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             | WM_CONTEXTMENU => {
                 return LRESULT(0);
             }
-            WM_NOTIFY if !rexplorer_core::access::own_send(hwnd, WM_NOTIFY, lparam) => {}
+            WM_NOTIFY if !fm_core::access::own_send(hwnd, WM_NOTIFY, lparam) => {}
             WM_NOTIFY => return LRESULT(0),
             m if (WM_APP..0xC000).contains(&m)
                 && ![
@@ -1449,10 +1467,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         WM_UPDATE_FOUND => {
             // Drained either way; while updates are paused a found notice is never acted on.
             if let Some((v, installed)) = UPDATE_FOUND.take(hwnd)
-                && rexplorer_core::update::FILEBOX_UPDATES_ENABLED
+                && fm_core::update::FILEBOX_UPDATES_ENABLED
             {
                 // Elevated (--elevated), the installer would run elevated from a folder this user can write unelevated.
-                if UPDATE.set(v).is_ok() && installed && !rexplorer_core::elevation::is_elevated() {
+                if UPDATE.set(v).is_ok() && installed && !fm_core::elevation::is_elevated() {
                     set_notice(Notice::Install);
                 }
                 ui::update_status(app);
@@ -1460,7 +1478,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         }
         WM_UPDATE_DONE => {
             if let Some(r) = UPDATE_DONE.take(hwnd) {
-                use rexplorer_core::update::Failure;
+                use fm_core::update::Failure;
                 set_notice(match r {
                     Ok(()) => Notice::Installed,
                     // A release without a bare exe (up to 1.1.0): its page, as the notice did before Update now.
@@ -1603,6 +1621,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 column_browser::TIMER => column_browser::on_timer(app),
                 column_browser::SCAN_TIMER => column_browser::on_scan_timer(app),
                 column_layout::TIMER => column_layout::on_timer(app),
+                tags::TIMER_COLORS => tags::on_color_timer(app),
                 TIMER_REFRESH => nav::refresh(app),
                 TIMER_CHANGE => {
                     // The other pane's folder too: a change there (a copy into it) shows without a tab switch.
@@ -1720,7 +1739,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 .into_iter()
                 .chain((*app).dual.as_ref().map(|d| d.list))
             {
-                rexplorer_core::dragdrop::unregister(w);
+                fm_core::dragdrop::unregister(w);
             }
             column_browser::destroy(app);
             views::destroy(app);
@@ -1746,7 +1765,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             dual::SYNC_DONE.forget(hwnd);
             UPDATE_DONE.forget(hwnd);
             // The shell asks for a window's properties to be cleared before it goes.
-            let _ = rexplorer_core::jumplist::set_window_app_id(hwnd, true);
+            let _ = fm_core::jumplist::set_window_app_id(hwnd, true);
             PostQuitMessage(0);
         }
         _ => return DefWindowProcW(hwnd, msg, wparam, lparam),
@@ -1784,9 +1803,9 @@ unsafe fn arm_change(app: *mut App, ms: u32) {
 
 #[allow(clippy::needless_borrow)] // the explicit borrow of a raw-pointer field silences rustc's dangerous_implicit_autorefs
 unsafe fn on_notify(app: *mut App, lparam: LPARAM) -> LRESULT {
-    // rexplorer's own controls notify through `access::send_own`, so their structures are read only from such a send;
+    // filebox's own controls notify through `access::send_own`, so their structures are read only from such a send;
     // anything else here is the list's (comctl32's own notifications).
-    if !rexplorer_core::access::own_send((*app).hwnd, WM_NOTIFY, lparam) {
+    if !fm_core::access::own_send((*app).hwnd, WM_NOTIFY, lparam) {
         let hdr = &*(lparam.0 as *const NMHDR);
         return if hdr.hwndFrom == (*app).list || dual::other_list(app) == Some(hdr.hwndFrom) {
             list::on_notify(app, lparam)
@@ -1846,9 +1865,15 @@ unsafe fn on_notify(app: *mut App, lparam: LPARAM) -> LRESULT {
         }
     } else if from == (*app).sidebar && hdr.code == sidebar::SN_PICK {
         let nm = &*(lparam.0 as *const sidebar::NmSidebar);
-        let target = sidebar::target(from, nm.index);
-        if !target.is_empty() {
-            panes::open_row(app, &target);
+        match sidebar::pick_color(from, nm.index) {
+            sidebar::ColorPick::Color(color) => source::start_color(app, color, true),
+            sidebar::ColorPick::Toggled => {}
+            sidebar::ColorPick::Place => {
+                let target = sidebar::target(from, nm.index);
+                if !target.is_empty() {
+                    panes::open_row(app, &target);
+                }
+            }
         }
     } else if from == (*app).sidebar && hdr.code == sidebar::SN_CONTEXT {
         panes::sidebar_menu(app, (*(lparam.0 as *const sidebar::NmSidebar)).index, None);
@@ -1962,7 +1987,10 @@ unsafe fn on_command_at(app: *mut App, cmd: u16, point: Option<(i32, i32)>) {
         CMD_EXPLORER => {
             if let Some(s) = nav::source(app) {
                 // Without the password: a command line is readable by every process of the user. Explorer asks for it.
-                let _ = open_in_explorer(&connect::redact(&s.explorer_name()));
+                let name = s.explorer_name();
+                if !name.is_empty() {
+                    let _ = open_in_explorer(&connect::redact(&name));
+                }
             }
         }
         CMD_ENTER => {
@@ -2065,7 +2093,7 @@ unsafe fn on_command_at(app: *mut App, cmd: u16, point: Option<(i32, i32)>) {
         CMD_COPY_SHA256 => own_cols::copy(app),
         CMD_DUAL_PANE => {
             if column_browser::requested(app) && dual::on(app).is_none() {
-                message((*app).hwnd, rexplorer_core::i18n::tr("column.unavailable"));
+                message((*app).hwnd, fm_core::i18n::tr("column.unavailable"));
                 return;
             }
             if !dual::set_on(app, dual::on(app).is_none()) {
@@ -2200,7 +2228,7 @@ unsafe fn message(hwnd: HWND, text: &str) {
     MessageBoxW(
         Some(hwnd),
         PCWSTR(h.as_ptr()),
-        rexplorer_core::PRODUCT_NAME_W,
+        fm_core::PRODUCT_NAME_W,
         MB_OK | MB_ICONERROR | rtl::message_box(),
     );
 }
@@ -2264,14 +2292,15 @@ fn info_box(text: &str, icon: MESSAGEBOX_STYLE) {
         MessageBoxW(
             None,
             PCWSTR(h.as_ptr()),
-            rexplorer_core::PRODUCT_NAME_W,
+            fm_core::PRODUCT_NAME_W,
             MB_OK | icon | rtl::message_box(),
         )
     };
 }
 
 fn placement_path() -> Option<PathBuf> {
-    std::env::var_os("APPDATA").map(|a| PathBuf::from(a).join("rexplorer").join("window.txt"))
+    std::env::var_os("APPDATA")
+        .map(|a| PathBuf::from(a).join(fm_core::PRODUCT_DIR).join("window.txt"))
 }
 
 /// Saves `hwnd`'s placement, or `saved` (the one full screen returns to) when given.
@@ -2295,7 +2324,7 @@ unsafe fn save_placement(hwnd: HWND, saved: Option<WINDOWPLACEMENT>) {
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
-    let _ = rexplorer_core::settings::write_atomic(
+    let _ = fm_core::settings::write_atomic(
         &path,
         format!("{show} {} {} {} {}", r.left, r.top, r.right, r.bottom),
     );

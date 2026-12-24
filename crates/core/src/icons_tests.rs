@@ -4,7 +4,7 @@ use super::*;
 use crate::com::ComInit;
 
 fn tmp(tag: &str) -> std::path::PathBuf {
-    let d = std::env::temp_dir().join(format!("rexplorer-icons-{}-{tag}", std::process::id()));
+    let d = std::env::temp_dir().join(format!("filebox-icons-{}-{tag}", std::process::id()));
     std::fs::create_dir_all(&d).unwrap();
     d
 }
@@ -157,7 +157,7 @@ fn app_fallback_replaces_the_blank_page_with_the_opener() {
     // .txt opens with Notepad on every Windows; its icon is not the blank page.
     assert_ne!(app_fallback(generic, || "notes.txt".into()), generic);
     assert_eq!(
-        app_fallback(generic, || "x.rexplorer-no-such-ext".into()),
+        app_fallback(generic, || "x.filebox-no-such-ext".into()),
         generic
     );
     assert_eq!(app_fallback(generic, || "noext".into()), generic);
@@ -165,7 +165,7 @@ fn app_fallback_replaces_the_blank_page_with_the_opener() {
         app_fallback(generic + 1, || panic!("name asked for an icon of its own")),
         generic + 1
     );
-    assert!(app_icon_index("rexplorer-no-such-ext").is_none());
+    assert!(app_icon_index("filebox-no-such-ext").is_none());
 }
 
 #[test]

@@ -4,8 +4,8 @@ use std::ffi::c_void;
 use std::path::Path;
 use std::sync::Once;
 
-use rexplorer_core::i18n::tr;
-use rexplorer_core::settings::Theme;
+use fm_core::i18n::tr;
+use fm_core::settings::Theme;
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
     DWMWA_BORDER_COLOR,
@@ -391,7 +391,7 @@ fn register() {
             hIcon: LoadIconW(Some(hinst), PCWSTR(std::ptr::without_provenance(1)))
                 .unwrap_or_default(),
             lpfnWndProc: Some(wndproc),
-            lpszClassName: w!("RexConnect"),
+            lpszClassName: w!("FileboxConnect"),
             ..Default::default()
         };
         RegisterClassW(&wc); // ERROR_CLASS_ALREADY_EXISTS is harmless
@@ -429,7 +429,7 @@ fn collect(t: &[Vec<u16>]) -> Option<String> {
 
 /// `sftp://user@host:port/path` (port 22 left out), checked as an address typed in would be.
 pub fn sftp_url(host: &str, port: Option<u16>, user: &str, path: &str) -> Option<String> {
-    use rexplorer_core::sftp::Address;
+    use fm_core::sftp::Address;
     let host = host.strip_prefix('[').and_then(|h| h.strip_suffix(']')).unwrap_or(host);
     let a = Address {
         user: user.to_string(),
@@ -529,7 +529,7 @@ unsafe fn create_children(hwnd: HWND, st: &mut State, form: &Form, choice: Optio
         if st.theme.dark && st.theme.contrast.is_none() {
             let _ = SetWindowTheme(st.choice, w!("DarkMode_CFD"), w!("Combobox"));
         }
-        let _ = rexplorer_core::access::set_name(st.choice, tr(c.label));
+        let _ = fm_core::access::set_name(st.choice, tr(c.label));
         st.changed = Some(c.changed);
     }
     for (i, key) in form.labels.iter().enumerate() {
@@ -555,7 +555,7 @@ unsafe fn create_children(hwnd: HWND, st: &mut State, form: &Form, choice: Optio
             ID_HOST + i as i32,
         );
         crate::edit::attach(edit);
-        let _ = rexplorer_core::access::set_name(edit, tr(key));
+        let _ = fm_core::access::set_name(edit, tr(key));
         st.edits.push(edit);
     }
     if let Some(changed) = st.changed {
@@ -1005,7 +1005,7 @@ fn form_with(parent: HWND, t: &Theme, f: &Form, choice: Option<&Choice>) -> Opti
         let hinst = GetModuleHandleW(None).map(Into::into).unwrap_or_default();
         let created = CreateWindowExW(
             crate::rtl::layout(),
-            w!("RexConnect"),
+            w!("FileboxConnect"),
             &HSTRING::from(f.title.as_str()),
             STYLE,
             x,

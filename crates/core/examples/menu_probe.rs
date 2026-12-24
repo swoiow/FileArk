@@ -1,9 +1,9 @@
-//! Read-only dump of the shell context menu rexplorer builds (GetUIObjectOf / CreateViewObject, then
+//! Read-only dump of the shell context menu filebox builds (GetUIObjectOf / CreateViewObject, then
 //! QueryContextMenu with CMF_EXPLORE | CMF_CANRENAME): every top-level entry with its canonical verb.
-//! Usage: cargo run --release -p rexplorer-core --example menu_probe -- <folder path>
-use rexplorer_core::com::ComInit;
-use rexplorer_core::folder::ShellFolder;
-use rexplorer_core::packaged::{self, Target};
+//! Usage: cargo run --release -p fm-core --example menu_probe -- <folder path>
+use fm_core::com::ComInit;
+use fm_core::folder::ShellFolder;
+use fm_core::packaged::{self, Target};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::Shell::{GCS_VERBW, IContextMenu};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -90,7 +90,7 @@ fn main() {
             );
         }
         let t = std::time::Instant::now();
-        let (_, items) = rexplorer_core::folder::list(&a[1]).expect("folder");
+        let (_, items) = fm_core::folder::list(&a[1]).expect("folder");
         let paths: Vec<String> = items.iter().map(|i| i.parsing_name()).collect();
         println!("{} paths read: {:?}", paths.len(), t.elapsed());
         let t = std::time::Instant::now();
@@ -138,7 +138,7 @@ fn main() {
                 at = std::time::Instant::now();
                 ms
             };
-            let view = rexplorer_core::desktop::DesktopView::find();
+            let view = fm_core::desktop::DesktopView::find();
             let find = lap();
             let root = ShellFolder::desktop().expect("desktop");
             let bg: IContextMenu =
@@ -256,7 +256,7 @@ fn packaged_dump(label: &str, regs: &[&packaged::Registration], targets: &[Targe
     }
 }
 
-/// QueryContextMenu flags: the optional second argument (hex), else rexplorer's CMF_EXPLORE | CMF_CANRENAME.
+/// QueryContextMenu flags: the optional second argument (hex), else filebox's CMF_EXPLORE | CMF_CANRENAME.
 fn flags() -> u32 {
     std::env::args()
         .nth(2)

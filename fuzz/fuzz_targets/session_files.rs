@@ -12,7 +12,7 @@ mod connect {
 #[path = "../../crates/app/src/session.rs"]
 mod session;
 
-fuzz_target!(init: rexplorer_fuzz::init!(), |data: &[u8]| {
+fuzz_target!(init: fm_fuzz::init!(), |data: &[u8]| {
     let text = String::from_utf8_lossy(data);
     let s = session::parse(&text);
     // Zero is the documented "resolve automatically" width, not a failed clamp.

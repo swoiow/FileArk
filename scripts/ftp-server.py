@@ -46,7 +46,7 @@ class Handler(socketserver.StreamRequestHandler):
     def handle(self):
         self.cwd, self.pasv, self.rest, user, authed = "/", None, 0, "", False
         log("CONNECT")
-        self.reply("220 rexplorer test server")
+        self.reply("220 filebox test server")
         while True:
             raw = self.rfile.readline()
             if not raw:

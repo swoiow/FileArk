@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use rexplorer_core::settings::{FORMAT, loaded_format};
+use fm_core::settings::{FORMAT, loaded_format};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Session {
@@ -35,7 +35,7 @@ pub struct Session {
     /// per navigation; mutation goes through `Arc::make_mut`, so a copy is
     /// paid only while a worker still holds the previous revision.
     pub folders: Arc<Vec<(String, FolderView)>>,
-    /// session.txt's; see `rexplorer_core::settings::loaded_format`.
+    /// session.txt's; see `fm_core::settings::loaded_format`.
     pub format: u32,
     /// `key=value` lines this build does not read, written back as read.
     pub extra: Vec<(String, String)>,
@@ -434,18 +434,14 @@ pub fn recover_tabs(
 }
 
 pub fn path() -> PathBuf {
-    let base = std::env::var_os("APPDATA")
-        .map(PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir);
-    base.join("rexplorer").join("session.txt")
+    fm_core::settings::dir().join("session.txt")
 }
 
 pub fn load() -> Session {
     let mut s = load_from(&path());
-    let (folders, extra) =
-        rexplorer_core::settings::read_limited(&folders_path(), MAX_FOLDERS_BYTES)
-            .map(|t| parse_folders(&t))
-            .unwrap_or_default();
+    let (folders, extra) = fm_core::settings::read_limited(&folders_path(), MAX_FOLDERS_BYTES)
+        .map(|t| parse_folders(&t))
+        .unwrap_or_default();
     (s.folders, s.folders_extra) = (Arc::new(folders), extra);
     s
 }
@@ -464,13 +460,13 @@ pub fn save(s: &mut Session) {
 #[derive(Debug)]
 enum FolderSaveError {
     MissingParent,
-    Lock(rexplorer_core::settings::SettingsError),
-    Read(rexplorer_core::settings::SettingsError),
+    Lock(fm_core::settings::SettingsError),
+    Read(fm_core::settings::SettingsError),
     FutureFormat,
     RollbackBackup,
     Budget,
     Directory(std::io::Error),
-    Publish(rexplorer_core::settings::SettingsError),
+    Publish(fm_core::settings::SettingsError),
 }
 
 impl FolderSaveError {
@@ -496,7 +492,7 @@ pub fn save_folders(s: &mut Session) -> bool {
         Ok(()) => true,
         Err(error) => {
             let (stage, kind) = error.diagnostic();
-            rexplorer_core::diag::event("folders-save", format!("stage={stage} kind={kind:?}"));
+            fm_core::diag::event("folders-save", format!("stage={stage} kind={kind:?}"));
             false
         }
     }
@@ -507,8 +503,8 @@ fn save_folders_to(p: &Path, s: &mut Session) -> Result<(), FolderSaveError> {
         return Ok(());
     }
     let dir = p.parent().ok_or(FolderSaveError::MissingParent)?;
-    let _transaction = rexplorer_core::settings::transaction(dir).map_err(FolderSaveError::Lock)?;
-    let (disk, extra) = match rexplorer_core::settings::read_limited(p, MAX_FOLDERS_BYTES) {
+    let _transaction = fm_core::settings::transaction(dir).map_err(FolderSaveError::Lock)?;
+    let (disk, extra) = match fm_core::settings::read_limited(p, MAX_FOLDERS_BYTES) {
         Ok(t) => {
             let (disk, extra) = parse_folders(&t);
             // Do not downgrade a future file. Before the first v2 write keep
@@ -534,7 +530,7 @@ fn save_folders_to(p: &Path, s: &mut Session) -> Result<(), FolderSaveError> {
         return Err(FolderSaveError::Budget);
     }
     std::fs::create_dir_all(dir).map_err(FolderSaveError::Directory)?;
-    rexplorer_core::settings::write_atomic(p, text).map_err(FolderSaveError::Publish)?;
+    fm_core::settings::write_atomic(p, text).map_err(FolderSaveError::Publish)?;
     // Publish succeeded: only now adopt the merged state and clear committed edits.
     // A folder the file cannot hold stays this window's for the session.
     s.touched.retain(|k| !writable(k));
@@ -571,7 +567,7 @@ fn keep_folders_v1(path: &Path, bytes: &[u8]) -> bool {
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
                 let same = std::fs::symlink_metadata(&candidate)
                     .is_ok_and(|m| m.is_file() && !m.is_symlink())
-                    && rexplorer_core::settings::read_limited(&candidate, MAX_FOLDERS_BYTES)
+                    && fm_core::settings::read_limited(&candidate, MAX_FOLDERS_BYTES)
                         .is_ok_and(|held| held.as_bytes() == bytes);
                 if same {
                     return true;
@@ -584,8 +580,8 @@ fn keep_folders_v1(path: &Path, bytes: &[u8]) -> bool {
     false
 }
 
-fn read_session(p: &Path) -> std::result::Result<String, rexplorer_core::settings::SettingsError> {
-    let text = rexplorer_core::settings::read_limited(p, MAX_SESSION_BYTES)?;
+fn read_session(p: &Path) -> std::result::Result<String, fm_core::settings::SettingsError> {
+    let text = fm_core::settings::read_limited(p, MAX_SESSION_BYTES)?;
     if text
         .lines()
         .filter(|line| line.starts_with("tab="))
@@ -593,7 +589,7 @@ fn read_session(p: &Path) -> std::result::Result<String, rexplorer_core::setting
         .count()
         > MAX_SESSION_TABS
     {
-        return Err(rexplorer_core::settings::SettingsError::invalid_data(
+        return Err(fm_core::settings::SettingsError::invalid_data(
             p,
             "session exceeds tab budget",
         ));
@@ -605,11 +601,8 @@ pub fn load_from(p: &Path) -> Session {
     read_session(p).map(|t| parse(&t)).unwrap_or_default()
 }
 
-pub fn save_to(
-    p: &Path,
-    s: &Session,
-) -> std::result::Result<(), rexplorer_core::settings::SettingsError> {
-    use rexplorer_core::settings::{SettingsError, transaction};
+pub fn save_to(p: &Path, s: &Session) -> std::result::Result<(), fm_core::settings::SettingsError> {
+    use fm_core::settings::{SettingsError, transaction};
     let dir = p.parent().unwrap_or_else(|| Path::new("."));
     let _transaction = transaction(dir)?;
     // An unreadable/oversized/newer session is never overwritten with a
@@ -632,7 +625,7 @@ pub fn save_to(
             "session exceeds save budget or has newer format",
         ));
     }
-    rexplorer_core::settings::write_atomic(p, text)
+    fm_core::settings::write_atomic(p, text)
 }
 
 pub struct Debounce {

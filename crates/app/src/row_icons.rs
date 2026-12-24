@@ -7,9 +7,9 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
-use rexplorer_core::com::{ComInit, Pidl};
-use rexplorer_core::folder::ShellFolder;
-use rexplorer_core::item::ShellItem;
+use fm_core::com::{ComInit, Pidl};
+use fm_core::folder::ShellFolder;
+use fm_core::item::ShellItem;
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_DIRECTORY;
 use windows::Win32::System::Threading::GetCurrentThreadId;

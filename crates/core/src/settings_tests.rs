@@ -2,7 +2,7 @@ use super::*;
 
 fn tmp(tag: &str) -> PathBuf {
     let d = std::env::temp_dir()
-        .join(format!("rexplorer-settings-{}", std::process::id()))
+        .join(format!("filebox-settings-{}", std::process::id()))
         .join(tag);
     let _ = std::fs::remove_dir_all(&d);
     // Another test's cleanup can remove the shared parent between the two steps of create_dir_all: try again.
@@ -15,7 +15,7 @@ fn tmp(tag: &str) -> PathBuf {
 }
 
 fn cleanup(tag: &str) {
-    let base = std::env::temp_dir().join(format!("rexplorer-settings-{}", std::process::id()));
+    let base = std::env::temp_dir().join(format!("filebox-settings-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(base.join(tag));
     // Only succeeds once the last test's folder is gone, so the per-process folder does not pile up in %TEMP%.
     let _ = std::fs::remove_dir(base);

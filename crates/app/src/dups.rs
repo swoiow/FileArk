@@ -1,15 +1,15 @@
 //! "Find duplicates": the files below the current folder that have the same contents, shown in the tab as search
 //! results grouped in sets (`SearchListing::dups`), so open, delete, drag, preview, Escape and "Open file location"
-//! are the search's. The work is `rexplorer_core::dups`, on a worker.
+//! are the search's. The work is `fm_core::dups`, on a worker.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use rexplorer_core::com::Pidl;
-use rexplorer_core::i18n::{tr, trf, trn};
-use rexplorer_core::{dups, search};
+use fm_core::com::Pidl;
+use fm_core::i18n::{tr, trf, trn};
+use fm_core::{dups, search};
 
 use super::*;
 use crate::mailbox::Mailbox;
@@ -25,7 +25,7 @@ pub(crate) fn forget(generation: u64) {
 }
 
 /// The palette's entry for "Find duplicates": a `::` name, which the palette shows without its target.
-pub(crate) const PALETTE: &str = "::rexplorer-find-duplicates";
+pub(crate) const PALETTE: &str = "::filebox-find-duplicates";
 
 /// What a duplicate search adds to its search listing.
 pub(crate) struct Dups {
@@ -151,6 +151,8 @@ pub(crate) unsafe fn start(app: *mut App, t: usize, push: bool) {
         limited: false,
     };
     let listing = SearchListing {
+        color: None,
+        color_revision: 0,
         needle: String::new(),
         root,
         root_parsing,

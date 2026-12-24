@@ -7,9 +7,9 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 
-use rexplorer_core::archive::Entry;
-use rexplorer_core::com::{ComInit, Pidl};
-use rexplorer_core::images;
+use fm_core::archive::Entry;
+use fm_core::com::{ComInit, Pidl};
+use fm_core::images;
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::Graphics::Gdi::{DeleteObject, HBITMAP, HGDIOBJ};
 use windows::Win32::System::Threading::GetCurrentThreadId;
@@ -239,14 +239,14 @@ pub fn start(hwnd: HWND, msg: u32) -> Thumbs {
                 continue;
             };
             // The shell's overlay (shortcut arrow, sync state) goes on the tile as it does on the list's icons.
-            if let Some(o) = rexplorer_core::icons::overlay_bitmap(&r.abs) {
+            if let Some(o) = fm_core::icons::overlay_bitmap(&r.abs) {
                 unsafe {
                     views::blend_over(bmp, r.size, o);
                     let _ = DeleteObject(HGDIOBJ(o.0));
                 }
             } else {
                 // No sync engine overlay: the mark Details draws from the file's attributes (`ShellItem::icon_index`).
-                unsafe { views::mark_cloud(bmp, rexplorer_core::item::cloud_state_at(&r.abs)) };
+                unsafe { views::mark_cloud(bmp, fm_core::item::cloud_state_at(&r.abs)) };
             }
             // Dropping `Thumbs` moves the generation on before the window's `forget`: a bitmap queued after it comes back.
             let _ = DONE.post_while(

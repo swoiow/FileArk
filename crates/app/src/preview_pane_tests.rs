@@ -1,4 +1,4 @@
-use rexplorer_core::com::ComInit;
+use fm_core::com::ComInit;
 use windows::Win32::UI::Shell::SHParseDisplayName;
 
 use super::*;
@@ -173,7 +173,7 @@ fn details_pure_helpers() {
 #[test]
 fn details_mode_rows_picture_and_dimensions() {
     let _com = ComInit::sta();
-    let dir = std::env::temp_dir().join(format!("rexplorer-details-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("filebox-details-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let bmp = dir.join("p.bmp");
     let mut b = b"BM".to_vec();
@@ -264,7 +264,7 @@ fn details_mode_rows_picture_and_dimensions() {
 #[test]
 fn show_text_folder_and_clear() {
     let _com = ComInit::sta();
-    let dir = std::env::temp_dir().join(format!("rexplorer-preview_pane-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("filebox-preview_pane-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let file = dir.join("a.txt");
     std::fs::write(&file, "hola\nmundo").unwrap();

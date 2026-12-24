@@ -3,19 +3,19 @@
 # scripts\headless.ps1: it drives the window with messages and MSAA only, no real keyboard or mouse input. It borrows
 # the clipboard for Copy and Paste and puts back what was there.
 # Checks: the first-connection question shows the server's SHA-256 fingerprint and Yes trusts it; the password goes
-# through rexplorer's own prompt; the folder lists with hostile names left out; a subfolder opens; a copy out has the
+# through filebox's own prompt; the folder lists with hostile names left out; a subfolder opens; a copy out has the
 # server's hash; a folder copy marks its files; a paste uploads and a paste over a file replaces it; rename, delete and
 # new folder reach the server; in dual pane the second pane browses on the same session, a Paste there is listed
 # there after the focus moved, Shift+F5/F7 are refused, and closing its tab leaves the first working; beside a local
 # folder Shift+F5 is refused both ways and Ctrl+C/Ctrl+V copy both ways; Rename several, Duplicates, Disk usage, Copy
-# SHA-256 and Tags do nothing on it; with a second server, closing its tab ends only its ssh.exe; killing rexplorer
+# SHA-256 and Tags do nothing on it; with a second server, closing its tab ends only its ssh.exe; killing filebox
 # ends its ssh.exe; a server whose key changed is refused with no question, and so is one known only by a key of
-# another type; closing the window while the server is frozen mid-upload ends rexplorer and its ssh.exe within
+# another type; closing the window while the server is frozen mid-upload ends filebox and its ssh.exe within
 # seconds; no file of the scratch profile holds the password; an SFTP folder's view is not written to folders.txt and
 # recent.txt keeps its address without a password.
 # Prints SKIP with the reason and exits 0 when ssh.exe or the Docker context is missing. Exits 1 on any FAIL.
 # The password and the server are made at run time and thrown away; nothing secret is in the repo.
-param([string]$Exe = (Join-Path $PSScriptRoot '..\target\release\rexplorer.exe'), [string]$Context = 'kiri', [string]$Keep)
+param([string]$Exe = (Join-Path $PSScriptRoot '..\target\release\filebox.exe'), [string]$Context = 'kiri', [string]$Keep)
 $ErrorActionPreference = 'Continue'
 $Ssh = Join-Path $env:SystemRoot 'System32\OpenSSH\ssh.exe'
 if (-not (Test-Path $Ssh)) { 'SKIP sftp: Windows'' OpenSSH Client is not installed'; exit 0 }
@@ -40,18 +40,18 @@ public static class S {
   public static string Text(IntPtr h) { var s = new StringBuilder(4096); GetWindowText(h, s, 4096); return s.ToString(); }
   public static string Cls(IntPtr h) { var s = new StringBuilder(256); GetClassName(h, s, 256); return s.ToString(); }
   public static string EditText(IntPtr h) { var s = new StringBuilder(4096); GetText(h, 0x0D, (IntPtr)4096, s); return s.ToString(); }
-  static bool IsRexplorer(uint pid) { try { return Process.GetProcessById((int)pid).ProcessName.Equals("rexplorer", StringComparison.OrdinalIgnoreCase); } catch { return false; } }
-  // A visible top-level window of class `cls`: of process `pid` (mine), or of any other rexplorer process (the askpass
+  static bool IsFilebox(uint pid) { try { return Process.GetProcessById((int)pid).ProcessName.Equals("filebox", StringComparison.OrdinalIgnoreCase); } catch { return false; } }
+  // A visible top-level window of class `cls`: of process `pid` (mine), or of any other filebox process (the askpass
   // prompt ssh.exe starts).
   public static IntPtr Top(string cls, uint pid, bool mine) {
     IntPtr found = IntPtr.Zero;
-    EnumWindows((h, l) => { uint p; GetWindowThreadProcessId(h, out p); if (IsWindowVisible(h) && Cls(h) == cls && (mine ? p == pid : p != pid && IsRexplorer(p))) { found = h; return false; } return true; }, IntPtr.Zero);
+    EnumWindows((h, l) => { uint p; GetWindowThreadProcessId(h, out p); if (IsWindowVisible(h) && Cls(h) == cls && (mine ? p == pid : p != pid && IsFilebox(p))) { found = h; return false; } return true; }, IntPtr.Zero);
     return found;
   }
   public static uint Pid(IntPtr h) { uint p; GetWindowThreadProcessId(h, out p); return p; }
   public static IntPtr MainOf(uint pid) {
     IntPtr found = IntPtr.Zero;
-    EnumWindows((h, l) => { uint p; GetWindowThreadProcessId(h, out p); if (p == pid && Cls(h) == "RexplorerMain") { found = h; return false; } return true; }, IntPtr.Zero);
+    EnumWindows((h, l) => { uint p; GetWindowThreadProcessId(h, out p); if (p == pid && Cls(h) == "FileboxMain") { found = h; return false; } return true; }, IntPtr.Zero);
     return found;
   }
   public static IntPtr Child(IntPtr h, string cls) {
@@ -118,16 +118,16 @@ public static class S {
 }
 '@
 $Exe = (Resolve-Path $Exe).Path
-$Work = Join-Path $env:TEMP "rexplorer sftp-test-$PID"
-$Name = 'rexplorer-sftp-test'
+$Work = Join-Path $env:TEMP "filebox sftp-test-$PID"
+$Name = 'filebox-sftp-test'
 $User = 'tester'
 # A password made now, used once, never written anywhere but to chpasswd's stdin and the prompt's edit box.
 $Secret = 'Sx-' + [Guid]::NewGuid().ToString('N').Substring(0, 20)
 $rng = New-Object Random
 $Port = $rng.Next(20000, 60000)
-New-Item -ItemType Directory -Path (Join-Path $Work 'app dir'), (Join-Path $Work 'profile\rexplorer'), (Join-Path $Work 'local'), (Join-Path $Work 'temp') -Force | Out-Null
-Set-Content -Path (Join-Path $Work 'profile\rexplorer\settings.ini') -Value "[general]`r`nlanguage=en`r`n"
-$ExeCopy = Join-Path $Work 'app dir\rexplorer.exe'
+New-Item -ItemType Directory -Path (Join-Path $Work 'app dir'), (Join-Path $Work 'profile\filebox'), (Join-Path $Work 'local'), (Join-Path $Work 'temp') -Force | Out-Null
+Set-Content -Path (Join-Path $Work 'profile\filebox\settings.ini') -Value "[general]`r`nlanguage=en`r`n"
+$ExeCopy = Join-Path $Work 'app dir\filebox.exe'
 Copy-Item $Exe $ExeCopy
 $Docs = '/home/tester/docs'
 $Url = "sftp://$User@127.0.0.1:$Port$Docs"
@@ -139,9 +139,9 @@ function Check($ok, $name, $detail) {
   if (-not $ok -and $app -and $app.HasExited -and -not $script:told) {
     $script:told = $true
     $results.Add(('INFO the app had exited: code 0x{0:X8} at {1}' -f $app.ExitCode, $app.ExitTime))
-    Get-ChildItem (Join-Path $Work 'local\rexplorer\crashes') -File -ErrorAction SilentlyContinue | ForEach-Object { $results.Add("INFO crash file $($_.Name) ($($_.Length) bytes)") }
-    Get-CimInstance Win32_Process -Filter "Name='rexplorer.exe'" | Where-Object { $_.ExecutablePath -eq $ExeCopy } | ForEach-Object { $results.Add("INFO relaunched: pid $($_.ProcessId) $($_.CommandLine)"); Stop-Process -Id $_.ProcessId -ErrorAction SilentlyContinue }
-    if (-not $Keep) { $script:Keep = Join-Path $(if ($saved['TEMP']) { $saved['TEMP'] } else { [IO.Path]::GetTempPath() }) "rexplorer-sftp-exit-$PID"; $results.Add("INFO log and crash files kept in $Keep") }
+    Get-ChildItem (Join-Path $Work 'local\filebox\crashes') -File -ErrorAction SilentlyContinue | ForEach-Object { $results.Add("INFO crash file $($_.Name) ($($_.Length) bytes)") }
+    Get-CimInstance Win32_Process -Filter "Name='filebox.exe'" | Where-Object { $_.ExecutablePath -eq $ExeCopy } | ForEach-Object { $results.Add("INFO relaunched: pid $($_.ProcessId) $($_.CommandLine)"); Stop-Process -Id $_.ProcessId -ErrorAction SilentlyContinue }
+    if (-not $Keep) { $script:Keep = Join-Path $(if ($saved['TEMP']) { $saved['TEMP'] } else { [IO.Path]::GetTempPath() }) "filebox-sftp-exit-$PID"; $results.Add("INFO log and crash files kept in $Keep") }
   }
 }
 function Wait-Until([scriptblock]$cond, $ms) {
@@ -152,8 +152,8 @@ function Wait-Until([scriptblock]$cond, $ms) {
 function In-Box([string[]]$cmd) { (& docker --context $Context exec $Name @cmd 2>$null) -join "`n" }
 function Start-Server {
   & docker --context $Context rm -f $Name *> $null
-  & docker --context $Context run -d --name $Name -p "127.0.0.1:${Port}:22" rexplorer-sftp-test *> $null
-  if ($LASTEXITCODE -ne 0) { throw "docker run failed (image built? docker --context $Context build -t rexplorer-sftp-test scripts\sftp-server)" }
+  & docker --context $Context run -d --name $Name -p "127.0.0.1:${Port}:22" filebox-sftp-test *> $null
+  if ($LASTEXITCODE -ne 0) { throw "docker run failed (image built? docker --context $Context build -t filebox-sftp-test scripts\sftp-server)" }
   # Through stdin only: the password is on no command line.
   # PowerShell ends the piped line with CR LF: the CR is not part of the password.
   "${User}:$Secret" | & docker --context $Context exec -i $Name sh -c 'tr -d \\015 | chpasswd' *> $null
@@ -163,7 +163,7 @@ function Start-Server {
 }
 # The clipboard is the session's, shared with other programs: a busy moment is retried.
 function Clip([scriptblock]$op) { for ($k = 0; $k -lt 20; $k++) { try { return (& $op) } catch { Start-Sleep -Milliseconds 250 } }; & $op }
-# rexplorer's ssh.exe processes, each as "pid@start time": the same process, not only the same pid.
+# filebox's ssh.exe processes, each as "pid@start time": the same process, not only the same pid.
 function Ssh-Of($appPid) { @(Get-CimInstance Win32_Process -Filter "Name='ssh.exe' AND ParentProcessId=$appPid" | ForEach-Object { "$($_.ProcessId)@$($_.CreationDate.ToString('o'))" }) }
 # Which of `$ids` still run: the pid and its start time both match (a pid Windows gave a newer process does not count).
 function Alive($ids) {
@@ -202,18 +202,18 @@ function Menu-Entries([string]$Pick) {
   $null = Wait-Until { [S]::Top('#32768', [uint32]$app.Id, $true) -eq [IntPtr]::Zero } 3000
   $e
 }
-# ssh.exe with key `$key` alone and rexplorer as its askpass program (as rexplorer starts it); the masked prompt is
+# ssh.exe with key `$key` alone and filebox as its askpass program (as filebox starts it); the masked prompt is
 # answered with `$answer`. The prompt's text, ssh's exit code and what it said.
 function Key-Login($key, $answer) {
   $psi = New-Object Diagnostics.ProcessStartInfo $Ssh
-  $kh = Join-Path $Work 'profile\rexplorer\known_hosts'
+  $kh = Join-Path $Work 'profile\filebox\known_hosts'
   $psi.Arguments = "-i `"$key`" -o IdentitiesOnly=yes -o PreferredAuthentications=publickey -o StrictHostKeyChecking=yes -o `"UserKnownHostsFile=\`"$kh\`"`" -o BatchMode=no -o NumberOfPasswordPrompts=1 -o ConnectTimeout=15 -s -l $User -p $Port -- 127.0.0.1 sftp"
   $psi.UseShellExecute = $false; $psi.RedirectStandardInput = $true; $psi.RedirectStandardError = $true; $psi.RedirectStandardOutput = $true; $psi.CreateNoWindow = $true
-  foreach ($kv in @{ SSH_ASKPASS = $ExeCopy; SSH_ASKPASS_REQUIRE = 'force'; DISPLAY = 'rexplorer'; REXPLORER_ASKPASS = '1' }.GetEnumerator()) { $psi.EnvironmentVariables[$kv.Key] = $kv.Value }
+  foreach ($kv in @{ SSH_ASKPASS = $ExeCopy; SSH_ASKPASS_REQUIRE = 'force'; DISPLAY = 'filebox'; FILEBOX_ASKPASS = '1' }.GetEnumerator()) { $psi.EnvironmentVariables[$kv.Key] = $kv.Value }
   $p = [Diagnostics.Process]::Start($psi)
   $err = $p.StandardError.ReadToEndAsync()
   $h = [IntPtr]::Zero
-  $null = Wait-Until { $script:h = [S]::Top('RexConnect', [uint32]$PID, $false); $script:h -ne [IntPtr]::Zero -or $p.HasExited } 30000
+  $null = Wait-Until { $script:h = [S]::Top('FileboxConnect', [uint32]$PID, $false); $script:h -ne [IntPtr]::Zero -or $p.HasExited } 30000
   $h = $script:h
   $prompt = ''
   if ($h -ne [IntPtr]::Zero) {
@@ -233,7 +233,7 @@ function Answer-Prompts($appPid, $fingerprint) {
   $seen = @()
   for ($k = 0; $k -lt 3; $k++) {
     $h = [IntPtr]::Zero
-    $null = Wait-Until { $script:h = [S]::Top('#32770', [uint32]$appPid, $false); if ($script:h -eq [IntPtr]::Zero) { $script:h = [S]::Top('RexConnect', [uint32]$appPid, $false) }; $script:h -ne [IntPtr]::Zero -or (Names) -contains 'plain.txt' } 30000
+    $null = Wait-Until { $script:h = [S]::Top('#32770', [uint32]$appPid, $false); if ($script:h -eq [IntPtr]::Zero) { $script:h = [S]::Top('FileboxConnect', [uint32]$appPid, $false) }; $script:h -ne [IntPtr]::Zero -or (Names) -contains 'plain.txt' } 30000
     $h = $script:h
     if ($h -eq [IntPtr]::Zero) { break }
     $text = [S]::AllText($h)
@@ -256,20 +256,20 @@ function Answer-Prompts($appPid, $fingerprint) {
   $seen -join ', '
 }
 $saved = @{}
-foreach ($n in 'APPDATA', 'LOCALAPPDATA', 'TEMP', 'TMP', 'SSH_AUTH_SOCK', 'REXPLORER_INSTALL_DIR', 'REXPLORER_REG_BASE') { $saved[$n] = [Environment]::GetEnvironmentVariable($n) }
+foreach ($n in 'APPDATA', 'LOCALAPPDATA', 'TEMP', 'TMP', 'SSH_AUTH_SOCK', 'FILEBOX_INSTALL_DIR', 'FILEBOX_REG_BASE') { $saved[$n] = [Environment]::GetEnvironmentVariable($n) }
 $app = $null; $clip = $null
 try {
   $fp = Start-Server
   $env:APPDATA = Join-Path $Work 'profile'; $env:LOCALAPPDATA = Join-Path $Work 'local'; $env:TEMP = Join-Path $Work 'temp'; $env:TMP = $env:TEMP
-  $env:REXPLORER_INSTALL_DIR = Join-Path $Work 'install'; $env:REXPLORER_REG_BASE = "Software\rexplorer-test\sftp$PID"
+  $env:FILEBOX_INSTALL_DIR = Join-Path $Work 'install'; $env:FILEBOX_REG_BASE = "Software\filebox-test\sftp$PID"
   # Not the owner's agent: its keys would be offered first.
-  $env:SSH_AUTH_SOCK = "\\.\pipe\rexplorer-sftp-test-no-agent-$PID"
+  $env:SSH_AUTH_SOCK = "\\.\pipe\filebox-sftp-test-no-agent-$PID"
   $app = Launch
-  if ($script:main -eq [IntPtr]::Zero) { throw 'rexplorer showed no window' }
+  if ($script:main -eq [IntPtr]::Zero) { throw 'filebox showed no window' }
   $asked = Answer-Prompts $app.Id $fp
   Check ($script:question -and $script:question.Contains($fp) -and $asked -match 'password') 'first connection: the question shows the server''s fingerprint, then the password prompt' "$asked; server key $fp"
-  $kh = Join-Path $Work 'profile\rexplorer\known_hosts'
-  Check ((Test-Path $kh) -and (Get-Content $kh -Raw) -match "\[127\.0\.0\.1\]:$Port ssh-ed25519") 'Yes wrote the key to rexplorer''s own known_hosts' $(if (Test-Path $kh) { (Get-Content $kh -Raw).Substring(0, 40) } else { 'missing' })
+  $kh = Join-Path $Work 'profile\filebox\known_hosts'
+  Check ((Test-Path $kh) -and (Get-Content $kh -Raw) -match "\[127\.0\.0\.1\]:$Port ssh-ed25519") 'Yes wrote the key to filebox''s own known_hosts' $(if (Test-Path $kh) { (Get-Content $kh -Raw).Substring(0, 40) } else { 'missing' })
   $snapshot = @{ rows = @() }
   $listed = Wait-Until { $snapshot.rows = @(Names); $snapshot.rows -contains 'plain.txt' -and $snapshot.rows.Count -ge 5 } 30000
   $n = $snapshot.rows
@@ -287,7 +287,7 @@ try {
 
   # Copy out: the clipboard gets the fetched file; its hash is the server's.
   $clip = @{ files = @(Get-Clipboard -Format FileDropList -ErrorAction SilentlyContinue | Where-Object { $_ }); text = (Get-Clipboard -Raw -ErrorAction SilentlyContinue) }
-  Clip { Set-Clipboard -Value 'rexplorer-sftp-check' -ErrorAction Stop }
+  Clip { Set-Clipboard -Value 'filebox-sftp-check' -ErrorAction Stop }
   $null = Pick 'big.bin'
   Send-Command 43 # Copy
   $got = $null
@@ -299,7 +299,7 @@ try {
   Check (($zone -join ' ') -match 'ZoneId=3') 'the copy carries Mark-of-the-Web' ($zone -join ' ')
 
   # A folder copied out: every file in it is marked too.
-  Clip { Set-Clipboard -Value 'rexplorer-sftp-check' -ErrorAction Stop }
+  Clip { Set-Clipboard -Value 'filebox-sftp-check' -ErrorAction Stop }
   $null = Pick 'sub dir'
   Send-Command 43 # Copy
   $dir = $null
@@ -373,8 +373,8 @@ try {
   # recent list, which the address bar's suggestions offer again, keeps its address without a password.
   Send-Command 65
   Start-Sleep -Seconds 4
-  $folders = Join-Path $Work 'profile\rexplorer\folders.txt'
-  $recent = Join-Path $Work 'profile\rexplorer\recent.txt'
+  $folders = Join-Path $Work 'profile\filebox\folders.txt'
+  $recent = Join-Path $Work 'profile\filebox\recent.txt'
   $fl = if (Test-Path $folders) { @(Get-Content -LiteralPath $folders) } else { @() }
   $rl = if (Test-Path $recent) { @(Get-Content -LiteralPath $recent) } else { @() }
   $sftpLines = @($fl | Where-Object { $_ -match 'sftp:' })
@@ -400,7 +400,7 @@ try {
   $both = ($second -ne [IntPtr]::Zero) -and (@([S]::Names($second)) -contains 'plain.txt') -and (@([S]::Names($first)) -contains 'plain.txt')
   Check ($both -and ($sshNow -join ',') -eq ($sshBefore -join ',')) 'dual pane: the second pane lists the SFTP folder on the same session' "second list $second rows: $(@([S]::Names($second)) -join ', '); ssh before $($sshBefore -join ', '), after $($sshNow -join ', ')"
   # The status bar's own text (with two lists, the window's last text is no longer the status bar's).
-  $bar = [S]::FindWindowEx($script:main, [IntPtr]::Zero, 'RexStatus', [NullString]::Value)
+  $bar = [S]::FindWindowEx($script:main, [IntPtr]::Zero, 'FileboxStatus', [NullString]::Value)
   $null = Pick 'plain.txt'
   Send-Command 103
   $null = Wait-Until { [S]::Text($bar) -match 'SFTP' } 3000
@@ -432,7 +432,7 @@ try {
   Send-Command 4 # F5 in the pane left
   Start-Sleep -Milliseconds 300
   $relisted = Wait-Until { (Names) -contains 'dual up.bin' } 15000
-  $prompt = [S]::Top('RexConnect', [uint32]$app.Id, $false)
+  $prompt = [S]::Top('FileboxConnect', [uint32]$app.Id, $false)
   $sshAfter = @(Ssh-Of $app.Id)
   Check ($relisted -and $prompt -eq [IntPtr]::Zero -and ($sshAfter -join ',') -eq ($sshBefore -join ',')) 'dual pane: closing the second pane''s tab leaves the first pane''s session working' "rows: $((Names) -join ', '); prompt: $prompt; ssh $($sshAfter -join ', ')"
 
@@ -461,7 +461,7 @@ try {
   Start-Sleep -Milliseconds 500
   $moved = (In-Box @('sh', '-c', "test -e $Docs/local.txt && echo up")) + (Test-Path (Join-Path $localDir 'plain.txt'))
   Check ($localUp -and $mixed -and $fromLocal -match 'SFTP' -and $fromSftp -match 'SFTP' -and $moved -eq 'False') 'local and SFTP panes: Shift+F5 from either side is refused and copies nothing' "local tab=$localUp; dual=$mixed; from local: $fromLocal; from SFTP: $fromSftp; transferred: $moved"
-  Clip { Set-Clipboard -Value 'rexplorer-sftp-check' -ErrorAction Stop }
+  Clip { Set-Clipboard -Value 'filebox-sftp-check' -ErrorAction Stop }
   $null = Pick 'plain.txt'
   Send-Command 43 # Copy, in the SFTP pane
   $null = Wait-Until { @(Get-Clipboard -Format FileDropList -ErrorAction SilentlyContinue) | Where-Object { $_.Name -eq 'plain.txt' } } 30000
@@ -497,9 +497,9 @@ try {
   foreach ($cmd in 86, 87, 89, 93, 115) {
     Send-Command $cmd
     Start-Sleep -Milliseconds 700
-    foreach ($cls in '#32770', 'RexRename', 'RexTags', 'RexConnect') { $w = [S]::Top($cls, [uint32]$app.Id, $true); if ($w -ne [IntPtr]::Zero) { $opened += "$cmd $cls"; $null = [S]::PostMessage($w, 0x10, [IntPtr]::Zero, [IntPtr]::Zero) } }
+    foreach ($cls in '#32770', 'FileboxRename', 'FileboxTags', 'FileboxConnect') { $w = [S]::Top($cls, [uint32]$app.Id, $true); if ($w -ne [IntPtr]::Zero) { $opened += "$cmd $cls"; $null = [S]::PostMessage($w, 0x10, [IntPtr]::Zero, [IntPtr]::Zero) } }
   }
-  $usage = [S]::FindWindowEx($script:main, [IntPtr]::Zero, 'RexUsage', [NullString]::Value)
+  $usage = [S]::FindWindowEx($script:main, [IntPtr]::Zero, 'FileboxUsage', [NullString]::Value)
   $same = ([S]::Text($script:main) -eq $title) -and ((@([S]::Names($second)) -join ',') -eq $rows)
   Check ($same -and $opened.Count -eq 0 -and ($usage -eq [IntPtr]::Zero -or -not [S]::IsWindowVisible($usage))) 'Rename several, Duplicates, Disk usage, Copy SHA-256 and Tags do nothing on an SFTP folder' "title '$([S]::Text($script:main))' (was '$title'); rows same: $same; windows opened: $($opened -join ', '); usage shown: $($usage -ne [IntPtr]::Zero -and [S]::IsWindowVisible($usage))"
   [S]::SetState($second, -1, 0, 3)
@@ -509,7 +509,7 @@ try {
   # Two sessions: a second throwaway server on another port, in a tab of its own. Closing that tab ends its ssh.exe;
   # the first session goes on (F5 lists, no prompt, its ssh.exe still running).
   $Port2 = $Port + 1
-  & docker --context $Context run -d --name "$Name-2" -p "127.0.0.1:${Port2}:22" rexplorer-sftp-test *> $null
+  & docker --context $Context run -d --name "$Name-2" -p "127.0.0.1:${Port2}:22" filebox-sftp-test *> $null
   "${User}:$Secret" | & docker --context $Context exec -i "$Name-2" sh -c 'tr -d \\015 | chpasswd' *> $null
   $null = Wait-Until { (& docker --context $Context exec "$Name-2" sh -c 'ls /etc/ssh/ssh_host_ed25519_key.pub' 2>$null) -and (Test-NetConnection 127.0.0.1 -Port $Port2 -InformationLevel Quiet -WarningAction SilentlyContinue) } 20000
   $sshOne = @(Ssh-Of $app.Id)
@@ -526,7 +526,7 @@ try {
   $script:list = [S]::FindWindowEx($script:main, [IntPtr]::Zero, 'SysListView32', $null); if (-not [S]::IsWindowVisible($script:list)) { $script:list = [S]::FindWindowEx($script:main, $script:list, 'SysListView32', $null) }
   Send-Command 4
   $again = Wait-Until { (Names) -contains 'plain.txt' } 15000
-  $prompt = [S]::Top('RexConnect', [uint32]$app.Id, $false)
+  $prompt = [S]::Top('FileboxConnect', [uint32]$app.Id, $false)
   Check ($twoUp -and $newSsh.Count -eq 1 -and (Alive $newSsh).Count -eq 0 -and (Alive $sshOne).Count -eq $sshOne.Count -and $again -and $prompt -eq [IntPtr]::Zero) 'two sessions (two servers): closing one tab ends its ssh.exe only; the other lists on with no prompt' "first $($sshOne -join ', '); second $($newSsh -join ', '), still running: $((Alive $newSsh) -join ', '); first still running: $((Alive $sshOne) -join ', '); listed again: $again"
   $script:list = $first
 
@@ -534,14 +534,14 @@ try {
   $sshPids = @(@($sshPids) + @(Ssh-Of $app.Id) | Select-Object -Unique)
   $app.Kill(); $exited = $app.WaitForExit(5000); $script:told = $true
   $left = @(); $null = Wait-Until { $script:left = Alive $sshPids; $script:left.Count -eq 0 } 5000
-  Check ($exited -and $sshPids.Count -gt 0 -and $left.Count -eq 0) 'killing rexplorer ends its ssh.exe' "rexplorer exited: $exited; ssh (pid@start) $($sshPids -join ', '); still running: $($left -join ', ')"
+  Check ($exited -and $sshPids.Count -gt 0 -and $left.Count -eq 0) 'killing filebox ends its ssh.exe' "filebox exited: $exited; ssh (pid@start) $($sshPids -join ', '); still running: $($left -join ', ')"
 
   # A key with a passphrase, made now. ssh reads keys only from the real ~\.ssh (it ignores USERPROFILE and HOME),
-  # which a test must not touch: so ssh.exe runs here with -i and rexplorer as its askpass program, as rexplorer
+  # which a test must not touch: so ssh.exe runs here with -i and filebox as its askpass program, as filebox
   # starts it. The prompt says passphrase; a wrong one is refused; the right one logs in; it is written nowhere.
   $Phrase = 'Kp-' + [Guid]::NewGuid().ToString('N').Substring(0, 20)
   $key = Join-Path $Work 'id_test'
-  & (Join-Path (Split-Path $Ssh) 'ssh-keygen.exe') -q -t ed25519 -N $Phrase -C rexplorer-test -f $key *> $null
+  & (Join-Path (Split-Path $Ssh) 'ssh-keygen.exe') -q -t ed25519 -N $Phrase -C filebox-test -f $key *> $null
   Get-Content "$key.pub" | & docker --context $Context exec -i $Name sh -c 'tr -d \\015 > /tmp/k && install -d -o tester -m 700 /home/tester/.ssh && install -o tester -m 600 /tmp/k /home/tester/.ssh/authorized_keys' *> $null
   $wrong = Key-Login $key 'Kp-not-it'
   $right = Key-Login $key $Phrase
@@ -554,7 +554,7 @@ try {
   $fp2 = Start-Server
   $app = Launch
   $box = [IntPtr]::Zero; $prompt = [IntPtr]::Zero
-  $null = Wait-Until { $script:box = [S]::Top('#32770', [uint32]$app.Id, $true); $script:prompt = [S]::Top('#32770', [uint32]$app.Id, $false); if ($script:prompt -eq [IntPtr]::Zero) { $script:prompt = [S]::Top('RexConnect', [uint32]$app.Id, $false) }; $script:box -ne [IntPtr]::Zero -or $script:prompt -ne [IntPtr]::Zero } 30000
+  $null = Wait-Until { $script:box = [S]::Top('#32770', [uint32]$app.Id, $true); $script:prompt = [S]::Top('#32770', [uint32]$app.Id, $false); if ($script:prompt -eq [IntPtr]::Zero) { $script:prompt = [S]::Top('FileboxConnect', [uint32]$app.Id, $false) }; $script:box -ne [IntPtr]::Zero -or $script:prompt -ne [IntPtr]::Zero } 30000
   $said = if ($box -ne [IntPtr]::Zero) { [S]::AllText($box) } else { '' }
   Check ($fp2 -ne $fp -and $box -ne [IntPtr]::Zero -and $prompt -eq [IntPtr]::Zero -and $said -match 'identity key has changed' -and $said -match 'known_hosts') 'a changed server key is refused, no question asked' "new key $fp2; $said"
   if ($box -ne [IntPtr]::Zero) { $null = [S]::PostMessage($box, 0x10, [IntPtr]::Zero, [IntPtr]::Zero) }
@@ -563,14 +563,14 @@ try {
   $sshPids = @(Ssh-Of $app.Id)
   $null = [S]::PostMessage($script:main, 0x10, [IntPtr]::Zero, [IntPtr]::Zero)
   $exited = $app.WaitForExit(10000)
-  Check ($exited -and (Alive $sshPids).Count -eq 0) 'after a normal close no ssh.exe is left' "rexplorer exited: $exited; ssh (pid@start) $($sshPids -join ', ')"
+  Check ($exited -and (Alive $sshPids).Count -eq 0) 'after a normal close no ssh.exe is left' "filebox exited: $exited; ssh (pid@start) $($sshPids -join ', ')"
 
   # Closed mid-upload while the server is frozen (it stops reading, ssh's window and pipe fill, the write blocks):
-  # rexplorer and its ssh.exe still end within seconds. The new key is trusted first (the scratch known_hosts goes).
+  # filebox and its ssh.exe still end within seconds. The new key is trusted first (the scratch known_hosts goes).
   # Only a key of another type is known for the server (an ECDSA key it never had; it has one ed25519 key), as a man in
   # the middle who offers a different type would make it. Windows' ssh 9.5 treats that as a changed key: refused with
   # no question, and nothing is trusted. (An ssh that asks instead says "keys of different type are already known",
-  # which rexplorer shows as a warning of an attack: unit-tested in sftp_tests.rs.)
+  # which filebox shows as a warning of an attack: unit-tested in sftp_tests.rs.)
   $other = Join-Path $Work 'other_key'
   $kg = New-Object Diagnostics.ProcessStartInfo (Join-Path (Split-Path $Ssh) 'ssh-keygen.exe')
   $kg.Arguments = "-q -t ecdsa -N `"`" -f `"$other`""; $kg.UseShellExecute = $false; $kg.CreateNoWindow = $true
@@ -601,7 +601,7 @@ try {
   $sshPids = @(Ssh-Of $app.Id)
   & docker --context $Context pause $Name *> $null
   # A second job, a Copy, waits behind the frozen upload: when the close ends the session it fails, and that error
-  # must not hold rexplorer open behind a message box with no window.
+  # must not hold filebox open behind a message box with no window.
   $null = Pick 'big.bin'
   Send-Command 43 # Copy
   Start-Sleep -Seconds 2
@@ -611,13 +611,13 @@ try {
   $took = $sw.Elapsed.TotalSeconds
   $left = @(); $null = Wait-Until { $script:left = Alive $sshPids; $script:left.Count -eq 0 } 5000
   & docker --context $Context unpause $Name *> $null
-  Check ($exited -and $took -lt 15 -and $sshPids.Count -gt 0 -and $left.Count -eq 0) 'closed while the frozen server blocks an upload and a Copy waits, rexplorer and its ssh.exe end within seconds' ("rexplorer exited: $exited after {0:N1} s; ssh (pid@start) $($sshPids -join ', '); still running: $($left -join ', ')" -f $took)
+  Check ($exited -and $took -lt 15 -and $sshPids.Count -gt 0 -and $left.Count -eq 0) 'closed while the frozen server blocks an upload and a Copy waits, filebox and its ssh.exe end within seconds' ("filebox exited: $exited after {0:N1} s; ssh (pid@start) $($sshPids -join ', '); still running: $($left -join ', ')" -f $took)
 
   $files = @(Get-ChildItem -Path (Join-Path $Work 'profile'), (Join-Path $Work 'local'), (Join-Path $Work 'temp') -Recurse -File -Force -ErrorAction SilentlyContinue)
   $hits = @($files | Where-Object { $b = [IO.File]::ReadAllBytes($_.FullName); ([Text.Encoding]::UTF8.GetString($b) + [Text.Encoding]::Unicode.GetString($b)).Contains($Secret) })
   Check ($hits.Count -eq 0) 'no file of the scratch profile holds the password' ("$($files.Count) files; hits: " + (($hits | ForEach-Object { $_.Name }) -join ', '))
-  $log = Join-Path $Work 'local\rexplorer\rexplorer.log'
-  $logged = @(Get-ChildItem -Path $Work -Recurse -Filter 'rexplorer.log' -ErrorAction SilentlyContinue | ForEach-Object { Get-Content $_.FullName })
+  $log = Join-Path $Work 'local\filebox\filebox.log'
+  $logged = @(Get-ChildItem -Path $Work -Recurse -Filter 'filebox.log' -ErrorAction SilentlyContinue | ForEach-Object { Get-Content $_.FullName })
   $results.Add('INFO log: ' + (($logged | Where-Object { $_ -match 'sftp' }) -join ' / '))
 } catch {
   Check $false 'the check ran' $_.Exception.Message
@@ -630,9 +630,9 @@ try {
   $results | ForEach-Object { $_ }
   Start-Sleep -Milliseconds 300
   # -Keep: the profile's log and crash files, for a failure (they never hold the password: checked above).
-  if ($Keep) { Copy-Item -Path (Join-Path $Work 'local\rexplorer') -Destination $Keep -Recurse -Force -ErrorAction SilentlyContinue }
+  if ($Keep) { Copy-Item -Path (Join-Path $Work 'local\filebox') -Destination $Keep -Recurse -Force -ErrorAction SilentlyContinue }
   Remove-Item -LiteralPath $Work -Recurse -Force -ErrorAction SilentlyContinue
-  Remove-Item "HKCU:\Software\rexplorer-test\sftp$PID" -Recurse -Force -ErrorAction SilentlyContinue
+  Remove-Item "HKCU:\Software\filebox-test\sftp$PID" -Recurse -Force -ErrorAction SilentlyContinue
 }
 if ($results -match '^FAIL') { exit 1 }
 exit 0

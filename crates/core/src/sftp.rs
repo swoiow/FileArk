@@ -1,7 +1,7 @@
-//! SFTP version 3, spoken by rexplorer over the pipes of the ssh.exe that ships with Windows
+//! SFTP version 3, spoken by filebox over the pipes of the ssh.exe that ships with Windows
 //! (`ssh.exe -s -l <user> -p <port> -- <host> sftp`). ssh does the cryptography, the host key check against the
 //! known_hosts files, the agent and the user's ~/.ssh/config; a password or passphrase it needs is asked by
-//! rexplorer.exe itself in its askpass mode (`ASKPASS_ENV`). No window lives here.
+//! filebox.exe itself in its askpass mode (`ASKPASS_ENV`). No window lives here.
 //!
 //! Server replies are hostile input: every packet is length-checked before anything is allocated for it, every field
 //! goes through a bounds-checked reader, a reply for a request never asked ends the session, and a name the server
@@ -240,7 +240,7 @@ impl Address {
     }
 }
 
-/// `dir/name` for a path built by rexplorer: `name` has passed `usable_name`.
+/// `dir/name` for a path built by filebox: `name` has passed `usable_name`.
 pub fn join(dir: &str, name: &str) -> String {
     if dir.ends_with('/') {
         format!("{dir}{name}")
@@ -263,7 +263,7 @@ pub fn parent(p: &str) -> Option<String> {
 
 // ---- names ---------------------------------------------------------------------------------------------------------
 
-/// A name the server lists, when Windows can hold it as one path step and rexplorer may show and copy it: valid
+/// A name the server lists, when Windows can hold it as one path step and filebox may show and copy it: valid
 /// UTF-8, not empty, `.` or `..`, no separator, no character Windows refuses in a name, no control character, no
 /// trailing dot or space, no device name (CON, com1.txt) and at most 255 UTF-16 units. The rest of the archive rule
 /// (`archive::escapes`) applies as is.
@@ -513,7 +513,7 @@ fn ssh_failure_io(stderr: &str) -> io::Error {
                 .filter(|_| l.starts_with("Offending"))
                 .map(|(_, p)| p.trim().to_string())
         });
-        // ssh writes the path with its backslashes doubled, or as rexplorer gave it (`ssh_file`: with `/`).
+        // ssh writes the path with its backslashes doubled, or as filebox gave it (`ssh_file`: with `/`).
         let place = place
             .map(|p| shown_text(&p.replace("\\\\", "\\").replace('/', "\\"), 300))
             .unwrap_or_default();
@@ -557,7 +557,7 @@ pub struct Transport {
 }
 
 /// A started process and the job it runs in: ending the job ends it and every process it started (the askpass prompt,
-/// a ProxyCommand), and so does closing the job's last handle, when the session or rexplorer itself ends.
+/// a ProxyCommand), and so does closing the job's last handle, when the session or filebox itself ends.
 pub struct Spawned {
     child: Child,
     job: Job,
@@ -1171,7 +1171,7 @@ impl Drop for Session {
     }
 }
 
-// ---- what rexplorer does with a session ----------------------------------------------------------------------------
+// ---- what filebox does with a session ----------------------------------------------------------------------------
 
 /// One row of a remote folder.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1583,7 +1583,7 @@ pub fn remove_tree(
     }
     let l = list(s, path, &|| cancel.load(Ordering::Relaxed))?;
     if l.hidden > 0 || l.truncated {
-        // Names rexplorer does not show would be left behind, and the folder could not be removed.
+        // Names filebox does not show would be left behind, and the folder could not be removed.
         return Err(fail(crate::i18n::tr("err.sftp_delete_hidden")).into());
     }
     for e in l.entries {
@@ -1623,7 +1623,7 @@ fn ssh_file(p: &Path) -> String {
 }
 
 /// ssh's arguments for `a`. The host comes after `--`, so it can never be read as an option; the user and the port go
-/// as `-l` and `-p` values, checked by `Address::parse`. ssh checks the host key itself against rexplorer's own
+/// as `-l` and `-p` values, checked by `Address::parse`. ssh checks the host key itself against filebox's own
 /// known_hosts (`own_hosts`, listed first, where a first-connection key is written once the user trusts it) and the
 /// user's, and asks before trusting a new one; a changed key it refuses with no question.
 pub fn ssh_args(a: &Address, own_hosts: &Path) -> Vec<String> {
@@ -1654,7 +1654,7 @@ pub fn ssh_args(a: &Address, own_hosts: &Path) -> Vec<String> {
     v
 }
 
-/// rexplorer's own known_hosts, beside settings.ini: `%APPDATA%\rexplorer\known_hosts`.
+/// filebox's own known_hosts, beside settings.ini: `%APPDATA%\filebox\known_hosts`.
 pub fn known_hosts(settings_dir: &Path) -> PathBuf {
     settings_dir.join("known_hosts")
 }
@@ -1670,7 +1670,7 @@ pub fn ssh_command(a: &Address, own_hosts: &Path, askpass: &Path, owner: isize) 
     // DISPLAY: older builds ask through SSH_ASKPASS only with it. `start_in_job` starts it without a console.
     c.env("SSH_ASKPASS", askpass)
         .env("SSH_ASKPASS_REQUIRE", "force")
-        .env("DISPLAY", "rexplorer")
+        .env("DISPLAY", "filebox")
         .env(ASKPASS_ENV, "1")
         .env(OWNER_ENV, owner.to_string());
     c
@@ -1704,9 +1704,9 @@ pub fn connect(
 // ---- askpass ------------------------------------------------------------------------------------------------------
 
 /// Set (to 1) only in the environment of the ssh child: ssh's askpass program, this exe, then asks and answers.
-pub const ASKPASS_ENV: &str = "REXPLORER_ASKPASS";
+pub const ASKPASS_ENV: &str = "FILEBOX_ASKPASS";
 /// The window handle the askpass prompt sits over, in decimal.
-pub const OWNER_ENV: &str = "REXPLORER_ASKPASS_OWNER";
+pub const OWNER_ENV: &str = "FILEBOX_ASKPASS_OWNER";
 
 /// What ssh asks its askpass program.
 #[derive(Debug, Clone, PartialEq, Eq)]

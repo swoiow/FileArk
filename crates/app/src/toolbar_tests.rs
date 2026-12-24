@@ -262,13 +262,13 @@ fn click_sends_command_to_parent() {
         let wc = WNDCLASSW {
             lpfnWndProc: Some(parent_proc),
             hInstance: hinst,
-            lpszClassName: w!("RexToolbarTestParent"),
+            lpszClassName: w!("FileboxToolbarTestParent"),
             ..Default::default()
         };
         RegisterClassW(&wc);
         let parent = CreateWindowExW(
             WINDOW_EX_STYLE(0),
-            w!("RexToolbarTestParent"),
+            w!("FileboxToolbarTestParent"),
             PCWSTR::null(),
             WS_OVERLAPPEDWINDOW,
             0,
@@ -314,13 +314,13 @@ fn right_click_reaches_the_parent_as_a_context_menu() {
         let wc = WNDCLASSW {
             lpfnWndProc: Some(parent_proc),
             hInstance: hinst,
-            lpszClassName: w!("RexToolbarTestParent"),
+            lpszClassName: w!("FileboxToolbarTestParent"),
             ..Default::default()
         };
         RegisterClassW(&wc);
         let parent = CreateWindowExW(
             WINDOW_EX_STYLE(0),
-            w!("RexToolbarTestParent"),
+            w!("FileboxToolbarTestParent"),
             PCWSTR::null(),
             WS_OVERLAPPEDWINDOW,
             0,
@@ -376,13 +376,13 @@ fn press_and_hold_and_down_open_the_menu_instead_of_clicking() {
         let wc = WNDCLASSW {
             lpfnWndProc: Some(hold_parent),
             hInstance: hinst,
-            lpszClassName: w!("RexToolbarHoldParent"),
+            lpszClassName: w!("FileboxToolbarHoldParent"),
             ..Default::default()
         };
         RegisterClassW(&wc);
         let parent = CreateWindowExW(
             WINDOW_EX_STYLE(0),
-            w!("RexToolbarHoldParent"),
+            w!("FileboxToolbarHoldParent"),
             PCWSTR::null(),
             WS_OVERLAPPEDWINDOW,
             0,
@@ -485,7 +485,7 @@ unsafe extern "system" fn acc_parent_proc(
 fn accessible_buttons() {
     use std::sync::atomic::Ordering::SeqCst;
 
-    use rexplorer_core::com::ComInit;
+    use fm_core::com::ComInit;
     use windows::Win32::Foundation::{CO_E_OBJNOTCONNECTED, DISP_E_MEMBERNOTFOUND};
 
     use crate::acc_test::*;
@@ -495,13 +495,13 @@ fn accessible_buttons() {
         let wc = WNDCLASSW {
             lpfnWndProc: Some(acc_parent_proc),
             hInstance: hinst,
-            lpszClassName: w!("RexToolbarAccParent"),
+            lpszClassName: w!("FileboxToolbarAccParent"),
             ..Default::default()
         };
         RegisterClassW(&wc);
         let parent = CreateWindowExW(
             WINDOW_EX_STYLE(0),
-            w!("RexToolbarAccParent"),
+            w!("FileboxToolbarAccParent"),
             PCWSTR::null(),
             WS_OVERLAPPEDWINDOW,
             0,
@@ -632,7 +632,7 @@ unsafe extern "system" fn key_parent_proc(
 fn keyboard_moves_presses_and_announces_focus() {
     use std::sync::atomic::Ordering::SeqCst;
 
-    use rexplorer_core::com::ComInit;
+    use fm_core::com::ComInit;
 
     use crate::acc_test::*;
     let _com = ComInit::sta();
@@ -641,13 +641,13 @@ fn keyboard_moves_presses_and_announces_focus() {
         let wc = WNDCLASSW {
             lpfnWndProc: Some(key_parent_proc),
             hInstance: hinst,
-            lpszClassName: w!("RexToolbarKeyParent"),
+            lpszClassName: w!("FileboxToolbarKeyParent"),
             ..Default::default()
         };
         RegisterClassW(&wc);
         let parent = CreateWindowExW(
             WINDOW_EX_STYLE(0),
-            w!("RexToolbarKeyParent"),
+            w!("FileboxToolbarKeyParent"),
             PCWSTR::null(),
             WS_OVERLAPPEDWINDOW,
             0,
@@ -766,7 +766,7 @@ fn grouped_controls_have_neutral_chrome_and_checked_precedence() {
 fn grouped_controls_keep_system_high_contrast_selection() {
     let mut t = Theme::dark();
     let highlight_text = 0x00_00_FF;
-    t.contrast = Some(rexplorer_core::settings::Contrast {
+    t.contrast = Some(fm_core::settings::Contrast {
         highlight_text,
         hot: 0,
         gray: 0,

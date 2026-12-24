@@ -1,9 +1,9 @@
 1 ICON "app.ico"
 
-// REX_VERSION and REX_VERSION_STR come from build.rs (the crate version).
+// FILEBOX_VERSION and FILEBOX_VERSION_STR come from build.rs (the crate version).
 1 VERSIONINFO
-FILEVERSION REX_VERSION
-PRODUCTVERSION REX_VERSION
+FILEVERSION FILEBOX_VERSION
+PRODUCTVERSION FILEBOX_VERSION
 FILEOS 0x40004
 FILETYPE 0x1
 BEGIN
@@ -13,10 +13,10 @@ BEGIN
     BEGIN
       VALUE "ProductName", "Filebox"
       VALUE "FileDescription", "Filebox file manager"
-      VALUE "FileVersion", REX_VERSION_STR
-      VALUE "ProductVersion", REX_VERSION_STR
-      VALUE "InternalName", "rexplorer"
-      VALUE "OriginalFilename", "rexplorer.exe"
+      VALUE "FileVersion", FILEBOX_VERSION_STR
+      VALUE "ProductVersion", FILEBOX_VERSION_STR
+      VALUE "InternalName", "filebox"
+      VALUE "OriginalFilename", "filebox.exe"
       VALUE "LegalCopyright", "Copyright (c) 2026 Diego Palacios. MIT License."
     END
   END

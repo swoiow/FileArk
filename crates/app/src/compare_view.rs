@@ -1,4 +1,4 @@
-//! Folder compare in dual pane (Shift+F9): the two panes' folders are compared on a worker (`rexplorer_core::compare`,
+//! Folder compare in dual pane (Shift+F9): the two panes' folders are compared on a worker (`fm_core::compare`,
 //! the disk read directly, never the listings), and each pane marks its rows against the other one: an own column
 //! (`own_cols::Own::Compare`) with "Only here", "Newer here", "Older here", "Different", "Same" or "Clash", a row tint
 //! (none in contrast themes, where the text alone says it) and a line in the info tip. "Differences only" holds the
@@ -13,8 +13,8 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use rexplorer_core::compare::{self, Direction, Entry, Outcome, Plan, Rules, State};
-use rexplorer_core::i18n::{tr, trf};
+use fm_core::compare::{self, Direction, Entry, Outcome, Plan, Rules, State};
+use fm_core::i18n::{tr, trf};
 
 use super::*;
 use crate::dual::{self, Side};
@@ -599,7 +599,7 @@ pub(crate) unsafe fn toggle_content(app: *mut App) -> bool {
 pub(crate) unsafe fn text(
     app: *mut App,
     p: &dual::PaneRef,
-    item: &rexplorer_core::item::ShellItem,
+    item: &fm_core::item::ShellItem,
 ) -> String {
     mark_of(app, p, item).map_or_else(String::new, |m| tr(m.key()).to_string())
 }
@@ -607,7 +607,7 @@ pub(crate) unsafe fn text(
 unsafe fn mark_of(
     app: *mut App,
     p: &dual::PaneRef,
-    item: &rexplorer_core::item::ShellItem,
+    item: &fm_core::item::ShellItem,
 ) -> Option<Mark> {
     let side = dual::side_of(app, p.list)?;
     shown(app)?.found.as_ref()?.mark(side, &item.file_name())

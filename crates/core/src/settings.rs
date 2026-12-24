@@ -1,4 +1,4 @@
-//! Profiles and color themes stored as plain ini files under `%APPDATA%\rexplorer`.
+//! Profiles and color themes stored as plain ini files under `%APPDATA%\filebox`.
 //! Pure parsing; the centralized writer owns the native transaction mutex.
 //!
 //! `settings.ini` holds `[general] profile=<name>` plus one `[profile <name>]` section per
@@ -6,6 +6,7 @@
 
 use std::path::{Path, PathBuf};
 
+mod migration;
 mod writer;
 pub use writer::Transaction;
 
@@ -678,8 +679,8 @@ pub struct Profile {
     pub context_menu_sort: bool,
     /// Terminal used for every Filebox Open terminal command.
     pub terminal: TerminalKind,
-    /// Stream boundary diagnostics to rexplorer-diag.log (the ring buffer records either way;
-    /// see diag). Off by default; REXPLORER_DIAG=1 forces it for a live capture.
+    /// Stream boundary diagnostics to filebox-diag.log (the ring buffer records either way;
+    /// see diag). Off by default; FILEBOX_DIAG=1 forces it for a live capture.
     pub diag_log: bool,
     pub search_delay_ms: u32,
     pub hover_preview_ms: u32,
@@ -1028,11 +1029,36 @@ impl Default for Settings {
     }
 }
 
-/// `%APPDATA%\rexplorer`, or `<temp>\rexplorer` when APPDATA is unset.
+/// `%APPDATA%\filebox`, or `<temp>\filebox` when APPDATA is unset.
 pub fn dir() -> PathBuf {
     std::env::var_os("APPDATA")
         .map_or_else(std::env::temp_dir, PathBuf::from)
-        .join("rexplorer")
+        .join(crate::PRODUCT_DIR)
+}
+
+/// A former profile needs import only when no Filebox profile exists.
+pub fn legacy_profile_pending() -> bool {
+    std::env::var_os("APPDATA").is_some_and(|p| {
+        let root = PathBuf::from(p);
+        root.is_absolute()
+            && std::fs::symlink_metadata(root.join(crate::PRODUCT_DIR))
+                .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+            && !std::fs::symlink_metadata(root.join(migration::LEGACY))
+                .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+    })
+}
+
+/// Serialize migration across all cooperating Filebox startups. Only the
+/// user's explicit AppData root is eligible (never a shared temp fallback).
+pub fn migrate_legacy_profile() -> Result<bool, SettingsError> {
+    let Some(root) = std::env::var_os("APPDATA").map(PathBuf::from) else {
+        return Ok(false);
+    };
+    if !legacy_profile_pending() {
+        return Ok(false);
+    }
+    let _transaction = transaction(&root)?;
+    migration::migrate_at(&root).map_err(|e| SettingsError::new(&root, e))
 }
 
 /// Acquire the settings-directory writer before reading or modifying

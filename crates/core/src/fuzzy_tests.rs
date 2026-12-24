@@ -23,7 +23,7 @@ fn rank_sorts_and_limits() {
 
 #[test]
 fn a_second_list_keeps_its_own_file_and_cap() {
-    let dir = std::env::temp_dir().join(format!("rexplorer-fuzzy-two-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("fm-fuzzy-two-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let (folders, searches) = (dir.join("recent.txt"), dir.join("searches.txt"));
     let (mut f, mut s) = (
@@ -88,7 +88,7 @@ fn a_second_list_keeps_its_own_file_and_cap() {
 
 #[test]
 fn recent_round_trips() {
-    let dir = std::env::temp_dir().join(format!("rexplorer-fuzzy-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("fm-fuzzy-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let f = dir.join("recent.txt");
     let mut r = Recent::load(f.clone());

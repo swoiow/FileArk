@@ -1,5 +1,5 @@
 //! "Rename several": a pattern, find and replace and a change of case make new names for the selected items, shown
-//! beside the old ones in a list that follows every keystroke (rexplorer_core::rename builds and checks them). Made
+//! beside the old ones in a list that follows every keystroke (fm_core::rename builds and checks them). Made
 //! like connect.rs's dialogs: one surface card, rounded fields, pill buttons, laid out at the window's DPI grown by
 //! the text size, kept inside the work area and scrolled there when it does not fit.
 
@@ -7,9 +7,9 @@ use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
 use std::sync::Once;
 
-use rexplorer_core::i18n::{tr, trf};
-use rexplorer_core::rename::{self, Case, Item, Preview, Problem, Rules};
-use rexplorer_core::settings::Theme;
+use fm_core::i18n::{tr, trf};
+use fm_core::rename::{self, Case, Item, Preview, Problem, Rules};
+use fm_core::settings::Theme;
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
     DWMWA_BORDER_COLOR,
@@ -157,7 +157,7 @@ fn register() {
             hIcon: LoadIconW(Some(hinst), PCWSTR(std::ptr::without_provenance(1)))
                 .unwrap_or_default(),
             lpfnWndProc: Some(wndproc),
-            lpszClassName: w!("RexRenameSeveral"),
+            lpszClassName: w!("FileboxRenameSeveral"),
             ..Default::default()
         };
         RegisterClassW(&wc); // ERROR_CLASS_ALREADY_EXISTS is harmless
@@ -298,7 +298,7 @@ unsafe fn create_children(hwnd: HWND, st: &mut State) {
             ID_PATTERN + i as i32,
         );
         crate::edit::attach(e);
-        let _ = rexplorer_core::access::set_name(e, tr(key).replace('&', "").trim_end_matches(':'));
+        let _ = fm_core::access::set_name(e, tr(key).replace('&', "").trim_end_matches(':'));
         st.edits.push(e);
     }
     // A little over the longest find a regular expression may be, so the refusal shows before typing stops.
@@ -386,7 +386,7 @@ unsafe fn create_children(hwnd: HWND, st: &mut State) {
     ] {
         SendMessageW(st.list, msg, Some(WPARAM(0)), Some(LPARAM(c as isize)));
     }
-    let _ = rexplorer_core::access::set_name(st.list, tr("dlg.rename.list"));
+    let _ = fm_core::access::set_name(st.list, tr("dlg.rename.list"));
     for (i, key) in COLUMNS.iter().enumerate() {
         let mut text: Vec<u16> = tr(key).encode_utf16().chain([0]).collect();
         let col = LVCOLUMNW {
@@ -782,7 +782,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
 
 /// `items` (path, is a folder) as the preview needs them: each one's modified date, and the names each folder holds.
 fn read(items: &[(String, bool)]) -> (Vec<Item>, HashMap<String, HashSet<String>>) {
-    use rexplorer_core::query::{civil_from_days, filetime, local_day};
+    use fm_core::query::{civil_from_days, filetime, local_day};
     let date = |p: &str| -> String {
         let day = std::fs::metadata(p)
             .and_then(|m| m.modified())
@@ -881,7 +881,7 @@ pub(crate) fn run(
         let hinst = GetModuleHandleW(None).map(Into::into).unwrap_or_default();
         let created = CreateWindowExW(
             crate::rtl::layout(),
-            w!("RexRenameSeveral"),
+            w!("FileboxRenameSeveral"),
             &HSTRING::from(tr("dlg.rename.title")),
             STYLE,
             wr.left,

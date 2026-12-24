@@ -479,3 +479,62 @@ fn color_only_records_do_not_become_searchable_text_tags() {
         0
     );
 }
+
+#[test]
+fn directory_color_projection_includes_only_direct_children_with_colors() {
+    let mut t = Tags::default();
+    for (path, color) in [
+        (r"C:\Dir\a.txt", ColorLabel::Red),
+        (r"C:\Dir\Folder", ColorLabel::Blue),
+        (r"C:\Dir\Folder\b.txt", ColorLabel::Green),
+        (r"C:\Dir2\other.txt", ColorLabel::Gray),
+    ] {
+        assert!(t.apply(
+            &Change::SetColor {
+                path: path.into(),
+                color: Some(color)
+            },
+            1
+        ));
+    }
+    t.apply(&set(r"C:\Dir\note.txt", &["tag"], "note"), 2);
+    let colors = t.directory_colors(r"c:\dir\");
+    assert_eq!(colors.len(), 2);
+    assert_eq!(colors.get(r"c:\dir\a.txt"), Some(&ColorLabel::Red));
+    assert_eq!(colors.get(r"c:\dir\folder"), Some(&ColorLabel::Blue));
+    assert!(t.directory_colors(r"C:\nonexistent").is_empty());
+}
+
+#[test]
+fn color_collection_is_global_and_only_current_color_paths() {
+    let mut t = Tags::default();
+    for (path, color) in [
+        ("D:\\Z.txt", ColorLabel::Red),
+        ("C:\\Mixed CASE", ColorLabel::Red),
+        ("C:\\blue", ColorLabel::Blue),
+    ] {
+        assert!(t.apply(
+            &Change::SetColor {
+                path: path.into(),
+                color: Some(color)
+            },
+            1
+        ));
+    }
+    assert!(t.apply(&set("C:\\text-only", &["red"], ""), 2));
+    assert_eq!(
+        t.colored_paths(ColorLabel::Red),
+        ["C:\\Mixed CASE", "D:\\Z.txt"]
+    );
+    assert_eq!(t.colored_paths(ColorLabel::Blue), ["C:\\blue"]);
+    assert!(t.apply(
+        &Change::SetColor {
+            path: "C:\\Mixed CASE".into(),
+            color: Some(ColorLabel::Green)
+        },
+        3
+    ));
+    assert_eq!(t.colored_paths(ColorLabel::Red), ["D:\\Z.txt"]);
+    assert_eq!(t.colored_paths(ColorLabel::Green), ["C:\\Mixed CASE"]);
+    assert!(t.colored_paths(ColorLabel::Gray).is_empty());
+}

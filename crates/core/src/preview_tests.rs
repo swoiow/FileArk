@@ -39,7 +39,7 @@ fn txt_has_a_system_preview_handler() {
 
 #[test]
 fn internet_zone_files_get_no_handler() {
-    let dir = std::env::temp_dir().join(format!("rexplorer-preview-motw-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("filebox-preview-motw-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let (local, downloaded) = (dir.join("l.txt"), dir.join("d.txt"));
     std::fs::write(&local, "x").unwrap();
@@ -70,7 +70,7 @@ fn a_file_on_an_internet_zone_share_gets_no_handler_whatever_the_server_says() {
 #[test]
 fn open_txt_preview_in_hidden_window() {
     let _com = ComInit::sta();
-    let dir = std::env::temp_dir().join(format!("rexplorer-preview-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("filebox-preview-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let file = dir.join("a.txt");
     std::fs::write(&file, "hello preview").unwrap();

@@ -15,6 +15,7 @@ struct Cell {
     sub: usize,
     bounds: RECT,
     right_aligned: bool,
+    color: bool,
     text: String,
 }
 
@@ -42,6 +43,24 @@ pub(super) unsafe fn sub_rect(list: HWND, row: usize, what: u32) -> Option<RECT>
     )
     .0 != 0)
         .then_some(r)
+}
+
+/// A dot fits inside the padded cell, centered in both dimensions.
+fn color_dot_rect(bounds: RECT, dpi: i32) -> Option<RECT> {
+    let size = (10 * dpi.max(96) / 96)
+        .min(bounds.right - bounds.left)
+        .min(bounds.bottom - bounds.top);
+    if size < 3 {
+        return None;
+    }
+    let left = bounds.left + (bounds.right - bounds.left - size) / 2;
+    let top = bounds.top + (bounds.bottom - bounds.top - size) / 2;
+    Some(RECT {
+        left,
+        top,
+        right: left + size,
+        bottom: top + size,
+    })
 }
 
 /// The header's logical column index stays the subitem index even after reorder.
@@ -103,6 +122,9 @@ pub(super) unsafe fn draw(
     };
     // Native and model must agree, or a partial manual row could hide a cell.
     let hierarchy = list == (*app).list && crate::column_browser::enabled(app);
+    let color_sub = (!hierarchy).then(|| nav::listing_of(app, p.tab)).flatten().and_then(|l| {
+        l.columns.iter().position(|c| c.index == crate::own_cols::Own::Color.index())
+    });
     let projected = if hierarchy { 1 } else { src_count };
     if n <= 0 || n as usize != projected || n > 512 {
         return false;
@@ -257,6 +279,7 @@ pub(super) unsafe fn draw(
             sub,
             bounds,
             right_aligned: fmt.fmt.0 & LVCFMT_RIGHT.0 != 0,
+            color: color_sub == Some(sub),
             text: String::new(),
         });
     }
@@ -274,7 +297,13 @@ pub(super) unsafe fn draw(
         return false;
     };
     for cell in &mut cells {
-        cell.text = source::row_text_in(app, p, row, cell.sub);
+        cell.text = if cell.color {
+            visual.color_label.map_or_else(String::new, |c| {
+                crate::tags::color_name(Some(c)).to_string()
+            })
+        } else {
+            source::row_text_in(app, p, row, cell.sub)
+        };
     }
     let prepared = if have_name {
         prepare_row_icon(app, p, row)
@@ -327,7 +356,9 @@ pub(super) unsafe fn draw(
                 name_col.bottom,
             );
             draw_row_icon(dc, prepared, icon, visual.dim);
-            draw_color_badge(dc, prepared, icon, visual, t);
+            if color_sub.is_none() {
+                draw_color_badge(dc, prepared, icon, visual, t);
+            }
             let _ = RestoreDC(dc, saved_icon);
         }
     }
@@ -349,6 +380,7 @@ pub(super) unsafe fn draw(
         sub,
         mut bounds,
         right_aligned,
+        color,
         text,
     } in cells
     {
@@ -361,6 +393,21 @@ pub(super) unsafe fn draw(
         }
         let room = bounds.right - bounds.left;
         if room <= 0 {
+            continue;
+        }
+        if color && t.contrast.is_none() {
+            if let Some(label) = visual.color_label
+                && let Some(dot) = color_dot_rect(bounds, visual.dpi)
+            {
+                crate::tags::draw_color_dot(
+                    dc,
+                    dot,
+                    label,
+                    t,
+                    visual.fill,
+                    row_ink(t, visual, sub),
+                );
+            }
             continue;
         }
         let base = HFONT(font.0);
@@ -398,6 +445,24 @@ pub(super) unsafe fn draw(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn color_dot_is_centered_and_never_leaves_cell() {
+        let rect = RECT {
+            left: 30,
+            top: 10,
+            right: 70,
+            bottom: 40,
+        };
+        for dpi in [96, 120, 144, 192] {
+            let dot = color_dot_rect(rect, dpi).unwrap();
+            assert_eq!(dot.right - dot.left, dot.bottom - dot.top);
+            assert!(dot.left >= rect.left && dot.right <= rect.right);
+            assert!(dot.top >= rect.top && dot.bottom <= rect.bottom);
+            assert!((dot.left + dot.right - rect.left - rect.right).abs() <= 1);
+        }
+        assert!(color_dot_rect(RECT { right: 32, ..rect }, 96).is_none());
+    }
+
     #[test]
     fn clipped_geometry_never_draws_across_columns() {
         let row = RECT {

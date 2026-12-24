@@ -2,7 +2,7 @@ use super::*;
 
 #[test]
 fn claim_is_exclusive() {
-    // A group of its own: the real one is taken whenever a rexplorer window is open on this PC.
+    // A group of its own: the real one is taken whenever a filebox window is open on this PC.
     let group = 0x7E57_0000 | std::process::id() as usize;
     let a = claim_group(group);
     assert!(a.is_some());
@@ -118,7 +118,7 @@ fn send_waits_out_a_busy_receiver() {
     }
     let (tx, rx) = std::sync::mpsc::channel();
     let thread = std::thread::spawn(move || unsafe {
-        let class = w!("RexplorerBusyReceiverTest");
+        let class = w!("FileboxBusyReceiverTest");
         RegisterClassW(&WNDCLASSW {
             lpfnWndProc: Some(busy),
             lpszClassName: class,
@@ -166,12 +166,12 @@ fn new_window_args_keep_secrets_off_the_command_line() {
         assert_eq!(new_window_args(none), ["--new-window"], "{none:?}");
     }
     assert_eq!(new_window_args("ftp://bob@h/x").len(), 2);
-    let a = rexplorer_core::cli::parse(new_window_args("C:\\a b")).unwrap();
+    let a = fm_core::cli::parse(new_window_args("C:\\a b")).unwrap();
     assert!(a.new_window && a.paths == ["C:\\a b"]);
 }
 
 #[test]
-fn a_tab_moves_only_onto_another_rexplorer_window() {
+fn a_tab_moves_only_onto_another_filebox_window() {
     use windows::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW,
         DefWindowProcW,
@@ -195,13 +195,13 @@ fn a_tab_moves_only_onto_another_rexplorer_window() {
         let wc = WNDCLASSW {
             lpfnWndProc: Some(plain),
             hInstance: hinst,
-            lpszClassName: w!("RexplorerMain"),
+            lpszClassName: w!("FileboxMain"),
             ..Default::default()
         };
         RegisterClassW(&wc);
         let other = CreateWindowExW(
             WINDOW_EX_STYLE(0),
-            w!("RexplorerMain"),
+            w!("FileboxMain"),
             PCWSTR::null(),
             WS_OVERLAPPEDWINDOW,
             0,
@@ -251,14 +251,14 @@ fn a_tab_moves_only_onto_another_rexplorer_window() {
         );
         assert_eq!(other_main_window(other, stranger), Some(other));
         assert_eq!(other_main_window(child, other), None, "our own window");
-        assert_eq!(other_main_window(stranger, other), None, "not rexplorer");
+        assert_eq!(other_main_window(stranger, other), None, "not filebox");
         let _ = DestroyWindow(other);
         let _ = DestroyWindow(stranger);
     }
     // Versioned like a second launch's hand-off; the receiver reads it as one new tab.
     let p = tab_payload("C:\\a b");
-    assert!(p.starts_with(&format!("v={}\n", rexplorer_core::cli::PROTOCOL)));
-    let a = rexplorer_core::cli::parse_payload(&p).unwrap();
+    assert!(p.starts_with(&format!("v={}\n", fm_core::cli::PROTOCOL)));
+    let a = fm_core::cli::parse_payload(&p).unwrap();
     assert!(a.new_tab && a.paths == ["C:\\a b"]);
 }
 

@@ -1,6 +1,6 @@
-//! Applies a `rexplorer_core::settings::Theme` to the main window and the common controls.
+//! Applies a `fm_core::settings::Theme` to the main window and the common controls.
 
-use rexplorer_core::settings::{CORNER_RADIUS_DEFAULT, Contrast, Theme, valid_corner_radius};
+use fm_core::settings::{CORNER_RADIUS_DEFAULT, Contrast, Theme, valid_corner_radius};
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::*;
 use windows::Win32::Graphics::Gdi::*;
@@ -588,20 +588,17 @@ pub fn text_scale() -> u32 {
     }
 }
 
-/// Re-reads the text size (on WM_SETTINGCHANGE); returns the current value. `REXPLORER_TEXT_SCALE` (a percentage) stands
+/// Re-reads the text size (on WM_SETTINGCHANGE); returns the current value. `FILEBOX_TEXT_SCALE` (a percentage) stands
 /// in for the Windows setting, so a test can lay the app out at 225 % without changing the user's settings; as
 /// `@<file>` it is read from that file, so a test can change it while the app runs.
 pub fn refresh_text_scale() -> u32 {
-    let forced = std::env::var("REXPLORER_TEXT_SCALE").ok().map(|v| match v.strip_prefix('@') {
+    let forced = std::env::var("FILEBOX_TEXT_SCALE").ok().map(|v| match v.strip_prefix('@') {
         Some(file) => std::fs::read_to_string(file).unwrap_or_default(),
         None => v,
     });
     let forced = forced.and_then(|v| v.trim().parse().ok());
     let s = clamp_text_scale(forced.or_else(|| {
-        rexplorer_core::import_explorer::dword(
-            "Software\\Microsoft\\Accessibility",
-            "TextScaleFactor",
-        )
+        fm_core::import_explorer::dword("Software\\Microsoft\\Accessibility", "TextScaleFactor")
     }));
     TEXT_SCALE.store(s, std::sync::atomic::Ordering::Relaxed);
     s
@@ -725,7 +722,7 @@ pub(crate) unsafe fn enable_per_monitor_v2() {
         DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
     )
     .as_bool();
-    rexplorer_core::diag::event(
+    fm_core::diag::event(
         "dpi_context",
         format!("requested={}; pmv2={active}", requested.is_ok()),
     );
@@ -1313,10 +1310,10 @@ pub fn effective_theme(
     t
 }
 
-/// True while Windows has a contrast theme on (or `REXPLORER_HIGH_CONTRAST=1`, which the smoke checks use, as no test
+/// True while Windows has a contrast theme on (or `FILEBOX_HIGH_CONTRAST=1`, which the smoke checks use, as no test
 /// may change the Windows setting).
 pub fn high_contrast_on() -> bool {
-    if std::env::var_os("REXPLORER_HIGH_CONTRAST").is_some_and(|v| v == "1") {
+    if std::env::var_os("FILEBOX_HIGH_CONTRAST").is_some_and(|v| v == "1") {
         return true;
     }
     let mut hc = HIGHCONTRASTW {

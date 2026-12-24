@@ -149,10 +149,8 @@ fn showable_members_and_their_folder() {
 
 #[test]
 fn extract_into_reuses_and_stays_inside() {
-    let dir = std::env::temp_dir().join(format!(
-        "rexplorer-archive_view-into-{}",
-        std::process::id()
-    ));
+    let dir =
+        std::env::temp_dir().join(format!("filebox-archive_view-into-{}", std::process::id()));
     let rar = fixture(&dir);
     let e = open(&rar, "").unwrap().entries.iter().find(|e| !e.is_dir).cloned().unwrap();
     let root = dir.join("show");
@@ -170,10 +168,8 @@ fn extract_into_reuses_and_stays_inside() {
 
 #[test]
 fn drag_out_extracts_files_and_folders_under_the_show_dir() {
-    let dir = std::env::temp_dir().join(format!(
-        "rexplorer-archive_view-drag-{}",
-        std::process::id()
-    ));
+    let dir =
+        std::env::temp_dir().join(format!("filebox-archive_view-drag-{}", std::process::id()));
     let rar = fixture(&dir);
     let l = open(&rar, "").unwrap();
     let docs = l.rows()[0].clone();
@@ -197,7 +193,7 @@ fn drag_out_extracts_files_and_folders_under_the_show_dir() {
 
 #[test]
 fn browse_and_extract() {
-    let dir = std::env::temp_dir().join(format!("rexplorer-archive_view-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("filebox-archive_view-{}", std::process::id()));
     let rar = fixture(&dir);
     let root = open(&rar, "").unwrap();
     assert_eq!(root.title(), "t.rar");
@@ -230,7 +226,7 @@ fn browse_and_extract() {
 #[test]
 fn extract_into_refuses_existing_unsafe_cache_leaf() {
     let dir = std::env::temp_dir().join(format!(
-        "rexplorer-archive_view-cache-link-{}",
+        "filebox-archive_view-cache-link-{}",
         std::process::id()
     ));
     let rar = fixture(&dir);
@@ -254,8 +250,7 @@ fn extract_into_refuses_existing_unsafe_cache_leaf() {
 
 #[test]
 fn a_same_size_replacement_is_another_cache_revision() {
-    let dir =
-        std::env::temp_dir().join(format!("rexplorer-archive_view-rev-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("filebox-archive_view-rev-{}", std::process::id()));
     let rar = fixture(&dir);
     let before = show_dir(&rar);
     assert_eq!(before, show_dir(&rar), "unchanged archive, same cache");

@@ -38,7 +38,7 @@ fn shown_rows_follow_the_cloud_switch_and_the_hidden_list() {
 
 #[test]
 fn hidden_list_round_trips_ignoring_case() {
-    let dir = std::env::temp_dir().join(format!("rexplorer-home-hidden-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("filebox-home-hidden-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("home_hidden.txt");
     let _ = std::fs::remove_file(&path);
@@ -453,13 +453,13 @@ fn real_home_content_and_the_window() {
         let wc = WNDCLASSW {
             lpfnWndProc: Some(parent_proc),
             hInstance: hinst,
-            lpszClassName: w!("RexHomeTestParent"),
+            lpszClassName: w!("FileboxHomeTestParent"),
             ..Default::default()
         };
         RegisterClassW(&wc);
         let parent = CreateWindowExW(
             WINDOW_EX_STYLE(0),
-            w!("RexHomeTestParent"),
+            w!("FileboxHomeTestParent"),
             PCWSTR::null(),
             WS_OVERLAPPEDWINDOW,
             0,
@@ -706,13 +706,13 @@ fn pills_by_keyboard_and_the_drag_image() {
         let wc = WNDCLASSW {
             lpfnWndProc: Some(acc_parent),
             hInstance: hinst,
-            lpszClassName: w!("RexHomePillParent"),
+            lpszClassName: w!("FileboxHomePillParent"),
             ..Default::default()
         };
         RegisterClassW(&wc);
         let parent = CreateWindowExW(
             WINDOW_EX_STYLE(0),
-            w!("RexHomePillParent"),
+            w!("FileboxHomePillParent"),
             PCWSTR::null(),
             WS_OVERLAPPEDWINDOW,
             0,
@@ -895,13 +895,13 @@ fn accessible_tiles_pills_and_rows() {
         let wc = WNDCLASSW {
             lpfnWndProc: Some(acc_parent),
             hInstance: hinst,
-            lpszClassName: w!("RexHomeAccParent"),
+            lpszClassName: w!("FileboxHomeAccParent"),
             ..Default::default()
         };
         RegisterClassW(&wc);
         let parent = CreateWindowExW(
             WINDOW_EX_STYLE(0),
-            w!("RexHomeAccParent"),
+            w!("FileboxHomeAccParent"),
             PCWSTR::null(),
             WS_OVERLAPPEDWINDOW,
             0,

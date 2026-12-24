@@ -70,8 +70,8 @@ fn lock() -> std::sync::MutexGuard<'static, Option<Ring>> {
     RING.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Whether events also stream to `rexplorer-diag.log` beside `rexplorer.log` (the profile's
-/// `diag_log`). `REXPLORER_DIAG=1` forces streaming on regardless, for capturing a live
+/// Whether events also stream to `filebox-diag.log` beside `filebox.log` (the profile's
+/// `diag_log`). `FILEBOX_DIAG=1` forces streaming on regardless, for capturing a live
 /// reproduction without editing the profile; the ring records either way.
 pub fn set_enabled(on: bool) {
     ENABLED.store(on, Ordering::Relaxed);
@@ -80,7 +80,7 @@ pub fn set_enabled(on: bool) {
 fn streaming() -> bool {
     static ENV: OnceLock<bool> = OnceLock::new();
     ENABLED.load(Ordering::Relaxed)
-        || *ENV.get_or_init(|| std::env::var_os("REXPLORER_DIAG").is_some_and(|v| v == "1"))
+        || *ENV.get_or_init(|| std::env::var_os("FILEBOX_DIAG").is_some_and(|v| v == "1"))
 }
 
 /// Records one boundary event. Cheap enough for navigation-scale call sites; never call this
@@ -93,10 +93,10 @@ pub fn event(category: &'static str, detail: String) {
         detail,
     };
     if streaming() {
-        // Same rotation as rexplorer.log (64 KB, then restart): a diagnostic stream must
+        // Same rotation as filebox.log (64 KB, then restart): a diagnostic stream must
         // never grow without bound on a user's disk.
         crate::crash::log_to(
-            &crate::crash::state_path().with_file_name("rexplorer-diag.log"),
+            &crate::crash::state_path().with_file_name("filebox-diag.log"),
             &event.line(),
         );
     }

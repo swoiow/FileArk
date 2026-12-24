@@ -7,9 +7,9 @@
 
 use std::collections::HashSet;
 
-use rexplorer_core::i18n::{tr, trf};
-use rexplorer_core::query::{self, Family};
-use rexplorer_core::undo::Op;
+use fm_core::i18n::{tr, trf};
+use fm_core::query::{self, Family};
+use fm_core::undo::Op;
 use windows::Win32::System::DataExchange::{IsClipboardFormatAvailable, RegisterClipboardFormatW};
 
 use super::*;
@@ -241,7 +241,7 @@ unsafe fn share_files(hwnd: HWND, paths: Vec<String>) -> windows::core::Result<(
             [one] => std::path::Path::new(one)
                 .file_name()
                 .map_or(one.clone(), |n| n.to_string_lossy().into_owned()),
-            many => rexplorer_core::i18n::trn("status.items", many.len() as u64),
+            many => fm_core::i18n::trn("status.items", many.len() as u64),
         };
         data.Properties()?.SetTitle(&HSTRING::from(title))?;
         let mut items = Vec::new();
@@ -508,13 +508,14 @@ pub(crate) unsafe fn sort_entries(app: *mut App) -> (Vec<(usize, String)>, Vec<u
     let Some(l) = listing(app) else {
         return (Vec::new(), Vec::new());
     };
-    // Not sorted, grouped or filtered by: a column rexplorer works out itself (its values arrive later).
+    // Color is the one own column with a synchronous value for sorting/filtering.
     let shell = |c: &&Column| !crate::own_cols::is_own(c.index);
+    let sortable = |c: &&Column| crate::own_cols::sortable(c.index);
     let mut entries: Vec<(usize, String)> = l
         .columns
         .iter()
         .enumerate()
-        .filter(|(_, c)| shell(c))
+        .filter(|(_, c)| sortable(c))
         .map(|(i, c)| (i + 1, c.title.clone()))
         .collect();
     entries.extend([
@@ -543,7 +544,7 @@ pub(crate) unsafe fn sort_entries(app: *mut App) -> (Vec<(usize, String)>, Vec<u
     if nav::filterable(l) {
         entries.push((0, String::new()));
         entries.extend(
-            l.columns.iter().enumerate().filter(|(_, c)| shell(c)).map(|(p, c)| {
+            l.columns.iter().enumerate().filter(|(_, c)| sortable(c)).map(|(p, c)| {
                 (
                     FILTER_BASE + p,
                     trf("menu.sort.filter_by", &[("column", &c.title)]),
@@ -955,6 +956,9 @@ pub(crate) unsafe fn search_options_menu(app: *mut App) {
     let Some(Source::Search(s)) = source(app) else {
         return;
     };
+    if s.color.is_some() {
+        return;
+    }
     let entries = search_options(s.shallow, &window_text((*app).search));
     let needle = s.needle.clone();
     let (x, y) = anchor(app, CMD_SEARCH_OPTIONS);

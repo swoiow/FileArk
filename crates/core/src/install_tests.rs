@@ -1,3 +1,6 @@
+use std::collections::BTreeSet;
+use std::ffi::OsString;
+
 use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RegDeleteTreeW};
 use windows::core::w;
 
@@ -14,11 +17,11 @@ struct Scratch {
 impl Scratch {
     fn new(tag: &str) -> Self {
         let root = format!(
-            r"Software\rexplorer-test-rollback-{tag}-{}",
+            r"Software\filebox-test-rollback-{tag}-{}",
             std::process::id()
         );
         let dir = std::env::temp_dir()
-            .join(format!("rexplorer-rollback-{tag}-{}", std::process::id()))
+            .join(format!("filebox-rollback-{tag}-{}", std::process::id()))
             .join("app");
         let s = Scratch {
             base: format!(r"{root}\Software"),
@@ -98,48 +101,47 @@ impl Drop for Scratch {
 
 #[test]
 fn only_a_run_s_own_temp_folders_name_its_pid() {
-    assert_eq!(run_pid("rexplorer-show-42"), Some(42));
-    assert_eq!(run_pid("rexplorer-sftp-42-0123456789abcdef"), Some(42));
+    assert_eq!(run_pid("filebox-show-42"), Some(42));
+    assert_eq!(run_pid("filebox-sftp-42-0123456789abcdef"), Some(42));
     for other in [
-        "rexplorer-sftp-exit-42",
-        "rexplorer-sftp-42",
-        "rexplorer-sftp-42-xyz",
-        "rexplorer-sftp-+42-0123456789abcdef",
-        "rexplorer-show-42-1",
-        "rexplorer-sftp-test",
+        "filebox-sftp-exit-42",
+        "filebox-sftp-42",
+        "filebox-sftp-42-xyz",
+        "filebox-sftp-+42-0123456789abcdef",
+        "filebox-show-42-1",
+        "filebox-sftp-test",
     ] {
         assert_eq!(run_pid(other), None, "{other}");
     }
 }
 
 #[test]
-fn update_folders_of_a_gone_rexplorer_are_swept_and_no_others() {
+fn update_folders_of_a_gone_filebox_are_swept_and_no_others() {
     let s = Scratch::new("sweep");
     std::fs::create_dir_all(&s.dir).unwrap();
     // No process has this pid: Windows hands out multiples of 4.
     let gone = 4_294_967_291u32;
     let me = std::process::id();
     let kept = [
-        format!("rexplorer-update-{me}-1a2b"),
-        format!("rexplorer-update-+{gone}-1a2b"),
-        format!("rexplorer-update-{gone}-"),
-        format!("rexplorer-update-{gone}-xyz"),
-        format!("rexplorer-update-{gone}"),
-        format!("rexplorer-show-{gone}"),
+        format!("filebox-update-{me}-1a2b"),
+        format!("filebox-update-+{gone}-1a2b"),
+        format!("filebox-update-{gone}-"),
+        format!("filebox-update-{gone}-xyz"),
+        format!("filebox-update-{gone}"),
+        format!("filebox-show-{gone}"),
     ];
-    for n in kept.iter().chain([&format!("rexplorer-update-{gone}-1a2b")]) {
+    for n in kept.iter().chain([&format!("filebox-update-{gone}-1a2b")]) {
         std::fs::create_dir(s.dir.join(n)).unwrap();
     }
     std::fs::write(
-        s.dir.join(format!("rexplorer-update-{gone}-1a2b")).join("rexplorer.exe"),
+        s.dir.join(format!("filebox-update-{gone}-1a2b")).join("filebox.exe"),
         "x",
     )
     .unwrap();
-    let file = format!("rexplorer-update-{gone}-1a2c");
+    let file = format!("filebox-update-{gone}-1a2c");
     std::fs::write(s.dir.join(&file), "a file, not a folder").unwrap();
     remove_update_dirs_in(&s.dir);
-    let mut want: Vec<String> = kept.into_iter().chain([file]).collect();
-    want.sort();
+    let want = expected_files(kept.into_iter().chain([file]));
     assert_eq!(files(&s.dir), want);
 }
 
@@ -147,9 +149,9 @@ fn update_folders_of_a_gone_rexplorer_are_swept_and_no_others() {
 fn uninstall_removes_an_update_folder_left_behind() {
     let s = Scratch::new("leftover");
     install(&s.dir, &s.base).unwrap();
-    let left = s.dir.join("rexplorer-update-4294967291-1a2b");
+    let left = s.dir.join("filebox-update-4294967291-1a2b");
     std::fs::create_dir(&left).unwrap();
-    std::fs::write(left.join("rexplorer.exe"), "x").unwrap();
+    std::fs::write(left.join("filebox.exe"), "x").unwrap();
     uninstall_in(&s.dir, &s.base, None).unwrap();
     assert!(!s.dir.exists(), "{:?}", files(&s.dir));
 }
@@ -223,7 +225,7 @@ fn rollback_after_an_update_restores_the_previous_install() {
     assert_eq!(s.registry(), before);
     assert_eq!(
         files(&s.dir),
-        ["install.txt", "rexplorer.exe"],
+        expected_files([RECORD, EXE]),
         "no backups left"
     );
 }
@@ -231,7 +233,7 @@ fn rollback_after_an_update_restores_the_previous_install() {
 #[test]
 fn rollback_restores_a_previous_registration_instead_of_deleting_it() {
     let s = Scratch::new("prior");
-    register::register(&classes(&s.base), Path::new(r"C:\elsewhere\rexplorer.exe")).unwrap();
+    register::register(&classes(&s.base), Path::new(r"C:\elsewhere\filebox.exe")).unwrap();
     let before = s.registry();
     assert_eq!(before.len(), 10);
     let failed = s.failing("Path", true);
@@ -248,18 +250,17 @@ fn rollback_restores_a_previous_registration_instead_of_deleting_it() {
 fn plan_and_summaries_keep_paths_and_commands_verbatim() {
     let dir = Path::new(r"C:\x\app");
     let real = plan(dir, REAL_REG_BASE);
-    // The product name is Filebox; the binary and registered paths deliberately
-    // retain their existing rexplorer identity until a separate migration.
+    // Product, installed binary and registry identity now agree.
     assert_eq!(
         real.lines().next(),
-        Some(r"Copy Filebox to C:\x\app\rexplorer.exe"),
+        Some(r"Copy Filebox to C:\x\app\filebox.exe"),
         "{real}"
     );
     for want in [
         "Start menu",
-        r"HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\rexplorer",
-        "rexplorer --uninstall",
-        "rexplorer --register",
+        r"HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\filebox",
+        "filebox --uninstall",
+        "filebox --register",
         "HKLM",
     ] {
         assert!(real.contains(want), "{want}\n{real}");
@@ -271,7 +272,7 @@ fn plan_and_summaries_keep_paths_and_commands_verbatim() {
         );
     }
     assert!(
-        !plan(dir, r"Software\rexplorer-test").contains("Start menu"),
+        !plan(dir, r"Software\filebox-test").contains("Start menu"),
         "a test base leaves the Start menu alone"
     );
     let tp = takeover_plan(REAL_REG_BASE, &dir.join(EXE));
@@ -279,8 +280,8 @@ fn plan_and_summaries_keep_paths_and_commands_verbatim() {
         r"HKCU\Software\Classes\{Folder, Directory, Drive}\shell\open\command",
         register::EXPLORER_CLSID,
         r"HKCU\Software\Microsoft\Windows\CurrentVersion\App Paths\explorer.exe",
-        r#""C:\x\app\rexplorer.exe""#,
-        "rexplorer --unregister",
+        r#""C:\x\app\filebox.exe""#,
+        "filebox --unregister",
         r"scripts\restore-explorer.ps1",
         "desktop",
     ] {
@@ -322,17 +323,19 @@ fn rollback_summary_lists_what_it_could_not_restore() {
         err.starts_with("Roll back could not restore these; fix them by hand:"),
         "{err}"
     );
-    assert!(err.contains("rexplorer.exe: delete it"), "{err}");
+    assert!(err.contains("filebox.exe: delete it"), "{err}");
 }
 
-fn files(dir: &Path) -> Vec<String> {
-    let mut v: Vec<String> = std::fs::read_dir(dir)
+fn files(dir: &Path) -> BTreeSet<OsString> {
+    std::fs::read_dir(dir)
         .unwrap()
-        .flatten()
-        .map(|e| e.file_name().to_string_lossy().into_owned())
-        .collect();
-    v.sort();
-    v
+        .map(|entry| entry.unwrap().file_name())
+        .collect()
+}
+
+/// Compare exact directory membership, independent of enumeration order.
+fn expected_files<N: Into<OsString>>(names: impl IntoIterator<Item = N>) -> BTreeSet<OsString> {
+    names.into_iter().map(Into::into).collect()
 }
 
 #[test]
@@ -340,7 +343,7 @@ fn a_successful_update_leaves_no_backups() {
     let s = Scratch::new("success");
     install(&s.dir, &s.base).unwrap();
     install(&s.dir, &s.base).unwrap();
-    assert_eq!(files(&s.dir), ["install.txt", "rexplorer.exe"]);
+    assert_eq!(files(&s.dir), expected_files([RECORD, EXE]));
 }
 
 #[link(name = "kernel32")]
@@ -372,14 +375,11 @@ fn a_successful_update_over_a_running_exe_moves_it_to_old() {
             p.display()
         );
     }
-    assert_eq!(
-        files(&s.dir),
-        ["install.txt", "rexplorer.exe", "rexplorer.old"]
-    );
+    assert_eq!(files(&s.dir), expected_files([RECORD, EXE, OLD]));
     remove_old_in(&s.dir);
     assert_eq!(
         files(&s.dir),
-        ["install.txt", "rexplorer.exe"],
+        expected_files([RECORD, EXE]),
         "the next start deletes the old copy"
     );
 }
@@ -508,20 +508,20 @@ fn shortcut_folders_come_from_the_overrides_or_stay_off_under_a_test_base() {
         PathBuf::from(r"C:\scratch\Startup"),
     ));
     assert_eq!(
-        shortcut_dirs(r"Software\rexplorer-test", p(), s()).unwrap(),
+        shortcut_dirs(r"Software\filebox-test", p(), s()).unwrap(),
         both
     );
     assert_eq!(shortcut_dirs(REAL_REG_BASE, p(), s()).unwrap(), both);
     assert_eq!(
-        shortcut_dirs(r"Software\rexplorer-test", p(), None).unwrap(),
+        shortcut_dirs(r"Software\filebox-test", p(), None).unwrap(),
         None
     );
     assert_eq!(
-        shortcut_dirs(r"Software\rexplorer-test", None, s()).unwrap(),
+        shortcut_dirs(r"Software\filebox-test", None, s()).unwrap(),
         None
     );
     assert_eq!(
-        shortcut_dirs(r"Software\rexplorer-test", None, None).unwrap(),
+        shortcut_dirs(r"Software\filebox-test", None, None).unwrap(),
         None
     );
 }
@@ -561,7 +561,7 @@ fn install_update_over_a_running_copy_and_uninstall_leave_nothing() {
     install_to(&s.dir, &s.base, Some(&programs)).unwrap();
     assert_eq!(
         files(&s.dir),
-        ["install.txt", "rexplorer.exe", "rexplorer.old", "takeover.txt"],
+        expected_files([RECORD, EXE, OLD, TAKEOVER]),
         "the running copy is moved aside"
     );
     let me = std::fs::read(std::env::current_exe().unwrap()).unwrap();
@@ -670,7 +670,7 @@ fn standalone_install_writes_only_the_program_and_take_over_is_separate() {
 #[test]
 fn a_record_removes_only_the_install_folder_and_its_parents_below_localappdata() {
     let local = Path::new(r"C:\Users\u\AppData\Local");
-    let dir = local.join(r"Programs\rexplorer");
+    let dir = local.join(r"Programs\filebox");
     assert!(removable(&dir, &dir, Some(local)));
     assert!(removable(&local.join("Programs"), &dir, Some(local)));
     for not in [
@@ -691,7 +691,7 @@ fn a_record_removes_only_the_install_folder_and_its_parents_below_localappdata()
     );
 
     // On disk, a record with a foreign folder, one reached through `..` and a relative one: only ours goes.
-    let root = std::env::temp_dir().join(format!("rexplorer-remove-dirs-{}", std::process::id()));
+    let root = std::env::temp_dir().join(format!("filebox-remove-dirs-{}", std::process::id()));
     let (ours, foreign) = (root.join("app"), root.join("elsewhere"));
     std::fs::create_dir_all(&ours).unwrap();
     std::fs::create_dir_all(&foreign).unwrap();
@@ -713,7 +713,7 @@ fn a_record_removes_only_the_install_folder_and_its_parents_below_localappdata()
 #[test]
 fn give_back_without_a_record_uses_the_fixed_list() {
     let s = Scratch::new("norecord");
-    let exe = Path::new(r"C:\old\rexplorer.exe");
+    let exe = Path::new(r"C:\old\filebox.exe");
     register::register(&classes(&s.base), exe).unwrap();
     let ap = HSTRING::from(app_paths(&s.base));
     register::set_sz(&ap, PCWSTR::null(), &exe.display().to_string()).unwrap();
@@ -724,7 +724,7 @@ fn give_back_without_a_record_uses_the_fixed_list() {
 }
 
 #[test]
-fn a_record_deletes_only_rexplorers_own_files() {
+fn a_record_deletes_only_fileboxs_own_files() {
     let s = Scratch::new("allowlist");
     std::fs::create_dir_all(&s.dir).unwrap();
     let elsewhere = s.dir.parent().unwrap().join("elsewhere");
@@ -746,7 +746,7 @@ fn a_record_deletes_only_rexplorers_own_files() {
     register::set_sz(&HSTRING::from(&foreign), w!("DisplayName"), "theirs").unwrap();
     register::set_sz(&HSTRING::from(&empty), w!("x"), "y").unwrap();
     register::delete_value(&HSTRING::from(&empty), w!("x")).unwrap();
-    register::set_sz(&HSTRING::from(&ap), w!("DisplayName"), "rexplorer").unwrap();
+    register::set_sz(&HSTRING::from(&ap), w!("DisplayName"), "filebox").unwrap();
     let rec = [
         format!("file {}", other.display()),
         format!("file {}", ours.display()),
@@ -762,7 +762,7 @@ fn a_record_deletes_only_rexplorers_own_files() {
     );
     assert!(
         foreign_exe.is_file(),
-        "nor rexplorer.exe in a folder install never writes to"
+        "nor filebox.exe in a folder install never writes to"
     );
     assert!(!ours.exists());
     assert_eq!(
@@ -809,7 +809,7 @@ fn register_uses_only_the_installed_copy() {
 #[test]
 fn take_over_without_an_install_journals_its_folder() {
     let s = Scratch::new("takeonly");
-    take_over(&s.dir, &s.base, Path::new(r"C:\dev\rexplorer.exe")).unwrap();
+    take_over(&s.dir, &s.base, Path::new(r"C:\dev\filebox.exe")).unwrap();
     assert!(s.dir.join(TAKEOVER).is_file() && !is_installed(&s.dir));
     assert!(
         recorded(&s.dir).iter().any(|l| l.ends_with(r"Folder\shell\open\command")),

@@ -4,8 +4,8 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use rexplorer_core::i18n::{tr, trf, trn};
-use rexplorer_core::tree::{self, TreePane};
+use fm_core::i18n::{tr, trf, trn};
+use fm_core::tree::{self, TreePane};
 use windows::Win32::Graphics::Gdi::MapWindowPoints;
 use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::UI::Shell::{
@@ -120,8 +120,8 @@ impl Remote {
         if self.dir.is_none() {
             let nonce = std::collections::hash_map::RandomState::new().build_hasher().finish();
             let dir = std::env::temp_dir()
-                .join(format!("rexplorer-ftp-{}-{nonce:016x}", std::process::id()));
-            self.dir = rexplorer_core::item::private_dir(&dir).is_ok().then_some(dir);
+                .join(format!("filebox-ftp-{}-{nonce:016x}", std::process::id()));
+            self.dir = fm_core::item::private_dir(&dir).is_ok().then_some(dir);
         }
         self.dir.clone()
     }
@@ -248,7 +248,7 @@ pub(crate) unsafe fn sync_tree(app: *mut App) {
         let option = (*app)
             .profile
             .expand_to_folder
-            .unwrap_or_else(rexplorer_core::import_explorer::expand_to_open_folder);
+            .unwrap_or_else(fm_core::import_explorer::expand_to_open_folder);
         let _ = t.select(
             &l.folder.pidl,
             tree::may_expand(
@@ -283,7 +283,7 @@ unsafe fn same_folder(a: &Pidl, b: &Pidl) -> bool {
     let path = |p: &Pidl| {
         SHGetNameFromIDList(p.as_ptr(), SIGDN_FILESYSPATH)
             .ok()
-            .map(|s| rexplorer_core::com::take_cotaskmem_string(s))
+            .map(|s| fm_core::com::take_cotaskmem_string(s))
     };
     ILIsEqual(a.as_ptr(), b.as_ptr()).as_bool()
         || matches!((path(a), path(b)), (Some(x), Some(y)) if !x.is_empty() && x.eq_ignore_ascii_case(&y))
@@ -563,7 +563,7 @@ pub(crate) unsafe fn layout(
     (*app).panes.split_tree = RECT::default();
     (*app).panes.split_preview = RECT::default();
     // Applied-geometry snapshot (no paths or names).
-    rexplorer_core::diag::event(
+    fm_core::diag::event(
         "geometry",
         format!(
             "left={:?}/{} inspector={:?}/{} main={}",
@@ -898,7 +898,7 @@ fn file_row_folder(target: &str) -> Option<String> {
     let p = std::path::Path::new(target);
     let file =
         !crate::ui::is_remote(target) && std::fs::symlink_metadata(p).is_ok_and(|m| m.is_file());
-    let folder_like = || rexplorer_core::archive::is_rar(p) || ShellFolder::parse(target).is_ok();
+    let folder_like = || fm_core::archive::is_rar(p) || ShellFolder::parse(target).is_ok();
     p.parent().filter(|_| file && !folder_like()).map(|d| d.display().to_string())
 }
 
@@ -1049,12 +1049,17 @@ pub(crate) unsafe fn sidebar_changed(app: *mut App) {
 pub(crate) unsafe fn on_sidebar_rows(app: *mut App, rows: PostedSidebarRows) {
     let SidebarRows { rows, places, .. } = rows.take();
     (*app).panes.sidebar_places = places;
-    sidebar::set_rows((*app).sidebar, rows);
+    sidebar::set_places((*app).sidebar, rows);
     let a = &*app;
     if let Some(t) = a.tabs.get(a.active) {
-        sidebar::select(
+        let color = match &t.source {
+            Some(Source::Search(s)) if t.loading.is_none() => s.color,
+            _ => None,
+        };
+        sidebar::select_current(
             a.sidebar,
             t.loading.as_ref().map_or(&t.name, |l| &l.parsing),
+            color,
         );
     }
     if SIDEBAR_AGAIN.swap(false, Ordering::SeqCst) {
@@ -1069,7 +1074,7 @@ const SIDE_PIN: usize = 4;
 const SIDE_REMOVE: usize = 5;
 
 /// Our own entries of a sidebar row's menu, and the canonical verbs of the shell's entries that must not show: ours
-/// stand for them (Open stays in rexplorer), or a click on a sidebar row must never delete, cut or rename the folder.
+/// stand for them (Open stays in filebox), or a click on a sidebar row must never delete, cut or rename the folder.
 fn side_menu(kind: &Kind) -> (Vec<Entry>, Vec<&'static str>) {
     let mut own = vec![
         Entry::new(SIDE_OPEN, tr("tb.action_open"), 0xE8E5),
@@ -1220,7 +1225,7 @@ pub(crate) unsafe fn sidebar_menu(app: *mut App, index: usize, at: Option<POINT>
         // change while the native menu is open cancels its Paste pick.
         let paste_seq = crate::context_menu::clipboard_sequence();
         let paste_pairs = if alive && ui::is_fs_path(&target) && commands::clipboard_has_files() {
-            list::plan_transfer(&rexplorer_core::dragdrop::clipboard_paths(), &target)
+            list::plan_transfer(&fm_core::dragdrop::clipboard_paths(), &target)
         } else {
             Vec::new()
         };
@@ -1254,7 +1259,7 @@ pub(crate) unsafe fn sidebar_menu(app: *mut App, index: usize, at: Option<POINT>
                 Ok(Picked::Own(id)) => Some(id),
                 Ok(Picked::Invoked(verb)) => {
                     if verb.eq_ignore_ascii_case("paste") {
-                        (*app).undo.record(rexplorer_core::undo::Op::Transfer(paste_pairs));
+                        (*app).undo.record(fm_core::undo::Op::Transfer(paste_pairs));
                     }
                     sidebar_changed(app);
                     None
@@ -1806,9 +1811,7 @@ pub(crate) unsafe fn prefetch_hovered(app: *mut App) {
         return;
     }
     let path = PathBuf::from(&parsing);
-    if !rexplorer_core::preview::prefetchable(
-        path.extension().and_then(|e| e.to_str()).unwrap_or(""),
-    ) {
+    if !fm_core::preview::prefetchable(path.extension().and_then(|e| e.to_str()).unwrap_or("")) {
         return;
     }
     preview_pane::prefetch(
@@ -1939,7 +1942,7 @@ struct ListRow {
 /// The extension the preview's copy of FTP file `name` gets, so the pane reads it as what it is: a picture or text
 /// within MEMBER_MAX (as an archive member), with a plain extension (letters and digits). None for any other file.
 pub(crate) fn remote_ext(name: &str, size: Option<u64>) -> Option<String> {
-    use rexplorer_core::preview;
+    use fm_core::preview;
     let ext = std::path::Path::new(name).extension()?.to_str()?;
     let plain = ext.len() <= 16 && ext.chars().all(|c| c.is_ascii_alphanumeric());
     let shown = preview::is_image(ext) || preview::kind(ext) == preview::Kind::Text;
@@ -2000,10 +2003,9 @@ unsafe fn remote_subject(
         use std::os::windows::fs::OpenOptionsExt;
         let _com = ComInit::sta();
         let stopped = || stop.load(Ordering::Relaxed);
-        let copied =
-            rexplorer_core::item::copy_stream(&abs, archive_view::MEMBER_MAX, &path, &stopped)
-                .is_ok()
-                && !stopped();
+        let copied = fm_core::item::copy_stream(&abs, archive_view::MEMBER_MAX, &path, &stopped)
+            .is_ok()
+            && !stopped();
         // Held from here on: others may read it, never write, rename or delete it.
         let held = copied
             .then(|| {
@@ -2204,9 +2206,7 @@ pub(crate) unsafe fn update_details(app: *mut App) {
         let dims = !sub.is_folder
             && !remote
             && sub.path.as_ref().is_some_and(|p| {
-                rexplorer_core::preview::is_image(
-                    p.extension().and_then(|e| e.to_str()).unwrap_or(""),
-                )
+                fm_core::preview::is_image(p.extension().and_then(|e| e.to_str()).unwrap_or(""))
             });
         let time = |key| item.property_time(key).and_then(|t| format_time(&t));
         let info = Info::One {

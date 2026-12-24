@@ -2,9 +2,9 @@
 
 use std::cell::{Cell, RefCell};
 
-use rexplorer_core::dragdrop;
-use rexplorer_core::i18n::{tr, trf};
-use rexplorer_core::undo::{self, Op};
+use fm_core::dragdrop;
+use fm_core::i18n::{tr, trf};
+use fm_core::undo::{self, Op};
 use windows::Win32::Foundation::{COLORREF, E_NOINTERFACE, E_NOTIMPL, POINTL, S_OK};
 use windows::Win32::Graphics::Gdi::{
     ClientToScreen,
@@ -601,7 +601,7 @@ unsafe fn on_column_click(app: *mut App, sub: usize) {
     let Some(col) = l.columns.get(sub) else {
         return;
     };
-    if crate::own_cols::is_own(col.index) {
+    if !crate::own_cols::sortable(col.index) {
         let _ = MessageBeep(MB_OK);
         return;
     }
@@ -615,6 +615,18 @@ unsafe fn on_column_click(app: *mut App, sub: usize) {
 
 /// Sorts the active shell listing by shell column `col` (the header click, the command bar's Sort menu).
 pub(crate) unsafe fn sort_by(app: *mut App, col: u32, desc: bool) {
+    if !crate::own_cols::sortable(col) {
+        return;
+    }
+    // An edit may have changed the visible set, not merely the order.
+    if listing(app).is_some_and(|l| nav::colors_stale(l, (*app).tags.color_revision())) {
+        refilter(app, |l| {
+            l.sort_col = col;
+            l.sort_desc = desc;
+        });
+        nav::remember_folder(app);
+        return;
+    }
     let list = (*app).list;
     let Some(Source::Shell(l)) = &mut cur(app).source else {
         return;
@@ -626,7 +638,8 @@ pub(crate) unsafe fn sort_by(app: *mut App, col: u32, desc: bool) {
     });
     l.sort_col = col;
     l.sort_desc = desc;
-    sort_listing(l);
+    let colors = nav::color_snapshot(app, l);
+    sort_listing(l, colors.as_ref());
     // Rows moved between groups: the list's groups follow before it is asked where any row is.
     set_groups(app, true);
     // Icon views keep images per row position: drop them, or thumbnails stay where their files were.
@@ -1083,7 +1096,7 @@ pub(crate) unsafe fn begin_drag(app: *mut App) {
         }
         // RAR members are extracted first (a password is asked for if needed) and offered as copies of those files.
         Some(Source::Archive(a)) => {
-            let picked: Vec<rexplorer_core::archive::Entry> =
+            let picked: Vec<fm_core::archive::Entry> =
                 sel.iter().filter_map(|&i| a.rows.get(i)).cloned().collect();
             if picked.is_empty() {
                 return;
@@ -1122,7 +1135,7 @@ pub(crate) unsafe fn begin_drag(app: *mut App) {
     let d = match data {
         Ok(d) => d,
         Err(e) => {
-            rexplorer_core::crash::log(&format!("drag data object failed: {e}"));
+            fm_core::crash::log(&format!("drag data object failed: {e}"));
             message((*app).hwnd, &trf("err.drag", &[("error", &e)]));
             return;
         }
@@ -1145,7 +1158,7 @@ pub(crate) unsafe fn begin_drag(app: *mut App) {
         button_down,
         start.elapsed().as_millis(),
     ) {
-        rexplorer_core::crash::log(&note);
+        fm_core::crash::log(&note);
     }
     // A refused or cancelled drop is a success code (Ok, effect NONE) and shows nothing, as in Explorer.
     if let Err(e) = r {
@@ -1199,9 +1212,9 @@ fn extracted_for_transfer(path: &str, temp: &str) -> bool {
         .strip_prefix("temp")
         .and_then(|t| t.split_once('_'))
         .is_some_and(|(n, _)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
-    zip || top.starts_with("rexplorer-archive")
-        || top.starts_with("rexplorer-show-")
-        || top.starts_with("rexplorer-sftp-")
+    zip || top.starts_with("filebox-archive")
+        || top.starts_with("filebox-show-")
+        || top.starts_with("filebox-sftp-")
 }
 
 /// Marks folder row `row` (None: none) as where a drag would drop; the rows that change are drawn again.
@@ -1327,12 +1340,12 @@ pub(crate) unsafe fn register_drop(app: *mut App, list: HWND) {
                 l.folder.parsing_name.clone(),
                 folder_item.map(|it| it.parsing_name()),
             );
-            if let Some((k, t)) = &*rexplorer_core::com::lock(&last)
+            if let Some((k, t)) = &*fm_core::com::lock(&last)
                 && *k == key
             {
                 let resolved = t.resolve();
                 if let Err(e) = &resolved {
-                    rexplorer_core::diag::event(
+                    fm_core::diag::event(
                         "com-resolve-failed",
                         format!("drop target hresult={:#010x}", e.code().0),
                     );
@@ -1344,7 +1357,7 @@ pub(crate) unsafe fn register_drop(app: *mut App, list: HWND) {
                 None => dragdrop::folder_drop_target(&l.folder, hwnd),
             }
             .ok()?;
-            *rexplorer_core::com::lock(&last) = AgileReference::new(&target).ok().map(|t| (key, t));
+            *fm_core::com::lock(&last) = AgileReference::new(&target).ok().map(|t| (key, t));
             Some(target)
         }
     };
@@ -1370,7 +1383,7 @@ pub(crate) unsafe fn register_drop(app: *mut App, list: HWND) {
         SendMessageW(list, LVM_GETITEMRECT, Some(WPARAM(top.max(0) as usize)), Some(LPARAM(&mut r as *mut _ as isize)));
         let row = (r.bottom - r.top).max(16);
         SendMessageW(list, LVM_SCROLL, Some(WPARAM((dx * row) as usize)), Some(LPARAM((dy * row) as isize)));
-        *rexplorer_core::com::lock(&cache) = None;
+        *fm_core::com::lock(&cache) = None;
     });
     // The folder row the forwarder's target is for; the folder itself (a drop on blank space or a file) is not marked.
     let mark = move |pt: Option<POINTL>| unsafe {
@@ -1428,7 +1441,7 @@ pub(crate) fn edge_scroller(
         let mut p = POINT { x: pt.x, y: pt.y };
         let _ = ScreenToClient(window, &mut p);
         let (a, dpi, now) = (area(), GetDpiForWindow(window), std::time::Instant::now());
-        let mut s = rexplorer_core::com::lock(&state);
+        let mut s = fm_core::com::lock(&state);
         let dy = s.0.step(dragdrop::edge_zone(p.y - a.top, a.bottom - a.top, dpi), now);
         let dx = s.1.step(
             if horizontal() {
@@ -1522,23 +1535,23 @@ pub(crate) unsafe fn register_folder_drop(
     let pick = move |pt: POINTL| -> Option<IDropTarget> {
         let app = ptr as *mut App;
         let (key, target) = at(app, pt)?;
-        if let Some((k, t)) = &*rexplorer_core::com::lock(&last)
+        if let Some((k, t)) = &*fm_core::com::lock(&last)
             && *k == key
         {
             return t.as_ref().and_then(|t| t.resolve().ok());
         }
         let pidl = match target {
             nav::Target::Pidl(p) | nav::Target::Search(_, p) => Some(p),
-            nav::Target::Name(n) => rexplorer_core::ShellFolder::parse(&n).ok().map(|f| f.pidl),
+            nav::Target::Name(n) => fm_core::ShellFolder::parse(&n).ok().map(|f| f.pidl),
         };
         let t = pidl.and_then(|p| unsafe { dragdrop::pidl_drop_target(&p, (*app).hwnd) }.ok());
-        *rexplorer_core::com::lock(&last) =
+        *fm_core::com::lock(&last) =
             Some((key, t.as_ref().and_then(|t| AgileReference::new(t).ok())));
         t
     };
     // The forwarder calls this only while a target is current, which is the one picked for the last key.
     let on_drop = move |_: POINTL, data: &IDataObject| {
-        let dest = rexplorer_core::com::lock(&seen).as_ref().map(|(k, _)| k.clone())?;
+        let dest = fm_core::com::lock(&seen).as_ref().map(|(k, _)| k.clone())?;
         // A Home tile can be a file: a drop on it opens the file with the dropped items and copies nothing.
         std::path::Path::new(&dest).is_dir().then(|| record_drop(ptr, data, dest))
     };
@@ -1765,7 +1778,9 @@ unsafe fn native_menu_inner(
         selection_menu(app, &sel)
     } else if let Some(l) = listing(app) {
         ContextMenu::for_background(&l.folder, hwnd).ok()
-    } else if let Some(Source::Search(search)) = source(app) {
+    } else if let Some(Source::Search(search)) = source(app)
+        && search.color.is_none()
+    {
         // Search background: the searched folder's own background menu (its Paste, New and Properties
         // act on that folder), so Shift+right-click and the Windows menu entry are never a dead key.
         ShellFolder::from_pidl(&search.root)
@@ -1783,7 +1798,7 @@ unsafe fn native_menu_inner(
     let local = listing(app).is_some_and(|l| {
         !nav::is_home(l)
             && ui::is_fs_path(&l.folder.parsing_name)
-            && !rexplorer_core::menu::in_recycle_bin(&l.folder.parsing_name)
+            && !fm_core::menu::in_recycle_bin(&l.folder.parsing_name)
     });
     // The native mode still only offers one window, or up to MAX_TABS
     // openable folders. Resolve owned names before the menu pumps messages.
@@ -1895,7 +1910,7 @@ unsafe fn native_menu_inner(
             && dual::other_tab(app).and_then(|t| nav::listing_of(app, t)).is_some_and(|l| {
                 !nav::is_home(l)
                     && ui::is_fs_path(&l.folder.parsing_name)
-                    && !rexplorer_core::menu::in_recycle_bin(&l.folder.parsing_name)
+                    && !fm_core::menu::in_recycle_bin(&l.folder.parsing_name)
             })
         {
             own.extend([
@@ -2067,7 +2082,8 @@ unsafe fn native_menu_inner(
                 search.rows.get(*i).filter(|r| r.is_folder).map(|r| r.item.parsing_name())
             }
             (true, _) => None,
-            (false, _) => Some(search.root_parsing.clone()),
+            (false, _) if search.color.is_none() => Some(search.root_parsing.clone()),
+            (false, _) => None,
         },
         _ => None,
     };
@@ -2335,7 +2351,7 @@ pub(crate) unsafe fn folder_targets(app: *mut App, rows: &[usize]) -> Vec<String
 /// (a deleted folder is restored, not browsed into a new tab).
 fn openable_folders(names: Option<Vec<String>>) -> Vec<String> {
     names
-        .filter(|n| n.iter().all(|p| !p.is_empty() && !rexplorer_core::menu::in_recycle_bin(p)))
+        .filter(|n| n.iter().all(|p| !p.is_empty() && !fm_core::menu::in_recycle_bin(p)))
         .unwrap_or_default()
 }
 
@@ -2978,12 +2994,12 @@ pub(crate) unsafe fn begin_rename(app: *mut App) {
     )
     .0;
     if i >= 0 && matches!(source(app), Some(Source::Archive(_))) {
-        // unrar only reads archives and rexplorer never rewrites them; say so instead of doing nothing.
+        // unrar only reads archives and filebox never rewrites them; say so instead of doing nothing.
         let t = HSTRING::from(tr("err.archive_readonly"));
         MessageBoxW(
             Some((*app).hwnd),
             PCWSTR(t.as_ptr()),
-            rexplorer_core::PRODUCT_NAME_W,
+            fm_core::PRODUCT_NAME_W,
             crate::rtl::message_box() | MB_OK | MB_ICONINFORMATION,
         );
         return;
@@ -3337,7 +3353,7 @@ unsafe fn rename_many(app: *mut App, index: usize, typed: &str, r: &Renaming) {
             .unwrap_or_default()
     };
     let names = undo::rename_names(&items, typed_stem(typed, &r.ext), taken);
-    if !names.iter().all(|n| rexplorer_core::item::is_file_name(n)) {
+    if !names.iter().all(|n| fm_core::item::is_file_name(n)) {
         return rename_item(app, index, typed, true, &r.proof);
     }
     let plan: Vec<_> = proofs
@@ -3435,7 +3451,7 @@ pub(crate) unsafe fn several_to_rename(app: *mut App) -> Option<Vec<(String, boo
         .map(|(it, folder)| (it.parsing_name(), folder.unwrap_or_else(|| it.is_folder())))
         .collect();
     // No disk access: this runs as a menu opens, and a selection on a share would stall it.
-    let on_disk = |p: &str| ui::is_fs_path(p) && !rexplorer_core::menu::in_recycle_bin(p);
+    let on_disk = |p: &str| ui::is_fs_path(p) && !fm_core::menu::in_recycle_bin(p);
     (items.len() == rows.len() && items.iter().all(|(p, _)| on_disk(p))).then_some(items)
 }
 
@@ -3488,14 +3504,14 @@ pub(crate) unsafe fn rename_several(app: *mut App) {
         return message((*app).hwnd, tr("err.rename_identity"));
     };
     let out = undo::rename_steps((*app).hwnd, &verified, false);
-    let leaf = |p: &str| rexplorer_core::rename::split_path(p).0.to_string();
+    let leaf = |p: &str| fm_core::rename::split_path(p).0.to_string();
     let wanted: std::collections::HashMap<_, _> =
         plan.iter().map(|(path, name)| (path.as_str(), name.as_str())).collect();
     let (mut done, mut moved, mut stuck) = (0, 0, 0);
     for (f, to) in &out.done {
         match leaf(to) {
             l if wanted.get(f.as_str()).is_some_and(|&n| n == l) => done += 1,
-            l if l.starts_with(rexplorer_core::rename::TEMP_PREFIX) => stuck += 1,
+            l if l.starts_with(fm_core::rename::TEMP_PREFIX) => stuck += 1,
             _ => moved += 1,
         }
     }
@@ -3529,7 +3545,7 @@ struct RowVisual {
     fill: u32,
     selected: bool,
     checked: bool,
-    color_label: Option<rexplorer_core::tags::ColorLabel>,
+    color_label: Option<fm_core::tags::ColorLabel>,
     hot: bool,
     dim: bool,
     focus: bool,
@@ -3664,42 +3680,13 @@ unsafe fn draw_color_badge(
     visual: &RowVisual,
     theme: &Theme,
 ) {
-    use rexplorer_core::tags::ColorLabel;
     let Some(label) = visual.color_label else {
         return;
     };
     let Some(r) = color_badge_rect(rect, image.width, image.height, visual.dpi) else {
         return;
     };
-    // COLORREF (BGR). Two restrained bases provide contrast on light/dark
-    // surfaces; contrast themes retain a system-native text marker.
-    let palette = match label {
-        ColorLabel::Red => (0x3636BE, 0x8080F3),
-        ColorLabel::Orange => (0x2565A8, 0x62B9FA),
-        ColorLabel::Yellow => (0x138098, 0x6BE5FA),
-        ColorLabel::Green => (0x4C7B28, 0x88CA7D),
-        ColorLabel::Blue => (0xBA662F, 0xF2B077),
-        ColorLabel::Purple => (0xA54A82, 0xE9A7D4),
-        ColorLabel::Gray => (0x686868, 0xB0B0B0),
-    };
-    let color = if theme.contrast.is_some() {
-        row_ink(theme, visual, 0)
-    } else if theme::contrast_ratio(palette.0, visual.fill)
-        >= theme::contrast_ratio(palette.1, visual.fill)
-    {
-        palette.0
-    } else {
-        palette.1
-    };
-    let radius = r.right - r.left;
-    theme::fill_round(dc, &r, visual.fill, radius);
-    let inner = RECT {
-        left: r.left + 1,
-        top: r.top + 1,
-        right: r.right - 1,
-        bottom: r.bottom - 1,
-    };
-    theme::fill_round(dc, &inner, color, radius - 1);
+    crate::tags::draw_color_dot(dc, r, label, theme, visual.fill, row_ink(theme, visual, 0));
 }
 
 /// The graphics-only projection of real LVIS_SELECTED; the checkbox module
@@ -4227,7 +4214,8 @@ pub(crate) unsafe fn refilter(app: *mut App, change: impl FnOnce(&mut nav::Listi
         l.items.get(i).map(|it| it.pidl.as_ptr() as usize)
     });
     change(l);
-    nav::apply_filters(l);
+    let colors = nav::color_snapshot(app, l);
+    nav::apply_filters(l, colors.as_ref());
     let n = l.items.len();
     views::reset(app, n);
     SendMessageW(
@@ -4290,7 +4278,7 @@ fn toggled_label(labels: &[String], value: &str) -> Vec<String> {
 /// The values of column `col`'s filter at screen point (x, y), the labels that pass checked: a pick checks or unchecks
 /// it and the menu opens again at once, until it is dismissed, so several can be picked; "Clear filter" ends it.
 pub(crate) unsafe fn filter_menu(app: *mut App, col: u32, x: i32, y: i32) {
-    if cur(app).loading.is_some() {
+    if !crate::own_cols::sortable(col) || cur(app).loading.is_some() {
         return;
     }
     let Some(folder) = listing(app)
@@ -4304,7 +4292,9 @@ pub(crate) unsafe fn filter_menu(app: *mut App, col: u32, x: i32, y: i32) {
         let Some(l) = listing(app).filter(|l| l.folder.parsing_name == folder) else {
             return;
         };
-        let values = nav::filter_values(l, col);
+        let colors = (col == crate::own_cols::Own::Color.index())
+            .then(|| (*app).tags.directory_colors(&l.folder.parsing_name));
+        let values = nav::filter_values(l, col, colors.as_ref());
         let on: Vec<String> =
             l.filters.iter().find(|f| f.0 == col).map(|f| f.1.clone()).unwrap_or_default();
         let mut entries: Vec<(usize, String)> =
@@ -4342,7 +4332,7 @@ pub(crate) unsafe fn header_filter_menu(app: *mut App, header: HWND, pos: usize)
     let Some(col) = listing(app)
         .and_then(|l| l.columns.get(pos))
         .map(|c| c.index)
-        .filter(|&c| !crate::own_cols::is_own(c))
+        .filter(|&c| crate::own_cols::sortable(c))
     else {
         return;
     };
@@ -4745,7 +4735,7 @@ unsafe fn update_row_hover(hwnd: HWND, msg: u32, lparam: LPARAM) -> Option<usize
 
 /// Window property on the header: the hovered column + 1 (0 none). The header never reports CDIS_HOT to a
 /// custom draw that skips its default painting, so the hover is tracked here (#79).
-const HEADER_HOT: PCWSTR = w!("RexHeaderHot");
+const HEADER_HOT: PCWSTR = w!("FileboxHeaderHot");
 
 /// The header item a hit test names as hovered: + 1, or 0 for none (empty space right of the last column).
 fn hot_slot(flags: u32, item: i32) -> usize {
@@ -4797,7 +4787,9 @@ unsafe fn filter_zone_at(app: *mut App, header: HWND, lparam: LPARAM) -> Option<
     if ht.flags.0 & HHT_ONHEADER.0 == 0 || ht.flags.0 & (HHT_ONDIVIDER.0 | HHT_ONDIVOPEN.0) != 0 {
         return None;
     }
-    let pos = usize::try_from(ht.iItem).ok().filter(|&p| p < l.columns.len())?;
+    let pos = usize::try_from(ht.iItem)
+        .ok()
+        .filter(|&p| l.columns.get(p).is_some_and(|c| crate::own_cols::sortable(c.index)))?;
     let mut r = RECT::default();
     SendMessageW(
         header,
@@ -5119,7 +5111,7 @@ pub(crate) unsafe extern "system" fn subclass(
             let key = VIRTUAL_KEY(wparam.0 as u16);
             // The visual direction mirrors with the system layout.
             if matches!(key, VK_LEFT | VK_RIGHT) {
-                let forward = (key == VK_RIGHT) != rexplorer_core::i18n::is_rtl();
+                let forward = (key == VK_RIGHT) != fm_core::i18n::is_rtl();
                 if crate::column_browser::step(app, forward) {
                     return LRESULT(0);
                 }
@@ -5136,7 +5128,7 @@ pub(crate) unsafe extern "system" fn subclass(
             } else {
                 delta < 0
             };
-            if crate::column_browser::scroll(app, forward != rexplorer_core::i18n::is_rtl()) {
+            if crate::column_browser::scroll(app, forward != fm_core::i18n::is_rtl()) {
                 return LRESULT(0);
             }
         }
@@ -5481,14 +5473,14 @@ unsafe fn draw_header(app: *mut App, list: HWND, nm: &NMCUSTOMDRAW) -> u32 {
                         .columns
                         .get(nm.dwItemSpec)
                         .is_some_and(|c| l.filters.iter().any(|f| f.0 == c.index));
-                    let own = l
+                    let filterable = l
                         .columns
                         .get(nm.dwItemSpec)
-                        .is_some_and(|c| crate::own_cols::is_own(c.index));
+                        .is_some_and(|c| crate::own_cols::sortable(c.index));
                     if filtered {
                         Some('\u{E71C}')
                     } else {
-                        (hot && !own && filter_zone(r.left, r.right, dpi).is_some())
+                        (hot && filterable && filter_zone(r.left, r.right, dpi).is_some())
                             .then_some('\u{E70D}')
                     }
                 });

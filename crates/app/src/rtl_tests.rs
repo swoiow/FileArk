@@ -1,4 +1,4 @@
-use rexplorer_core::i18n::Table;
+use fm_core::i18n::Table;
 use windows::Win32::Foundation::COLORREF;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::{VK_DOWN, VK_HOME};

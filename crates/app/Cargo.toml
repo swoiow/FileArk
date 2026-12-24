@@ -1,13 +1,17 @@
 [package]
-name = "rexplorer"
+name = "fm-app"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 
+[[bin]]
+name = "filebox"
+path = "src/main.rs"
+
 [dependencies]
-rexplorer-core.workspace = true
+fm-core.workspace = true
 windows-collections.workspace = true
 windows = { workspace = true, features = [
     "ApplicationModel_DataTransfer",

@@ -1,17 +1,17 @@
-//! `--install` / `--uninstall` (rexplorer as a normal per-user program) and `--register` / `--unregister` (rexplorer
+//! `--install` / `--uninstall` (filebox as a normal per-user program) and `--register` / `--unregister` (filebox
 //! in place of Explorer's folder windows; never the desktop shell). Everything lives under HKCU: no elevation.
 //!
-//! `install` (standalone) copies the running exe to `<dir>\rexplorer.exe`, adds a Start menu shortcut and an Apps
-//! and Features entry (`HKCU\<base>\Microsoft\Windows\CurrentVersion\Uninstall\rexplorer`), and records every key,
+//! `install` (standalone) copies the running exe to `<dir>\filebox.exe`, adds a Start menu shortcut and an Apps
+//! and Features entry (`HKCU\<base>\Microsoft\Windows\CurrentVersion\Uninstall\filebox`), and records every key,
 //! value, folder and file it created in `<dir>\install.txt`. It writes no folder, drive or App Paths key: Windows
 //! Explorer still opens folders.
 //!
-//! `take_over` (`--register`) is the separate step that makes rexplorer the file manager: register.rs's Folder,
+//! `take_over` (`--register`) is the separate step that makes filebox the file manager: register.rs's Folder,
 //! Directory, Drive and File Explorer CLSID verbs, `App Paths\explorer.exe` (ShellExecute callers of `explorer.exe`
-//! by bare name; CreateProcess callers still get Explorer) and a Startup shortcut to `rexplorer --desktop` (the
+//! by bare name; CreateProcess callers still get Explorer) and a Startup shortcut to `filebox --desktop` (the
 //! desktop's context menu). It records them in `<dir>\takeover.txt`; `give_back` (`--unregister`) reverts them, and
 //! `uninstall` always gives back first. Shortcuts go to the real Start menu and Startup folders, or under a test base
-//! to the folders `REXPLORER_PROGRAMS_DIR` and `REXPLORER_STARTUP_DIR` name (none without both).
+//! to the folders `FILEBOX_PROGRAMS_DIR` and `FILEBOX_STARTUP_DIR` name (none without both).
 //!
 //! Both journal each change before making it (a value's prior data of any type, the keys and folders they create, a
 //! replaced file moved aside to `<path>.bak`), so a failure hands back a `Rollback` that restores the previous setup
@@ -52,29 +52,29 @@ use crate::register::{
 pub const REAL_REG_BASE: &str = "Software";
 /// What `install` created (the program).
 const RECORD: &str = "install.txt";
-/// What `take_over` changed (rexplorer in Explorer's place).
+/// What `take_over` changed (filebox in Explorer's place).
 const TAKEOVER: &str = "takeover.txt";
-const EXE: &str = "rexplorer.exe";
+const EXE: &str = crate::PRODUCT_EXE;
 /// The previous exe, moved aside by an update while it ran.
-const OLD: &str = "rexplorer.old";
-const START_LNK: &str = "rexplorer.lnk";
-const DESKTOP_LNK: &str = "rexplorer desktop menu.lnk";
+const OLD: &str = "filebox.old";
+const START_LNK: &str = "filebox.lnk";
+const DESKTOP_LNK: &str = "filebox desktop menu.lnk";
 /// The Apps and Features entry's Publisher, as in the winget manifests.
-const PUBLISHER: &str = "CodingDiego";
+const PUBLISHER: &str = "Filebox";
 
-/// `%LOCALAPPDATA%\Programs\rexplorer`; the undocumented `REXPLORER_INSTALL_DIR` overrides it for tests.
+/// `%LOCALAPPDATA%\Programs\filebox`; the undocumented `FILEBOX_INSTALL_DIR` overrides it for tests.
 pub fn default_dir() -> PathBuf {
-    if let Some(d) = std::env::var_os("REXPLORER_INSTALL_DIR") {
+    if let Some(d) = std::env::var_os("FILEBOX_INSTALL_DIR") {
         return d.into();
     }
     PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_default())
         .join("Programs")
-        .join("rexplorer")
+        .join(crate::PRODUCT_DIR)
 }
 
-/// `Software` (under HKCU); the undocumented `REXPLORER_REG_BASE` overrides it for tests.
+/// `Software` (under HKCU); the undocumented `FILEBOX_REG_BASE` overrides it for tests.
 pub fn reg_base() -> String {
-    std::env::var("REXPLORER_REG_BASE").unwrap_or_else(|_| REAL_REG_BASE.to_string())
+    std::env::var("FILEBOX_REG_BASE").unwrap_or_else(|_| REAL_REG_BASE.to_string())
 }
 
 /// The per-user classes key under `reg_base`, which register.rs writes into.
@@ -88,10 +88,10 @@ fn app_paths(reg_base: &str) -> String {
 
 /// The Apps and Features (Settings > Apps) entry.
 fn arp(reg_base: &str) -> String {
-    format!(r"{reg_base}\Microsoft\Windows\CurrentVersion\Uninstall\rexplorer")
+    format!(r"{reg_base}\Microsoft\Windows\CurrentVersion\Uninstall\filebox")
 }
 
-/// Every key rexplorer can write under `HKCU\<reg_base>`. scripts/restore-explorer.ps1 keeps the same list for a
+/// Every key filebox can write under `HKCU\<reg_base>`. scripts/restore-explorer.ps1 keeps the same list for a
 /// lost journal; `restore_script_knows_every_key` ties the two.
 pub fn known_keys(reg_base: &str) -> Vec<String> {
     let mut v: Vec<String> = register::command_keys(&classes(reg_base))
@@ -153,7 +153,7 @@ pub fn plan(dir: &Path, reg_base: &str) -> String {
         "\n{}",
         trf(
             "inst.plan.footer",
-            &[("undo", &"rexplorer --uninstall"), ("register", &"rexplorer --register")]
+            &[("undo", &"filebox --uninstall"), ("register", &"filebox --register")]
         )
     ));
     s
@@ -181,10 +181,7 @@ pub fn takeover_plan(reg_base: &str, exe: &Path) -> String {
         "\n{}",
         trf(
             "inst.plan.give_back",
-            &[
-                ("undo", &"rexplorer --unregister"),
-                ("script", &r"scripts\restore-explorer.ps1")
-            ]
+            &[("undo", &"filebox --unregister"), ("script", &r"scripts\restore-explorer.ps1")]
         )
     ));
     s
@@ -344,7 +341,7 @@ impl Rollback {
     }
 
     /// After a successful run, or a failed one whose changes are kept: deletes the backups. A running old exe
-    /// cannot be deleted; it becomes `<dir>\rexplorer.old`, which `cleanup_old` deletes at the next start.
+    /// cannot be deleted; it becomes `<dir>\filebox.old`, which `cleanup_old` deletes at the next start.
     pub fn commit(self, dir: &Path) {
         for u in self.0 {
             if let Undo::File {
@@ -460,7 +457,7 @@ fn shortcut(target: &Path, args: &str, lnk: &Path, app_id: bool) -> Result<()> {
 }
 
 /// Where the Start menu and Startup shortcuts go: (Programs, Startup). `programs` / `startup` are the undocumented
-/// `REXPLORER_PROGRAMS_DIR` / `REXPLORER_STARTUP_DIR` overrides for tests. None under a test base without both:
+/// `FILEBOX_PROGRAMS_DIR` / `FILEBOX_STARTUP_DIR` overrides for tests. None under a test base without both:
 /// the real Start menu is left alone.
 fn shortcut_dirs(
     reg_base: &str,
@@ -485,8 +482,8 @@ fn shortcut_dirs(
 fn env_shortcut_dirs(reg_base: &str) -> Result<Option<(PathBuf, PathBuf)>> {
     shortcut_dirs(
         reg_base,
-        std::env::var_os("REXPLORER_PROGRAMS_DIR"),
-        std::env::var_os("REXPLORER_STARTUP_DIR"),
+        std::env::var_os("FILEBOX_PROGRAMS_DIR"),
+        std::env::var_os("FILEBOX_STARTUP_DIR"),
     )
 }
 
@@ -628,11 +625,11 @@ fn apply_program(
         }
         summary.push(trf(
             "inst.sum.apps",
-            &[("uninstall", &"rexplorer --uninstall")],
+            &[("uninstall", &"filebox --uninstall")],
         ));
         summary.push(trf(
             "inst.sum.still_explorer",
-            &[("register", &"rexplorer --register")],
+            &[("register", &"filebox --register")],
         ));
         Ok(())
     })();
@@ -722,9 +719,9 @@ fn apply_takeover(
     Ok(summary.join("\n"))
 }
 
-/// Reverts the registry and file lines of a record: values that still name rexplorer, the named values it wrote,
+/// Reverts the registry and file lines of a record: values that still name filebox, the named values it wrote,
 /// then the keys it created (only if empty) and the files other than `keep`. Returns what it left alone.
-/// A record is a file in a user-writable folder, so it may name only rexplorer's own: values of the keys it writes
+/// A record is a file in a user-writable folder, so it may name only filebox's own: values of the keys it writes
 /// under `reg_base` (`known_keys`), empty keys on the way to them, and its file names in `dirs`.
 fn revert(rec: &[String], keep: &[PathBuf], reg_base: &str, dirs: &[&Path]) -> Result<Vec<String>> {
     let lines = |kind: &str| -> Vec<String> {
@@ -823,7 +820,7 @@ fn removable(d: &Path, dir: &Path, local: Option<&Path>) -> bool {
 }
 
 /// Gives folders back to Windows Explorer: reverts what `<dir>\takeover.txt` lists. Without it (an older build's
-/// `--register`, or a lost record) removes the values of `known_keys` that name rexplorer and the desktop helper's
+/// `--register`, or a lost record) removes the values of `known_keys` that name filebox and the desktop helper's
 /// Startup shortcut. Leaves the program installed. Returns a summary.
 pub fn give_back(dir: &Path, reg_base: &str) -> Result<String> {
     give_back_in(
@@ -897,30 +894,30 @@ fn uninstall_in(dir: &Path, reg_base: &str, links: Option<&(PathBuf, PathBuf)>) 
     // The exe, and the previous one an update moved aside while it ran.
     for (i, f) in [exe.clone(), dir.join(OLD)].iter().enumerate() {
         if f.exists() && std::fs::remove_file(f).is_err() {
-            // Running: it can still be moved out of the way; the next rexplorer start deletes it.
+            // Running: it can still be moved out of the way; the next filebox start deletes it.
             let aside =
-                std::env::temp_dir().join(format!("rexplorer-{}-{i}.old", std::process::id()));
+                std::env::temp_dir().join(format!("filebox-{}-{i}.old", std::process::id()));
             if std::fs::rename(f, &aside).is_err() {
                 summary.push(trf("inst.un.close", &[("path", &f.display())]));
             }
         }
     }
-    // An update folder left by a rexplorer killed mid-update would keep the install folder.
+    // An update folder left by a filebox killed mid-update would keep the install folder.
     remove_update_dirs_in(dir);
     remove_dirs(&rec, dir);
     summary.push(trf("inst.un.removed", &[("path", &exe.display())]));
     Ok(summary.join("\n"))
 }
 
-/// The pid in the name of a folder one run keeps in %TEMP% until it exits: `rexplorer-show-<pid>` (members shown from
-/// archives) and `rexplorer-sftp-<pid>-<16 hex digits>` (files fetched from a server). No other name gives one.
+/// The pid in the name of a folder one run keeps in %TEMP% until it exits: `filebox-show-<pid>` (members shown from
+/// archives) and `filebox-sftp-<pid>-<16 hex digits>` (files fetched from a server). No other name gives one.
 pub fn run_pid(name: &str) -> Option<u32> {
     // Digits only: `parse` alone also takes a sign.
     let pid = |s: &str| s.bytes().all(|b| b.is_ascii_digit()).then(|| s.parse().ok())?;
-    if let Some(shown) = name.strip_prefix("rexplorer-show-") {
+    if let Some(shown) = name.strip_prefix("filebox-show-") {
         return pid(shown);
     }
-    let (run, nonce) = name.strip_prefix("rexplorer-sftp-")?.split_once('-')?;
+    let (run, nonce) = name.strip_prefix("filebox-sftp-")?.split_once('-')?;
     (nonce.len() == 16 && nonce.bytes().all(|b| b.is_ascii_hexdigit())).then(|| pid(run))?
 }
 
@@ -940,7 +937,7 @@ fn remove_old_in(dir: &Path) {
     let _ = std::fs::remove_file(dir.join(OLD));
 }
 
-/// Update now's folders in `dir` (`rexplorer-update-<pid>-<hex>`) whose rexplorer is gone: closed or crashed mid-update.
+/// Update now's folders in `dir` (`filebox-update-<pid>-<hex>`) whose filebox is gone: closed or crashed mid-update.
 fn remove_update_dirs_in(dir: &Path) {
     let digits = |t: &str, hex: bool| {
         !t.is_empty()
@@ -979,7 +976,7 @@ pub fn cleanup_old() {
     // Same name as archive_view::extract_dir(): one subfolder per archive version. A day old is past any app that
     // still has one of its files open (another instance, or a scratch profile, may be using the recent ones).
     let old = std::time::SystemTime::now() - std::time::Duration::from_secs(24 * 3600);
-    for e in std::fs::read_dir(std::env::temp_dir().join("rexplorer-archive"))
+    for e in std::fs::read_dir(std::env::temp_dir().join("filebox-archive"))
         .into_iter()
         .flatten()
         .flatten()
@@ -993,7 +990,7 @@ pub fn cleanup_old() {
     };
     for e in entries.flatten() {
         let name = e.file_name().to_string_lossy().to_lowercase();
-        if name.starts_with("rexplorer-") && name.ends_with(".old") {
+        if name.starts_with("filebox-") && name.ends_with(".old") {
             let _ = std::fs::remove_file(e.path());
         }
         // A folder of an instance that crashed or was killed: its exit cleanup never ran.

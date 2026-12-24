@@ -1,4 +1,4 @@
-//! A remote folder over SFTP (`sftp://user@host:port/path`) as a listing of rexplorer's own, as archives are: rows from
+//! A remote folder over SFTP (`sftp://user@host:port/path`) as a listing of filebox's own, as archives are: rows from
 //! `core::sftp`, sorted here, opened, previewed and copied out through temporary copies, and changed on the server by
 //! paste, delete and new folder. Every network step runs on a worker; the window thread never waits on one.
 //! Also the askpass mode: ssh.exe starts this exe to ask for a password or about a host key it does not know.
@@ -9,9 +9,9 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
-use rexplorer_core::archive::Password;
-use rexplorer_core::i18n::{tr, trf};
-use rexplorer_core::sftp::{self, Address, Entry, Progress, Session};
+use fm_core::archive::Password;
+use fm_core::i18n::{tr, trf};
+use fm_core::sftp::{self, Address, Entry, Progress, Session};
 use windows::Win32::Foundation::E_FAIL;
 use windows::Win32::UI::Shell::{
     CLSID_ProgressDialog,
@@ -173,18 +173,16 @@ static HELD: Mutex<Option<std::fs::File>> = Mutex::new(None);
 
 /// This run's folder for what is fetched from a server to open, show or copy: made fresh under a name nobody can make
 /// first, for this user alone (`item::private_dir`) even where accounts share %TEMP%. Removed by `cleanup_fetched`; one a
-/// killed rexplorer left, by `install::cleanup_old`.
+/// killed filebox left, by `install::cleanup_old`.
 fn fetch_root() -> std::io::Result<PathBuf> {
     use std::hash::BuildHasher;
     FETCHED
         .get_or_init(|| {
             let nonce = std::collections::hash_map::RandomState::new().build_hasher().finish();
-            let dir = std::env::temp_dir().join(format!(
-                "rexplorer-sftp-{}-{nonce:016x}",
-                std::process::id()
-            ));
+            let dir = std::env::temp_dir()
+                .join(format!("filebox-sftp-{}-{nonce:016x}", std::process::id()));
             use std::os::windows::fs::OpenOptionsExt;
-            rexplorer_core::item::private_dir(&dir).map_err(|e| e.message())?;
+            fm_core::item::private_dir(&dir).map_err(|e| e.message())?;
             // FILE_SHARE_READ | FILE_SHARE_WRITE, FILE_FLAG_BACKUP_SEMANTICS (a folder).
             let held = std::fs::File::options()
                 .read(true)
@@ -660,8 +658,8 @@ pub(crate) unsafe fn preview(
 ) -> Option<crate::preview_pane::Subject> {
     let e = v.rows.get(i)?;
     let ext = Path::new(&e.name).extension().and_then(|x| x.to_str()).unwrap_or("");
-    let showable = rexplorer_core::preview::is_image(ext)
-        || rexplorer_core::preview::kind(ext) == rexplorer_core::preview::Kind::Text;
+    let showable = fm_core::preview::is_image(ext)
+        || fm_core::preview::kind(ext) == fm_core::preview::Kind::Text;
     if e.dir || !showable || e.size > crate::archive_view::MEMBER_MAX {
         return None;
     }
@@ -904,8 +902,8 @@ pub(crate) unsafe fn mark_changed(app: *mut App, url: &str) -> bool {
 pub(crate) unsafe fn on_copied(hwnd: HWND, paths: Vec<String>) {
     use windows::Win32::Foundation::CLIPBRD_E_CANT_OPEN;
     use windows::Win32::System::Ole::{OleFlushClipboard, OleSetClipboard};
-    let Ok(d) = rexplorer_core::dragdrop::data_object_of_paths(&paths)
-        .map_err(|e| message(hwnd, &e.message()))
+    let Ok(d) =
+        fm_core::dragdrop::data_object_of_paths(&paths).map_err(|e| message(hwnd, &e.message()))
     else {
         return;
     };
@@ -937,7 +935,7 @@ unsafe fn paste(app: *mut App) {
     let title = trf("dlg.sftp_copying_to", &[("host", &v.addr.host)]);
     let url = v.url();
     let mut plan = Vec::new();
-    let Some(paths) = rexplorer_core::dragdrop::clipboard_paths_for_paste() else {
+    let Some(paths) = fm_core::dragdrop::clipboard_paths_for_paste() else {
         return message((*app).hwnd, tr("err.clipboard_busy"));
     };
     // Items with no file behind them (a phone, an FTP listing): offered by the menu, nothing to upload.
@@ -955,7 +953,7 @@ unsafe fn paste(app: *mut App) {
             match MessageBoxW(
                 Some((*app).hwnd),
                 PCWSTR(t.as_ptr()),
-                rexplorer_core::PRODUCT_NAME_W,
+                fm_core::PRODUCT_NAME_W,
                 MB_YESNOCANCEL | MB_ICONQUESTION | rtl::message_box(),
             ) {
                 IDYES => {}
@@ -1075,7 +1073,7 @@ unsafe fn delete(app: *mut App) {
     if MessageBoxW(
         Some((*app).hwnd),
         PCWSTR(t.as_ptr()),
-        rexplorer_core::PRODUCT_NAME_W,
+        fm_core::PRODUCT_NAME_W,
         MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2 | rtl::message_box(),
     ) != IDYES
     {
@@ -1125,11 +1123,11 @@ fn free_name(base: &str, rows: &[Entry]) -> String {
 
 // ---- askpass mode -------------------------------------------------------------------------------------------------
 
-/// ssh.exe started this exe as its SSH_ASKPASS with its prompt as the only argument: ask in rexplorer's own dialog,
+/// ssh.exe started this exe as its SSH_ASKPASS with its prompt as the only argument: ask in filebox's own dialog,
 /// write the answer to stdout (ssh's pipe) and end. Returns the exit code: 0 answered, 1 cancelled. A typed secret
 /// lives only in a buffer zeroed after use; it is never logged, saved or put on a command line.
 pub(crate) fn askpass() -> i32 {
-    use rexplorer_core::sftp::Prompt;
+    use fm_core::sftp::Prompt;
     unsafe {
         crate::theme::enable_per_monitor_v2();
     }
@@ -1151,14 +1149,8 @@ pub(crate) fn askpass() -> i32 {
             | MB_TOPMOST
             | MB_SETFOREGROUND
             | rtl::message_box();
-        let yes = unsafe {
-            MessageBoxW(
-                None,
-                PCWSTR(t.as_ptr()),
-                rexplorer_core::PRODUCT_NAME_W,
-                flags,
-            )
-        } == IDYES;
+        let yes = unsafe { MessageBoxW(None, PCWSTR(t.as_ptr()), fm_core::PRODUCT_NAME_W, flags) }
+            == IDYES;
         sftp::answer(if yes { b"yes".to_vec() } else { b"no".to_vec() });
         0
     };
@@ -1192,7 +1184,7 @@ pub(crate) fn askpass() -> i32 {
     let base = s
         .theme(settings::resolve_theme_name(
             &s.active_profile().theme,
-            rexplorer_core::import_explorer::apps_use_dark(),
+            fm_core::import_explorer::apps_use_dark(),
         ))
         .clone();
     let theme = theme::effective_theme(&base, theme::high_contrast_on(), theme::sys_color);

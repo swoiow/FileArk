@@ -428,7 +428,7 @@ fn a_folder_wins_over_a_program_or_a_file_of_the_same_name() {
 #[test]
 fn a_zip_or_a_rar_is_a_folder_to_the_real_world() {
     let _com = ComInit::sta();
-    let dir = std::env::temp_dir().join(format!("rexplorer-typed-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("filebox-typed-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     // An empty ZIP: its end-of-central-directory record alone.
     let mut eocd = vec![0x50, 0x4b, 0x05, 0x06];

@@ -4,9 +4,9 @@
 
 use std::sync::{Arc, Condvar, Mutex};
 
-use rexplorer_core::com::ComInit;
-use rexplorer_core::folder::ShellFolder;
-use rexplorer_core::item::never_shows_ext;
+use fm_core::com::ComInit;
+use fm_core::folder::ShellFolder;
+use fm_core::item::never_shows_ext;
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 
@@ -340,7 +340,7 @@ fn scan(req: &Request, current: impl Fn() -> bool) -> Preview {
     // the whole chain here, root-first, before the shell parses anything:
     // the worker never enumerates through a link or into a stream folder.
     if !crate::ui::is_fixed_drive(&req.path)
-        || !super::model::chain_plain(&req.path, rexplorer_core::tree::is_plain_directory)
+        || !super::model::chain_plain(&req.path, fm_core::tree::is_plain_directory)
     {
         preview.error = true;
         return preview;

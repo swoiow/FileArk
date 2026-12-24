@@ -1,5 +1,5 @@
 //! The drop-down of suggestions under the address bar and the search box, drawn by us so it follows the theme, the
-//! text size and the reading order (the system's did none of those). `rexplorer_core::suggest` decides its rows and
+//! text size and the reading order (the system's did none of those). `fm_core::suggest` decides its rows and
 //! what each key does. It never takes the keyboard: the box keeps the focus and the caret, and the message loop hands
 //! it the box's keys before the accelerators do (`pre_translate`).
 
@@ -7,9 +7,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{Sender, TryRecvError, channel};
 
-use rexplorer_core::access;
-use rexplorer_core::i18n::tr;
-use rexplorer_core::suggest::{self as model, Action, Key, Origin, Row};
+use fm_core::access;
+use fm_core::i18n::tr;
+use fm_core::suggest::{self as model, Action, Key, Origin, Row};
 use windows::Win32::Foundation::COLORREF;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::Threading::GetCurrentThreadId;
@@ -77,7 +77,7 @@ impl Worker {
         let tid = thread.clone();
         let _handle = std::thread::spawn(move || {
             crate::ui::background_priority();
-            let _com = rexplorer_core::com::ComInit::sta();
+            let _com = fm_core::com::ComInit::sta();
             // The queue exists before the id is published, so the first wake-up post cannot fail.
             let mut m = MSG::default();
             let _ = unsafe { PeekMessageW(&mut m, None, 0, 0, PM_NOREMOVE) };
@@ -293,7 +293,7 @@ unsafe fn popup(app: *mut App) -> Option<HWND> {
             hInstance: hinst,
             hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
             lpfnWndProc: Some(wndproc),
-            lpszClassName: w!("RexSuggest"),
+            lpszClassName: w!("FileboxSuggest"),
             ..Default::default()
         };
         RegisterClassW(&wc);
@@ -301,7 +301,7 @@ unsafe fn popup(app: *mut App) -> Option<HWND> {
     let ex = WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | crate::rtl::layout();
     let h = CreateWindowExW(
         ex,
-        w!("RexSuggest"),
+        w!("FileboxSuggest"),
         PCWSTR::null(),
         WS_POPUP,
         0,
@@ -733,7 +733,7 @@ pub(crate) mod tests {
 
     /// A message-only window of the calling thread, titled with its id: the worker of a test build has one.
     pub(super) fn message_window() -> HWND {
-        let title = HSTRING::from(format!("rexplorer-suggest-pump-{}", unsafe {
+        let title = HSTRING::from(format!("filebox-suggest-pump-{}", unsafe {
             GetCurrentThreadId()
         }));
         unsafe {
@@ -791,14 +791,14 @@ pub(crate) mod tests {
     fn the_worker_pumps_while_it_waits_and_ends_with_the_popup() {
         // A message sent to a window of the worker's thread is answered while no request is queued: blocked in a
         // plain channel read, the send would time out.
-        let _com = rexplorer_core::com::ComInit::sta();
+        let _com = fm_core::com::ComInit::sta();
         let popup = window();
         let mut w = Worker::start(popup.0 as isize);
         w.send((1, r"C:\Win".into()));
         let (n, rows) = rows_for(popup).expect("rows for the first request");
         assert!(n == 1 && rows.iter().any(|r| r.text.eq_ignore_ascii_case(r"C:\Windows") && r.origin == Origin::Path), "{rows:?}");
         let tid = w.thread.load(Ordering::SeqCst);
-        let title = HSTRING::from(format!("rexplorer-suggest-pump-{tid}"));
+        let title = HSTRING::from(format!("filebox-suggest-pump-{tid}"));
         let own = unsafe { FindWindowExW(Some(HWND_MESSAGE), None, w!("STATIC"), &title) }
             .expect("the worker's own window");
         std::thread::sleep(Duration::from_millis(200));

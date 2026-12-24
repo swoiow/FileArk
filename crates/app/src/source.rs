@@ -6,12 +6,13 @@ use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use rexplorer_core::archive::{self, Entry};
-use rexplorer_core::browser::{self, EmbeddedBrowser};
-use rexplorer_core::i18n::{tr, trf};
-use rexplorer_core::query::Query;
-use rexplorer_core::search::{self, Hit};
-use rexplorer_core::{usn, wsearch};
+use fm_core::archive::{self, Entry};
+use fm_core::browser::{self, EmbeddedBrowser};
+use fm_core::i18n::{tr, trf};
+use fm_core::query::Query;
+use fm_core::search::{self, Hit};
+use fm_core::tags::ColorLabel;
+use fm_core::{usn, wsearch};
 use windows::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL};
 use windows::Win32::UI::Shell::Common::{ITEMIDLIST, SHCOLSTATE_TYPE_STR};
 use windows::Win32::UI::Shell::{
@@ -152,7 +153,7 @@ pub(crate) fn bind_search_rows(rows: Vec<SearchRow<Pidl>>) -> Vec<SearchRow> {
         })
         .collect();
     if skipped != 0 {
-        rexplorer_core::diag::event(
+        fm_core::diag::event(
             "search-bind",
             format!("{skipped} results could not be bound"),
         );
@@ -170,6 +171,10 @@ pub(crate) enum SearchOutcome {
 
 pub(crate) struct SearchListing {
     pub needle: String,
+    /// A global color collection is a result view, not a folder search.
+    pub color: Option<ColorLabel>,
+    /// Store revision used for the collection snapshot.
+    pub color_revision: u64,
     pub root: Pidl,
     pub root_parsing: String,
     pub root_editing: String,
@@ -195,6 +200,8 @@ impl SearchListing {
     pub fn title(&self) -> String {
         if self.dups.is_some() {
             tr("tabs.dups").to_string()
+        } else if let Some(color) = self.color {
+            color_title(color)
         } else {
             trf("tabs.search", &[("needle", &self.needle)])
         }
@@ -293,7 +300,7 @@ pub(crate) fn name_cell(e: &ShellItem) -> (String, Option<String>) {
     let never = |ext: &str| {
         NEVER.with_borrow_mut(|m| {
             *m.entry(ext.to_lowercase())
-                .or_insert_with(|| rexplorer_core::item::never_shows_ext(ext))
+                .or_insert_with(|| fm_core::item::never_shows_ext(ext))
         })
     };
     file_name_cell(
@@ -486,6 +493,7 @@ impl Source {
             Source::Shell(l) => l.folder.editing_name.clone(),
             Source::Archive(a) => a.listing.editing_name(),
             Source::Sftp(v) => v.url(),
+            Source::Search(s) if s.color.is_some() => s.title(),
             Source::Search(s) => s.root_editing.clone(),
             Source::Browser(b) => b.editing.clone(),
             Source::Usage(u) => u.editing.clone(),
@@ -498,6 +506,7 @@ impl Source {
             Source::Shell(l) => l.folder.parsing_name.clone(),
             Source::Archive(a) => a.listing.editing_name(),
             Source::Sftp(v) => v.url(),
+            Source::Search(s) if s.color.is_some() => String::new(),
             Source::Search(s) => s.root_parsing.clone(),
             Source::Browser(b) => b.parsing.clone(),
             Source::Usage(u) => u.parsing.clone(),
@@ -732,7 +741,7 @@ pub(crate) fn sys_icon(name: &str, dir: bool) -> (usize, i32) {
     let (himl, index) = type_icon(name, dir);
     (
         himl,
-        rexplorer_core::icons::app_fallback(index, || name.to_string()),
+        fm_core::icons::app_fallback(index, || name.to_string()),
     )
 }
 
@@ -748,12 +757,12 @@ unsafe fn name_icon(app: *mut App, p: &mut dual::PaneRef, name: &str, dir: bool)
     index
 }
 
-/// `item`'s system icon with its overlays, packed (`ShellItem::icon_index`). `REXPLORER_SLOW_ICON_MS` makes the
+/// `item`'s system icon with its overlays, packed (`ShellItem::icon_index`). `FILEBOX_SLOW_ICON_MS` makes the
 /// lookup of a file whose name holds `slow-icon` take that long first: the smoke checks' stand-in for a cold file.
 pub(crate) fn shell_icon(item: &ShellItem, folder: &Pidl) -> i32 {
     static SLOW: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
     if let Some(ms) = *SLOW
-        .get_or_init(|| std::env::var("REXPLORER_SLOW_ICON_MS").ok().and_then(|v| v.parse().ok()))
+        .get_or_init(|| std::env::var("FILEBOX_SLOW_ICON_MS").ok().and_then(|v| v.parse().ok()))
         && item.in_folder_name().to_lowercase().contains("slow-icon")
     {
         std::thread::sleep(std::time::Duration::from_millis(ms));
@@ -1074,9 +1083,7 @@ unsafe fn pick_folder(owner: HWND, start: &Path) -> Option<PathBuf> {
     let p = Pidl::from_raw(p);
     // Shell-allocated, so a path over 260 characters is not cut (SHGetPathFromIDListW's buffer is MAX_PATH).
     let path = SHGetNameFromIDList(p.as_ptr(), SIGDN_FILESYSPATH).ok()?;
-    Some(PathBuf::from(rexplorer_core::com::take_cotaskmem_string(
-        path,
-    )))
+    Some(PathBuf::from(fm_core::com::take_cotaskmem_string(path)))
 }
 
 // ---- activation ----------------------------------------------------------------------------------
@@ -1196,21 +1203,81 @@ fn kept_sort(push: bool, old: Option<&Source>) -> Option<(usize, bool)> {
 /// `push` records the previous place in the history; a re-run (F5) does not.
 #[allow(clippy::needless_borrow)] // the explicit borrow of a raw-pointer field silences rustc's dangerous_implicit_autorefs
 pub(crate) unsafe fn start_search(app: *mut App, t: usize, needle: &str, push: bool) {
+    if (&(*app).tabs)
+        .get(t)
+        .is_some_and(|tab| matches!(&tab.source, Some(Source::Search(s)) if s.color.is_some()))
+    {
+        return;
+    }
+    start_search_or_color(app, t, needle, push, None);
+}
+
+fn color_title(color: ColorLabel) -> String {
+    format!(
+        "{}: {}",
+        tr("side.colors"),
+        crate::tags::color_name(Some(color))
+    )
+}
+
+/// A click starts a global collection; clicking the same color refreshes it.
+pub(crate) unsafe fn start_color(app: *mut App, color: ColorLabel, push: bool) {
+    let push = push && !matches!(source(app), Some(Source::Search(s)) if s.color == Some(color));
+    start_search_or_color(app, (*app).active, "", push, Some(color));
+}
+
+/// Delayed invalidation after a tag edit; never refresh an ordinary folder
+/// that the user has navigated to in the meantime.
+pub(crate) unsafe fn refresh_colors(app: *mut App) {
+    if let Some(Source::Search(s)) = source(app)
+        && s.color_revision != (*app).tags.color_revision()
+        && let Some(color) = s.color
+    {
+        start_color(app, color, false);
+    }
+}
+
+#[allow(clippy::needless_borrow)]
+unsafe fn start_search_or_color(
+    app: *mut App,
+    t: usize,
+    needle: &str,
+    push: bool,
+    color: Option<ColorLabel>,
+) {
     let needle = needle.trim().to_string();
     // Search results this replaces are kept with where the list was (Tab::leave).
-    if push && t == (*app).active && !needle.is_empty() {
+    if push && t == (*app).active && (!needle.is_empty() || color.is_some()) {
         nav::save_view_state(app);
     }
+    let query = Query::parse(&needle);
+    if color.is_none() && query.is_empty() {
+        return;
+    }
+    // Refresh the one metadata owner. Color uses a path-only snapshot, not
+    // the search index or the directory walker.
+    crate::tags::fresh(app);
+    let color_revision = (*app).tags.color_revision();
+    let paths = color.map(|c| (*app).tags.colored_paths(c));
+    let query = if color.is_none() {
+        query.with_deep((*app).profile.search_contents).with_tags((*app).tags.tagged())
+    } else {
+        query
+    };
+    // A collection opened from a special view (archive, map, SFTP, etc.)
+    // needs a harmless Shell fallback for Up/session restoration.
+    let fallback = if color.is_some()
+        && !(&(*app).tabs)
+            .get(t)
+            .is_some_and(|tab| matches!(tab.source, Some(Source::Shell(_) | Source::Search(_))))
+    {
+        ShellFolder::desktop().ok()
+    } else {
+        None
+    };
     let Some(tab) = (&mut (*app).tabs).get_mut(t) else {
         return;
     };
-    let query = Query::parse(&needle);
-    if query.is_empty() {
-        return;
-    }
-    // A `tag:` term looks in this window's tags, read again first if another window wrote them.
-    crate::tags::fresh(app);
-    let query = query.with_deep((*app).profile.search_contents).with_tags((*app).tags.tagged());
     let (root, root_parsing, root_editing, root_crumbs) = match &tab.source {
         Some(Source::Shell(l)) => (
             l.folder.pidl.clone(),
@@ -1225,8 +1292,11 @@ pub(crate) unsafe fn start_search(app: *mut App, t: usize, needle: &str, push: b
             s.root_crumbs.clone(),
         ),
         _ => {
-            let _ = MessageBeep(MB_OK);
-            return;
+            let Some(f) = fallback else {
+                let _ = MessageBeep(MB_OK);
+                return;
+            };
+            (f.pidl, f.parsing_name, f.editing_name, Vec::new())
         }
     };
     (*app).generation += 1;
@@ -1234,6 +1304,11 @@ pub(crate) unsafe fn start_search(app: *mut App, t: usize, needle: &str, push: b
     // A load still in flight for this tab no longer lands here, nor does a change reload already armed, nor (for a
     // background tab) the watch on the folder it searches.
     tab.pending = 0;
+    if color.is_some() {
+        tab.latest.store(generation, Ordering::Relaxed);
+        tab.column_pick = None;
+        tab.column_transition = None;
+    }
     tab.loading = None;
     tab.dirty = false;
     tab.watch = None;
@@ -1247,20 +1322,27 @@ pub(crate) unsafe fn start_search(app: *mut App, t: usize, needle: &str, push: b
     } // else a previous search stops as it drops
     let cancel = Arc::new(AtomicBool::new(false));
     tab.crumbs = root_crumbs.clone();
+    let title = color.map_or_else(|| trf("tabs.search", &[("needle", &needle)]), color_title);
     tab.crumbs.push(Crumb {
-        name: trf("tabs.search", &[("needle", &needle)]),
+        name: title.clone(),
         parsing: String::new(),
         pidl: None,
     });
     tab.name = root_parsing.clone();
     // The drive's index and the Windows index answer for everything below a folder: a search of one folder skips them.
     let drive = root_parsing.chars().next().filter(|_| {
-        !shallow && usn::is_elevated() && root_parsing.len() == 3 && root_parsing.ends_with(":\\")
+        color.is_none()
+            && !shallow
+            && usn::is_elevated()
+            && root_parsing.len() == 3
+            && root_parsing.ends_with(":\\")
     });
     let root_path = root_parsing.clone();
     let retired = Arc::new(AtomicBool::new(false));
     let s = SearchListing {
         needle: needle.clone(),
+        color,
+        color_revision,
         root: root.clone(),
         root_parsing,
         root_editing,
@@ -1276,7 +1358,7 @@ pub(crate) unsafe fn start_search(app: *mut App, t: usize, needle: &str, push: b
         outcome: None,
         retired: retired.clone(),
     };
-    tabs::set_title((*app).strip, t, &trf("tabs.search", &[("needle", &needle)]));
+    tabs::set_title((*app).strip, t, &title);
     tab.source = Some(Source::Search(s));
     if push {
         tab.transient_view = None;
@@ -1323,6 +1405,11 @@ pub(crate) unsafe fn start_search(app: *mut App, t: usize, needle: &str, push: b
             };
             if !com.ok() {
                 post(Vec::new(), Some(SearchOutcome::Partial));
+                return;
+            }
+            if let Some(paths) = paths {
+                let outcome = color_rows(paths, &cancel, |hits| post(rows_of(hits), None));
+                post(Vec::new(), Some(outcome));
                 return;
             }
             let mut n = 0usize;
@@ -1445,10 +1532,64 @@ fn search_admission(accepted: usize, offered: usize) -> usize {
     offered.min(USN_LIMIT.saturating_sub(accepted))
 }
 
+/// Resolve only explicit tagged items, off the UI thread. A stale record
+/// stays in Tags (a disconnected drive may reappear), not in actionable rows.
+fn color_rows(
+    paths: Vec<String>,
+    cancel: &AtomicBool,
+    mut sink: impl FnMut(Vec<Hit>) -> bool,
+) -> SearchOutcome {
+    let mut batch = Vec::new();
+    let mut n = 0;
+    let mut partial = false;
+    for path in paths {
+        if cancel.load(Ordering::Relaxed) {
+            return SearchOutcome::Cancelled;
+        }
+        if !fm_core::tags::path_ok(&path)
+            || path.starts_with(r"\\.\")
+            || fm_core::menu::in_recycle_bin(&path)
+        {
+            continue;
+        }
+        match std::fs::symlink_metadata(&path) {
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => {
+                partial = true;
+                continue;
+            }
+        }
+        let Some(hit) = hit_for_path(Path::new(&path)) else {
+            partial = true;
+            continue;
+        };
+        if n == USN_LIMIT {
+            return if batch.is_empty() || sink(batch) {
+                SearchOutcome::Capped
+            } else {
+                SearchOutcome::Cancelled
+            };
+        }
+        batch.push(hit);
+        n += 1;
+        if batch.len() == 64 && !sink(std::mem::take(&mut batch)) {
+            return SearchOutcome::Cancelled;
+        }
+    }
+    if cancel.load(Ordering::Relaxed) || (!batch.is_empty() && !sink(batch)) {
+        SearchOutcome::Cancelled
+    } else if partial {
+        SearchOutcome::Partial
+    } else {
+        SearchOutcome::Complete
+    }
+}
+
 /// Search options > "Current folder only" / "All subfolders" on the active tab's results: set, and searched again at once.
 pub(crate) unsafe fn set_scope(app: *mut App, shallow: bool) {
     let needle = match &mut cur(app).source {
-        Some(Source::Search(s)) if s.shallow != shallow => {
+        Some(Source::Search(s)) if s.color.is_none() && s.shallow != shallow => {
             s.shallow = shallow;
             s.needle.clone()
         }
@@ -1774,7 +1915,7 @@ pub(crate) fn search_cmp(col: usize, a: &SearchRow, b: &SearchRow) -> std::cmp::
 pub(crate) fn sort_rows(s: &mut SearchListing, col: usize, desc: bool) {
     // Its comparison ends in StrCmpLogicalW, not proven a total order: the shared sort cannot panic on it.
     // Duplicates sort inside their sets; the sets keep their order.
-    rexplorer_core::folder::stable_sort_by(&mut s.rows, |a, b| {
+    fm_core::folder::stable_sort_by(&mut s.rows, |a, b| {
         let o = search_cmp(col, a, b);
         a.set.cmp(&b.set).then(if desc { o.reverse() } else { o })
     });
@@ -1826,7 +1967,7 @@ pub(crate) unsafe fn search_picks(app: *mut App, rows: &[usize]) -> Vec<(usize, 
 }
 
 /// After a delete: drops the `picks` (`search_picks`) whose file is gone (a cancelled delete keeps them). Only file
-/// system rows are stat'ed, so no pass over network paths. A delete made outside rexplorer shows up after F5.
+/// system rows are stat'ed, so no pass over network paths. A delete made outside filebox shows up after F5.
 pub(crate) unsafe fn prune_search(app: *mut App, picks: &[(usize, String)]) {
     let list = (*app).list;
     let focused = usize::try_from(
@@ -1978,7 +2119,9 @@ pub(crate) unsafe fn keep_search(app: *mut App, needle: &str) {
 
 /// The search of the active tab, when it shows results.
 pub(crate) unsafe fn keep_shown_search(app: *mut App) {
-    if let Some(Source::Search(s)) = source(app) {
+    if let Some(Source::Search(s)) = source(app)
+        && s.color.is_none()
+    {
         let needle = s.needle.clone();
         keep_search(app, &needle);
     }
@@ -1986,7 +2129,7 @@ pub(crate) unsafe fn keep_shown_search(app: *mut App) {
 
 /// Whether `source` holds the results of a search typed in the box (not of "Find duplicates").
 pub(crate) fn is_search(source: &Option<Source>) -> bool {
-    matches!(source, Some(Source::Search(s)) if s.dups.is_none())
+    matches!(source, Some(Source::Search(s)) if s.dups.is_none() && s.color.is_none())
 }
 
 /// As-you-type searches start at this many characters; Enter searches any non-empty text. Below it a showing search
@@ -1998,6 +2141,9 @@ const MIN_TYPED: usize = 2;
 pub(crate) unsafe fn on_search_timer(app: *mut App) {
     let text = window_text((*app).search);
     let text = text.trim();
+    if matches!(source(app), Some(Source::Search(s)) if s.color.is_some()) {
+        return;
+    }
     let (active, searching) = ((*app).active, is_search(&cur(app).source));
     let same = matches!(&cur(app).source, Some(Source::Search(s)) if s.needle == text);
     if text.is_empty() {
@@ -2019,9 +2165,14 @@ pub(crate) unsafe fn on_search_timer(app: *mut App) {
 /// Enter in the search box on `text`, typed there or a past search taken from its suggestions: searches the active
 /// tab, keeps `text` as the newest search and returns to the list.
 pub(crate) unsafe fn search_enter(app: *mut App, text: &str) {
-    keep_search(app, text);
     let _ = SetFocus(Some(ui::view_hwnd(app)));
     // A search's own place in the history is its root folder, already recorded when it started.
+    if matches!(source(app), Some(Source::Search(s)) if s.color.is_some()) {
+        set_text((*app).search, "");
+        let _ = MessageBeep(MB_OK);
+        return;
+    }
+    keep_search(app, text);
     let push = !is_search(&cur(app).source);
     start_search(app, (*app).active, text, push);
 }

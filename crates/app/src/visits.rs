@@ -8,9 +8,9 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use fm_core::settings;
 use rank::History;
 pub(crate) use rank::{Kind, Visit, key};
-use rexplorer_core::settings;
 
 #[derive(Default)]
 struct Store {

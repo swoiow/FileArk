@@ -127,6 +127,9 @@ unsafe fn roles(app: *mut App, tab: usize, cols: &[Column]) -> Vec<ColumnId> {
             if col.index == crate::own_cols::Own::Sha256.index() {
                 return ColumnId::Sha256;
             }
+            if col.index == crate::own_cols::Own::Color.index() {
+                return ColumnId::Color;
+            }
             if pos == 0 {
                 return ColumnId::Name;
             }
@@ -230,7 +233,7 @@ unsafe fn measure(
             n * (count - 1) / (sample - 1)
         };
         for (sub, widths) in body.iter_mut().enumerate() {
-            if roles[sub] == ColumnId::Sha256 {
+            if matches!(roles[sub], ColumnId::Sha256 | ColumnId::Color) {
                 // Fixed width below; reading the cell would show pending
                 // text and queue automatic hash work as a side effect.
                 continue;
@@ -313,6 +316,29 @@ unsafe fn measure(
     } else {
         0
     };
+    // A screen-reader/native fallback or high-contrast mode can render the
+    // localized label instead of the dot. Reserve its maximum width once,
+    // never sample the filesystem or grow on individual label changes.
+    let color_px = if roles.contains(&ColumnId::Color) {
+        fm_core::tags::ColorLabel::ALL
+            .into_iter()
+            .map(|label| {
+                let wide = HSTRING::from(crate::tags::color_name(Some(label)));
+                SendMessageW(
+                    list,
+                    LVM_GETSTRINGWIDTHW,
+                    None,
+                    Some(LPARAM(wide.as_ptr() as isize)),
+                )
+                .0
+                .max(0) as i32
+            })
+            .max()
+            .unwrap_or(0)
+            .max(10 * dpi / 96)
+    } else {
+        0
+    };
     let logical = |px: i32| ((px.max(0) as i64 * 96 + dpi as i64 - 1) / dpi as i64) as i32;
     // The same Name lead the custom header uses. Empty listings still
     // reserve the icon and selected-only checkbox slot.
@@ -325,7 +351,7 @@ unsafe fn measure(
         .enumerate()
         .map(|(pos, &role)| {
             let lead = if pos == 0 { name_lead } else { pad };
-            let filter = shell && !crate::own_cols::is_own(cols[pos].index);
+            let filter = shell && crate::own_cols::sortable(cols[pos].index);
             // Reserve sort/filter slots regardless of transient hover or sort
             // order, so labels do not jump or truncate on interaction.
             let header = logical(layout::header_required_width(
@@ -353,6 +379,8 @@ unsafe fn measure(
             };
             let content = if role == ColumnId::Sha256 {
                 logical(sha_px + lead + pad)
+            } else if role == ColumnId::Color {
+                logical(color_px + lead + pad)
             } else {
                 logical(measured.max(hint) + lead + pad)
             };

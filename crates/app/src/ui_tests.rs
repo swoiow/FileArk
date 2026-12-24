@@ -4,7 +4,7 @@ use super::state_pixel;
 
 #[test]
 fn file_list_style_never_enables_independent_native_checkbox_toggle() {
-    let mut profile = rexplorer_core::settings::Profile::default_profile();
+    let mut profile = fm_core::settings::Profile::default_profile();
     for enabled in [false, true] {
         profile.item_checkboxes = enabled;
         assert_eq!(
@@ -97,13 +97,13 @@ fn a_menu_opened_by_a_key_selects_its_first_entry() {
         let wc = WNDCLASSW {
             lpfnWndProc: Some(track_owner),
             hInstance: hinst,
-            lpszClassName: w!("RexTrackTestOwner"),
+            lpszClassName: w!("FileboxTrackTestOwner"),
             ..Default::default()
         };
         RegisterClassW(&wc);
         let owner: HWND = CreateWindowExW(
             WINDOW_EX_STYLE(0),
-            w!("RexTrackTestOwner"),
+            w!("FileboxTrackTestOwner"),
             PCWSTR::null(),
             WS_OVERLAPPEDWINDOW,
             0,
@@ -160,8 +160,8 @@ fn a_crumbs_drop_down_shows_the_folders_the_list_shows() {
         FILE_ATTRIBUTE_SYSTEM,
         SetFileAttributesW,
     };
-    let _com = rexplorer_core::com::ComInit::mta();
-    let dir = std::env::temp_dir().join(format!("rexplorer-crumb-folders-{}", std::process::id()));
+    let _com = fm_core::com::ComInit::mta();
+    let dir = std::env::temp_dir().join(format!("filebox-crumb-folders-{}", std::process::id()));
     for d in ["plain", "hidden", "protected"] {
         std::fs::create_dir_all(dir.join(d)).unwrap();
     }
@@ -171,7 +171,7 @@ fn a_crumbs_drop_down_shows_the_folders_the_list_shows() {
     };
     set("hidden", FILE_ATTRIBUTE_HIDDEN);
     set("protected", FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM);
-    let folder = rexplorer_core::ShellFolder::parse(&dir.display().to_string()).unwrap();
+    let folder = fm_core::ShellFolder::parse(&dir.display().to_string()).unwrap();
     let names = |show| {
         crumb_folders(&folder, show)
             .unwrap()
@@ -442,7 +442,7 @@ fn filebox_menu_bitmap_minimum_does_not_change_native_command_or_check_state() {
         let sub = info(menu, 3);
         let disabled = info(menu, 4);
         let child = info(GetSubMenu(menu, 3), 0);
-        let own = rexplorer_core::menu::OWN_FIRST;
+        let own = fm_core::menu::OWN_FIRST;
         assert_eq!(first.wID, own + 1);
         assert_eq!(checked.wID, own + 2);
         assert_eq!(disabled.wID, own + 3);

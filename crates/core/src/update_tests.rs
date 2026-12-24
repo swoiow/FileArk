@@ -141,14 +141,14 @@ fn a_releases_exe_and_its_url_come_from_the_numbers() {
     } else {
         "x64"
     };
-    assert_eq!(asset_name([1, 2, 3]), format!("rexplorer-1.2.3-{arch}.exe"));
+    assert_eq!(asset_name([1, 2, 3]), format!("filebox-1.2.3-{arch}.exe"));
     assert_eq!(
         release_path([1, 0, 10], SUMS),
-        "/CodingDiego/rexplorer/releases/download/v1.0.10/SHA256SUMS.txt"
+        "/swoiow/Filebox/releases/download/v1.0.10/SHA256SUMS.txt"
     );
     assert_eq!(
         release_path([0, 2, 0], &asset_name([0, 2, 0])),
-        format!("/CodingDiego/rexplorer/releases/download/v0.2.0/rexplorer-0.2.0-{arch}.exe")
+        format!("/swoiow/Filebox/releases/download/v0.2.0/filebox-0.2.0-{arch}.exe")
     );
     // Anything but a plain version is refused before any request.
     let asked = std::cell::Cell::new(false);
@@ -166,7 +166,7 @@ fn a_releases_exe_and_its_url_come_from_the_numbers() {
 fn sha256sums_is_read_strictly() {
     let (a, b) = ("ab".repeat(32), "0F".repeat(32));
     let want_a = [0xab; 32];
-    let name = "rexplorer-1.2.3-x64.exe";
+    let name = "filebox-1.2.3-x64.exe";
     let ok = |t: &str| sum_of(t.as_bytes(), name);
     assert_eq!(ok(&format!("{a}  {name}\n")), Ok(want_a));
     assert_eq!(ok(&format!("{a}  {name}")), Ok(want_a), "no final newline");
@@ -181,14 +181,12 @@ fn sha256sums_is_read_strictly() {
         "CRLF, as Set-Content writes it"
     );
     assert_eq!(
-        ok(&format!(
-            "{b}  x.zip\n{b}  rexplorer-1.2.3-x64/rexplorer.exe\n"
-        )),
+        ok(&format!("{b}  x.zip\n{b}  filebox-1.2.3-x64/filebox.exe\n")),
         Err(Failure::NotPublished),
         "listed only in a folder"
     );
     assert_eq!(
-        ok(&format!("{a}  rexplorer-1.2.3-arm64.exe\n")),
+        ok(&format!("{a}  filebox-1.2.3-arm64.exe\n")),
         Err(Failure::NotPublished),
         "another build's exe"
     );
@@ -352,9 +350,7 @@ fn a_release_without_the_exe_or_a_wrong_one_installs_nothing() {
     let cases: [(String, Vec<u8>, Failure); 4] = [
         // 1.0.0's list: zips and folder paths only, so no request for an exe.
         (
-            format!(
-                "{other}  rexplorer-1.2.3-x64.zip\r\n{other}  rexplorer-1.2.3-x64/rexplorer.exe\r\n"
-            ),
+            format!("{other}  filebox-1.2.3-x64.zip\r\n{other}  filebox-1.2.3-x64/filebox.exe\r\n"),
             vec![],
             Failure::NotPublished,
         ),
@@ -396,7 +392,7 @@ fn live_sha256sums_of_1_0_0() {
     let body = download(&release_path([1, 0, 0], SUMS), MAX_SUMS).unwrap();
     let text = String::from_utf8(body.clone()).unwrap();
     println!("{text}");
-    for zip in ["rexplorer-1.0.0-x64.zip", "rexplorer-1.0.0-arm64.zip"] {
+    for zip in ["filebox-1.0.0-x64.zip", "filebox-1.0.0-arm64.zip"] {
         assert!(sum_of(&body, zip).is_ok(), "{zip} listed");
     }
     assert_eq!(
@@ -439,7 +435,7 @@ fn a_check_lasts_a_day() {
 
 #[test]
 fn a_fresh_stamp_answers_without_asking() {
-    let d = std::env::temp_dir().join(format!("rexplorer-update-{}", std::process::id()));
+    let d = std::env::temp_dir().join(format!("filebox-update-{}", std::process::id()));
     std::fs::create_dir_all(&d).unwrap();
     // Just written, so fresh: none of these reach the network.
     std::fs::write(d.join(STAMP), "9.9.9\n").unwrap();

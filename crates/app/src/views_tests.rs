@@ -144,7 +144,7 @@ fn a_small_icon_is_scaled_to_the_windows_scale_not_clipped() {
 
 #[test]
 fn cloud_marks_paint_their_color_in_the_lower_left_only() {
-    use rexplorer_core::item::{CLOUD_ONLINE, CLOUD_PINNED};
+    use fm_core::item::{CLOUD_ONLINE, CLOUD_PINNED};
     for (state, want) in [(CLOUD_ONLINE, 0usize), (CLOUD_PINNED, 1usize)] {
         // A 16 x 20 transparent icon; a 10 px mark at row 10.
         let (w, h, m, y) = (16, 20, 10, 10);
@@ -175,7 +175,7 @@ fn cloud_marks_paint_their_color_in_the_lower_left_only() {
 // env: real shell/font state of this machine; gated where the machine cannot provide it.
 #[test]
 fn the_check_of_the_always_kept_mark_is_white_over_a_picture() {
-    use rexplorer_core::item::{CLOUD_ONLINE, CLOUD_PINNED};
+    use fm_core::item::{CLOUD_ONLINE, CLOUD_PINNED};
     // An opaque orange picture (BGRA), 48 px; the mark at its largest.
     let (w, h, m) = (48, 48, 24);
     // The white check is the hole inside the pinned glyph; a fallback icon font whose glyph
@@ -260,11 +260,11 @@ fn view_commands_round_trip() {
 #[test]
 fn image_budget() {
     // Byte and count guardrails; transient renders have a separate share.
-    let q = rexplorer_core::images::IMAGE_RETENTION_BYTES;
-    assert_eq!(rexplorer_core::images::slot_cap(q, 96), 1500);
-    assert_eq!(rexplorer_core::images::slot_cap(q, 256), 264);
-    assert_eq!(rexplorer_core::images::slot_cap(q, 4096), 1);
-    assert_eq!(rexplorer_core::images::slot_cap(q, 16384), 0);
+    let q = fm_core::images::IMAGE_RETENTION_BYTES;
+    assert_eq!(fm_core::images::slot_cap(q, 96), 1500);
+    assert_eq!(fm_core::images::slot_cap(q, 256), 264);
+    assert_eq!(fm_core::images::slot_cap(q, 4096), 1);
+    assert_eq!(fm_core::images::slot_cap(q, 16384), 0);
     assert_eq!(
         (View::Small.px(), View::Medium.px(), View::ExtraLarge.px()),
         (0, 48, 256)
@@ -345,7 +345,7 @@ fn ini_key_replaced_inserted_and_appended() {
     );
     assert!(!out.contains("view=details"));
     assert!(out.contains("[profile work]\nview=icons"));
-    let parsed = rexplorer_core::settings::parse_ini(&out);
+    let parsed = fm_core::settings::parse_ini(&out);
     assert_eq!(
         parsed.iter().filter(|(n, _)| n == "profile default").count(),
         1
@@ -375,7 +375,7 @@ fn ini_edits_keep_line_endings_and_spacing() {
 
 #[test]
 fn starter_icons_have_shape() {
-    let t = rexplorer_core::settings::Theme::dark();
+    let t = fm_core::settings::Theme::dark();
     let px = starter_icon("folder", &t);
     assert_eq!(px.len(), 32 * 32 * 4);
     assert_eq!(px[3], 0, "corner is transparent");

@@ -47,7 +47,7 @@ fn the_bin_is_told_by_its_folder_not_a_folder_name() {
     // Live: a folder of the user's named like the bin counts by its path (the safe side), and its parent does not
     // answer with the bin's class.
     let dir = std::env::temp_dir()
-        .join(format!("rexplorer-menu-bin-{}", std::process::id()))
+        .join(format!("filebox-menu-bin-{}", std::process::id()))
         .join("$Recycle.Bin");
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("a.txt"), "x").unwrap();
@@ -92,7 +92,7 @@ fn menus_build_for_items_and_background() {
 fn background_new_submenu_and_new_folder() {
     let _l = crate::com::SHELL_UI.lock();
     let _c = ComInit::sta();
-    let dir = std::env::temp_dir().join(format!("rexplorer-newmenu-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("filebox-newmenu-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let f = ShellFolder::parse(dir.to_str().unwrap()).unwrap();
     let items = ContextMenu::for_background(&f, HWND::default()).unwrap().new_items().unwrap();
@@ -140,7 +140,7 @@ fn several_items_get_one_menu_with_properties() {
     let _l = crate::com::SHELL_UI.lock();
     let _c = ComInit::sta();
     // One fixed folder, reused by every run: it cannot be removed here (see the end), so it must not pile up.
-    let dir = std::env::temp_dir().join("rexplorer-multimenu");
+    let dir = std::env::temp_dir().join("filebox-multimenu");
     std::fs::create_dir_all(&dir).unwrap();
     for n in ["a.txt", "b.txt", "c.txt"] {
         std::fs::write(dir.join(n), n).unwrap();
@@ -175,7 +175,7 @@ fn several_items_get_one_menu_with_properties() {
 fn compress_to_is_asked_for_drive_paths_and_the_menu_can_be_asked_for_a_verb() {
     let _l = crate::com::SHELL_UI.lock();
     let _c = ComInit::sta();
-    let dir = std::env::temp_dir().join(format!("rexplorer-compress-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("filebox-compress-{}", std::process::id()));
     std::fs::create_dir_all(dir.join("sub")).unwrap();
     // More than the 16 items the handler is asked about: zipping 50 photos is the common case.
     for n in 0..20 {
@@ -216,7 +216,7 @@ fn compress_to_is_asked_for_drive_paths_and_the_menu_can_be_asked_for_a_verb() {
 fn hidden_verbs_leave_the_menu() {
     let _l = crate::com::SHELL_UI.lock();
     let _c = ComInit::sta();
-    let dir = std::env::temp_dir().join(format!("rexplorer-hidden-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("filebox-hidden-{}", std::process::id()));
     std::fs::create_dir_all(dir.join("sub")).unwrap();
     let (f, items) = list(dir.to_str().unwrap()).unwrap();
     let mut m = ContextMenu::for_items(&f, &[&items[0]], HWND::default()).unwrap();
@@ -246,7 +246,7 @@ fn hidden_verbs_leave_the_menu() {
 fn items_of_two_folders_get_one_menu() {
     let _l = crate::com::SHELL_UI.lock();
     let _c = ComInit::sta();
-    let dir = std::env::temp_dir().join(format!("rexplorer-scattered-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("filebox-scattered-{}", std::process::id()));
     for sub in ["x", "y"] {
         std::fs::create_dir_all(dir.join(sub)).unwrap();
         std::fs::write(dir.join(sub).join("a.txt"), sub).unwrap();

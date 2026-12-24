@@ -1,6 +1,6 @@
 //! Tags and notes on file system items (crates\core\src\tags.rs has the file's format and its rules): this window's copy
 //! of tags.txt, the commands "Tags and note..." and "Remove tags and note", their Undo, and the entries following an item
-//! renamed or moved (by rexplorer, or seen by a shell change notification of a folder a tab shows).
+//! renamed or moved (by filebox, or seen by a shell change notification of a folder a tab shows).
 //!
 //! The file lives beside folders.txt and is kept as folders.txt is: read when it changed since this window last read or
 //! wrote it (a listing shown, the window activated, a command), and written once per change, read again first with
@@ -11,9 +11,9 @@
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use rexplorer_core::i18n::tr;
-use rexplorer_core::tags::{self, Change, Parsed, Saved, Tagged, Tags};
-use rexplorer_core::undo::Op;
+use fm_core::i18n::tr;
+use fm_core::tags::{self, Change, ColorLabel, Parsed, Saved, Tagged, Tags};
+use fm_core::undo::Op;
 
 use super::*;
 use crate::own_cols::Own;
@@ -22,13 +22,14 @@ use crate::own_cols::Own;
 pub(crate) struct Store {
     tags: Tags,
     has_colors: bool,
+    color_revision: u64,
     // Bounded, visible-row-only cache. Never persist display geometry or PIDLs.
     color_cache: std::collections::HashMap<(u64, u64, usize), Option<tags::ColorLabel>>,
     // A watched rename can be the first half of an editor saving via a backup.
     recent: Vec<(std::time::Instant, String, String, tags::Entry)>,
     /// Changes not written yet (the file could not be read or written): replayed over it at the next write.
     pending: Vec<Change>,
-    /// tags.txt is from a newer rexplorer: nothing of it is shown and nothing is written to it.
+    /// tags.txt is from a newer filebox: nothing of it is shown and nothing is written to it.
     newer: bool,
     /// The file's last write time when this window last read or wrote it (Some(None): not there); None: never read.
     seen: Option<Option<SystemTime>>,
@@ -65,7 +66,7 @@ enum Disk {
 }
 
 fn read(p: &Path) -> Disk {
-    match rexplorer_core::settings::read_bytes_limited(p, tags::MAX_STORE_BYTES) {
+    match fm_core::settings::read_bytes_limited(p, tags::MAX_STORE_BYTES) {
         Ok(b) => match Tags::parse(&b) {
             Parsed::Items(t) => Disk::Read(t),
             Parsed::Newer(_) => Disk::Newer,
@@ -103,7 +104,85 @@ fn lock_store(p: &Path) -> std::io::Result<std::fs::File> {
     open()
 }
 
+/// Stable, localized display names; independent of persisted color keys.
+pub(crate) fn color_name(label: Option<ColorLabel>) -> &'static str {
+    tr(match label {
+        None => "dlg.tags.color.none",
+        Some(ColorLabel::Red) => "dlg.tags.color.red",
+        Some(ColorLabel::Orange) => "dlg.tags.color.orange",
+        Some(ColorLabel::Yellow) => "dlg.tags.color.yellow",
+        Some(ColorLabel::Green) => "dlg.tags.color.green",
+        Some(ColorLabel::Blue) => "dlg.tags.color.blue",
+        Some(ColorLabel::Purple) => "dlg.tags.color.purple",
+        Some(ColorLabel::Gray) => "dlg.tags.color.gray",
+    })
+}
+
+/// Shared single color-dot painter for icon badges, Details and sidebar.
+pub(crate) unsafe fn draw_color_dot(
+    dc: HDC,
+    r: RECT,
+    label: ColorLabel,
+    theme: &Theme,
+    fill: u32,
+    contrast_ink: u32,
+) {
+    if r.right - r.left < 3 || r.bottom - r.top < 3 {
+        return;
+    }
+    // COLORREF (BGR). Two restrained bases provide contrast on light/dark
+    // surfaces; contrast themes retain a system-native text marker.
+    let palette = match label {
+        ColorLabel::Red => (0x3636BE, 0x8080F3),
+        ColorLabel::Orange => (0x2565A8, 0x62B9FA),
+        ColorLabel::Yellow => (0x138098, 0x6BE5FA),
+        ColorLabel::Green => (0x4C7B28, 0x88CA7D),
+        ColorLabel::Blue => (0xBA662F, 0xF2B077),
+        ColorLabel::Purple => (0xA54A82, 0xE9A7D4),
+        ColorLabel::Gray => (0x686868, 0xB0B0B0),
+    };
+    let color = if theme.contrast.is_some() {
+        contrast_ink
+    } else if theme::contrast_ratio(palette.0, fill) >= theme::contrast_ratio(palette.1, fill) {
+        palette.0
+    } else {
+        palette.1
+    };
+    let radius = r.right - r.left;
+    theme::fill_round(dc, &r, fill, radius);
+    let inner = RECT {
+        left: r.left + 1,
+        top: r.top + 1,
+        right: r.right - 1,
+        bottom: r.bottom - 1,
+    };
+    theme::fill_round(dc, &inner, color, radius - 1);
+}
+
+#[derive(Default)]
+pub(crate) struct DirectoryColors {
+    pub revision: u64,
+    pub colors: std::collections::HashMap<String, ColorLabel>,
+}
+
+impl DirectoryColors {
+    pub(crate) fn color(&self, path: &str) -> Option<ColorLabel> {
+        self.colors.get(&tags::key(path)).copied()
+    }
+}
+
 impl Store {
+    pub(crate) fn color_revision(&self) -> u64 {
+        self.color_revision
+    }
+
+    pub(crate) fn directory_colors(&self, folder: &str) -> DirectoryColors {
+        DirectoryColors {
+            revision: self.color_revision,
+            colors: self.tags.directory_colors(folder),
+        }
+    }
+
     pub(crate) fn get(&self, path: &str) -> Option<&tags::Entry> {
         self.tags.get(path)
     }
@@ -111,6 +190,11 @@ impl Store {
     /// The `tag:` search's copy of the tags (no notes).
     pub(crate) fn tagged(&self) -> Tagged {
         self.tags.tagged()
+    }
+
+    /// The worker receives only matching stored paths, never the tag store or notes.
+    pub(crate) fn colored_paths(&self, color: tags::ColorLabel) -> Vec<String> {
+        self.tags.colored_paths(color)
     }
 
     /// A cell of the Tags or Note column for `path`: the tags, or the note's first line.
@@ -121,7 +205,7 @@ impl Store {
         match own {
             Own::Tags => e.tags.join(", "),
             Own::Note => e.note.lines().next().unwrap_or_default().to_string(),
-            Own::Sha256 | Own::Compare => String::new(),
+            Own::Sha256 | Own::Compare | Own::Color => String::new(),
         }
     }
 
@@ -139,6 +223,7 @@ impl Store {
     }
 
     fn refresh_colors(&mut self) {
+        self.color_revision = self.color_revision.wrapping_add(1);
         self.has_colors = self.tags.has_colors();
         self.color_cache.clear();
     }
@@ -258,7 +343,7 @@ impl Store {
         if let Some(dir) = p.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
-        let written = rexplorer_core::settings::write_atomic(p, text).is_ok();
+        let written = fm_core::settings::write_atomic(p, text).is_ok();
         if written {
             self.tags = base;
             self.pending.clear();
@@ -336,7 +421,46 @@ pub(crate) unsafe fn row_color(
 }
 
 /// Redraws the cells from the store: both lists of dual pane, which may show the same files.
+pub(crate) const TIMER_COLORS: usize = 19;
+
+unsafe fn color_projection_stale(app: *mut App, tab: usize) -> bool {
+    let revision = (*app).tags.color_revision();
+    nav::listing_of(app, tab).is_some_and(|l| nav::colors_stale(l, revision))
+        || matches!(nav::source_of(app, tab), Some(Source::Search(s)) if s.color.is_some() && s.color_revision != revision)
+}
+
+/// Reproject edited labels in visible listings on their own panes, outside
+/// tag dialogs and custom paint. Parked tabs reproject before being shown.
+pub(crate) unsafe fn on_color_timer(app: *mut App) {
+    if (*app).depth > 1 || crate::dual::lent(app) || !GetCapture().0.is_null() {
+        SetTimer(Some((*app).hwnd), TIMER_COLORS, 50, None);
+        return;
+    }
+    let refresh = |app: *mut App| {
+        if cur(app).loading.is_none() && color_projection_stale(app, (*app).active) {
+            if matches!(nav::source(app), Some(Source::Search(s)) if s.color.is_some()) {
+                crate::source::refresh_colors(app);
+            } else {
+                crate::list::refilter(app, |_| {});
+            }
+        }
+    };
+    refresh(app);
+    if crate::dual::other_tab(app).is_some_and(|t| color_projection_stale(app, t)) {
+        crate::dual::lend(app, refresh);
+    }
+}
+
+unsafe fn schedule_projection(app: *mut App) {
+    if color_projection_stale(app, (*app).active)
+        || crate::dual::other_tab(app).is_some_and(|t| color_projection_stale(app, t))
+    {
+        SetTimer(Some((*app).hwnd), TIMER_COLORS, 50, None);
+    }
+}
+
 unsafe fn repaint(app: *mut App) {
+    schedule_projection(app);
     for list in std::iter::once((*app).list).chain(crate::dual::other_list(app)) {
         let _ = InvalidateRect(Some(list), None, false);
     }
@@ -346,6 +470,8 @@ unsafe fn repaint(app: *mut App) {
 pub(crate) unsafe fn fresh(app: *mut App) {
     if store(app).fresh() {
         repaint(app);
+    } else {
+        schedule_projection(app);
     }
 }
 
@@ -375,9 +501,7 @@ pub(crate) unsafe fn selection(app: *mut App) -> Option<Vec<String>> {
         _ => return None,
     };
     (paths.len() == rows.len()
-        && paths
-            .iter()
-            .all(|p| tags::path_ok(p) && !rexplorer_core::menu::in_recycle_bin(p)))
+        && paths.iter().all(|p| tags::path_ok(p) && !fm_core::menu::in_recycle_bin(p)))
     .then_some(paths)
 }
 
@@ -474,7 +598,7 @@ pub(crate) unsafe fn put_back(app: *mut App, saved: &Saved) -> Vec<Op> {
     done
 }
 
-/// Items rexplorer renamed or moved (from, to): their entries, and those below a folder, follow. Quiet: the rename
+/// Items filebox renamed or moved (from, to): their entries, and those below a folder, follow. Quiet: the rename
 /// itself is what the person did, and a failed write is tried again with the next change.
 pub(crate) unsafe fn moved(app: *mut App, pairs: &[(String, String)]) {
     // Most renames touch nothing tagged: one look at the file's time, and no read of it then.
@@ -506,7 +630,7 @@ pub(crate) fn moves_of(ops: &[Op]) -> Vec<(String, String)> {
 
 /// WM_SHELL_CHANGE / WM_SHELL_GONE: a rename (or a move within a volume, which the shell reports as one) of an item, or
 /// of a folder, in a folder a tab watches.
-pub(crate) unsafe fn on_change(app: *mut App, event: u32, items: &[rexplorer_core::com::Pidl]) {
+pub(crate) unsafe fn on_change(app: *mut App, event: u32, items: &[fm_core::com::Pidl]) {
     use windows::Win32::UI::Shell::{
         SHCNE_RENAMEFOLDER,
         SHCNE_RENAMEITEM,
@@ -517,10 +641,10 @@ pub(crate) unsafe fn on_change(app: *mut App, event: u32, items: &[rexplorer_cor
     if event & (SHCNE_RENAMEITEM.0 | SHCNE_RENAMEFOLDER.0) != 0
         && let [old, new] = items
     {
-        let name = |p: &rexplorer_core::com::Pidl| {
+        let name = |p: &fm_core::com::Pidl| {
             SHGetNameFromIDList(p.as_ptr(), SIGDN_DESKTOPABSOLUTEPARSING)
                 .ok()
-                .map(|s| rexplorer_core::com::take_cotaskmem_string(s))
+                .map(|s| fm_core::com::take_cotaskmem_string(s))
         };
         if let (Some(from), Some(to)) = (name(old), name(new)) {
             s.fresh();

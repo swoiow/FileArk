@@ -272,11 +272,11 @@ fn a_swap_a_cycle_and_a_chain_go_through_temporary_names() {
     let (first, then) = steps(&cycle, |p| p.ends_with("rename-1.tmp"));
     assert_eq!(
         first.iter().map(|(_, n)| n.as_str()).collect::<Vec<_>>(),
-        ["~rexplorer-rename-2.tmp", "~rexplorer-rename-3.tmp", "~rexplorer-rename-4.tmp"]
+        ["~filebox-rename-2.tmp", "~filebox-rename-3.tmp", "~filebox-rename-4.tmp"]
     );
     assert_eq!(then, cycle);
     let (first, then) = steps(&pairs(&[("a.txt", "B.TXT"), ("b.txt", "a.txt")]), |_| false);
-    assert!(first.iter().all(|(_, n)| n.starts_with("~rexplorer-rename-")) && then.len() == 2);
+    assert!(first.iter().all(|(_, n)| n.starts_with("~filebox-rename-")) && then.len() == 2);
     // A chain with a free end: the end goes straight there.
     let chain = pairs(&[("a.txt", "b.txt"), ("b.txt", "z.txt")]);
     let (first, then) = steps(&chain, |_| false);

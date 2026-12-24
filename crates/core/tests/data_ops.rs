@@ -9,10 +9,10 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use rexplorer_core::ShellFolder;
-use rexplorer_core::com::ComInit;
-use rexplorer_core::menu::ContextMenu;
-use rexplorer_core::undo::{self, Op};
+use fm_core::ShellFolder;
+use fm_core::com::ComInit;
+use fm_core::menu::ContextMenu;
+use fm_core::undo::{self, Op};
 use windows::Win32::Foundation::{E_ABORT, HWND};
 use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_DIRECTORY;
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
@@ -40,7 +40,7 @@ impl Drop for Fixture {
 }
 
 fn fixture(tag: &str) -> Fixture {
-    let dir = std::env::temp_dir().join(format!("rexplorer-dataops-{}-{tag}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("filebox-dataops-{}-{tag}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("src")).unwrap();
     std::fs::create_dir_all(dir.join("dst")).unwrap();
@@ -166,7 +166,7 @@ fn delete_to_the_bin_comes_back_and_permanent_does_not_use_it() {
     let _l = SHELL.lock();
     let _c = ComInit::sta();
     let fx = fixture("delete");
-    let n = format!("rexplorer-dataops-{}.txt", std::process::id());
+    let n = format!("filebox-dataops-{}.txt", std::process::id());
     let a = fx.0.join("src").join(&n);
     std::fs::write(&a, "a").unwrap();
     let a_str = a.to_string_lossy().into_owned();
@@ -206,7 +206,7 @@ fn rename_onto_an_existing_name_loses_nothing() {
     std::fs::write(d.join("b.txt"), "b").unwrap();
     // A stable-ID handle rename of one file refuses a destination already
     // owned by another object, without opening a replacement dialog.
-    let (_, mut items) = rexplorer_core::folder::list(d.to_str().unwrap()).unwrap();
+    let (_, mut items) = fm_core::folder::list(d.to_str().unwrap()).unwrap();
     let a_item = items
         .iter_mut()
         .find(|i| i.parsing_name().to_lowercase().ends_with("a.txt"))
@@ -304,7 +304,7 @@ impl IFileOperationProgressSink_Impl for CancelAtFirst_Impl {
         if let Ok(i) = recycled.ok()
             && let Ok(i) = AgileReference::new(i)
         {
-            rexplorer_core::com::lock(&self.0).push(i);
+            fm_core::com::lock(&self.0).push(i);
         }
         Ok(())
     }
@@ -367,7 +367,7 @@ fn cancel_leaves_the_source_and_no_partial_destination() {
             o.DeleteItem(&item(&folder), None)
         });
         // A cancel not honoured put the folder in the real Recycle Bin: out of it for good before any assert.
-        let in_bin: Vec<IShellItem> = rexplorer_core::com::lock(&recycled)
+        let in_bin: Vec<IShellItem> = fm_core::com::lock(&recycled)
             .drain(..)
             .filter_map(|i| i.resolve().ok())
             .collect();
@@ -513,13 +513,13 @@ fn the_dialogs_replace_matches_the_no_ui_flag() {
 
 #[test]
 fn a_drop_on_a_folder_does_what_a_paste_does() {
-    use rexplorer_core::dragdrop::{data_object_of_paths, folder_drop_target};
+    use fm_core::dragdrop::{data_object_of_paths, folder_drop_target};
     use windows::Win32::Foundation::POINTL;
     use windows::Win32::System::Ole::{DROPEFFECT, DROPEFFECT_COPY, DROPEFFECT_MOVE};
     use windows::Win32::System::SystemServices::MODIFIERKEYS_FLAGS;
     let _l = SHELL.lock();
     let _c = ComInit::ole();
-    // The folder's own drop target, as Explorer's view and rexplorer's list hand a drop to it; the effect it took.
+    // The folder's own drop target, as Explorer's view and filebox's list hand a drop to it; the effect it took.
     let drop = |paths: &[&Path], dest: &Path, effect: DROPEFFECT| -> Result<DROPEFFECT> {
         let data = data_object_of_paths(
             &paths.iter().map(|p| p.to_string_lossy().into_owned()).collect::<Vec<_>>(),

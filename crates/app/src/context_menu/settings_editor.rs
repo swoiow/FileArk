@@ -3,8 +3,8 @@
 use std::ffi::c_void;
 use std::sync::Once;
 
-use rexplorer_core::i18n::tr;
-use rexplorer_core::settings::Theme;
+use fm_core::i18n::tr;
+use fm_core::settings::Theme;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -676,17 +676,16 @@ unsafe fn save(st: &mut State) -> bool {
         }
     };
     let saved = (|| {
-        let dir = rexplorer_core::settings::dir();
+        let dir = fm_core::settings::dir();
         let _transaction =
-            rexplorer_core::settings::transaction(&dir).map_err(|_| "dlg.menu.save_failed")?;
+            fm_core::settings::transaction(&dir).map_err(|_| "dlg.menu.save_failed")?;
         if !read_file().is_ok_and(|b| b == st.original) {
             return Err("dlg.menu.changed");
         }
         if !unchanged {
             let path = dir.join("context-menu.ini");
             std::fs::create_dir_all(&dir).map_err(|_| "dlg.menu.save_failed")?;
-            rexplorer_core::settings::write_atomic(&path, text)
-                .map_err(|_| "dlg.menu.save_failed")?;
+            fm_core::settings::write_atomic(&path, text).map_err(|_| "dlg.menu.save_failed")?;
         }
         Ok(())
     })();
@@ -799,7 +798,7 @@ unsafe fn create(hwnd: HWND, st: &mut State) -> bool {
         (C::Available, "dlg.menu.available"),
         (C::GroupName, "dlg.menu.group_name"),
     ] {
-        let _ = rexplorer_core::access::set_name(st.h(c), tr(label));
+        let _ = fm_core::access::set_name(st.h(c), tr(label));
     }
     SendMessageW(st.h(C::GroupName), EM_LIMITTEXT, Some(WPARAM(160)), None);
     for key in CONTEXT_LABELS {

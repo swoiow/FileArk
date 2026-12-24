@@ -1,4 +1,4 @@
-//! "Verify copies": after a copy rexplorer ran itself (`undo::copy_into`), each file's copy is read back and compared
+//! "Verify copies": after a copy filebox ran itself (`undo::copy_into`), each file's copy is read back and compared
 //! with its source by SHA-256 (`hash`). Only what the copy engine reported as copied is compared; a file it skipped,
 //! or a folder it made no copy of, is "not verified", never verified. A move is never verified (its source is gone).
 use std::path::Path;

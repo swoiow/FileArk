@@ -1,4 +1,4 @@
-# The Visual C++ runtime goes inside the exe: a clean Windows does not have MSVCP140.dll, and without it rexplorer.exe
+# The Visual C++ runtime goes inside the exe: a clean Windows does not have MSVCP140.dll, and without it filebox.exe
 # does not start. A RUSTFLAGS variable replaces these flags, so release/CI instead select a generic CPU baseline while retaining static CRT.
 [target.'cfg(all(windows, target_env = "msvc"))']
 rustflags = [

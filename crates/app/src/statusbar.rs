@@ -3,9 +3,9 @@
 use std::ffi::c_void;
 use std::sync::Once;
 
-use rexplorer_core::access;
-use rexplorer_core::i18n::{tr, trf, trn};
-use rexplorer_core::settings::Theme;
+use fm_core::access;
+use fm_core::i18n::{tr, trf, trn};
+use fm_core::settings::Theme;
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -161,14 +161,14 @@ pub fn create(parent: HWND, id: usize) -> Result<HWND> {
                 hInstance: hinst,
                 hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
                 hbrBackground: HBRUSH((5 + 1) as usize as *mut c_void),
-                lpszClassName: w!("RexStatus"),
+                lpszClassName: w!("FileboxStatus"),
                 ..Default::default()
             };
             RegisterClassW(&wc);
         });
         CreateWindowExW(
             WINDOW_EX_STYLE(0),
-            w!("RexStatus"),
+            w!("FileboxStatus"),
             None,
             WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS,
             0,

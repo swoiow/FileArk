@@ -404,7 +404,7 @@ fn only_quick_local_paths_expand_and_only_with_the_option() {
 
 #[test]
 fn a_junction_reads_as_a_reparse_point_and_a_plain_folder_does_not() {
-    let dir = std::env::temp_dir().join(format!("rexplorer-reparse-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("filebox-reparse-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("real")).unwrap();
     let link = dir.join("link");

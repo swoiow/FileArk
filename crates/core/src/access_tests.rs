@@ -118,7 +118,7 @@ fn window() -> HWND {
     unsafe {
         let wc = WNDCLASSW {
             lpfnWndProc: Some(proc),
-            lpszClassName: w!("RexAccTest"),
+            lpszClassName: w!("FileboxAccTest"),
             ..Default::default()
         };
         RegisterClassW(&wc);
@@ -126,7 +126,7 @@ fn window() -> HWND {
         INVOKED.with(|v| v.borrow_mut().clear());
         CreateWindowExW(
             WINDOW_EX_STYLE(0),
-            w!("RexAccTest"),
+            w!("FileboxAccTest"),
             w!("t"),
             WS_POPUP,
             100,
