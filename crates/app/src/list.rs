@@ -866,9 +866,8 @@ unsafe fn release_group_band(list: HWND) {
 
 unsafe fn set_group_band(list: HWND) -> bool {
     let dpi = GetDpiForWindow(list);
-    let tdpi = theme::text_dpi(dpi) as i32;
-    let height = crate::layout::GroupHeaderSpacing::new(dpi)
-        .band_height(theme::line(dpi), (12 * tdpi / 96).max(1));
+    let tdpi = theme::text_dpi(dpi);
+    let height = crate::layout::GroupHeaderSpacing::new(dpi, tdpi).band_height(theme::line(dpi));
     let previous = group_band(list);
     let (mut width, mut old_height) = (0, 0);
     if !previous.is_invalid()
@@ -1283,6 +1282,41 @@ thread_local! {
     static LIST_DROP: RefCell<Vec<(HWND, Option<IDropTarget>, Option<IDataObject>)>> = const { RefCell::new(Vec::new()) };
 }
 
+/// Revoked drag targets may still be held by COM or a nested drag loop.
+/// The App allocation belongs to the UI STA, not to those objects.
+#[derive(Clone, Copy)]
+pub(crate) struct DropOwner {
+    ptr: usize,
+    thread: u32,
+}
+impl DropOwner {
+    pub(crate) fn new(app: *mut App) -> Self {
+        Self {
+            ptr: app as usize,
+            thread: unsafe { windows::Win32::System::Threading::GetCurrentThreadId() },
+        }
+    }
+
+    fn allowed(self, thread: u32, closing: bool) -> bool {
+        !closing && self.thread == thread
+    }
+
+    pub(crate) fn app(self) -> Option<*mut App> {
+        self.allowed(
+            unsafe { windows::Win32::System::Threading::GetCurrentThreadId() },
+            crate::jobs::closing(),
+        )
+        .then_some(self.ptr as *mut App)
+    }
+}
+
+/// Release the extra COM references held for smoke hooks on the UI STA,
+/// after HWND teardown has revoked the registered targets.
+pub(crate) fn release_drop_targets() {
+    let targets = LIST_DROP.with_borrow_mut(std::mem::take);
+    drop(targets);
+}
+
 /// The smoke checks' hook on the drop mark, window messages only: WM_APP+0x63 drags the listing's first file over the
 /// list to the screen point `lparam` (x | y << 16) as a drag from outside would (wparam 0), leaves (1), or answers the
 /// marked row + 1, 0 for none (2). Any program of the user can send it, release builds too: it only hovers, as a drag
@@ -1350,7 +1384,7 @@ unsafe fn drop_hook(app: *mut App, list: HWND, wparam: WPARAM, lparam: LPARAM) -
 /// Drops land on the folder item under the cursor, else on the folder `list`'s pane shows: each closure finds its pane
 /// by its list at drag time (a drag from the other pane keeps the focus there).
 pub(crate) unsafe fn register_drop(app: *mut App, list: HWND) {
-    let ptr = app as usize;
+    let owner = DropOwner::new(app);
     // The callbacks must be Send + Sync (0.101's implement objects): the handle travels as an integer,
     // the cached target as an agile reference, shared state behind Arc<Mutex<..>>.
     let lh = list.0 as isize;
@@ -1363,7 +1397,7 @@ pub(crate) unsafe fn register_drop(app: *mut App, list: HWND) {
     > = Default::default();
     let cache = last.clone();
     let pick = move |pt: POINTL| -> Option<IDropTarget> {
-        let app = ptr as *mut App;
+        let app = owner.app()?;
         unsafe {
             let hwnd = (*app).hwnd;
             if HWND(lh as *mut c_void) == (*app).list && crate::column_browser::loading(app) {
@@ -1402,7 +1436,7 @@ pub(crate) unsafe fn register_drop(app: *mut App, list: HWND) {
     };
     // Called before the shell runs the drop, while the destination names are still free.
     let on_drop = move |pt: POINTL, data: &IDataObject| unsafe {
-        let app = ptr as *mut App;
+        let app = owner.app()?;
         if HWND(lh as *mut c_void) == (*app).list && crate::column_browser::loading(app) {
             return None;
         }
@@ -1412,21 +1446,49 @@ pub(crate) unsafe fn register_drop(app: *mut App, list: HWND) {
             .and_then(|i| l.items.get(i))
             .filter(|it| it.is_folder())
             .map_or_else(|| l.folder.parsing_name.clone(), |it| it.parsing_name());
-        Some(record_drop(ptr, data, dest))
+        Some(record_drop(owner, data, dest))
     };
     // The rows move under the pointer: the target kept for the old row is dropped with the scroll.
-    let scroll = edge_scroller(list, move || unsafe { list_scroll_area(HWND(lh as *mut c_void)) }, move || unsafe { GetWindowLongPtrW(HWND(lh as *mut c_void), GWL_STYLE) } as u32 & WS_HSCROLL.0 != 0, move |dx, dy| unsafe {
-        let list = HWND(lh as *mut c_void);
-        let mut r = RECT::default();
-        let top = SendMessageW(list, LVM_GETTOPINDEX, None, None).0;
-        SendMessageW(list, LVM_GETITEMRECT, Some(WPARAM(top.max(0) as usize)), Some(LPARAM(&mut r as *mut _ as isize)));
-        let row = (r.bottom - r.top).max(16);
-        SendMessageW(list, LVM_SCROLL, Some(WPARAM((dx * row) as usize)), Some(LPARAM((dy * row) as isize)));
-        *fm_core::com::lock(&cache) = None;
-    });
+    let scroll = edge_scroller(
+        list,
+        move || {
+            if owner.app().is_none() {
+                return RECT::default();
+            }
+            unsafe { list_scroll_area(HWND(lh as *mut c_void)) }
+        },
+        move || {
+            owner.app().is_some()
+                && unsafe { GetWindowLongPtrW(HWND(lh as *mut c_void), GWL_STYLE) } as u32
+                    & WS_HSCROLL.0
+                    != 0
+        },
+        move |dx, dy| unsafe {
+            if owner.app().is_none() {
+                return;
+            }
+            let list = HWND(lh as *mut c_void);
+            let mut r = RECT::default();
+            let top = SendMessageW(list, LVM_GETTOPINDEX, None, None).0;
+            SendMessageW(
+                list,
+                LVM_GETITEMRECT,
+                Some(WPARAM(top.max(0) as usize)),
+                Some(LPARAM(&mut r as *mut _ as isize)),
+            );
+            let row = (r.bottom - r.top).max(16);
+            SendMessageW(
+                list,
+                LVM_SCROLL,
+                Some(WPARAM((dx * row) as usize)),
+                Some(LPARAM((dy * row) as isize)),
+            );
+            *fm_core::com::lock(&cache) = None;
+        },
+    );
     // The folder row the forwarder's target is for; the folder itself (a drop on blank space or a file) is not marked.
     let mark = move |pt: Option<POINTL>| unsafe {
-        let app = ptr as *mut App;
+        let Some(app) = owner.app() else { return };
         let l = tab_of(app).and_then(|t| nav::listing_of(app, t));
         let row = pt
             .and_then(|pt| usize::try_from(row_at(HWND(lh as *mut c_void), pt)).ok())
@@ -1525,9 +1587,17 @@ fn drop_entry(
 }
 
 /// Records a drop into `dest` for undo (`plan_drop`).
-pub(crate) fn record_drop(app: usize, data: &IDataObject, dest: String) -> dragdrop::AfterDrop {
+pub(crate) fn record_drop(
+    owner: DropOwner,
+    data: &IDataObject,
+    dest: String,
+) -> dragdrop::AfterDrop {
     let op = plan_drop(data, dest);
-    Box::new(move |effect| unsafe { (*(app as *mut App)).undo.record(op(effect)) })
+    Box::new(move |effect| {
+        if let Some(app) = owner.app() {
+            unsafe { (*app).undo.record(op(effect)) };
+        }
+    })
 }
 
 /// The .lnk file names in `dir`.
@@ -1563,7 +1633,7 @@ pub(crate) unsafe fn register_folder_drop(
     mark: Option<fn(HWND, Option<POINT>)>,
     at: impl Fn(*mut App, POINTL) -> Option<(String, nav::Target)> + Send + Sync + 'static,
 ) {
-    let ptr = app as usize;
+    let owner = DropOwner::new(app);
     // A key that does not resolve is cached too, or ShellFolder::parse would run on every DragOver.
     // Arc<Mutex<..>> and agile references: the callbacks must be Send + Sync for 0.101's implement objects.
     #[allow(clippy::type_complexity)] // a local drop-target cache, named once here
@@ -1572,7 +1642,7 @@ pub(crate) unsafe fn register_folder_drop(
     > = Default::default();
     let seen = last.clone();
     let pick = move |pt: POINTL| -> Option<IDropTarget> {
-        let app = ptr as *mut App;
+        let app = owner.app()?;
         let (key, target) = at(app, pt)?;
         if let Some((k, t)) = &*fm_core::com::lock(&last)
             && *k == key
@@ -1590,21 +1660,35 @@ pub(crate) unsafe fn register_folder_drop(
     };
     // The forwarder calls this only while a target is current, which is the one picked for the last key.
     let on_drop = move |_: POINTL, data: &IDataObject| {
+        owner.app()?;
         let dest = fm_core::com::lock(&seen).as_ref().map(|(k, _)| k.clone())?;
         // A Home tile can be a file: a drop on it opens the file with the dropped items and copies nothing.
-        std::path::Path::new(&dest).is_dir().then(|| record_drop(ptr, data, dest))
+        std::path::Path::new(&dest).is_dir().then(|| record_drop(owner, data, dest))
     };
     let wh = window.0 as isize;
     let scroll = scroll.map(|f| {
         edge_scroller(
             window,
-            move || unsafe { window_client(HWND(wh as *mut c_void)) },
+            move || {
+                if owner.app().is_some() {
+                    unsafe { window_client(HWND(wh as *mut c_void)) }
+                } else {
+                    RECT::default()
+                }
+            },
             || false,
-            move |_, dy| f(HWND(wh as *mut c_void), dy),
+            move |_, dy| {
+                if owner.app().is_some() {
+                    f(HWND(wh as *mut c_void), dy);
+                }
+            },
         )
     });
     let mark = mark.map(|f| {
         Box::new(move |pt: Option<POINTL>| {
+            if owner.app().is_none() {
+                return;
+            }
             f(
                 HWND(wh as *mut c_void),
                 pt.map(|p| POINT { x: p.x, y: p.y }),
@@ -3696,20 +3780,17 @@ unsafe fn draw_row_icon(dc: HDC, image: &RowImage, rect: RECT, dim: bool) {
 
 /// A semantic label is a small overlay inside the existing icon image:
 /// it never changes the center, hit rectangle, text gap or selection fill.
-fn color_badge_rect(rect: RECT, width: i32, height: i32, dpi: i32) -> Option<RECT> {
-    let size = (6 * dpi.max(96) / 96).min(width / 2).min(height / 2);
-    if size < 3 {
-        return None;
-    }
-    let x = crate::layout::image_origin(rect.left, rect.right - rect.left, width);
-    let y = crate::layout::image_origin(rect.top, rect.bottom - rect.top, height);
-    let square_top = y + (height - height.min(width)) / 2;
-    Some(RECT {
-        left: x + width - size,
-        top: square_top,
-        right: x + width,
-        bottom: square_top + size,
-    })
+fn color_badge_rect(
+    rect: RECT,
+    width: i32,
+    height: i32,
+    dpi: i32,
+) -> Option<crate::layout::ColorMarker> {
+    crate::layout::ColorMarker::badge(
+        crate::layout::Rect::from_edges(rect.left, rect.top, rect.right, rect.bottom),
+        (width, height),
+        dpi.max(0) as u32,
+    )
 }
 
 unsafe fn draw_color_badge(
@@ -4147,53 +4228,9 @@ unsafe fn draw_group(app: *mut App, p: &dual::PaneRef, cd: &NMLVCUSTOMDRAW) -> u
     let folded = nav::listing_of(app, p.tab).map(|l| l.folded.contains(label));
     let (list, t, dc) = (p.list, &(*app).theme, cd.nmcd.hdc);
     let dpi = GetDpiForWindow(list);
-    let tdpi = theme::text_dpi(dpi) as i32;
+    let tdpi = theme::text_dpi(dpi);
     let band = group_header_rect(list, id).unwrap_or(cd.rcText);
-    let spacing = crate::layout::GroupHeaderSpacing::new(dpi);
-    let geom = spacing.content(
-        crate::layout::Rect::from_edges(band.left, band.top, band.right, band.bottom),
-        theme::line(dpi).max((12 * tdpi / 96).max(1)),
-    );
-    if geom.w == 0 || geom.h == 0 {
-        return CDRF_SKIPDEFAULT;
-    }
-    let r = RECT {
-        left: geom.x,
-        top: geom.y,
-        right: geom.right(),
-        bottom: geom.bottom(),
-    };
-    let chevron = group_chevron(band.left, tdpi);
-    let icons = theme::icon_font(tdpi as u32, 12);
-    let old = SelectObject(dc, icons.into());
-    SetBkMode(dc, TRANSPARENT);
-    SetTextColor(dc, COLORREF(t.secondary_text));
-    if let Some(folded) = folded.filter(|_| chevron.0 < r.right) {
-        let mut glyph = [crate::rtl::glyph(if folded { '\u{E76C}' } else { '\u{E70D}' }) as u16];
-        let mut bounds = RECT {
-            left: chevron.0,
-            right: chevron.1.min(r.right),
-            ..r
-        };
-        if t.contrast.is_some()
-            || !crate::line_icons::draw(
-                dc,
-                glyph[0] as u32,
-                &bounds,
-                12 * tdpi / 96,
-                t.secondary_text,
-            )
-        {
-            DrawTextW(
-                dc,
-                &mut glyph,
-                &mut bounds,
-                DT_SINGLELINE | DT_VCENTER | DT_CENTER | DT_NOPREFIX,
-            );
-        }
-    }
-    SelectObject(dc, old);
-    let _ = DeleteObject(icons.into());
+    let spacing = crate::layout::GroupHeaderSpacing::new(dpi, tdpi);
     let font = SendMessageW(list, WM_GETFONT, None, None).0;
     let old = SelectObject(
         dc,
@@ -4204,39 +4241,51 @@ unsafe fn draw_group(app: *mut App, p: &dual::PaneRef, cd: &NMLVCUSTOMDRAW) -> u
     let width = windows::Win32::Graphics::Gdi::GetTextExtentPoint32W(dc, &wide, &mut measured)
         .as_bool()
         .then_some(measured.cx);
-    let (label, rule) = spacing.label_and_rule(
-        geom,
-        chevron.1 + crate::layout::DpiScale::new(dpi, 100).geometry_round(6),
+    let plan = spacing.plan(
+        crate::layout::Rect::from_edges(band.left, band.top, band.right, band.bottom),
+        theme::line(dpi),
+        folded.is_some(),
         width,
     );
+    SetBkMode(dc, TRANSPARENT);
     SetTextColor(dc, COLORREF(t.secondary_text));
-    if label.w > 0 {
+    if plan.label.w > 0 && plan.label.h > 0 {
         crate::theme::draw_text(
             dc,
             &header,
-            &mut RECT {
-                left: label.x,
-                top: label.y,
-                right: label.right(),
-                bottom: label.bottom(),
-            },
+            &mut crate::ui::native_rect(plan.label),
             DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX,
         );
     }
     SelectObject(dc, old);
-    if let Some(rule) = rule {
-        let b = CreateSolidBrush(COLORREF(t.border));
-        FillRect(
-            dc,
-            &RECT {
-                left: rule.x,
-                top: rule.y,
-                right: rule.right(),
-                bottom: rule.bottom(),
-            },
-            b,
-        );
-        let _ = DeleteObject(b.into());
+    if let (Some(folded), Some(chevron)) = (folded, plan.chevron) {
+        let icons = theme::icon_font(tdpi, 12);
+        let old = SelectObject(dc, icons.into());
+        let mut glyph = [crate::rtl::glyph(if folded { '\u{E76C}' } else { '\u{E70D}' }) as u16];
+        let mut bounds = crate::ui::native_rect(chevron);
+        if t.contrast.is_some()
+            || !crate::line_icons::draw(
+                dc,
+                glyph[0] as u32,
+                &bounds,
+                plan.icon_px,
+                t.secondary_text,
+            )
+        {
+            DrawTextW(
+                dc,
+                &mut glyph,
+                &mut bounds,
+                DT_SINGLELINE | DT_VCENTER | DT_CENTER | DT_NOPREFIX,
+            );
+        }
+        SelectObject(dc, old);
+        let _ = DeleteObject(icons.into());
+    }
+    if let Some(rule) = plan.rule {
+        let brush = CreateSolidBrush(COLORREF(t.border));
+        FillRect(dc, &crate::ui::native_rect(rule), brush);
+        let _ = DeleteObject(brush.into());
     }
     CDRF_SKIPDEFAULT
 }
@@ -4462,10 +4511,15 @@ unsafe fn group_hook(app: *mut App, msg: u32, wparam: WPARAM) -> LRESULT {
                 != 0;
             LRESULT(isize::from(list_says) | isize::from(folded == Some(true)) << 1)
         }
-        (0x62, Some(_)) => group_header_rect(list, id).map_or(LRESULT(-1), |r| {
-            let z = chevron_zone(&r, theme::text_dpi(GetDpiForWindow(list)) as i32);
-            LRESULT(((z.left + z.right) / 2) as isize | (((z.top + z.bottom) / 2) as isize) << 16)
-        }),
+        (0x62, Some(_)) => {
+            let dpi = GetDpiForWindow(list);
+            let spacing = crate::layout::GroupHeaderSpacing::new(dpi, theme::text_dpi(dpi));
+            group_header_rect(list, id)
+                .and_then(|r| group_plan(spacing, r, theme::line(dpi)).hit)
+                .map_or(LRESULT(-1), |z| {
+                    LRESULT((z.x + z.w / 2) as isize | (((z.y + z.h / 2) as isize) << 16))
+                })
+        }
         _ => LRESULT(-1),
     }
 }
@@ -4486,17 +4540,19 @@ unsafe fn group_header_rect(list: HWND, id: usize) -> Option<RECT> {
         .then_some(r)
 }
 
-/// The x span of the chevron drawn in a group header that starts at `left`.
-fn group_chevron(left: i32, dpi: i32) -> (i32, i32) {
-    (left + 4 * dpi / 96, left + 22 * dpi / 96)
-}
-
-/// Where a click folds the group whose header is `r`: the chevron and a little around it.
-fn chevron_zone(r: &RECT, dpi: i32) -> RECT {
-    RECT {
-        right: r.left + group_chevron(0, dpi).1 + 6 * dpi / 96,
-        ..*r
-    }
+/// Hit and smoke projection of a foldable heading. Text width only affects
+/// the optional rule, not the chevron, label start or hit boundaries.
+fn group_plan(
+    spacing: crate::layout::GroupHeaderSpacing,
+    r: RECT,
+    measured_line: i32,
+) -> crate::layout::GroupHeaderPlan {
+    spacing.plan(
+        crate::layout::Rect::from_edges(r.left, r.top, r.right, r.bottom),
+        measured_line,
+        true,
+        None,
+    )
 }
 
 /// Last list input was keyboard navigation (focus ring visible).
@@ -4509,12 +4565,16 @@ static FOLD_CLICK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool
 /// The group whose chevron the client point `pt` is on.
 unsafe fn chevron_hit(app: *mut App, pt: POINT) -> Option<usize> {
     let list = (*app).list;
-    let dpi = theme::text_dpi(GetDpiForWindow(list)) as i32;
-    let hit = |r: &RECT| {
-        (chevron_zone(r, dpi).left..chevron_zone(r, dpi).right).contains(&pt.x)
-            && (r.top..r.bottom).contains(&pt.y)
-    };
-    (0..listing(app)?.groups.len()).find(|&id| group_header_rect(list, id).is_some_and(|r| hit(&r)))
+    let dpi = GetDpiForWindow(list);
+    let spacing = crate::layout::GroupHeaderSpacing::new(dpi, theme::text_dpi(dpi));
+    let line = theme::line(dpi);
+    (0..listing(app)?.groups.len()).find(|&id| {
+        group_header_rect(list, id).is_some_and(|r| {
+            group_plan(spacing, r, line).hit.is_some_and(|hit| {
+                (hit.x..hit.right()).contains(&pt.x) && (hit.y..hit.bottom()).contains(&pt.y)
+            })
+        })
+    })
 }
 
 /// The number of the group labelled `label` in `groups` (label, first row).
@@ -5017,6 +5077,9 @@ unsafe fn checkbox_row_at(app: *mut App, list: HWND, point: POINT) -> Option<usi
         );
         return row_render_icons::tile_checkbox_at(list, metrics, point, &hit);
     }
+    if dual::pane_of(app, list).is_some_and(|p| p.views.view.is_grid()) {
+        return row_render_icons::grid_checkbox_at(list, point, &hit);
+    }
     (hit.iItem >= 0 && hit.flags.0 & LVHT_ONITEMSTATEICON.0 != 0).then_some(hit.iItem as usize)
 }
 
@@ -5449,7 +5512,12 @@ pub(crate) unsafe extern "system" fn subclass(
     if msg == WM_SIZE {
         views::set_tile_info(app, hwnd);
     }
-    theme::card_message(hwnd, msg, (*(data as *mut App)).theme.background);
+    theme::card_message(
+        hwnd,
+        msg,
+        (*(data as *mut App)).theme.background,
+        (*(data as *mut App)).theme.contrast.is_none(),
+    );
     r
 }
 
@@ -5475,7 +5543,12 @@ unsafe fn other_list_message(
     if msg == WM_SIZE {
         views::set_tile_info(app, hwnd);
     }
-    theme::card_message(hwnd, msg, (*app).theme.background);
+    theme::card_message(
+        hwnd,
+        msg,
+        (*app).theme.background,
+        (*app).theme.contrast.is_none(),
+    );
     r
 }
 

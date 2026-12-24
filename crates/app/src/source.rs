@@ -1370,6 +1370,14 @@ unsafe fn start_search_or_color(
     nav::session_changed(app);
 
     let hwnd = (*app).hwnd.0 as isize;
+    if drive.is_some() && !query.has_content() {
+        SetTimer(
+            Some((*app).hwnd),
+            crate::TIMER_USN_TRIM,
+            usn::CACHE_IDLE_MS,
+            None,
+        );
+    }
     let usn_cache = (*app).usn.clone();
     let p = &(*app).profile;
     let scope = search::Scope {

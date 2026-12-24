@@ -163,6 +163,60 @@ fn layout_rect(r: RECT) -> crate::layout::Rect {
     crate::layout::Rect::from_edges(r.left, r.top, r.right, r.bottom)
 }
 
+/// The attached image size and native LVIR_ICON rect are the same inputs
+/// for both painting and hit testing. Never use state-dependent hit probes
+/// to decide whether to hand the entire grid item back to native paint.
+pub(super) unsafe fn grid_checkbox_at(
+    list: HWND,
+    point: POINT,
+    hit: &LVHITTESTINFO,
+) -> Option<usize> {
+    let native_hit = || {
+        (hit.iItem >= 0 && hit.flags.0 & LVHT_ONITEMSTATEICON.0 != 0).then_some(hit.iItem as usize)
+    };
+    let (Some(image), Some(check)) = (views::normal_image_size(list), ui::file_check_size(list))
+    else {
+        return native_hit();
+    };
+    let dpi = GetDpiForWindow(list).max(1);
+    let contains = |row| {
+        let Some(icon) = item_rect(list, row, LVIR_ICON) else {
+            return false;
+        };
+        crate::layout::grid_check_slot(layout_rect(icon), image, check, dpi).is_some_and(|r| {
+            (r.x..r.right()).contains(&point.x) && (r.y..r.bottom()).contains(&point.y)
+        })
+    };
+    if let Ok(row) = usize::try_from(hit.iItem) {
+        if contains(row) {
+            return Some(row);
+        }
+        if item_rect(list, row, LVIR_ICON).is_none() {
+            return native_hit();
+        }
+    }
+    // A planned checkbox may occupy the inter-item gutter. Probe once
+    // toward the center of its icon, then validate the real solved slot.
+    let mut inset = LVHITTESTINFO {
+        pt: POINT {
+            x: point.x
+                + check.0 / 2
+                + image.0 / 2
+                + crate::layout::DpiScale::new(dpi, 100)
+                    .geometry_round(crate::layout::GRID_CHECK_GAP_DIP),
+            y: point.y,
+        },
+        ..Default::default()
+    };
+    SendMessageW(
+        list,
+        LVM_HITTEST,
+        None,
+        Some(LPARAM(&mut inset as *mut _ as isize)),
+    );
+    usize::try_from(inset.iItem).ok().filter(|&row| contains(row))
+}
+
 unsafe fn tile_plan(
     list: HWND,
     row: usize,
@@ -269,7 +323,7 @@ pub(super) unsafe fn draw(
         || visual.focus
         || visual.ring
         || visual.fill != (*app).theme.surface;
-    let check = if !tiles && cover && ui::file_check_slot(list) > 0 {
+    let check = if !tiles && !view.is_grid() && cover && ui::file_check_slot(list) > 0 {
         let r = checkbox_rect(list, row, bounds, icon, visual.dpi);
         if visual.checked && r.is_none() {
             return false;
@@ -364,6 +418,18 @@ pub(super) unsafe fn draw(
             plan.checkbox.map(ui::native_rect),
             Some(plan),
         )
+    } else if view.is_grid() && cover {
+        let check = ui::file_check_size(list)
+            .and_then(|check| {
+                crate::layout::grid_check_slot(
+                    layout_rect(icon),
+                    (prepared.width, prepared.height),
+                    check,
+                    visual.dpi.max(1) as u32,
+                )
+            })
+            .map(ui::native_rect);
+        (bounds, icon, label, check, None)
     } else {
         (bounds, icon, label, check, None)
     };

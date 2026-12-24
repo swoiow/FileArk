@@ -164,6 +164,8 @@ const TIMER_CHANGE: usize = 11;
 const TIMER_COLUMNS: usize = 12;
 /// After a text size change: the layout once more (see WM_SETTINGCHANGE).
 const TIMER_RELAYOUT: usize = 15;
+/// Armed only by a potentially indexed search, stops when its cache is empty.
+pub(crate) const TIMER_USN_TRIM: usize = 20;
 const ICON_UNKNOWN: i32 = i32::MIN;
 
 const ID_ADDR: usize = 100;
@@ -732,7 +734,10 @@ fn main() -> Result<()> {
         };
         RegisterClassW(&wc);
 
-        let app = Box::into_raw(Box::new(App {
+        // Own the App in the STA. HWNDs and their subclasses borrow its
+        // stable allocation only until all windows have been destroyed.
+        let accel_table = CreateAcceleratorTableW(&accels(&settings.keys))?;
+        let mut app_owner = Box::new(App {
             hwnd: HWND::default(),
             list: HWND::default(),
             addr: HWND::default(),
@@ -789,7 +794,8 @@ fn main() -> Result<()> {
             cut: Default::default(),
             undo: Default::default(),
             space: Default::default(),
-        }));
+        });
+        let app = std::ptr::from_mut(app_owner.as_mut());
         let hwnd = CreateWindowExW(
             rtl::layout(),
             class,
@@ -803,7 +809,11 @@ fn main() -> Result<()> {
             None,
             Some(hinst),
             Some(app as *const c_void),
-        )?;
+        )
+        .inspect_err(|_| {
+            jobs::begin_close();
+            let _ = DestroyAcceleratorTable(accel_table);
+        })?;
         let _ = fm_core::jumplist::set_window_app_id(hwnd, false);
         // Unmarked, later launches and Win+E still go to the first window; the system cascades this one.
         if !args.new_window {
@@ -847,9 +857,8 @@ fn main() -> Result<()> {
             check_updates(hwnd);
         }
 
-        let accel_table = CreateAcceleratorTableW(&accels(&settings.keys))?;
         let mut msg = MSG::default();
-        while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+        while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
             // Accelerators only for keys aimed at our own controls; the ListView's label editor, the palette and the
             // search box's Enter / Escape keep their keys. Key messages go to the focus window, so their target
             // is the focus (and a key posted to one control is not taken for another).
@@ -912,9 +921,35 @@ fn main() -> Result<()> {
         // Keep COM initialized and pump its STA until accepted jobs reach a safe
         // terminal state and real shell copies finish. A leaked reference with
         // no window still has the existing finite idle allowance.
+        // Normally WM_DESTROY posted WM_QUIT and DestroyWindow returned
+        // through the outer dispatch. On an unexpected pump exit, close the
+        // HWND before freeing its borrowed App pointer.
+        if IsWindow(Some(hwnd)).as_bool()
+            && let Err(error) = DestroyWindow(hwnd)
+        {
+            jobs::begin_close();
+            let _ = DestroyAcceleratorTable(accel_table);
+            // Do not free storage a live WndProc can still reference.
+            std::mem::forget(app_owner);
+            return Err(error);
+        }
         jobs::begin_close();
-        // The window pump has exited; derived list fonts are no longer borrowed by paint.
+        let _ = DestroyAcceleratorTable(accel_table);
+        // Revoke/drop the test-hook COM target refs before their App owner.
+        list::release_drop_targets();
+        preview_pane::retire_cache();
         list::invalidate_derived_fonts();
+        if !app_owner.font.is_invalid() {
+            let _ = DeleteObject(app_owner.font.into());
+        }
+        if !app_owner.crumb_icon.is_invalid() {
+            let _ = DestroyIcon(app_owner.crumb_icon);
+        }
+        // No child HWND remains. Jobs carry owned request data, and late
+        // drag/drop callbacks reject a retired owner. Release the tabs, COM
+        // interfaces, inactive metadata and cache Arc before shell drain;
+        // the STA stays initialized for accepted shell/app operations.
+        drop(app_owner);
         drop(_instance);
         let began = Instant::now();
         let mut last_report = began;
@@ -1653,6 +1688,21 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     dual::lend(app, |app| nav::on_pulse_timer(app));
                 }
                 TIMER_SEARCH => source::on_search_timer(app),
+                TIMER_USN_TRIM => {
+                    if !jobs::closing() {
+                        // Read the Arc count first: a queued/active search may
+                        // publish an index between a prune and its completion.
+                        let pending = std::sync::Arc::strong_count(&(*app).usn) > 1;
+                        if (*app).usn.prune_expired() || pending {
+                            SetTimer(
+                                Some(hwnd),
+                                TIMER_USN_TRIM,
+                                fm_core::usn::CACHE_IDLE_MS,
+                                None,
+                            );
+                        }
+                    }
+                }
                 TIMER_RELAYOUT => ui::layout(app),
                 TIMER_SIDEBAR if GetActiveWindow() == hwnd => {
                     if IsWindowVisible((*app).sidebar).as_bool() && !IsIconic(hwnd).as_bool() {
@@ -1714,6 +1764,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             let _op = watchdog::op("close the window (save placement and session)");
             // Retire owner-window work before any teardown pumps messages.
             jobs::begin_close();
+            let _ = KillTimer(Some(hwnd), TIMER_USN_TRIM);
             verify::stop();
             watchdog::stop();
             // A pending navigation must not launch a credential dialog

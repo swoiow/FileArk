@@ -5,6 +5,30 @@ use super::*;
 pub(crate) const LIST_CHECK_SLOT_DIP: i32 = 16;
 pub(crate) const LIST_CHECK_GLYPH_DIP: i32 = 12;
 
+/// Grid check marks occupy their own measured rectangle beside the
+/// native image anchor, irrespective of selection, hover or focus.
+pub(crate) const GRID_CHECK_GAP_DIP: i32 = 4;
+
+pub(crate) fn grid_check_slot(
+    icon: Rect,
+    image: (i32, i32),
+    check: (i32, i32),
+    dpi: u32,
+) -> Option<Rect> {
+    if image.0 <= 0 || image.1 <= 0 || check.0 <= 0 || check.1 <= 0 {
+        return None;
+    }
+    let x = image_origin(icon.x, icon.w, image.0);
+    let y = image_origin(icon.y, icon.h, image.1);
+    let gap = DpiScale::new(dpi, 100).geometry_round(GRID_CHECK_GAP_DIP);
+    Some(Rect {
+        x: x - gap - check.0,
+        y: y + (image.1 - check.1) / 2,
+        w: check.0,
+        h: check.1,
+    })
+}
+
 /// Small file images and Details text padding are geometry roles. The
 /// checkbox slot uses its actual attached image-list width separately.
 pub(crate) const SMALL_ICON_DIP: i32 = 16;
@@ -67,21 +91,73 @@ pub(crate) struct GroupHeaderSpacing {
     after: i32,
     rule_gap: i32,
     trailing: i32,
+    chevron_left: i32,
+    chevron_right: i32,
+    label_gap: i32,
+    icon_px: i32,
+}
+
+/// One projection for paint, the click target and the group smoke hook.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct GroupHeaderPlan {
+    pub chevron: Option<Rect>,
+    pub icon_px: i32,
+    pub label: Rect,
+    pub rule: Option<Rect>,
+    pub hit: Option<Rect>,
 }
 
 impl GroupHeaderSpacing {
-    pub(crate) fn new(dpi: u32) -> Self {
-        let scale = DpiScale::new(dpi, 100);
+    /// Insets use the raw monitor DPI. The chevron's existing text-relative
+    /// slot and icon size use the effective text DPI independently.
+    pub(crate) fn new(raw_dpi: u32, text_dpi: u32) -> Self {
+        let scale = DpiScale::new(raw_dpi, 100);
+        let text = DpiScale::new(text_dpi, 100);
         Self {
             before: scale.geometry_round(12),
             after: scale.geometry_round(6),
             rule_gap: scale.geometry_round(8),
             trailing: scale.geometry_round(12),
+            chevron_left: text.geometry_floor(4),
+            chevron_right: text.geometry_floor(22),
+            label_gap: scale.geometry_round(6),
+            icon_px: text.geometry_floor(12).max(1),
         }
     }
 
-    pub(crate) fn band_height(self, measured_line: i32, chevron: i32) -> i32 {
-        measured_line.max(chevron).max(1) + self.before + self.after
+    pub(crate) fn band_height(self, measured_line: i32) -> i32 {
+        measured_line.max(self.icon_px).max(1) + self.before + self.after
+    }
+
+    pub(crate) fn plan(
+        self,
+        band: Rect,
+        measured_line: i32,
+        foldable: bool,
+        measured_width: Option<i32>,
+    ) -> GroupHeaderPlan {
+        let content = self.content(band, measured_line.max(self.icon_px));
+        let start = (band.x + self.chevron_left).min(band.right());
+        let end = (band.x + self.chevron_right).min(band.right());
+        let (label, rule) = self.label_and_rule(
+            content,
+            band.x + self.chevron_right + self.label_gap,
+            measured_width,
+        );
+        let slot = Rect::from_edges(start, content.y, end, content.bottom());
+        // No invisible action in a zero-sized native header. Keep the
+        // existing clip for partial chevrons in narrow native bounds.
+        let chevron = (foldable && slot.w > 0 && slot.h > 0).then_some(slot);
+        // The full native band height and leading padding stay interactive.
+        // The hit cannot overlap the label, even at 225% text scaling.
+        let hit = chevron.map(|_| Rect::from_edges(band.x, band.y, label.x, band.bottom()));
+        GroupHeaderPlan {
+            chevron,
+            icon_px: self.icon_px,
+            label,
+            rule,
+            hit,
+        }
     }
 
     /// Preserve real text and chevron height before whitespace. The native

@@ -451,3 +451,50 @@ fn horizontal_name_gap_is_a_file_row_role_not_a_grid_or_tile_role() {
         assert!(!view.horizontal_name(), "{view:?}");
     }
 }
+
+#[test]
+fn releasing_owned_images_detaches_only_the_matching_native_handle() {
+    unsafe {
+        let icc = INITCOMMONCONTROLSEX {
+            dwSize: size_of::<INITCOMMONCONTROLSEX>() as u32,
+            dwICC: ICC_LISTVIEW_CLASSES,
+        };
+        assert!(InitCommonControlsEx(&icc).as_bool());
+        let list = CreateWindowExW(
+            WINDOW_EX_STYLE(0),
+            WC_LISTVIEWW,
+            PCWSTR::null(),
+            WS_POPUP | WINDOW_STYLE(LVS_REPORT | LVS_SHAREIMAGELISTS),
+            0,
+            0,
+            200,
+            100,
+            None,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        let owned = ImageList_Create(16, 16, ILC_COLOR32, 1, 1);
+        let foreign = ImageList_Create(16, 16, ILC_COLOR32, 1, 1);
+        assert!(!owned.is_invalid() && !foreign.is_invalid());
+        let slot = LVSIL_SMALL as usize;
+        let attach = |h: HIMAGELIST| {
+            SendMessageW(
+                list,
+                LVM_SETIMAGELIST,
+                Some(WPARAM(slot)),
+                Some(LPARAM(h.0)),
+            );
+        };
+        let attached = || SendMessageW(list, LVM_GETIMAGELIST, Some(WPARAM(slot)), None).0;
+        // Releasing an old owner must not detach the new/foreign list.
+        attach(foreign);
+        release_bound_images(list, slot, owned);
+        assert_eq!(attached(), foreign.0);
+        release_bound_images(list, slot, foreign);
+        assert_eq!(attached(), 0);
+        release_bound_images(list, slot, HIMAGELIST::default());
+        DestroyWindow(list).unwrap();
+    }
+}

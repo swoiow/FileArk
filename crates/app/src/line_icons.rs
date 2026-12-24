@@ -204,11 +204,10 @@ impl Scratch {
     unsafe fn render(
         &mut self,
         dc: HDC,
-        glyph: u32,
         x: i32,
         y: i32,
         side: i32,
-        color: u32,
+        raster: impl FnOnce(&mut [u8], usize) -> bool,
     ) -> bool {
         // Finish any pending GDI read of the DIB before directly writing its storage.
         let _ = GdiFlush();
@@ -227,13 +226,7 @@ impl Scratch {
         };
         let pixels = std::slice::from_raw_parts_mut(self.bits, (MAX_SIDE * MAX_SIDE * 4) as usize);
         let row_start = (offset * 4) as usize;
-        if !raster_strided(
-            glyph,
-            side,
-            &mut pixels[row_start..],
-            MAX_SIDE as usize * 4,
-            color,
-        ) {
+        if !raster(&mut pixels[row_start..], MAX_SIDE as usize * 4) {
             return false;
         }
         AlphaBlend(
@@ -284,6 +277,25 @@ pub(crate) unsafe fn draw(dc: HDC, glyph: u32, bounds: &RECT, px: i32, color: u3
     if !(10..=MAX_SIDE).contains(&side) || segments(glyph).is_none() {
         return false;
     }
+    draw_square(dc, bounds, side, |pixels, stride| {
+        raster_strided(glyph, side, pixels, stride, color)
+    })
+}
+
+/// Reuse the existing UI-thread scratch DIB for other small premultiplied
+/// vector marks. No new per-marker HBITMAP/DC or cache is allocated.
+pub(crate) unsafe fn draw_square(
+    dc: HDC,
+    bounds: &RECT,
+    side: i32,
+    raster: impl FnOnce(&mut [u8], usize) -> bool,
+) -> bool {
+    if !(3..=MAX_SIDE).contains(&side)
+        || side > bounds.right - bounds.left
+        || side > bounds.bottom - bounds.top
+    {
+        return false;
+    }
     let x = bounds.left + (bounds.right - bounds.left - side) / 2;
     let y = bounds.top + (bounds.bottom - bounds.top - side) / 2;
     SCRATCH
@@ -294,10 +306,11 @@ pub(crate) unsafe fn draw(dc: HDC, glyph: u32, bounds: &RECT, px: i32, color: u3
             if scratch.is_none() {
                 *scratch = Scratch::new();
             }
-            scratch.as_mut().is_some_and(|s| s.render(dc, glyph, x, y, side, color))
+            scratch.as_mut().is_some_and(|s| s.render(dc, x, y, side, raster))
         })
         .unwrap_or(false)
 }
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -121,13 +121,15 @@ pub(crate) fn color_name(label: Option<ColorLabel>) -> &'static str {
 /// Shared single color-dot painter for icon badges, Details and sidebar.
 pub(crate) unsafe fn draw_color_dot(
     dc: HDC,
-    r: RECT,
+    marker: crate::layout::ColorMarker,
     label: ColorLabel,
     theme: &Theme,
     fill: u32,
     contrast_ink: u32,
 ) {
-    if r.right - r.left < 3 || r.bottom - r.top < 3 {
+    let r = ui::native_rect(marker.rect);
+    let side = marker.rect.w;
+    if side < 3 || marker.rect.h != side {
         return;
     }
     // COLORREF (BGR). Two restrained bases provide contrast on light/dark
@@ -148,15 +150,97 @@ pub(crate) unsafe fn draw_color_dot(
     } else {
         palette.1
     };
-    let radius = r.right - r.left;
-    theme::fill_round(dc, &r, fill, radius);
-    let inner = RECT {
-        left: r.left + 1,
-        top: r.top + 1,
-        right: r.right - 1,
-        bottom: r.bottom - 1,
+    if crate::line_icons::draw_square(dc, &r, side, |pixels, stride| {
+        raster_color_dot(pixels, stride, side, marker.rim_eighths, color, fill)
+    }) {
+        return;
+    }
+    // Resource failure, nested paint or unsupported DC: retain a native
+    // solid circle inside precisely the same rectangle.
+    let circle = |r: RECT, ink: u32| {
+        use windows::Win32::Foundation::COLORREF;
+        use windows::Win32::Graphics::Gdi::{
+            CreateSolidBrush,
+            Ellipse,
+            GetStockObject,
+            NULL_PEN,
+            SelectObject,
+        };
+        let brush = CreateSolidBrush(COLORREF(ink));
+        if brush.is_invalid() {
+            return;
+        }
+        let old = SelectObject(dc, brush.into());
+        let pen = SelectObject(dc, GetStockObject(NULL_PEN));
+        let _ = Ellipse(dc, r.left, r.top, r.right, r.bottom);
+        SelectObject(dc, pen);
+        SelectObject(dc, old);
+        let _ = DeleteObject(brush.into());
     };
-    theme::fill_round(dc, &inner, color, radius - 1);
+    if marker.rim_eighths > 0 && side >= 5 {
+        circle(r, fill);
+        circle(
+            RECT {
+                left: r.left + 1,
+                top: r.top + 1,
+                right: r.right - 1,
+                bottom: r.bottom - 1,
+            },
+            color,
+        );
+    } else {
+        circle(r, color);
+    }
+}
+
+/// A circular, symmetric 4x4 coverage raster. Samples and rim use eighths
+/// of a physical pixel; output BGRA is premultiplied for AlphaBlend.
+/// A standalone dot has no knockout rim; the icon badge uses a thin halo
+/// in the actual row fill, without obscuring other icon pixels.
+fn raster_color_dot(
+    pixels: &mut [u8],
+    stride: usize,
+    side: i32,
+    rim_eighths: i32,
+    color: u32,
+    halo: u32,
+) -> bool {
+    if !(3..=128).contains(&side) {
+        return false;
+    }
+    let width = side as usize * 4;
+    if stride < width
+        || pixels.len() < (side as usize - 1).saturating_mul(stride).saturating_add(width)
+    {
+        return false;
+    }
+    let outer = side * 4;
+    let inner = (outer - rim_eighths.clamp(0, outer - 1)).max(1);
+    let outer2 = outer * outer;
+    let inner2 = inner * inner;
+    let rgb = |value: u32| [(value >> 16) & 255, (value >> 8) & 255, value & 255];
+    let (ink, edge) = (rgb(color), rgb(halo));
+    for y in 0..side {
+        for x in 0..side {
+            let (mut inner_hits, mut outer_hits) = (0u32, 0u32);
+            for sy in [1, 3, 5, 7] {
+                for sx in [1, 3, 5, 7] {
+                    let dx = x * 8 + sx - outer;
+                    let dy = y * 8 + sy - outer;
+                    let d2 = dx * dx + dy * dy;
+                    outer_hits += u32::from(d2 <= outer2);
+                    inner_hits += u32::from(d2 <= inner2);
+                }
+            }
+            let rim = outer_hits - inner_hits;
+            let p = y as usize * stride + x as usize * 4;
+            for c in 0..3 {
+                pixels[p + c] = ((ink[c] * inner_hits + edge[c] * rim + 8) / 16) as u8;
+            }
+            pixels[p + 3] = ((outer_hits * 255 + 8) / 16) as u8;
+        }
+    }
+    true
 }
 
 #[derive(Default)]

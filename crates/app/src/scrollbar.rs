@@ -35,6 +35,25 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use crate::{layout, rtl, theme};
 
 const ID: usize = 0x5343;
+
+thread_local! {
+    // If an owned SetScrollInfo is called during one of our normal repaint
+    // messages, that message already promises the final lane/frame paint.
+    // This is a UI-thread scope, not per-window state retained across sends.
+    static POST_PAINT: std::cell::Cell<(isize, u8)> = const { std::cell::Cell::new((0, 0)) };
+}
+
+fn defer_in_dispatch(hwnd: HWND, vertical: bool) -> bool {
+    POST_PAINT.with(|cell| {
+        let (current, lanes) = cell.get();
+        if current != hwnd.0 as isize {
+            return false;
+        }
+        cell.set((current, lanes | if vertical { 1 } else { 2 }));
+        true
+    })
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Palette {
     surface: u32,
@@ -72,16 +91,29 @@ unsafe fn known_scroll_child(hwnd: HWND) -> bool {
 }
 
 fn clip_frame_allowed(candidate: bool, style: WINDOW_STYLE) -> bool {
-    candidate
-        && style.contains(WS_CHILD)
-        && !style.contains(WS_POPUP)
-        && !style.contains(WS_CAPTION)
+    candidate && theme::card_frame_allowed(style)
 }
 
 unsafe fn state(hwnd: HWND) -> Option<*mut Palette> {
     let mut data = 0;
     (GetWindowSubclass(hwnd, Some(subclass), ID, Some(&mut data)).as_bool() && data != 0)
         .then_some(data as *mut Palette)
+}
+
+/// Adapter ownership follows attachment and the live child style, not
+/// whether a particular lane could be drawn. Unavailable lanes still get
+/// native scrollbars followed by the same single card-frame completion.
+pub(crate) unsafe fn owns_card_frame(hwnd: HWND) -> bool {
+    state(hwnd).is_some_and(|ptr| (*ptr).card)
+        && theme::card_frame_allowed(WINDOW_STYLE(GetWindowLongW(hwnd, GWL_STYLE) as u32))
+}
+
+unsafe fn finish_card(hwnd: HWND, msg: u32) {
+    if let Some(ptr) = state(hwnd)
+        && (*ptr).card
+    {
+        theme::card_frame_message(hwnd, msg, (*ptr).outer, true);
+    }
 }
 
 /// Attach only to known Filebox controls. Re-theming updates one small palette;
@@ -372,19 +404,13 @@ unsafe fn paint(hwnd: HWND, palette: Palette) -> Painted {
     if dc.is_invalid() {
         return [None, None];
     }
-    // The actual native rectangles exclude each other. Nothing outside the
-    // lane is drawn until the existing card-corner pass below.
+    // The actual native rectangles exclude each other. This function paints
+    // only the lanes; frame completion is a separate ownership decision.
     let painted = [
         paint_lane(hwnd, dc, palette, true, frame),
         paint_lane(hwnd, dc, palette, false, frame),
     ];
     ReleaseDC(Some(hwnd), dc);
-    if painted.iter().any(Option::is_some) && palette.card {
-        let radius = theme::card_radius(dpi);
-        if radius > 0 {
-            theme::paint_frame_corners(hwnd, radius, palette.outer);
-        }
-    }
     painted
 }
 
@@ -447,11 +473,15 @@ pub(crate) unsafe fn set_scroll_info(hwnd: HWND, bar: SCROLLBAR_CONSTANTS, si: &
         && lane(hwnd, vertical, GetDpiForWindow(hwnd), None).is_some();
     let pos = SetScrollInfo(hwnd, bar, si, !custom);
     if custom {
+        if defer_in_dispatch(hwnd, vertical) {
+            return pos;
+        }
         // SetScrollInfo may synchronously resize, destroy or retheme. Resolve
         // again; never hold a pointer to the palette over it.
         if let Some(ptr) = state(hwnd)
             && paint(hwnd, *ptr)[if vertical { 0 } else { 1 }].is_some()
         {
+            finish_card(hwnd, if vertical { WM_VSCROLL } else { WM_HSCROLL });
             return pos;
         }
         // A geometry/resource transition might invalidate a formerly valid
@@ -466,6 +496,18 @@ fn unchanged_extent(request: &SCROLLINFO, current: &SCROLLINFO) -> bool {
         && (request.fMask.0 & SIF_RANGE.0 == 0
             || (request.nMin, request.nMax) == (current.nMin, current.nMax))
         && (request.fMask.0 & SIF_PAGE.0 == 0 || request.nPage == current.nPage)
+}
+
+/// A nested non-repaint message (including a clipped WM_NCPAINT that
+/// has already painted its lanes) must not inherit an outer modal input
+/// message's post-paint promise. Scope even the non-repaint calls.
+unsafe fn dispatch(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM, repaint: bool) -> (LRESULT, u8) {
+    POST_PAINT.with(|cell| {
+        let previous = cell.replace((if repaint { hwnd.0 as isize } else { 0 }, 0));
+        let result = DefSubclassProc(hwnd, msg, wp, lp);
+        let (_, deferred) = cell.replace(previous);
+        (result, deferred)
+    })
 }
 
 unsafe extern "system" fn subclass(
@@ -506,15 +548,34 @@ unsafe extern "system" fn subclass(
         // controls must receive the original message, then use post-paint.
         let painted = paint(hwnd, *ptr);
         if let Some(region) = native_frame_region(hwnd, wp, painted) {
-            let result = DefSubclassProc(hwnd, msg, WPARAM(region.0 as usize), lp);
+            let (result, _) = dispatch(hwnd, msg, WPARAM(region.0 as usize), lp, false);
             let _ = DeleteObject(region.into());
+            finish_card(hwnd, msg);
             return result;
         }
     }
-    let result = DefSubclassProc(hwnd, msg, wp, lp);
+    let repaint = repaint_message(msg);
+    let (result, deferred) = dispatch(hwnd, msg, wp, lp, repaint);
     // Native sends may destroy/retheme/re-enter the window. Never retain a
     // borrowed palette across them; resolve the current subclass afterwards.
-    if matches!(
+    if repaint {
+        let painted = state(hwnd).map_or([None, None], |ptr| paint(hwnd, *ptr));
+        finish_card(hwnd, msg);
+        // A deferred SetScrollInfo suppressed the native draw. If it no
+        // longer has a valid custom lane (or allocation failed), request a
+        // normal frame repaint just as the immediate setter path does.
+        if (deferred & 1 != 0 && painted[0].is_none())
+            || (deferred & 2 != 0 && painted[1].is_none())
+        {
+            let _ = RedrawWindow(Some(hwnd), None, None, RDW_INVALIDATE | RDW_FRAME);
+        }
+    }
+    result
+}
+
+/// Shared lane/frame repaint subjects for adapter and fallback.
+pub(crate) fn repaint_message(msg: u32) -> bool {
+    matches!(
         msg,
         WM_NCPAINT
             | WM_PAINT
@@ -542,11 +603,7 @@ unsafe extern "system" fn subclass(
             | LVM_SETITEMCOUNT
             | LVM_SETVIEW
             | LVM_ENSUREVISIBLE
-    ) && let Some(ptr) = state(hwnd)
-    {
-        paint(hwnd, *ptr);
-    }
-    result
+    )
 }
 
 #[cfg(test)]
@@ -554,6 +611,71 @@ mod tests {
     use windows::core::{PCWSTR, w};
 
     use super::*;
+
+    #[test]
+    fn card_frame_ownership_does_not_depend_on_a_visible_scrollbar() {
+        unsafe {
+            let parent = CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                w!("STATIC"),
+                PCWSTR::null(),
+                WS_OVERLAPPEDWINDOW,
+                0,
+                0,
+                320,
+                240,
+                None,
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+            let child = CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                w!("STATIC"),
+                PCWSTR::null(),
+                WS_CHILD,
+                0,
+                0,
+                100,
+                100,
+                Some(parent),
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+            let t = Theme::light();
+            assert!(!owns_card_frame(child));
+            apply(child, &t, t.surface, true);
+            assert!(
+                owns_card_frame(child),
+                "frame ownership survives an absent lane"
+            );
+            apply(parent, &t, t.surface, true);
+            assert!(!owns_card_frame(parent), "never own a DWM top-level frame");
+            apply(child, &t, t.surface, false);
+            assert!(!owns_card_frame(child));
+            let contrast = theme::effective_theme(&t, true, |_| 0);
+            apply(child, &contrast, contrast.surface, true);
+            assert!(!owns_card_frame(child));
+            assert!(state(child).is_none());
+            DestroyWindow(parent).unwrap();
+        }
+    }
+
+    #[test]
+    fn deferred_lane_updates_are_scoped_to_the_repainting_window() {
+        let hwnd = HWND(std::ptr::without_provenance_mut(1));
+        let another = HWND(std::ptr::without_provenance_mut(2));
+        POST_PAINT.with(|cell| {
+            let saved = cell.replace((hwnd.0 as isize, 0));
+            assert!(defer_in_dispatch(hwnd, true));
+            assert!(!defer_in_dispatch(another, false));
+            assert!(defer_in_dispatch(hwnd, false));
+            assert_eq!(cell.replace(saved).1, 3);
+        });
+    }
 
     #[test]
     fn frame_region_clipping_is_exclusive_to_known_captionless_children() {

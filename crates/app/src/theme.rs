@@ -367,6 +367,9 @@ pub unsafe fn paint_corners(dc: HDC, rect: &RECT, radius: i32, outer: u32) {
     // returned other pixels' colors on the development machine.
     unsafe {
         let mem = CreateCompatibleDC(Some(dc));
+        if mem.is_invalid() {
+            return;
+        }
         let header = BITMAPINFOHEADER {
             biSize: size_of::<BITMAPINFOHEADER>() as u32,
             biWidth: r,
@@ -391,7 +394,17 @@ pub unsafe fn paint_corners(dc: HDC, rect: &RECT, radius: i32, outer: u32) {
             let _ = DeleteDC(mem);
             return;
         };
+        if bits.is_null() {
+            let _ = DeleteObject(bmp.into());
+            let _ = DeleteDC(mem);
+            return;
+        }
         let old = SelectObject(mem, bmp.into());
+        if old.is_invalid() {
+            let _ = DeleteObject(bmp.into());
+            let _ = DeleteDC(mem);
+            return;
+        }
         let px = std::slice::from_raw_parts_mut(bits as *mut u32, (r * r) as usize);
         // DIB pixels are 0x00RRGGBB, a COLORREF 0x00BBGGRR; `blend` works on either as long as both match.
         let outer = (outer & 0x00FF00) | (outer & 0xFF) << 16 | (outer >> 16) & 0xFF;
@@ -412,7 +425,9 @@ pub unsafe fn paint_corners(dc: HDC, rect: &RECT, radius: i32, outer: u32) {
             if !PtVisible(dc, inner_at.0, inner_at.1).as_bool() {
                 continue;
             }
-            let _ = BitBlt(mem, 0, 0, r, r, Some(dc), left, top, SRCCOPY);
+            if BitBlt(mem, 0, 0, r, r, Some(dc), left, top, SRCCOPY).is_err() {
+                continue;
+            }
             let _ = GdiFlush();
             let inner = px[at(r - 1, r - 1)] & 0xFF_FFFF;
             for y in 0..r {
@@ -487,35 +502,57 @@ pub unsafe fn paint_card_corners(card: HWND, owner: HWND, dc: HDC, outer: u32) {
     }
 }
 
-/// After a card's own handling of `msg`: its scroll bars (non-client) may have been redrawn, square, so their
-/// corners are painted again. A resize repaints the whole card, frame included, as the corners moved.
-pub unsafe fn card_message(card: HWND, msg: u32, outer: u32) {
+/// Only a captionless child card may paint its own non-client corners.
+pub(crate) fn card_frame_allowed(style: WINDOW_STYLE) -> bool {
+    style.contains(WS_CHILD) && !style.contains(WS_POPUP) && !style.contains(WS_CAPTION)
+}
+
+/// Fallback for Home and ListView when the scrollbar adapter is unavailable.
+/// If attached, it owns the *entire* non-client card edge, even when no bar
+/// exists or native painting was necessary. High contrast keeps the native
+/// non-client frame; client-owned card geometry has its separate painter.
+pub unsafe fn card_message(card: HWND, msg: u32, outer: u32, round: bool) {
     unsafe {
-        match msg {
-            WM_SIZE => {
-                let _ = RedrawWindow(Some(card), None, None, RDW_INVALIDATE | RDW_FRAME);
-            }
-            WM_NCPAINT | WM_VSCROLL | WM_HSCROLL | WM_MOUSEWHEEL | WM_MOUSEHWHEEL
-            | WM_NCMOUSEMOVE | WM_NCMOUSELEAVE | WM_NCLBUTTONDOWN | WM_NCLBUTTONUP | WM_KEYDOWN => {
-                paint_frame_corners(card, card_radius(GetDpiForWindow(card)), outer)
-            }
-            _ => {}
+        if crate::scrollbar::repaint_message(msg) && !crate::scrollbar::owns_card_frame(card) {
+            card_frame_message(card, msg, outer, round);
         }
     }
 }
 
-/// The corners of a card that fall in its non-client area (its scroll bars): call after the window's own
-/// WM_NCPAINT, and after anything that redraws a scroll bar.
-pub unsafe fn paint_frame_corners(hwnd: HWND, radius: i32, outer: u32) {
+/// The one non-client corner completion, after native/frame lane drawing.
+/// Resize also invalidates the old frame so both the new edge and client
+/// corners are repainted. Never paint a top-level/DWM frame.
+pub(crate) unsafe fn card_frame_message(card: HWND, msg: u32, outer: u32, round: bool) {
     unsafe {
+        if !card_frame_allowed(WINDOW_STYLE(GetWindowLongW(card, GWL_STYLE) as u32))
+            || !crate::scrollbar::repaint_message(msg)
+        {
+            return;
+        }
+        if msg == WM_SIZE {
+            let _ = RedrawWindow(Some(card), None, None, RDW_INVALIDATE | RDW_FRAME);
+        }
+        if round {
+            paint_frame_corners(card, card_radius(GetDpiForWindow(card)), outer);
+        }
+    }
+}
+
+/// The corners of a card that fall outside its client area. The client
+/// painter still owns client pixels, including its own rounded corners.
+unsafe fn paint_frame_corners(hwnd: HWND, radius: i32, outer: u32) {
+    unsafe {
+        if radius <= 0 || !IsWindowVisible(hwnd).as_bool() {
+            return;
+        }
         let (mut wr, mut cr) = (RECT::default(), RECT::default());
         if GetWindowRect(hwnd, &mut wr).is_err() || GetClientRect(hwnd, &mut cr).is_err() {
             return;
         }
-        // The client area, in window coordinates, paints its own corners.
         let mut origin = POINT::default();
-        let _ = ClientToScreen(hwnd, &mut origin);
-        let dc = GetWindowDC(Some(hwnd));
+        if !ClientToScreen(hwnd, &mut origin).as_bool() {
+            return;
+        }
         // A mirrored window DC's (0, 0) is the window's top-right corner.
         let rtl = crate::rtl::mirrored(hwnd);
         let corner = POINT {
@@ -533,18 +570,30 @@ pub unsafe fn paint_frame_corners(hwnd: HWND, radius: i32, outer: u32) {
             rtl,
         );
         let (ox, oy) = (at.left, at.top);
-        ExcludeClipRect(dc, ox, oy, ox + cr.right, oy + cr.bottom);
-        paint_corners(
-            dc,
-            &RECT {
-                left: 0,
-                top: 0,
-                right: wr.right - wr.left,
-                bottom: wr.bottom - wr.top,
-            },
-            radius,
-            outer,
-        );
+        let (w, h) = (wr.right - wr.left, wr.bottom - wr.top);
+        // No non-client pixels: skip the window DC and per-corner DIB
+        // entirely. This is common when a short list has no scrollbars.
+        if ox == 0 && oy == 0 && cr.right == w && cr.bottom == h {
+            return;
+        }
+        let dc = GetWindowDC(Some(hwnd));
+        if dc.is_invalid() {
+            return;
+        }
+        let clip = ExcludeClipRect(dc, ox, oy, ox + cr.right, oy + cr.bottom);
+        if clip == SIMPLEREGION || clip == COMPLEXREGION {
+            paint_corners(
+                dc,
+                &RECT {
+                    left: 0,
+                    top: 0,
+                    right: w,
+                    bottom: h,
+                },
+                radius,
+                outer,
+            );
+        }
         ReleaseDC(Some(hwnd), dc);
     }
 }

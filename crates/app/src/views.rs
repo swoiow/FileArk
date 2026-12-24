@@ -209,22 +209,7 @@ fn tile_width(client: i32, scrollbar: i32, dpi: i32, font_em: f32, content: bool
     ((w * scale).floor() as i32).clamp(1, available)
 }
 
-/// Measure the attached slots once at the native boundary. The same
-/// inputs feed tile allocation, drawing and checkbox hit testing.
-pub(crate) unsafe fn tile_metrics(
-    list: HWND,
-    view: View,
-    lines: usize,
-) -> crate::layout::TileMetrics {
-    let dpi = GetDpiForWindow(list).max(1);
-    let size_of = |images: HIMAGELIST| {
-        let (mut w, mut h) = (0, 0);
-        (!images.is_invalid()
-            && ImageList_GetIconSize(images, Some(&mut w), Some(&mut h)).as_bool()
-            && w > 0
-            && h > 0)
-            .then_some((w, h))
-    };
+pub(crate) unsafe fn normal_image_size(list: HWND) -> Option<(i32, i32)> {
     let normal = HIMAGELIST(
         SendMessageW(
             list,
@@ -234,13 +219,24 @@ pub(crate) unsafe fn tile_metrics(
         )
         .0,
     );
+    ui::image_list_size(normal)
+}
+
+/// Measure the attached slots once at the native boundary. The same
+/// inputs feed tile allocation, drawing and checkbox hit testing.
+pub(crate) unsafe fn tile_metrics(
+    list: HWND,
+    view: View,
+    lines: usize,
+) -> crate::layout::TileMetrics {
+    let dpi = GetDpiForWindow(list).max(1);
     let nominal = (view.px() * dpi as i32 / 96).max(1);
     crate::layout::TileMetrics {
         dpi,
         line: theme::line(dpi),
         lines,
-        icon: size_of(normal).unwrap_or((nominal, nominal)),
-        check: ui::file_check_images(list).and_then(size_of).unwrap_or((0, 0)),
+        icon: normal_image_size(list).unwrap_or((nominal, nominal)),
+        check: ui::file_check_size(list).unwrap_or((0, 0)),
     }
 }
 
@@ -532,9 +528,7 @@ pub(crate) unsafe fn rebuild_tall_in(app: *mut App, p: &mut dual::PaneRef) {
         Some(WPARAM(LVSIL_SMALL as usize)),
         Some(LPARAM(tall.0)),
     );
-    if !old.is_invalid() {
-        let _ = ImageList_Destroy(Some(old));
-    }
+    release_bound_images(p.list, LVSIL_SMALL as usize, old);
 }
 
 /// Apply a changed folder/profile density only when the target pane's row
@@ -563,7 +557,7 @@ pub(crate) unsafe fn refresh_row_density(app: *mut App) {
 /// The row-high image showing small icon `index` in pane `p`'s list.
 pub(crate) unsafe fn tall_icon(app: *mut App, p: &mut dual::PaneRef, index: i32) -> i32 {
     let v = &mut *p.views;
-    if index < 0 {
+    if index < 0 || crate::jobs::closing() {
         return index;
     }
     if v.tall.is_invalid() {
@@ -937,6 +931,20 @@ pub(crate) unsafe fn theme_icon_for(v: &mut Views, name: &str, folder: bool) -> 
     )
 }
 
+/// Reserve the actual attached image-list slot, with the existing
+/// CheckSpec baseline only while the enabled list is being attached.
+unsafe fn grid_check_pitch(app: *mut App, list: HWND, dpi: u32) -> i32 {
+    if !(*app).profile.item_checkboxes {
+        return 0;
+    }
+    let attached = ui::file_check_slot(list);
+    if attached > 0 {
+        attached
+    } else {
+        (crate::layout::LIST_CHECK_SLOT_DIP * theme::text_dpi(dpi) as i32 / 96).max(1)
+    }
+}
+
 /// Re-solves icon pitch for the list's current width (resize, pane split):
 /// geometry only, no image-list reset, so thumbnails and scroll survive.
 pub(crate) unsafe fn resize_grid(app: *mut App, list: HWND) {
@@ -968,6 +976,7 @@ pub(crate) unsafe fn resize_grid(app: *mut App, list: HWND) {
         theme::text_dpi(dpi),
         view.px(),
         density,
+        grid_check_pitch(app, list, dpi),
     );
     SendMessageW(
         list,
@@ -1013,6 +1022,26 @@ fn invalidate_images(v: &mut Views) {
     v.slots.fill(UNKNOWN);
 }
 
+/// Detach an app-owned list only if the control still borrows that
+/// exact handle. The system's image lists are never destroyed here.
+unsafe fn release_bound_images(list: HWND, slot: usize, owned: HIMAGELIST) {
+    if owned.is_invalid() {
+        return;
+    }
+    if IsWindow(Some(list)).as_bool()
+        && SendMessageW(list, LVM_GETIMAGELIST, Some(WPARAM(slot)), None).0 == owned.0
+    {
+        SendMessageW(list, LVM_SETIMAGELIST, Some(WPARAM(slot)), Some(LPARAM(0)));
+        // Fail closed if a control refuses detachment. A live borrower
+        // must never observe a freed handle; process exit reclaims it.
+        if SendMessageW(list, LVM_GETIMAGELIST, Some(WPARAM(slot)), None).0 == owned.0 {
+            fm_core::diag::event("image-detach-failed", format!("slot={slot}"));
+            return;
+        }
+    }
+    let _ = ImageList_Destroy(Some(owned));
+}
+
 /// Frees a pane's normal list/cache, keeps its logical view and row count.
 /// Invalidations leave active-render and mailbox reservations with their owner.
 pub(crate) unsafe fn release_images(v: &mut Views, list: HWND) {
@@ -1022,15 +1051,7 @@ pub(crate) unsafe fn release_images(v: &mut Views, list: HWND) {
     v.quota = 0;
     v.cache.clear();
     v.cache.set_capacity(0);
-    if !old.is_invalid() {
-        SendMessageW(
-            list,
-            LVM_SETIMAGELIST,
-            Some(WPARAM(LVSIL_NORMAL as usize)),
-            Some(LPARAM(0)),
-        );
-        let _ = ImageList_Destroy(Some(old));
-    }
+    release_bound_images(list, LVSIL_NORMAL as usize, old);
 }
 
 /// Reserve one transparent placeholder before the ListView sees the native list.
@@ -1381,6 +1402,7 @@ unsafe fn set_control_view(app: *mut App) {
                 theme::text_dpi(dpi),
                 view.px(),
                 density,
+                grid_check_pitch(app, list, dpi),
             );
             SendMessageW(
                 list,
@@ -1427,6 +1449,9 @@ pub(crate) unsafe fn reset_in(app: *mut App, p: &mut dual::PaneRef, count: usize
 /// LVN_GETDISPINFO in an icon view: the item's image, requesting it when unknown.
 #[allow(clippy::needless_borrow)] // the explicit borrow of a raw-pointer field silences rustc's dangerous_implicit_autorefs
 pub(crate) unsafe fn image(app: *mut App, p: &mut dual::PaneRef, i: usize) -> i32 {
+    if crate::jobs::closing() || p.views.normal.is_invalid() {
+        return 0;
+    }
     if p.views.slots.get(i) == Some(&REQUESTED)
         && p.views.pending.get(&i).is_some_and(|a| a.finished())
     {
@@ -1551,9 +1576,14 @@ fn is_key_of(key: &str, parsing: &str) -> bool {
 
 /// "Never thumbnails" changed: the cached thumbnails (or icons) of every view are not what is asked for now.
 pub(crate) unsafe fn forget_all(app: *mut App) {
-    (*app).views.cache.forget(|_| true);
-    let n = (*app).views.slots.len();
-    reset(app, n);
+    // The profile applies to both panes, including a hidden second pane.
+    // Invalidate old requests/slots and detach every normal list before
+    // rebuilding with the existing per-visible-pane quota. No stale cached
+    // content thumbnail can survive a policy change.
+    for (list, v) in dual::all_views(app) {
+        release_images(v, list);
+    }
+    reconcile_images(app);
 }
 
 /// WM_SHELL_CHANGE: the cached images of the notified items go (an edited picture), so their reload renders them again.
@@ -1904,30 +1934,26 @@ pub(crate) unsafe fn on_thumb_done(app: *mut App) {
 pub(crate) unsafe fn destroy(app: *mut App) {
     let hwnd = (*app).hwnd;
     // Stop both workers before draining their shared mailbox.
-    for (_, v) in dual::all_views(app) {
-        destroy_views(v);
+    for (list, v) in dual::all_views(app) {
+        destroy_views(v, list);
     }
     thumbs::forget(hwnd);
     crate::row_icons::FOUND.forget(hwnd);
 }
 
 /// Stops one `Views`' workers and frees its image lists.
-pub(crate) unsafe fn destroy_views(v: &mut Views) {
+unsafe fn destroy_views(v: &mut Views, list: HWND) {
     v.own.stop();
     v.thumbs = None;
-    v.cache.clear();
     v.row_icons = None;
-    if !v.normal.is_invalid() {
-        let _ = ImageList_Destroy(Some(v.normal));
-        v.normal = HIMAGELIST::default();
-    }
+    release_images(v, list);
+    release_bound_images(list, LVSIL_SMALL as usize, std::mem::take(&mut v.tall));
     if let Some(t) = v.icon_theme.take() {
-        let _ = ImageList_Destroy(Some(t.list));
+        release_bound_images(list, LVSIL_SMALL as usize, t.list);
     }
-    if !v.tall.is_invalid() {
-        let _ = ImageList_Destroy(Some(v.tall));
-        v.tall = HIMAGELIST::default();
-    }
+    v.small = HIMAGELIST::default();
+    v.small_set = false;
+    v.tall_index.clear();
 }
 
 /// A zeroed (fully transparent) top-down 32-bit DIB and its pixels.

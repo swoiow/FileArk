@@ -1990,6 +1990,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
     };
     // Read now: a notification below may destroy the page.
     let outer = s.theme.background;
+    let round_frame = s.theme.contrast.is_none();
     match msg {
         WM_ERASEBKGND => return LRESULT(1),
         WM_SETFONT => {
@@ -2438,11 +2439,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         }
         _ => {
             let r = DefWindowProcW(hwnd, msg, wparam, lparam);
-            theme::card_message(hwnd, msg, outer);
+            theme::card_message(hwnd, msg, outer, round_frame);
             return r;
         }
     }
-    theme::card_message(hwnd, msg, outer);
+    theme::card_message(hwnd, msg, outer, round_frame);
     LRESULT(0)
 }
 

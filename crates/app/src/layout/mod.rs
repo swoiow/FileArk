@@ -9,6 +9,7 @@
 //! content widths from bounded sampling); this module only does arithmetic.
 
 mod color_footer;
+mod color_marker;
 mod columns;
 mod density;
 mod dpi;
@@ -20,6 +21,7 @@ mod tile;
 mod window;
 
 pub(crate) use color_footer::*;
+pub(crate) use color_marker::*;
 pub(crate) use columns::*;
 pub(crate) use density::*;
 pub(crate) use dpi::*;

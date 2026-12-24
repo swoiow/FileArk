@@ -145,7 +145,7 @@ fn lookup<T>(path: &Path, st: Stamp, pick: impl FnOnce(&Entry) -> Option<T>) -> 
 
 fn store(path: &Path, st: Stamp, wanted: &AtomicBool, set: impl FnOnce(&mut Entry)) {
     let Ok(mut c) = CACHE.lock() else { return };
-    if !wanted.load(Ordering::Acquire) {
+    if crate::jobs::closing() || !wanted.load(Ordering::Acquire) {
         return;
     }
     c.retain(|e| e.path != path || e.stamp == st);
@@ -338,8 +338,27 @@ fn cancel_hover() {
     }
 }
 
+/// Close is terminal for this process. Retire pending requests and the
+/// cache after the preview HWND released its displayed bitmap/handler.
+pub(crate) fn retire_cache() {
+    {
+        let mut q = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
+        q.selected = None;
+        q.dims = None;
+        q.hover = None;
+        if let Some(active) = q.active_hover.take() {
+            active.store(false, Ordering::Release);
+        }
+    }
+    let entries = std::mem::take(&mut *CACHE.lock().unwrap_or_else(|e| e.into_inner()));
+    drop(entries);
+}
+
 fn enqueue(r: Request) {
     let mut q = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
+    if crate::jobs::closing() {
+        return;
+    }
     q.push(r);
     if q.running {
         return;

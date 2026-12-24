@@ -175,3 +175,42 @@ fn a_full_unsaved_queue_refuses_new_changes_without_mutating_the_store() {
     assert_eq!(s.pending.len(), tags::MAX_ITEMS);
     assert!(s.tags.is_empty());
 }
+
+#[test]
+fn color_dot_is_symmetric_premultiplied_and_preserves_rim_only_for_badges() {
+    for side in [8, 10, 12, 16, 24] {
+        let stride = side as usize * 4 + 16;
+        let mut plain = vec![0xCD; stride * side as usize];
+        let mut badge = plain.clone();
+        assert!(raster_color_dot(
+            &mut plain, stride, side, 0, 0x0000FF, 0xFFFFFF
+        ));
+        assert!(raster_color_dot(
+            &mut badge, stride, side, 6, 0x0000FF, 0xFFFFFF
+        ));
+        let alpha =
+            |pixels: &[u8], x: i32, y: i32| pixels[y as usize * stride + x as usize * 4 + 3];
+        assert_eq!(alpha(&plain, 0, 0), 0);
+        assert_eq!(alpha(&plain, side / 2, side / 2), 255);
+        let mut rim_seen = false;
+        let mut smooth = false;
+        for y in 0..side {
+            for x in 0..side {
+                let a = alpha(&plain, x, y);
+                assert_eq!(a, alpha(&plain, side - x - 1, y));
+                assert_eq!(a, alpha(&badge, x, y));
+                let p = y as usize * stride + x as usize * 4;
+                assert!(plain[p..p + 3].iter().all(|&v| v <= a));
+                assert!(badge[p..p + 3].iter().all(|&v| v <= a));
+                rim_seen |= badge[p] > plain[p];
+                smooth |= a > 0 && a < 255;
+            }
+            assert!(
+                plain[y as usize * stride + side as usize * 4..(y + 1) as usize * stride]
+                    .iter()
+                    .all(|&v| v == 0xCD)
+            );
+        }
+        assert!(rim_seen && smooth);
+    }
+}

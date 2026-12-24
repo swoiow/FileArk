@@ -46,21 +46,12 @@ pub(super) unsafe fn sub_rect(list: HWND, row: usize, what: u32) -> Option<RECT>
 }
 
 /// A dot fits inside the padded cell, centered in both dimensions.
-fn color_dot_rect(bounds: RECT, dpi: i32) -> Option<RECT> {
-    let size = (10 * dpi.max(96) / 96)
-        .min(bounds.right - bounds.left)
-        .min(bounds.bottom - bounds.top);
-    if size < 3 {
-        return None;
-    }
-    let left = bounds.left + (bounds.right - bounds.left - size) / 2;
-    let top = bounds.top + (bounds.bottom - bounds.top - size) / 2;
-    Some(RECT {
-        left,
-        top,
-        right: left + size,
-        bottom: top + size,
-    })
+fn color_dot_rect(bounds: RECT, dpi: i32) -> Option<crate::layout::ColorMarker> {
+    crate::layout::ColorMarker::centered(
+        crate::layout::Rect::from_edges(bounds.left, bounds.top, bounds.right, bounds.bottom),
+        dpi.max(0) as u32,
+        crate::layout::ColorMarkerRole::Column,
+    )
 }
 
 /// The header's logical column index stays the subitem index even after reorder.
@@ -454,7 +445,7 @@ mod tests {
             bottom: 40,
         };
         for dpi in [96, 120, 144, 192] {
-            let dot = color_dot_rect(rect, dpi).unwrap();
+            let dot = ui::native_rect(color_dot_rect(rect, dpi).unwrap().rect);
             assert_eq!(dot.right - dot.left, dot.bottom - dot.top);
             assert!(dot.left >= rect.left && dot.right <= rect.right);
             assert!(dot.top >= rect.top && dot.bottom <= rect.bottom);

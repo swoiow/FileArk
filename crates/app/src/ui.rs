@@ -317,18 +317,24 @@ pub(crate) unsafe fn file_check_images(list: HWND) -> Option<HIMAGELIST> {
     })
 }
 
+/// Physical dimensions of a native image-list resource. Both outputs are
+/// required by Win32, even for consumers that need only the width.
+pub(crate) unsafe fn image_list_size(images: HIMAGELIST) -> Option<(i32, i32)> {
+    let (mut w, mut h) = (0, 0);
+    (!images.is_invalid()
+        && ImageList_GetIconSize(images, Some(&mut w), Some(&mut h)).as_bool()
+        && w > 0
+        && h > 0)
+        .then_some((w, h))
+}
+
+pub(crate) unsafe fn file_check_size(list: HWND) -> Option<(i32, i32)> {
+    image_list_size(file_check_images(list)?)
+}
+
 /// Width of the actual attached state-image slot in physical pixels.
 pub(crate) unsafe fn file_check_slot(list: HWND) -> i32 {
-    let Some(images) = file_check_images(list) else {
-        return 0;
-    };
-    // Win32 requires both output pointers, even when only the width is needed.
-    let (mut width, mut height) = (0, 0);
-    if ImageList_GetIconSize(images, Some(&mut width), Some(&mut height)).as_bool() {
-        width
-    } else {
-        0
-    }
+    file_check_size(list).map_or(0, |(width, _)| width)
 }
 
 /// Disable callbacks, detach then destroy the owned list. Call before the

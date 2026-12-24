@@ -347,17 +347,26 @@ pub(crate) fn icon_pitch(
     text_dpi: u32,
     size_dip: i32,
     density: Density,
+    check_slot_px: i32,
 ) -> (i32, i32) {
     let size = m.px(size_dip);
     let text_px = |v: i32| (i64::from(v) * i64::from(text_dpi.max(1)) / 96) as i32;
-    let min = size_dip + 2 * spacing(0, m.font_em, 0, density).card_pad_x;
+    let check_reserve = if check_slot_px > 0 {
+        // Include the same visual inset that cover_checkbox may add
+        // around a slot protruding beyond the native item's content.
+        m.dip_min(check_slot_px + m.px(GRID_CHECK_GAP_DIP) + row_highlight_inset(m.dpi).0)
+    } else {
+        0
+    };
+    let side = spacing(0, m.font_em, 0, density).card_pad_x.max(check_reserve);
+    let min = size_dip + 2 * side;
     let g = grid(m.dip(width_px), m.font_em, density, Some(min));
     let x = if width_px > 0 {
         m.px(g.tile_width + g.tile_gap)
     } else {
         size + text_px(40)
     };
-    (x, size + text_px(44))
+    (x.max(m.px(min)), size + text_px(44))
 }
 
 /// Dual prefers a horizontal arrangement; two panes share any shorter span

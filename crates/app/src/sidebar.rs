@@ -56,13 +56,41 @@ pub struct NmSidebar {
     pub index: usize,
 }
 
+/// A focus owner, not a row number or a translated label. Quick Access
+/// keeps its identity when the same shortcut is pinned/unpinned; a bookmark
+/// uses its stable profile key and stored target even while its Shell target
+/// is resolving. Replacing a bookmark's actual target clears the old focus.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum RowIdentity {
+    Shell {
+        section: &'static str,
+        target: String,
+    },
+    QuickAccess(String),
+    Bookmark {
+        label: String,
+        stored_target: String,
+    },
+    Color(ColorLabel),
+}
+
+impl RowIdentity {
+    pub(crate) fn shell(section: &'static str, target: &str) -> Self {
+        Self::Shell {
+            section,
+            target: target.to_lowercase(),
+        }
+    }
+}
+
 pub struct Row {
+    pub(crate) identity: RowIdentity,
     /// Section title; consecutive rows with the same title form a section.
     pub section: &'static str,
     pub label: String,
     /// Parsing name of the place (navigable, and matched against the current folder).
     pub target: String,
-    /// Owned by the sidebar once passed to `set_rows`.
+    /// Owned by the sidebar once passed to `set_places`.
     pub icon: Option<HICON>,
     /// Drawn with a pin at its end, as Explorer's navigation pane marks what Quick Access has pinned.
     pub pinned: bool,
@@ -266,7 +294,7 @@ struct State {
 
 impl State {
     fn place_count(&self) -> usize {
-        self.places.min(self.rows.len())
+        self.places
     }
 
     fn footer_for(&self, rc: RECT, dpi: u32) -> Option<crate::layout::ColorFooter> {
@@ -385,7 +413,7 @@ pub fn create(parent: HWND, id: usize) -> Result<HWND> {
         // Freed by WM_NCDESTROY.
         let st = Box::into_raw(Box::new(State {
             rows: Vec::new(),
-            places: usize::MAX,
+            places: 0,
             footer: None,
             rects: Vec::new(),
             rects_dpi: 0,
@@ -437,24 +465,26 @@ pub fn set_theme(hwnd: HWND, t: &Theme) {
     }
 }
 
-/// Replaces the rows and takes ownership of their icons. Rows equal to the current ones (same sections, labels,
-/// targets and pins) change nothing: their new icons are destroyed and the sidebar does not repaint.
-pub fn set_rows(hwnd: HWND, mut rows: Vec<Row>) {
+/// Refreshes rows as one state transition: the place/footer boundary and
+/// the focused identity must never describe different row generations.
+fn replace_rows(hwnd: HWND, places: usize, mut rows: Vec<Row>) {
     unsafe {
         let Some(s) = state(hwnd) else {
             return destroy_icons(&rows);
         };
-        let key = |r: &Row| {
-            (
-                r.section,
-                r.label.clone(),
-                r.target.clone(),
-                r.pinned,
-                r.plain,
-            )
+        let same = |a: &Row, b: &Row| {
+            a.identity == b.identity
+                && a.section == b.section
+                && a.label == b.label
+                && a.target == b.target
+                && a.pinned == b.pinned
+                && a.plain == b.plain
         };
-        if s.rows.len() == rows.len() && s.rows.iter().zip(&rows).all(|(a, b)| key(a) == key(b)) {
-            // The same rows: only the icons are new (made for another display scale, or changed).
+        if s.places == places
+            && s.rows.len() == rows.len()
+            && s.rows.iter().zip(&rows).all(|(a, b)| same(a, b))
+        {
+            // The same rows: only their replacement icons are new.
             s.rows
                 .iter_mut()
                 .zip(&mut rows)
@@ -462,16 +492,34 @@ pub fn set_rows(hwnd: HWND, mut rows: Vec<Row>) {
             let _ = InvalidateRect(Some(hwnd), None, false);
             return destroy_icons(&rows);
         }
-        destroy_icons(&s.rows);
-        s.rows = rows;
+        let focus = s.focus.and_then(|i| s.rows.get(i)).and_then(|r| {
+            // Do not guess when a refresh returns ambiguous duplicate identities.
+            let mut matching =
+                rows.iter().enumerate().filter(|(_, row)| row.identity == r.identity);
+            let first = matching.next()?.0;
+            matching.next().is_none().then_some(first)
+        });
+        let retired = std::mem::replace(&mut s.rows, rows);
+        s.places = places;
+        s.focus = focus; // a removed place cannot become a different place or a color
         s.rects.clear();
-        s.focus = s.focus.filter(|&f| f < s.rows.len());
+        s.footer = None;
         s.hover = None;
         s.pressed = None;
         s.reselect();
+        destroy_icons(&retired);
         let _ = InvalidateRect(Some(hwnd), None, false);
+        // Publish only after rows, places and focus agree. A consumer may
+        // query accessibility synchronously while handling this event.
         access::event(EVENT_OBJECT_REORDER, hwnd, None);
     }
+}
+
+// Model-only tests that predate the color footer use the exact same
+// replacement operation with all rows being places.
+#[cfg(test)]
+fn set_rows(hwnd: HWND, rows: Vec<Row>) {
+    replace_rows(hwnd, rows.len(), rows);
 }
 
 /// Seven app-owned footer shortcuts. They are not Shell places or
@@ -480,6 +528,7 @@ fn color_rows() -> Vec<Row> {
     ColorLabel::ALL
         .into_iter()
         .map(|color| Row {
+            identity: RowIdentity::Color(color),
             section: "",
             label: crate::tags::color_name(Some(color)).to_string(),
             target: color_target(color),
@@ -500,21 +549,12 @@ pub enum ColorPick {
     Color(ColorLabel),
 }
 
-/// Set the actual Shell places. The footer's stable color identities
-/// survive ordinary sidebar refreshes, including delayed bookmark answers.
+/// The sole production row update; footer and Shell places are installed
+/// together with the new place boundary.
 pub fn set_places(hwnd: HWND, mut rows: Vec<Row>) {
-    unsafe {
-        let Some(s) = state(hwnd) else {
-            return destroy_icons(&rows);
-        };
-        let focused_color = s.focus.and_then(|i| color_at(s.places, i));
-        s.places = rows.len();
-        if let Some(color) = focused_color {
-            s.focus = ColorLabel::ALL.iter().position(|&c| c == color).map(|i| s.places + i);
-        }
-        rows.extend(color_rows());
-    }
-    set_rows(hwnd, rows);
+    let places = rows.len();
+    rows.extend(color_rows());
+    replace_rows(hwnd, places, rows);
 }
 
 fn color_at(places: usize, index: usize) -> Option<ColorLabel> {
@@ -1049,23 +1089,10 @@ unsafe fn paint_footer(
                 DT_SINGLELINE | DT_VCENTER | DT_CENTER | DT_NOPREFIX,
             );
             SelectObject(dc, old);
-        } else {
-            let size = scale(12, dpi).min(cell.w - 2).min(cell.h - 2);
-            let x = cell.x + (cell.w - size) / 2;
-            let y = cell.y + (cell.h - size) / 2;
-            crate::tags::draw_color_dot(
-                dc,
-                RECT {
-                    left: x,
-                    top: y,
-                    right: x + size,
-                    bottom: y + size,
-                },
-                color,
-                t,
-                fill,
-                ink,
-            );
+        } else if let Some(marker) =
+            crate::layout::ColorMarker::centered(cell, dpi, crate::layout::ColorMarkerRole::Footer)
+        {
+            crate::tags::draw_color_dot(dc, marker, color, t, fill, ink);
         }
         let row_focused = focused && s.focus == Some(index);
         if t.contrast.is_some() && row_focused && cues {

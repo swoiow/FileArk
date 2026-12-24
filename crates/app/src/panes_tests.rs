@@ -114,7 +114,13 @@ fn sidebar_rows_of_this_machine() {
     let b = 1 + usize::from(gallery);
     assert_eq!(
         (rows[b].label.as_str(), kinds[b]),
-        ("My downloads", &Kind::Bookmark("My downloads".into())),
+        (
+            "My downloads",
+            &Kind::Bookmark {
+                label: "My downloads".into(),
+                stored_target: "shell:Downloads".into()
+            }
+        ),
         "then bookmarks"
     );
     // A bookmark to nothing keeps its row: its label, a plain folder icon, no PIDL of its own.
@@ -125,7 +131,15 @@ fn sidebar_rows_of_this_machine() {
             rows[b + 1].plain,
             kinds[b + 1]
         ),
-        ("Gone", gone.as_str(), true, &Kind::Bookmark("Gone".into()))
+        (
+            "Gone",
+            gone.as_str(),
+            true,
+            &Kind::Bookmark {
+                label: "Gone".into(),
+                stored_target: gone.clone()
+            }
+        )
     );
     assert!(!rows[b].plain && places[b + 1].pidl.is_empty());
     let downloads = rows[b].target.to_lowercase();
@@ -227,7 +241,15 @@ fn a_file_bookmark_opens_its_folder_and_nothing_else_does() {
 
 #[test]
 fn sidebar_menu_entries_by_kind() {
-    for kind in [Kind::Place, Kind::Bookmark("b".into()), Kind::Pinned, Kind::Frequent] {
+    for kind in [
+        Kind::Place,
+        Kind::Bookmark {
+            label: "b".into(),
+            stored_target: "C:\\b".into(),
+        },
+        Kind::Pinned,
+        Kind::Frequent,
+    ] {
         let (own, hide) = side_menu(&kind);
         let ids: Vec<usize> = own.iter().map(|e| e.id).collect();
         assert!(

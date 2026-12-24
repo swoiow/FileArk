@@ -433,15 +433,16 @@ fn a_chevron_click_zone_spans_the_header_height() {
         right: 725,
         bottom: 66,
     };
-    let z = chevron_zone(&r, 96);
-    assert_eq!((z.top, z.bottom, z.left), (40, 66, 0));
-    let (from, to) = group_chevron(0, 96);
-    assert!(
-        z.right > to && from > 0,
-        "the zone holds the chevron: {from}..{to} in {}",
-        z.right
-    );
-    assert!(chevron_zone(&r, 192).right > 2 * to - 2);
+    let spacing = crate::layout::GroupHeaderSpacing::new(96, 96);
+    let plan = group_plan(spacing, r, 18);
+    let z = plan.hit.unwrap();
+    let chevron = plan.chevron.unwrap();
+    assert_eq!((z.y, z.bottom(), z.x), (40, 66, 0));
+    assert!(z.right() > chevron.right() && chevron.x > 0);
+    assert_eq!(plan.label.x, z.right());
+    let scaled = group_plan(crate::layout::GroupHeaderSpacing::new(96, 192), r, 36);
+    assert_eq!(scaled.hit.unwrap().right(), scaled.label.x);
+    assert!(scaled.hit.unwrap().right() > 2 * chevron.right() - 2);
 }
 
 #[test]
@@ -1113,7 +1114,7 @@ fn native_grid_icon_center_survives_checked_and_unchecked() {
             Some(WPARAM(LVIS_STATEIMAGEMASK.0 as usize)),
             None,
         );
-        let geometry = |list: HWND, width: i32, height: i32| {
+        let geometry = |list: HWND, width: i32, height: i32, checks: (i32, i32), dpi: u32| {
             let mut r = RECT {
                 left: LVIR_ICON as i32,
                 ..Default::default()
@@ -1131,6 +1132,13 @@ fn native_grid_icon_center_survives_checked_and_unchecked() {
             (
                 crate::layout::image_origin(r.left, r.right - r.left, width) + width / 2,
                 crate::layout::image_origin(r.top, r.bottom - r.top, height) + height / 2,
+                crate::layout::grid_check_slot(
+                    crate::layout::Rect::from_edges(r.left, r.top, r.right, r.bottom),
+                    (width, height),
+                    checks,
+                    dpi,
+                )
+                .unwrap(),
             )
         };
         for (dpi, dip) in [(96, 48), (96, 96), (144, 48), (144, 96), (192, 48), (192, 96)] {
@@ -1175,6 +1183,7 @@ fn native_grid_icon_center_survives_checked_and_unchecked() {
                 dpi as u32,
                 dip,
                 crate::layout::Density::Compact,
+                check_w,
             );
             SendMessageW(
                 list,
@@ -1200,7 +1209,10 @@ fn native_grid_icon_center_survives_checked_and_unchecked() {
                 LIST_VIEW_ITEM_STATE_FLAGS(LVIS_SELECTED.0 | LVIS_FOCUSED.0),
             );
             assert!(!selected());
-            let before = geometry(list, w, h);
+            let before = geometry(list, w, h, (check_w, check_h), dpi as u32);
+            let gap = crate::layout::DpiScale::new(dpi as u32, 100)
+                .geometry_round(crate::layout::GRID_CHECK_GAP_DIP);
+            assert_eq!(before.0 - w / 2 - before.2.right(), gap);
             set_item_state(
                 list,
                 0,
@@ -1209,7 +1221,7 @@ fn native_grid_icon_center_survives_checked_and_unchecked() {
             );
             assert!(selected());
             assert_eq!(
-                geometry(list, w, h),
+                geometry(list, w, h, (check_w, check_h), dpi as u32),
                 before,
                 "select at {dpi} DPI, {dip} DIP"
             );
@@ -1221,7 +1233,7 @@ fn native_grid_icon_center_survives_checked_and_unchecked() {
             );
             assert!(!selected());
             assert_eq!(
-                geometry(list, w, h),
+                geometry(list, w, h, (check_w, check_h), dpi as u32),
                 before,
                 "clear at {dpi} DPI, {dip} DIP"
             );
@@ -1293,10 +1305,184 @@ fn color_badge_stays_inside_native_icon_at_all_supported_scales() {
             right: 21 + width,
             bottom: 7 + height,
         };
-        let badge = color_badge_rect(slot, width, height, dpi).unwrap();
+        let badge = ui::native_rect(color_badge_rect(slot, width, height, dpi).unwrap().rect);
         assert!(badge.left >= slot.left && badge.top >= slot.top);
         assert!(badge.right <= slot.right && badge.bottom <= slot.bottom);
         assert_eq!(badge.right - badge.left, badge.bottom - badge.top);
         assert_eq!(badge.right, slot.right);
     }
+}
+
+/// U4 diagnostic: real comctl tile allocation and the same TilePlan consumed
+/// by draw_row_icon. Vary attached image size and narrow cell geometry; the
+/// native HWND DPI is not changed by this test. Only the measured geometry
+/// and click adapter are asserted here, not a full App rendering or a
+/// mid-paint allocation failure. Run explicitly on a Windows desktop before
+/// attempting to change the fallback renderer.
+#[test]
+#[ignore = "Native Tile hit/paint-plan diagnostic; run explicitly on Windows"]
+fn native_tile_checkbox_hit_matches_paint_plan_and_native_fallback() {
+    use windows::Win32::System::ApplicationInstallationAndServicing::{
+        DeactivateActCtx,
+        ReleaseActCtx,
+    };
+    unsafe {
+        let (ctx, cookie) = activate_v6();
+        let (parent, list) = test_list(w!("FileboxTileHitTest"));
+        let style = GetWindowLongW(list, GWL_STYLE);
+        SetWindowLongW(list, GWL_STYLE, style | LVS_SHAREIMAGELISTS as i32);
+        SendMessageW(list, LVM_SETVIEW, Some(WPARAM(LV_VIEW_TILE as usize)), None);
+        assert_eq!(
+            SendMessageW(list, LVM_GETVIEW, None, None).0 as u32,
+            LV_VIEW_TILE
+        );
+        let attach = |kind: u32, images: HIMAGELIST| {
+            SendMessageW(
+                list,
+                LVM_SETIMAGELIST,
+                Some(WPARAM(kind as usize)),
+                Some(LPARAM(images.0)),
+            );
+        };
+        let hit = |point: POINT| {
+            let mut info = LVHITTESTINFO {
+                pt: point,
+                ..Default::default()
+            };
+            SendMessageW(
+                list,
+                LVM_HITTEST,
+                None,
+                Some(LPARAM(&mut info as *mut _ as isize)),
+            );
+            info
+        };
+        for dpi in [96, 144, 192] {
+            let px = |v| crate::layout::DpiScale::new(dpi, 100).geometry_round(v);
+            let side = px(48);
+            let normal = ImageList_Create(side, side, ILC_COLOR32, 1, 1);
+            assert!(!normal.is_invalid());
+            assert!(ImageList_SetImageCount(normal, 1).as_bool());
+            let checks = ui::check_images(&Theme::light(), dpi as i32, true);
+            assert!(!checks.is_invalid());
+            attach(LVSIL_NORMAL, normal);
+            attach(LVSIL_STATE, checks);
+            let (mut cw, mut ch) = (0, 0);
+            assert!(ImageList_GetIconSize(checks, Some(&mut cw), Some(&mut ch)).as_bool());
+            let metrics = crate::layout::TileMetrics {
+                dpi,
+                line: px(18),
+                lines: 1,
+                icon: (side, side),
+                check: (cw, ch),
+            };
+            for width in [px(180), px(98), px(48)] {
+                let _ = MoveWindow(list, 0, 0, width + px(24), 300, false);
+                let info = LVTILEVIEWINFO {
+                    cbSize: size_of::<LVTILEVIEWINFO>() as u32,
+                    dwMask: LVTVIM_TILESIZE | LVTVIM_COLUMNS,
+                    dwFlags: LVTVIF_FIXEDSIZE,
+                    sizeTile: windows::Win32::Foundation::SIZE {
+                        cx: width,
+                        cy: metrics.height(),
+                    },
+                    cLines: 0,
+                    ..Default::default()
+                };
+                SendMessageW(
+                    list,
+                    LVM_SETTILEVIEWINFO,
+                    None,
+                    Some(LPARAM(&info as *const _ as isize)),
+                );
+                let mut bounds = RECT {
+                    left: LVIR_BOUNDS as i32,
+                    ..Default::default()
+                };
+                assert_ne!(
+                    SendMessageW(
+                        list,
+                        LVM_GETITEMRECT,
+                        Some(WPARAM(0)),
+                        Some(LPARAM(&mut bounds as *mut _ as isize))
+                    )
+                    .0,
+                    0
+                );
+                let bounds = crate::layout::Rect::from_edges(
+                    bounds.left,
+                    bounds.top,
+                    bounds.right,
+                    bounds.bottom,
+                );
+                let Some(plan) = metrics.solve(bounds) else {
+                    // A native allocation below the measured content cannot
+                    // be custom-painted; do not assert a fabricated slot.
+                    assert_ne!(
+                        width,
+                        px(180),
+                        "wide allocation must support the paint plan"
+                    );
+                    continue;
+                };
+                let check = plan.checkbox.unwrap();
+                let point = POINT {
+                    x: check.x + check.w / 2,
+                    y: check.y + check.h / 2,
+                };
+                assert_eq!(
+                    row_render_icons::tile_checkbox_at(list, metrics, point, &hit(point)),
+                    Some(0),
+                    "native cell {width} at projected {dpi} DPI"
+                );
+                let text = POINT {
+                    x: plan.label.x + plan.label.w / 2,
+                    y: plan.label.y + plan.label.h / 2,
+                };
+                assert_eq!(
+                    row_render_icons::tile_checkbox_at(list, metrics, text, &hit(text)),
+                    None
+                );
+            }
+            // A missing normal image list cannot be custom-rendered. Keep
+            // the actual native state-icon hit result, without estimating.
+            let mut slot = RECT {
+                left: LVIR_ICON as i32,
+                ..Default::default()
+            };
+            SendMessageW(
+                list,
+                LVM_GETITEMRECT,
+                Some(WPARAM(0)),
+                Some(LPARAM(&mut slot as *mut _ as isize)),
+            );
+            attach(LVSIL_NORMAL, HIMAGELIST::default());
+            let point = POINT {
+                x: slot.left,
+                y: slot.top,
+            };
+            let native = hit(point);
+            assert_eq!(
+                row_render_icons::tile_checkbox_at(list, metrics, point, &native),
+                (native.iItem >= 0 && native.flags.0 & LVHT_ONITEMSTATEICON.0 != 0)
+                    .then_some(native.iItem as usize)
+            );
+            attach(LVSIL_STATE, HIMAGELIST::default());
+            let _ = ImageList_Destroy(Some(normal));
+            let _ = ImageList_Destroy(Some(checks));
+        }
+        let _ = DestroyWindow(parent);
+        let _ = DeactivateActCtx(0, cookie);
+        ReleaseActCtx(ctx);
+    }
+}
+
+#[test]
+fn drop_callbacks_reject_a_retired_or_foreign_sta_owner() {
+    let owner = DropOwner { ptr: 0, thread: 7 };
+    // Never use the pointer here: this verifies the gate before dereference.
+    assert!(owner.allowed(7, false));
+    assert!(!owner.allowed(8, false));
+    assert!(!owner.allowed(7, true));
+    assert!(!owner.allowed(8, true));
 }

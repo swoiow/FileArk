@@ -29,7 +29,7 @@ use windows::core::{GUID, Interface};
 use super::*;
 use crate::nav::{Listing, Target, go, listing, source};
 use crate::presentation::state::{Drawer, reconcile_drawer, toggle_drawer};
-use crate::sidebar::{self, Row};
+use crate::sidebar::{self, Row, RowIdentity};
 use crate::ui::Entry;
 
 /// A folder was picked in the tree; it waits in TREE_SELECT.
@@ -196,9 +196,11 @@ pub(crate) unsafe fn ensure_tree(app: *mut App) {
         let _ = TREE_SELECT.post(hwnd, WM_TREE_SELECT, Box::new(p));
     };
     // A drop on a tree folder is undone like one on the list.
-    let app_ptr = app as usize;
-    let plan: tree::PlanDrop =
-        Box::new(move |data, dest| Some(list::record_drop(app_ptr, data, dest)));
+    let owner = list::DropOwner::new(app);
+    let plan: tree::PlanDrop = Box::new(move |data, dest| {
+        owner.app()?;
+        Some(list::record_drop(owner, data, dest))
+    });
     match tree::create(
         a.hwnd,
         RECT::default(),
@@ -756,8 +758,11 @@ static SIDEBAR_AGAIN: AtomicBool = AtomicBool::new(false);
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Kind {
     Place,
-    /// A profile bookmark, by its label.
-    Bookmark(String),
+    /// A profile bookmark, by its label and original configured target.
+    Bookmark {
+        label: String,
+        stored_target: String,
+    },
     /// A folder pinned to Quick Access.
     Pinned,
     /// A frequent folder of Quick Access (not pinned).
@@ -818,8 +823,20 @@ impl SidebarRows {
             return;
         }
         let icon = small_icon(pidl, self.icon_px);
+        let identity = match &kind {
+            Kind::Place => RowIdentity::shell(section, &target),
+            Kind::Bookmark {
+                label,
+                stored_target,
+            } => RowIdentity::Bookmark {
+                label: label.clone(),
+                stored_target: stored_target.clone(),
+            },
+            Kind::Pinned | Kind::Frequent => RowIdentity::QuickAccess(target.to_lowercase()),
+        };
         self.rows.push(Row {
-            section,
+            identity,
+            section: if section.is_empty() { "" } else { tr(section) },
             label,
             target,
             icon,
@@ -864,15 +881,22 @@ impl SidebarRows {
                 .filter(|h| !h.is_invalid())
         });
         self.rows.push(Row {
+            identity: RowIdentity::Bookmark {
+                label: label.clone(),
+                stored_target: target.clone(),
+            },
             section: tr("side.favorites"),
             label: label.clone(),
-            target,
+            target: target.clone(),
             icon,
             pinned: false,
             plain: true,
         });
         self.places.push(Place {
-            kind: Kind::Bookmark(label),
+            kind: Kind::Bookmark {
+                label,
+                stored_target: target,
+            },
             pidl: root.clone(),
         });
     }
@@ -1099,7 +1123,7 @@ fn side_menu(kind: &Kind) -> (Vec<Entry>, Vec<&'static str>) {
             Entry::new(SIDE_PIN, tr("menu.more.pin_home"), 0xE718),
             Entry::new(SIDE_REMOVE, tr("side.remove_frequent"), 0),
         ],
-        Kind::Bookmark(_) => vec![Entry::new(SIDE_PIN, tr("side.remove_bookmark"), 0)],
+        Kind::Bookmark { .. } => vec![Entry::new(SIDE_PIN, tr("side.remove_bookmark"), 0)],
     };
     if matches!(kind, Kind::Pinned | Kind::Frequent) {
         hide.extend(["pintohome", "unpinfromhome", "removefromhome"]);
@@ -1181,7 +1205,7 @@ pub(crate) unsafe fn sidebar_menu(app: *mut App, index: usize, at: Option<POINT>
                 SIDE_TAB => "cmd.open_tab",
                 SIDE_WINDOW => "cmd.new_window",
                 SIDE_PIN if matches!(kind, Kind::Frequent) => "cmd.pin",
-                SIDE_PIN if matches!(kind, Kind::Bookmark(_)) => "cmd.remove_bookmark",
+                SIDE_PIN if matches!(kind, Kind::Bookmark { .. }) => "cmd.remove_bookmark",
                 SIDE_PIN => "cmd.unpin",
                 SIDE_REMOVE => "cmd.side_remove",
                 _ => "-",
@@ -1289,7 +1313,7 @@ pub(crate) unsafe fn sidebar_menu(app: *mut App, index: usize, at: Option<POINT>
         (Some(SIDE_PIN), Kind::Pinned) => quick_access_verb(app, &target, "unpinfromhome"),
         (Some(SIDE_PIN), Kind::Frequent) => quick_access_verb(app, &target, "pintohome"),
         (Some(SIDE_REMOVE), Kind::Frequent) => quick_access_verb(app, &target, "removefromhome"),
-        (Some(SIDE_PIN), Kind::Bookmark(label)) => {
+        (Some(SIDE_PIN), Kind::Bookmark { label, .. }) => {
             let removed = remove_bookmark(&mut (*app).profile.bookmarks, &label, || {
                 views::remove_profile_key(&(*app).profile.name, &format!("bookmark.{label}"))
                     .is_ok()
@@ -1470,11 +1494,14 @@ fn sidebar_rows(bookmarks: &[(String, String)], hwnd: isize) -> SidebarRows {
     for ((label, target), place) in bookmarks.iter().zip(bookmark_places(bookmarks, hwnd)) {
         match (place, &root) {
             (Some((name, pidl)), _) => b.add(
-                tr("side.favorites"),
+                "side.favorites",
                 label.clone(),
                 name,
                 &pidl,
-                Kind::Bookmark(label.clone()),
+                Kind::Bookmark {
+                    label: label.clone(),
+                    stored_target: target.clone(),
+                },
                 true,
             ),
             (None, Ok(root)) => b.add_plain(label.clone(), target.clone(), root),
@@ -1495,7 +1522,7 @@ fn sidebar_rows(bookmarks: &[(String, String)], hwnd: isize) -> SidebarRows {
             for (item, _) in folders.iter().filter(|(_, p)| *p == pinned) {
                 let kind = if pinned { Kind::Pinned } else { Kind::Frequent };
                 b.add(
-                    tr("side.favorites"),
+                    "side.favorites",
                     item.display_name(),
                     item.parsing_name(),
                     &qa.child_pidl(item),
@@ -1508,7 +1535,7 @@ fn sidebar_rows(bookmarks: &[(String, String)], hwnd: isize) -> SidebarRows {
     // The Recycle Bin is always a Favorites row; the dedupe skips it when Quick Access pinned it.
     if let Ok(f) = ShellFolder::parse("shell:RecycleBinFolder") {
         b.add(
-            tr("side.favorites"),
+            "side.favorites",
             f.name.clone(),
             f.parsing_name.clone(),
             &f.pidl,
@@ -1520,7 +1547,7 @@ fn sidebar_rows(bookmarks: &[(String, String)], hwnd: isize) -> SidebarRows {
     if let Ok(pc) = ShellFolder::parse("shell:MyComputerFolder") {
         // This PC itself heads its section, as Explorer's navigation pane node does.
         b.add(
-            tr("side.this_pc"),
+            "side.this_pc",
             pc.name.clone(),
             pc.parsing_name.clone(),
             &pc.pidl,
@@ -1536,7 +1563,7 @@ fn sidebar_rows(bookmarks: &[(String, String)], hwnd: isize) -> SidebarRows {
         items.sort_by_key(|i| i.parsing_name());
         for d in &items {
             b.add(
-                tr("side.this_pc"),
+                "side.this_pc",
                 d.display_name(),
                 d.parsing_name(),
                 &pc.child_pidl(d),
@@ -1564,7 +1591,7 @@ fn sidebar_rows(bookmarks: &[(String, String)], hwnd: isize) -> SidebarRows {
                     || cloud.iter().any(|(l, _)| l.eq_ignore_ascii_case(&label));
                 if !skip {
                     b.add(
-                        tr("side.devices"),
+                        "side.devices",
                         label,
                         p,
                         &root.child_pidl(item),
@@ -1578,7 +1605,7 @@ fn sidebar_rows(bookmarks: &[(String, String)], hwnd: isize) -> SidebarRows {
     for (label, path) in cloud {
         if let Ok(f) = ShellFolder::parse(path) {
             b.add(
-                tr("side.cloud"),
+                "side.cloud",
                 label.clone(),
                 f.parsing_name.clone(),
                 &f.pidl,
@@ -1602,7 +1629,7 @@ fn sidebar_rows(bookmarks: &[(String, String)], hwnd: isize) -> SidebarRows {
     }
     if let Ok(f) = ShellFolder::parse("shell:NetworkPlacesFolder") {
         b.add(
-            tr("side.network"),
+            "side.network",
             f.name.clone(),
             f.parsing_name.clone(),
             &f.pidl,

@@ -668,11 +668,52 @@ fn one_icon_pitch_solver_uses_actual_viewport_and_density() {
         font_em: 13.0,
         line_px: 22,
     };
-    let (a, y) = icon_pitch(1000, m, 120, 96, Density::Balanced);
-    let (b, y2) = icon_pitch(300, m, 120, 96, Density::Balanced);
+    let (a, y) = icon_pitch(1000, m, 120, 96, Density::Balanced, 20);
+    let (b, y2) = icon_pitch(300, m, 120, 96, Density::Balanced, 20);
     assert!(a >= m.px(96) && b >= m.px(96));
     assert_eq!(y, 175);
     assert_eq!(y, y2);
+}
+
+#[test]
+fn grid_checks_use_measured_image_and_slot_sizes_without_moving_icon() {
+    for dpi in [96, 120, 144, 192] {
+        let scale = DpiScale::new(dpi, 100);
+        for size in [32, 48, 96, 256] {
+            let side = scale.geometry_round(size);
+            let check = scale.geometry_round(LIST_CHECK_SLOT_DIP);
+            let gap = scale.geometry_round(GRID_CHECK_GAP_DIP);
+            // Make the native icon slot wider than its actual image.
+            let icon = Rect {
+                x: 180,
+                y: -8,
+                w: side + 6,
+                h: side + 4,
+            };
+            let actual_x = image_origin(icon.x, icon.w, side);
+            let actual_y = image_origin(icon.y, icon.h, side);
+            let slot = grid_check_slot(icon, (side, side), (check, check), dpi).unwrap();
+            assert_eq!(actual_x - slot.right(), gap);
+            assert_eq!((slot.w, slot.h), (check, check));
+            assert_eq!(slot.y, actual_y + (side - check) / 2);
+            assert_eq!(grid_check_slot(icon, (side, side), (0, 0), dpi), None);
+            // Checkbox state is not part of the geometry input.
+            assert_eq!(
+                grid_check_slot(icon, (side, side), (check, check), dpi),
+                Some(slot)
+            );
+            let m = Metrics {
+                dpi,
+                font_em: 13.0,
+                line_px: 22,
+            };
+            let measured_check = scale.geometry_round(2 * LIST_CHECK_SLOT_DIP);
+            let (pitch, _) = icon_pitch(side, m, dpi * 2, size, Density::Compact, measured_check);
+            let (without_checks, _) = icon_pitch(side, m, dpi * 2, size, Density::Compact, 0);
+            assert!(pitch >= side + 2 * (measured_check + gap) - 2);
+            assert!(without_checks <= pitch);
+        }
+    }
 }
 
 #[test]
@@ -874,9 +915,9 @@ fn color_column_has_one_header_and_label_based_width_at_every_dpi() {
 fn group_headings_reserve_space_by_role_and_scale() {
     for dpi in [96, 120, 144, 192, 216] {
         let scale = DpiScale::new(dpi, 100);
-        let spacing = GroupHeaderSpacing::new(dpi);
+        let spacing = GroupHeaderSpacing::new(dpi, dpi);
         let measured_line = scale.geometry_round(19);
-        let height = spacing.band_height(measured_line, scale.geometry_round(12));
+        let height = spacing.band_height(measured_line);
         let band = Rect::from_edges(10, 30, 310, 30 + height);
         let content = spacing.content(band, measured_line);
         assert_eq!(content.y - band.y, scale.geometry_round(12));
@@ -893,7 +934,7 @@ fn group_headings_reserve_space_by_role_and_scale() {
 
 #[test]
 fn group_headings_preserve_content_before_spacing_and_hide_a_rule_when_narrow() {
-    let spacing = GroupHeaderSpacing::new(96);
+    let spacing = GroupHeaderSpacing::new(96, 96);
     // If native layout has only 22 px, protect its 20 px measured line first.
     let band = Rect::from_edges(0, 30, 100, 52);
     let content = spacing.content(band, 20);
@@ -1012,6 +1053,40 @@ fn footer_cells_are_anchored_and_wrap_without_hiding_colors() {
                 assert!(f.hit(0, f.band.y - 1).is_none());
                 assert!(f.cell(7).is_none());
             }
+        }
+    }
+}
+
+#[test]
+fn group_heading_plan_keeps_text_scale_out_of_raw_hit_gap() {
+    for dpi in [96, 120, 144, 192] {
+        let raw = DpiScale::new(dpi, 100);
+        for percent in [100, 150, 200, 225] {
+            let tdpi = DpiScale::new(dpi, percent).text_dpi();
+            let spacing = GroupHeaderSpacing::new(dpi, tdpi);
+            let line = tdpi as i32 * 18 / 96;
+            let band = Rect::from_edges(13, 40, 700, 40 + spacing.band_height(line));
+            let paint = spacing.plan(band, line, true, Some(80));
+            let hit = spacing.plan(band, line, true, None);
+            let zone = paint.hit.unwrap();
+            let icon = paint.chevron.unwrap();
+            assert_eq!(zone, hit.hit.unwrap(), "measurement only controls the rule");
+            assert_eq!(zone.x, band.x);
+            assert_eq!(zone.y, band.y);
+            assert_eq!(zone.bottom(), band.bottom());
+            assert!(icon.right() <= zone.right());
+            assert_eq!(zone.right(), paint.label.x);
+            assert_eq!(paint.label.x - icon.right(), raw.geometry_round(6));
+            assert_eq!(paint.icon_px, tdpi as i32 * 12 / 96);
+            assert_eq!(
+                paint.rule.unwrap().x,
+                paint.label.x + 80 + raw.geometry_round(8)
+            );
+            let duplicate = spacing.plan(band, line, false, Some(80));
+            assert!(duplicate.chevron.is_none() && duplicate.hit.is_none());
+            assert_eq!(duplicate.label, paint.label, "same leading alignment");
+            let tiny = Rect::from_edges(13, 40, 14, 41);
+            assert!(spacing.plan(tiny, line, true, None).hit.is_none());
         }
     }
 }

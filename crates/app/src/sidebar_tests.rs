@@ -43,6 +43,7 @@ fn row_at_screen_maps_screen_points() {
 
 fn row(section: &'static str, target: &str) -> Row {
     Row {
+        identity: RowIdentity::shell(section, target),
         section,
         label: target.to_string(),
         target: target.to_string(),
@@ -604,7 +605,7 @@ fn color_shortcuts_have_explicit_roles_without_a_collapse_row() {
         assert_eq!(color_at(3, 3 + i), Some(color));
     }
     assert_eq!(color_at(3, 2), None);
-    assert_eq!(color_at(usize::MAX, 0), None);
+    assert_eq!(color_at(1, 0), None);
 }
 
 #[test]
@@ -690,6 +691,118 @@ fn color_footer_is_pinned_hit_tested_and_accessible_while_places_scroll() {
         for i in 0..ColorLabel::ALL.len() {
             assert!(compact.cell(i).is_some());
         }
+        let _ = DestroyWindow(parent);
+    }
+}
+
+#[test]
+fn places_refresh_retains_identity_and_never_reinterprets_a_removed_focus_as_color() {
+    unsafe {
+        let parent = CreateWindowExW(
+            WINDOW_EX_STYLE(0),
+            w!("STATIC"),
+            PCWSTR::null(),
+            WS_OVERLAPPEDWINDOW,
+            0,
+            0,
+            800,
+            600,
+            None,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        let sb = create(parent, 7).unwrap();
+        let _ = MoveWindow(sb, 0, 0, 220, 300, false);
+        let _ = windows::Win32::UI::Shell::SetWindowSubclass(parent, Some(record), 1, 0);
+        NOTES.with_borrow_mut(|n| n.clear());
+        let places =
+            |n| -> Vec<Row> { (0..n).map(|i| row("Favorites", &format!("C:\\r{i}"))).collect() };
+        set_places(sb, places(40));
+        state(sb).unwrap().focus = Some(39);
+        let mut reordered = places(40);
+        reordered.swap(0, 39);
+        set_places(sb, reordered);
+        assert_eq!(state(sb).unwrap().focus, Some(0));
+        assert_eq!(target(sb, 0), "C:\\r39");
+        SendMessageW(sb, WM_KEYDOWN, Some(WPARAM(VK_RETURN.0 as usize)), None);
+        assert_eq!(NOTES.with_borrow(|n| n.clone()), [(SN_PICK, 0)]);
+        // The formerly focused row number now names a footer action.
+        set_places(sb, places(40));
+        assert_eq!(state(sb).unwrap().focus, Some(39));
+        set_places(sb, places(35));
+        assert_eq!(pick_color(sb, 39), ColorPick::Color(ColorLabel::ALL[4]));
+        assert_eq!(state(sb).unwrap().focus, None);
+        SendMessageW(sb, WM_KEYDOWN, Some(WPARAM(VK_RETURN.0 as usize)), None);
+        assert_eq!(NOTES.with_borrow(|n| n.clone()), [(SN_PICK, 0)]);
+        let _ = DestroyWindow(parent);
+    }
+}
+
+#[test]
+fn refresh_distinguishes_roles_and_preserves_a_resolving_bookmark() {
+    unsafe {
+        let parent = CreateWindowExW(
+            WINDOW_EX_STYLE(0),
+            w!("STATIC"),
+            PCWSTR::null(),
+            WS_OVERLAPPEDWINDOW,
+            0,
+            0,
+            800,
+            600,
+            None,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        let sb = create(parent, 7).unwrap();
+        let bookmark = |target: &str, plain| Row {
+            identity: RowIdentity::Bookmark {
+                label: "Reports".into(),
+                stored_target: "C:\\REPORT".into(),
+            },
+            plain,
+            label: "Reports".into(),
+            ..row("Favorites", target)
+        };
+        let quick = |pinned| Row {
+            identity: RowIdentity::QuickAccess("c:\\report".into()),
+            pinned,
+            ..row("Favorites", "C:\\report")
+        };
+        set_places(sb, vec![bookmark("C:\\REPORT", true), quick(false)]);
+        state(sb).unwrap().focus = Some(0);
+        set_places(sb, vec![quick(true), bookmark("C:\\Report", false)]);
+        assert_eq!(state(sb).unwrap().focus, Some(1));
+        assert!(!is_plain(sb, 1));
+        // Removing the bookmark must not focus the Quick Access row for
+        // the same parsing target; it owns a different context action.
+        set_places(sb, vec![quick(true)]);
+        assert_eq!(state(sb).unwrap().focus, None);
+        state(sb).unwrap().focus = Some(0);
+        set_places(sb, vec![quick(false)]);
+        assert_eq!(state(sb).unwrap().focus, Some(0));
+        // Reusing a bookmark key for a different configured target does
+        // not keep the old focus even if the label did not change.
+        let changing = |stored_target: &str| Row {
+            identity: RowIdentity::Bookmark {
+                label: "Reports".into(),
+                stored_target: stored_target.into(),
+            },
+            ..row("Favorites", stored_target)
+        };
+        set_places(sb, vec![changing("D:\\old")]);
+        state(sb).unwrap().focus = Some(0);
+        set_places(sb, vec![changing("D:\\new")]);
+        assert_eq!(state(sb).unwrap().focus, None);
+        set_places(sb, vec![quick(false)]);
+        state(sb).unwrap().focus = Some(0);
+        // Ambiguous duplicate identities also clear the focus.
+        set_places(sb, vec![quick(false), quick(false)]);
+        assert_eq!(state(sb).unwrap().focus, None);
         let _ = DestroyWindow(parent);
     }
 }

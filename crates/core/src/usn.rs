@@ -45,6 +45,8 @@ const CACHE_BUDGET: usize = 128 << 20;
 const BUILD_OVERHEAD: usize = 2 << 20;
 const RECORD_OVERHEAD: usize = 192;
 const FRESH_FOR: Duration = Duration::from_secs(30);
+/// Existing UI timer cadence while a volume snapshot or search is live.
+pub const CACHE_IDLE_MS: u32 = FRESH_FOR.as_millis() as u32;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Stamp {
@@ -247,6 +249,14 @@ struct CacheState {
     building: bool,
 }
 
+impl CacheState {
+    fn prune_expired(&mut self, now: Instant) {
+        self.ready.retain(|_, (index, at)| {
+            now.saturating_duration_since(*at) < FRESH_FOR || Arc::strong_count(index) > 1
+        });
+    }
+}
+
 /// Process-level budget shared by all drives in this cache. One builder can
 /// reserve the remaining capacity; an in-flight reader pins its entry so a
 /// cache eviction cannot accidentally double the budget. Concurrent misses
@@ -263,6 +273,24 @@ impl Drop for BuildGuard<'_> {
 }
 
 impl IndexCache {
+    /// Retire expired snapshots without opening a volume or building an index.
+    /// The UI calls this on demand: never wait for a worker's cache lock.
+    /// Keep pinned reader bytes charged until their last reader releases them.
+    /// Return whether any retained/building resource still needs a later tick.
+    pub fn prune_expired(&self) -> bool {
+        self.prune_at(Instant::now())
+    }
+
+    fn prune_at(&self, now: Instant) -> bool {
+        let mut state = match self.0.try_lock() {
+            Ok(state) => state,
+            Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => return true,
+        };
+        state.prune_expired(now);
+        state.building || !state.ready.is_empty()
+    }
+
     /// A fresh cached snapshot or a complete newly-built index. Any error is
     /// a recoverable miss; callers must use their non-USN search path.
     pub fn get(&self, drive: char, cancel: &AtomicBool) -> Result<Arc<VolumeIndex>> {
@@ -284,9 +312,7 @@ impl IndexCache {
         let budget = {
             let mut state = self.0.lock().unwrap_or_else(|e| e.into_inner());
             // Retire old snapshots only when the cache is the sole owner.
-            state
-                .ready
-                .retain(|_, (index, at)| at.elapsed() < FRESH_FOR || Arc::strong_count(index) > 1);
+            state.prune_expired(Instant::now());
             if let Some((index, at)) = state.ready.get(&drive) {
                 if index.stamp == stamp && at.elapsed() < FRESH_FOR {
                     return Ok(index.clone());

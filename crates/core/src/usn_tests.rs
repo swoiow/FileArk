@@ -254,3 +254,33 @@ fn expired_snapshot_cannot_be_reused_even_with_same_journal() {
         .unwrap();
     assert!(rebuilt);
 }
+
+#[test]
+fn idle_prune_releases_only_expired_unpinned_snapshots() {
+    let stamp = Stamp {
+        journal: 1,
+        next: 1,
+    };
+    let cache = IndexCache::default();
+    let pinned = Arc::new(fake_index('C', 1024, stamp));
+    let then = Instant::now();
+    let now = then + FRESH_FOR;
+    {
+        let mut state = cache.0.lock().unwrap();
+        state.ready.insert('C', (pinned.clone(), then));
+        state.ready.insert('D', (Arc::new(fake_index('D', 1024, stamp)), then));
+        state.ready.insert('E', (Arc::new(fake_index('E', 1024, stamp)), now));
+    }
+    assert!(cache.prune_at(now));
+    {
+        let state = cache.0.lock().unwrap();
+        assert!(state.ready.contains_key(&'C') && state.ready.contains_key(&'E'));
+        assert!(!state.ready.contains_key(&'D'));
+    }
+    drop(pinned);
+    assert!(!cache.prune_at(now + FRESH_FOR));
+    assert!(cache.0.lock().unwrap().ready.is_empty());
+    // An active builder needs a retry even with no retained entries.
+    cache.0.lock().unwrap().building = true;
+    assert!(cache.prune_expired());
+}
